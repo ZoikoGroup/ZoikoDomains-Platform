@@ -42,7 +42,7 @@ function OrdersContent() {
         </div>
         <Link
           href="/domains/search"
-          className="inline-flex h-9 items-center rounded-[6px] bg-[#0a7c78] px-3.5 text-[13px] font-medium text-white hover:bg-[#086662]"
+          className="inline-flex h-9 items-center rounded-[6px] bg-[#65a30d] px-3.5 text-[13px] font-medium text-white hover:bg-[#086662]"
         >
           New domain order
         </Link>
@@ -65,7 +65,7 @@ function OrdersContent() {
             <p className="text-[14px] text-[#525252]">No domain orders placed yet.</p>
             <Link
               href="/domains/search"
-              className="mt-2 inline-block text-[13px] font-medium text-[#0a6662] underline underline-offset-4"
+              className="mt-2 inline-block text-[13px] font-medium text-[#4d7c0f] underline underline-offset-4"
             >
               Search extensions to create a quote
             </Link>
@@ -97,7 +97,7 @@ function OrdersContent() {
                       <span
                         className={`inline-flex rounded-full px-2.5 py-0.5 text-[11.5px] font-medium ${
                           order.paymentState === 'CAPTURED'
-                            ? 'bg-[#e8f5f0] text-[#0a6662]'
+                            ? 'bg-[#ecfccb] text-[#4d7c0f]'
                             : order.paymentState === 'VOIDED' || order.paymentState === 'FAILED'
                               ? 'bg-[#fef3f2] text-[#dc2626]'
                               : 'bg-[#fef3e2] text-[#9a5b13]'
@@ -110,7 +110,7 @@ function OrdersContent() {
                       <span
                         className={`inline-flex rounded-full px-2.5 py-0.5 text-[11.5px] font-medium ${
                           order.fulfillmentState === 'CONFIRMED'
-                            ? 'bg-[#e8f5f0] text-[#0a6662]'
+                            ? 'bg-[#ecfccb] text-[#4d7c0f]'
                             : order.fulfillmentState === 'FAILED'
                               ? 'bg-[#fef3f2] text-[#dc2626]'
                               : 'bg-[#fef3e2] text-[#9a5b13]'
@@ -128,7 +128,7 @@ function OrdersContent() {
                     <td className="py-3 text-right">
                       <Link
                         href={`/billing/orders/${order.orderId}`}
-                        className="inline-flex items-center gap-1 text-[13px] font-medium text-[#0a6662] hover:underline"
+                        className="inline-flex items-center gap-1 text-[13px] font-medium text-[#4d7c0f] hover:underline"
                       >
                         View
                         <ArrowRight className="h-3.5 w-3.5" strokeWidth={2} />

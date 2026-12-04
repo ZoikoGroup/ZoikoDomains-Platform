@@ -93,7 +93,7 @@ function DomainDetailContent() {
         >
           {error ?? 'Domain not found'}
         </div>
-        <Link href="/domains" className="text-[13px] font-medium text-[#0a6662] hover:underline">
+        <Link href="/domains" className="text-[13px] font-medium text-[#4d7c0f] hover:underline">
           Back to My domains
         </Link>
       </div>
@@ -147,7 +147,7 @@ function DomainDetailContent() {
             <h1 className="font-[family-name:var(--font-mono)] text-[22px] font-semibold text-[#171717]">
               {domain.nameULabel}
             </h1>
-            <span className="rounded-full bg-[#e8f5f0] px-2.5 py-0.5 text-[12px] font-medium text-[#0a6662]">
+            <span className="rounded-full bg-[#e8f5f0] px-2.5 py-0.5 text-[12px] font-medium text-[#4d7c0f]">
               {domain.lifecycleState}
             </span>
           </div>
@@ -184,7 +184,7 @@ function DomainDetailContent() {
 
       <section className="rounded-[12px] border border-[#e5e5e5] bg-white p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
         <div className="flex items-center gap-2 border-b border-[#eeeeee] pb-3.5">
-          <Shield className="h-4 w-4 text-[#0a7c78]" strokeWidth={1.75} />
+          <Shield className="h-4 w-4 text-[#4d7c0f]" strokeWidth={1.75} />
           <h2 className="text-[16px] font-semibold text-[#171717]">
             Security &amp; lifecycle controls
           </h2>

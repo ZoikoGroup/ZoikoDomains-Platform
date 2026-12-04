@@ -64,7 +64,7 @@ function OrderDetailContent() {
         >
           {error ?? 'Order not found'}
         </div>
-        <Link href="/billing/orders" className="text-[13px] font-medium text-[#0a6662] hover:underline">
+        <Link href="/billing/orders" className="text-[13px] font-medium text-[#4d7c0f] hover:underline">
           Back to Billing &amp; orders
         </Link>
       </div>
@@ -175,7 +175,7 @@ function OrderDetailContent() {
           {order.domainId && (
             <Link
               href={`/domains/${order.domainId}`}
-              className="inline-flex h-9 items-center rounded-[6px] bg-[#0a7c78] px-4 text-[13px] font-medium text-white hover:bg-[#086662]"
+              className="inline-flex h-9 items-center rounded-[6px] bg-[#65a30d] px-4 text-[13px] font-medium text-white hover:bg-[#086662]"
             >
               Manage {order.domainName}
             </Link>

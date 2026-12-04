@@ -118,7 +118,7 @@ function RenewalsContent() {
             <p className="text-[14px] text-[#525252]">No domains available to renew yet.</p>
             <Link
               href="/domains/search"
-              className="mt-2 inline-block text-[13px] font-medium text-[#0a6662] underline underline-offset-4"
+              className="mt-2 inline-block text-[13px] font-medium text-[#4d7c0f] underline underline-offset-4"
             >
               Find and register a domain
             </Link>
@@ -207,7 +207,7 @@ function RenewalsContent() {
                       <span
                         className={`inline-flex rounded-full px-2.5 py-0.5 text-[12px] font-medium ${
                           op.state === 'CONFIRMED'
-                            ? 'bg-[#e8f5f0] text-[#0a6662]'
+                            ? 'bg-[#ecfccb] text-[#4d7c0f]'
                             : op.state === 'REJECTED'
                               ? 'bg-[#fef3f2] text-[#dc2626]'
                               : 'bg-[#fef3e2] text-[#9a5b13]'

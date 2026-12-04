@@ -50,7 +50,7 @@ function CategoryIcon({ category }: { category: ExtensionCategory }) {
       icon: <Star className="h-[18px] w-[18px] text-white" strokeWidth={1.75} />,
     },
     'Country code': {
-      bg: 'bg-[#0a7c78]',
+      bg: 'bg-[#65a30d]',
       icon: <Globe className="h-[18px] w-[18px] text-white" strokeWidth={1.75} />,
     },
     General: {
@@ -293,7 +293,7 @@ export function ExtensionCatalog({ launchQuery }: ExtensionCatalogProps) {
                   onChange={(e) => setCurrentPricesOnly(e.target.checked)}
                   className="peer sr-only"
                 />
-                <span className="flex h-4 w-4 items-center justify-center rounded-[4px] border border-[#d4d4d4] bg-white transition-colors duration-150 peer-checked:border-[#0a7c78] peer-checked:bg-[#0a7c78]">
+                <span className="flex h-4 w-4 items-center justify-center rounded-[4px] border border-[#d4d4d4] bg-white transition-colors duration-150 peer-checked:border-[#65a30d] peer-checked:bg-[#65a30d]">
                   {currentPricesOnly && <Check className="h-3 w-3 text-white" strokeWidth={2.2} />}
                 </span>
               </span>
@@ -341,7 +341,7 @@ export function ExtensionCatalog({ launchQuery }: ExtensionCatalogProps) {
         <button
           type="button"
           onClick={() => openDomainSearchModal('.com')}
-          className="text-[13px] font-medium text-[#0a6662] underline underline-offset-4 transition-colors hover:text-[#085350] cursor-pointer"
+          className="text-[13px] font-medium text-[#4d7c0f] underline underline-offset-4 transition-colors hover:text-[#085350] cursor-pointer"
         >
           Check live domain availability
         </button>
@@ -372,7 +372,7 @@ export function ExtensionCatalog({ launchQuery }: ExtensionCatalogProps) {
                 setCategory('all');
                 setCurrentPricesOnly(false);
               }}
-              className="mt-2 text-[13px] font-medium text-[#0a6662] underline underline-offset-4 cursor-pointer"
+              className="mt-2 text-[13px] font-medium text-[#4d7c0f] underline underline-offset-4 cursor-pointer"
             >
               Reset filters
             </button>
@@ -448,7 +448,7 @@ export function ExtensionCatalog({ launchQuery }: ExtensionCatalogProps) {
                     <span>Requirements apply</span>
                   </span>
                 ) : (
-                  <span className="inline-flex items-center gap-2 rounded-full bg-[#e8f5f0] px-3 py-1.5 text-[12px] font-medium leading-[15px] text-[#0a6662]">
+                  <span className="inline-flex items-center gap-2 rounded-full bg-[#e8f5f0] px-3 py-1.5 text-[12px] font-medium leading-[15px] text-[#4d7c0f]">
                     <Check className="h-3.5 w-3.5 shrink-0" strokeWidth={2} />
                     <span>No special requirements</span>
                   </span>
@@ -468,7 +468,7 @@ export function ExtensionCatalog({ launchQuery }: ExtensionCatalogProps) {
                 <button
                   type="button"
                   onClick={() => setDetailsExt(ext)}
-                  className="text-[12.5px] font-medium text-[#0a6662] underline underline-offset-4 transition-colors hover:text-[#085350] cursor-pointer"
+                  className="text-[12.5px] font-medium text-[#4d7c0f] underline underline-offset-4 transition-colors hover:text-[#085350] cursor-pointer"
                 >
                   View details
                 </button>

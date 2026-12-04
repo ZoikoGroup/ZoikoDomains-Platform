@@ -18,11 +18,11 @@ export function Button({
   ...props
 }: ButtonProps) {
   const base =
-    'inline-flex h-10 items-center justify-center gap-2 rounded-[6px] px-4 text-[14px] font-medium leading-none transition-[background-color,border-color,color,transform] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0a7c78] disabled:cursor-not-allowed disabled:opacity-55 cursor-pointer';
+    'inline-flex h-10 items-center justify-center gap-2 rounded-[6px] px-4 text-[14px] font-medium leading-none transition-[background-color,border-color,color,transform] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#181a15] disabled:cursor-not-allowed disabled:opacity-55 cursor-pointer';
 
   const variants: Record<NonNullable<ButtonProps['variant']>, string> = {
     primary:
-      'bg-[#0a7c78] text-white hover:bg-[#086662] shadow-[0_1px_2px_rgba(10,124,120,0.18)]',
+      'bg-[#D8EC36] text-[#181a15] font-semibold hover:bg-[#cbe028] shadow-[0_1px_2px_rgba(24,26,21,0.12)]',
     secondary:
       'bg-white text-[#171717] border border-[#e5e5e5] hover:bg-[#f4f4f5] hover:border-[#d4d4d4] shadow-[0_1px_2px_rgba(0,0,0,0.03)]',
   };

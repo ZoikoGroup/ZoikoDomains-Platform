@@ -20,7 +20,7 @@ export default function SupportPage() {
 
         <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
           <div className="rounded-[12px] border border-[#e5e5e5] bg-white p-5 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
-            <span className="flex h-9 w-9 items-center justify-center rounded-[8px] bg-[#e8f5f0] text-[#0a7c78]">
+            <span className="flex h-9 w-9 items-center justify-center rounded-[8px] bg-[#ecfccb] text-[#4d7c0f]">
               <Headphones className="h-4 w-4" strokeWidth={1.75} />
             </span>
             <h2 className="mt-3 text-[15px] font-semibold text-[#171717]">Customer Support</h2>
@@ -49,9 +49,9 @@ export default function SupportPage() {
 
           <Link
             href="/status"
-            className="rounded-[12px] border border-[#e5e5e5] bg-white p-5 shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-colors hover:border-[#0a7c78]"
+            className="rounded-[12px] border border-[#e5e5e5] bg-white p-5 shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-colors hover:border-[#65a30d]"
           >
-            <span className="flex h-9 w-9 items-center justify-center rounded-[8px] bg-[#e8f5f0] text-[#0a7c78]">
+            <span className="flex h-9 w-9 items-center justify-center rounded-[8px] bg-[#ecfccb] text-[#4d7c0f]">
               <Activity className="h-4 w-4" strokeWidth={1.75} />
             </span>
             <h2 className="mt-3 text-[15px] font-semibold text-[#171717]">Service Status</h2>
@@ -62,14 +62,14 @@ export default function SupportPage() {
         </div>
 
         <div className="flex items-start gap-3 rounded-[12px] border border-[#e5e5e5] bg-white p-4 text-[13px] text-[#525252]">
-          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#0a7c78]" strokeWidth={1.75} />
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#4d7c0f]" strokeWidth={1.75} />
           <p>
             Looking for recent order or operation updates? Check{' '}
-            <Link href="/notifications" className="font-medium text-[#0a6662] hover:underline">
+            <Link href="/notifications" className="font-medium text-[#4d7c0f] hover:underline">
               Notifications
             </Link>{' '}
             or{' '}
-            <Link href="/billing/orders" className="font-medium text-[#0a6662] hover:underline">
+            <Link href="/billing/orders" className="font-medium text-[#4d7c0f] hover:underline">
               Billing &amp; Orders
             </Link>
             .

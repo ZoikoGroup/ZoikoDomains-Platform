@@ -50,7 +50,7 @@ function ConnectionsContent() {
 
       <div className="rounded-[12px] border border-[#e5e5e5] bg-white shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
         <div className="flex items-center gap-2 border-b border-[#eeeeee] px-5 py-3.5">
-          <Link2 className="h-4 w-4 text-[#0a7c78]" strokeWidth={2} />
+          <Link2 className="h-4 w-4 text-[#4d7c0f]" strokeWidth={2} />
           <h2 className="text-[15px] font-semibold text-[#171717]">
             Registered Domains ({domains.length})
           </h2>
@@ -65,7 +65,7 @@ function ConnectionsContent() {
             <p className="text-[13.5px] font-medium text-[#171717]">No domains registered yet.</p>
             <Link
               href="/domains/search"
-              className="mt-3 inline-flex items-center gap-1.5 rounded-[8px] bg-[#0a7c78] px-4 py-2 text-[13px] font-medium text-white hover:bg-[#086763]"
+              className="mt-3 inline-flex items-center gap-1.5 rounded-[8px] bg-[#D8EC36] px-4 py-2 text-[13px] font-semibold text-[#181a15] hover:bg-[#086763]"
             >
               Find a Domain
             </Link>
@@ -75,7 +75,7 @@ function ConnectionsContent() {
             {domains.map((d) => (
               <div key={d.domainId} className="flex items-center justify-between px-5 py-3.5">
                 <div className="flex items-center gap-3">
-                  <Globe className="h-4 w-4 text-[#0a7c78]" strokeWidth={1.75} />
+                  <Globe className="h-4 w-4 text-[#4d7c0f]" strokeWidth={1.75} />
                   <div>
                     <div className="text-[14px] font-semibold text-[#171717]">
                       {d.nameULabel || d.nameALabel}
@@ -85,7 +85,7 @@ function ConnectionsContent() {
                 </div>
                 <Link
                   href={`/domains/${d.domainId}`}
-                  className="inline-flex items-center gap-1 rounded-[8px] border border-[#e5e5e5] bg-white px-3 py-1.5 text-[12px] font-medium text-[#171717] hover:border-[#0a7c78] hover:text-[#0a6662]"
+                  className="inline-flex items-center gap-1 rounded-[8px] border border-[#e5e5e5] bg-white px-3 py-1.5 text-[12px] font-medium text-[#171717] hover:border-[#65a30d] hover:text-[#4d7c0f]"
                 >
                   <span>Open Domain</span>
                   <ChevronRight className="h-3.5 w-3.5" strokeWidth={2} />

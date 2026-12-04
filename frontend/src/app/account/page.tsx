@@ -26,7 +26,7 @@ function AccountContent() {
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 font-[family-name:var(--font-mono)] text-[12px]">
-            <span className="rounded-full bg-[#e8f5f0] px-3 py-1 font-medium text-[#0a6662]">
+            <span className="rounded-full bg-[#e8f5f0] px-3 py-1 font-medium text-[#4d7c0f]">
               Email verified
             </span>
             <span className="rounded-full bg-[#f4f4f5] px-3 py-1 text-[#525252]">

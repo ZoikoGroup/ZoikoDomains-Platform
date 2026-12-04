@@ -80,6 +80,7 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
   const [checked, setChecked] = useState(false);
 
   const [notifications, setNotifications] = useState<NotificationDto[]>([]);
+  const [dismissedIds, setDismissedIds] = useState<Set<string>>(new Set());
   const [sidebarHovered, setSidebarHovered] = useState(false);
   const [sidebarPinned, setSidebarPinned] = useState(false);
   const sidebarExpanded = sidebarPinned || sidebarHovered;
@@ -112,6 +113,19 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
       }
       setUser(session);
       setChecked(true);
+      try {
+        const stored = window.localStorage.getItem(
+          `zoiko_dismissed_notifications_${session.userId}`,
+        );
+        if (stored) {
+          const parsed = JSON.parse(stored) as unknown;
+          if (Array.isArray(parsed)) {
+            setDismissedIds(new Set(parsed.filter((id): id is string => typeof id === 'string')));
+          }
+        }
+      } catch {
+        // Ignore storage errors
+      }
       void refreshNotifications();
     });
     return () => {
@@ -148,10 +162,70 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
     };
   }, [openHeaderMenu]);
 
-  const unreadCount = useMemo(
-    () => notifications.filter((n) => !n.readAt).length,
-    [notifications],
+  const visibleNotifications = useMemo(
+    () => notifications.filter((n) => !dismissedIds.has(n.notificationId)),
+    [notifications, dismissedIds],
   );
+
+  const unreadCount = useMemo(
+    () => visibleNotifications.filter((n) => !n.readAt).length,
+    [visibleNotifications],
+  );
+
+  function handleDismissAll() {
+    setDismissedIds((prev) => {
+      const next = new Set(prev);
+      for (const n of visibleNotifications) {
+        next.add(n.notificationId);
+      }
+      if (user) {
+        try {
+          window.localStorage.setItem(
+            `zoiko_dismissed_notifications_${user.userId}`,
+            JSON.stringify(Array.from(next)),
+          );
+        } catch {
+          // Ignore storage errors
+        }
+      }
+      return next;
+    });
+    void markAllNotificationsRead().catch(() => undefined);
+    setNotifications((prev) =>
+      prev.map((n) => ({ ...n, readAt: n.readAt ?? new Date().toISOString() })),
+    );
+    setOpenHeaderMenu(null);
+  }
+
+  function handleDismissNotification(
+    e: React.MouseEvent,
+    notificationId: string,
+  ) {
+    e.stopPropagation();
+    setDismissedIds((prev) => {
+      const next = new Set(prev);
+      next.add(notificationId);
+      if (user) {
+        try {
+          window.localStorage.setItem(
+            `zoiko_dismissed_notifications_${user.userId}`,
+            JSON.stringify(Array.from(next)),
+          );
+        } catch {
+          // Ignore storage errors
+        }
+      }
+      return next;
+    });
+    void markNotificationRead(notificationId).catch(() => undefined);
+    setNotifications((prev) =>
+      prev.map((n) =>
+        n.notificationId === notificationId
+          ? { ...n, readAt: n.readAt ?? new Date().toISOString() }
+          : n,
+      ),
+    );
+  }
 
   async function handleSignOut() {
     await authAdapter.signOut();
@@ -448,7 +522,12 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
 
   return (
     <PortalContext.Provider
-      value={{ user, notifications, unreadCount, refreshNotifications }}
+      value={{
+        user,
+        notifications: visibleNotifications,
+        unreadCount,
+        refreshNotifications,
+      }}
     >
       <div className="flex min-h-screen bg-[#f4f5f4] text-[#171717]">
         {/* Desktop left sidebar: dark graphite, collapsed by default, expands on mouse hover */}
@@ -532,35 +611,150 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
                 <ChevronDown className="h-3 w-3 text-[#737373]" strokeWidth={2} />
               </Link>
 
-              {/* Notifications icon button */}
-              <button
-                type="button"
-                aria-label={
-                  unreadCount > 0 ? `Notifications (${unreadCount} unread)` : 'Notifications'
-                }
-                aria-expanded={openHeaderMenu === 'notifications'}
-                aria-haspopup="menu"
-                onClick={() =>
-                  setOpenHeaderMenu((prev) =>
-                    prev === 'notifications' ? null : 'notifications',
-                  )
-                }
-                className={`relative flex h-9 w-9 items-center justify-center rounded-full transition-colors duration-150 cursor-pointer ${
-                  openHeaderMenu === 'notifications'
-                    ? 'bg-[#f4f4f5] text-[#171717]'
-                    : 'text-[#334155] hover:bg-[#f4f4f5] hover:text-[#171717]'
-                }`}
-              >
-                <Bell className="h-[18px] w-[18px]" strokeWidth={1.75} />
-                {unreadCount > 0 && (
-                  <span
-                    aria-hidden="true"
-                    className="absolute right-0.5 top-0.5 flex h-[16px] min-w-[16px] items-center justify-center rounded-full bg-[#D8EC36] px-1 text-[10px] font-bold leading-none tabular-nums text-[#181a15] ring-2 ring-white"
+              {/* Notifications anchor + popover */}
+              <div className="relative">
+                <button
+                  type="button"
+                  aria-label={
+                    unreadCount > 0 ? `Notifications (${unreadCount} unread)` : 'Notifications'
+                  }
+                  aria-expanded={openHeaderMenu === 'notifications'}
+                  aria-haspopup="menu"
+                  onClick={() =>
+                    setOpenHeaderMenu((prev) =>
+                      prev === 'notifications' ? null : 'notifications',
+                    )
+                  }
+                  className={`relative flex h-9 w-9 items-center justify-center rounded-full transition-colors duration-150 cursor-pointer ${
+                    openHeaderMenu === 'notifications'
+                      ? 'bg-[#f4f4f5] text-[#171717]'
+                      : 'text-[#334155] hover:bg-[#f4f4f5] hover:text-[#171717]'
+                  }`}
+                >
+                  <Bell className="h-[18px] w-[18px]" strokeWidth={1.75} />
+                  {unreadCount > 0 && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute right-0.5 top-0.5 flex h-[16px] min-w-[16px] items-center justify-center rounded-full bg-[#D8EC36] px-1 text-[10px] font-bold leading-none tabular-nums text-[#181a15] ring-2 ring-white"
+                    >
+                      {unreadCount > 9 ? '9+' : unreadCount}
+                    </span>
+                  )}
+                </button>
+
+                {openHeaderMenu === 'notifications' && (
+                  <div
+                    role="menu"
+                    aria-label="Notifications"
+                    className="absolute right-0 top-[50px] z-50 w-[340px] max-w-[calc(100vw-2rem)] rounded-[12px] border border-[#e5e5e5] bg-white shadow-[0_12px_32px_rgba(0,0,0,0.12)]"
                   >
-                    {unreadCount > 9 ? '9+' : unreadCount}
-                  </span>
+                    <div className="flex items-center justify-between gap-2 border-b border-[#eeeeee] px-4 py-3">
+                      <div className="flex items-center gap-2">
+                        <span className="text-[13.5px] font-semibold text-[#171717]">
+                          Notifications
+                        </span>
+                        {unreadCount > 0 && (
+                          <span className="rounded-full bg-[#ecfccb] px-2 py-0.5 font-[family-name:var(--font-mono)] text-[11px] font-medium tabular-nums text-[#4d7c0f]">
+                            {unreadCount} new
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-3">
+                        {unreadCount > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => void handleMarkAllRead()}
+                            className="inline-flex items-center gap-1 text-[12px] font-medium text-[#4d7c0f] hover:underline underline-offset-4 cursor-pointer"
+                          >
+                            <CheckCheck className="h-3.5 w-3.5" strokeWidth={1.75} />
+                            Mark read
+                          </button>
+                        )}
+                        {visibleNotifications.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={handleDismissAll}
+                            className="text-[12px] font-medium text-[#737373] hover:text-[#171717] hover:underline underline-offset-4 cursor-pointer"
+                          >
+                            Dismiss all
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="max-h-[300px] divide-y divide-[#f4f4f5] overflow-y-auto">
+                      {visibleNotifications.length === 0 ? (
+                        <div className="px-4 py-8 text-center text-[13px] text-[#737373]">
+                          No active notifications.
+                        </div>
+                      ) : (
+                        visibleNotifications.slice(0, 6).map((item) => {
+                          const unread = !item.readAt;
+                          return (
+                            <div
+                              key={item.notificationId}
+                              className={`group relative flex items-start gap-2.5 px-4 py-3 transition-colors duration-150 hover:bg-[#fafafa] ${
+                                unread ? 'bg-[#f7faf2]' : 'bg-white'
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                role="menuitem"
+                                onClick={() => void handleNotificationClick(item)}
+                                className="flex min-w-0 flex-1 items-start gap-3 text-left cursor-pointer"
+                              >
+                                <span
+                                  className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${
+                                    unread
+                                      ? item.actionRequired
+                                        ? 'bg-[#e11d48]'
+                                        : 'bg-[#65a30d]'
+                                      : 'bg-[#d4d4d8]'
+                                  }`}
+                                />
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="truncate text-[13px] font-medium text-[#171717]">
+                                      {item.title}
+                                    </span>
+                                    <span className="shrink-0 font-[family-name:var(--font-mono)] text-[10px] uppercase text-[#737373]">
+                                      {item.category}
+                                    </span>
+                                  </div>
+                                  <p className="mt-0.5 text-[12px] leading-[17px] text-[#525252]">
+                                    {item.detail}
+                                  </p>
+                                </div>
+                              </button>
+                              <button
+                                type="button"
+                                aria-label={`Dismiss ${item.title}`}
+                                title="Dismiss notification"
+                                onClick={(e) =>
+                                  handleDismissNotification(e, item.notificationId)
+                                }
+                                className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-[6px] text-[#a3a3a3] transition-colors hover:bg-[#eeeeee] hover:text-[#171717] cursor-pointer"
+                              >
+                                <X className="h-3.5 w-3.5" strokeWidth={1.75} />
+                              </button>
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+
+                    <div className="border-t border-[#eeeeee] px-4 py-2.5 text-center">
+                      <Link
+                        href="/notifications"
+                        onClick={() => setOpenHeaderMenu(null)}
+                        className="text-[12.5px] font-medium text-[#4d7c0f] hover:underline underline-offset-4"
+                      >
+                        View all notifications
+                      </Link>
+                    </div>
+                  </div>
                 )}
-              </button>
+              </div>
 
               {/* Orders / Cart */}
               <Link
@@ -589,118 +783,31 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
                 <LayoutGrid className="h-[18px] w-[18px]" strokeWidth={1.75} />
               </Link>
 
-              {/* Profile avatar button */}
-              <button
-                type="button"
-                aria-label="Account profile menu"
-                aria-expanded={openHeaderMenu === 'profile'}
-                aria-haspopup="menu"
-                onClick={() =>
-                  setOpenHeaderMenu((prev) => (prev === 'profile' ? null : 'profile'))
-                }
-                className="flex items-center gap-1 rounded-full py-0.5 pl-0.5 pr-1.5 transition-colors hover:bg-[#f4f4f5] cursor-pointer"
-              >
-                <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[#181a15] text-[11.5px] font-bold text-white">
-                  {initials}
-                </span>
-                <ChevronDown className="h-3.5 w-3.5 text-[#525252]" strokeWidth={2} />
-              </button>
-
-              {/* Notifications popover */}
-              {openHeaderMenu === 'notifications' && (
-                <div
-                  role="menu"
-                  aria-label="Notifications"
-                  className="absolute right-0 top-11 z-50 w-[330px] rounded-[12px] border border-[#e5e5e5] bg-white shadow-[0_12px_32px_rgba(0,0,0,0.1)]"
+              {/* Profile anchor + popover */}
+              <div className="relative">
+                <button
+                  type="button"
+                  aria-label="Account profile menu"
+                  aria-expanded={openHeaderMenu === 'profile'}
+                  aria-haspopup="menu"
+                  onClick={() =>
+                    setOpenHeaderMenu((prev) => (prev === 'profile' ? null : 'profile'))
+                  }
+                  className="flex items-center gap-1 rounded-full py-0.5 pl-0.5 pr-1.5 transition-colors hover:bg-[#f4f4f5] cursor-pointer"
                 >
-                  <div className="flex items-center justify-between border-b border-[#eeeeee] px-4 py-3">
-                    <div className="flex items-center gap-2">
-                      <span className="text-[13.5px] font-semibold text-[#171717]">
-                        Notifications
-                      </span>
-                      {unreadCount > 0 && (
-                        <span className="rounded-full bg-[#fdf2f4] px-2 py-0.5 font-[family-name:var(--font-mono)] text-[11px] font-medium tabular-nums text-[#be123c]">
-                          {unreadCount} new
-                        </span>
-                      )}
-                    </div>
-                    {unreadCount > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => void handleMarkAllRead()}
-                        className="inline-flex items-center gap-1 text-[12px] font-medium text-[#0a6662] hover:underline underline-offset-4 cursor-pointer"
-                      >
-                        <CheckCheck className="h-3.5 w-3.5" strokeWidth={1.75} />
-                        Mark read
-                      </button>
-                    )}
-                  </div>
+                  <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[#181a15] text-[11.5px] font-bold text-white">
+                    {initials}
+                  </span>
+                  <ChevronDown className="h-3.5 w-3.5 text-[#525252]" strokeWidth={2} />
+                </button>
 
-                  <div className="max-h-[300px] divide-y divide-[#f4f4f5] overflow-y-auto">
-                    {notifications.length === 0 ? (
-                      <div className="px-4 py-8 text-center text-[13px] text-[#737373]">
-                        No notifications recorded yet.
-                      </div>
-                    ) : (
-                      notifications.slice(0, 6).map((item) => {
-                        const unread = !item.readAt;
-                        return (
-                          <button
-                            key={item.notificationId}
-                            type="button"
-                            role="menuitem"
-                            onClick={() => void handleNotificationClick(item)}
-                            className={`flex w-full items-start gap-3 px-4 py-3 text-left transition-colors duration-150 hover:bg-[#fafafa] cursor-pointer ${
-                              unread ? 'bg-[#f8fbfb]' : 'bg-white'
-                            }`}
-                          >
-                            <span
-                              className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${
-                                unread
-                                  ? item.actionRequired
-                                    ? 'bg-[#e11d48]'
-                                    : 'bg-[#0a7c78]'
-                                  : 'bg-[#d4d4d8]'
-                              }`}
-                            />
-                            <div className="min-w-0 flex-1">
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="truncate text-[13px] font-medium text-[#171717]">
-                                  {item.title}
-                                </span>
-                                <span className="shrink-0 font-[family-name:var(--font-mono)] text-[10.5px] uppercase text-[#737373]">
-                                  {item.category}
-                                </span>
-                              </div>
-                              <p className="mt-0.5 text-[12px] leading-[17px] text-[#525252]">
-                                {item.detail}
-                              </p>
-                            </div>
-                          </button>
-                        );
-                      })
-                    )}
-                  </div>
-
-                  <div className="border-t border-[#eeeeee] px-4 py-2.5 text-center">
-                    <Link
-                      href="/notifications"
-                      onClick={() => setOpenHeaderMenu(null)}
-                      className="text-[12.5px] font-medium text-[#0a6662] hover:underline underline-offset-4"
-                    >
-                      View all notifications
-                    </Link>
-                  </div>
-                </div>
-              )}
-
-              {/* Profile popover */}
-              {openHeaderMenu === 'profile' && (
-                <div
-                  role="menu"
-                  aria-label="Account profile"
-                  className="absolute right-0 top-11 z-50 w-[268px] rounded-[12px] border border-[#e5e5e5] bg-white p-1.5 shadow-[0_12px_32px_rgba(0,0,0,0.1)]"
-                >
+                {/* Profile popover */}
+                {openHeaderMenu === 'profile' && (
+                  <div
+                    role="menu"
+                    aria-label="Account profile"
+                    className="absolute right-0 top-[50px] z-50 w-[268px] rounded-[12px] border border-[#e5e5e5] bg-white p-1.5 shadow-[0_12px_32px_rgba(0,0,0,0.1)]"
+                  >
                   <div className="border-b border-[#eeeeee] px-3 py-2.5">
                     <div className="truncate text-[13.5px] font-semibold text-[#171717]">
                       {user.displayName}
@@ -733,7 +840,7 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
                       <span
                         className={`rounded-full px-2 py-0.5 font-[family-name:var(--font-mono)] text-[10.5px] ${
                           user.twoFactorEnabled
-                            ? 'bg-[#e8f5f0] text-[#0a6662]'
+                            ? 'bg-[#ecfccb] text-[#4d7c0f]'
                             : 'bg-[#fef3e2] text-[#9a5b13]'
                         }`}
                       >
@@ -767,6 +874,7 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
                   </div>
                 </div>
               )}
+              </div>
             </div>
           </header>
 

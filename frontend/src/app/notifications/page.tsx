@@ -48,7 +48,7 @@ function NotificationsContent() {
               type="button"
               onClick={() => setFilter('all')}
               className={`rounded-[6px] px-3 py-1 text-[12.5px] font-medium cursor-pointer ${
-                filter === 'all' ? 'bg-[#0a7c78] text-white' : 'text-[#525252] hover:text-[#171717]'
+                filter === 'all' ? 'bg-[#D8EC36] text-[#181a15] font-semibold' : 'text-[#525252] hover:text-[#171717]'
               }`}
             >
               All ({notifications.length})
@@ -57,7 +57,7 @@ function NotificationsContent() {
               type="button"
               onClick={() => setFilter('action')}
               className={`rounded-[6px] px-3 py-1 text-[12.5px] font-medium cursor-pointer ${
-                filter === 'action' ? 'bg-[#0a7c78] text-white' : 'text-[#525252] hover:text-[#171717]'
+                filter === 'action' ? 'bg-[#D8EC36] text-[#181a15] font-semibold' : 'text-[#525252] hover:text-[#171717]'
               }`}
             >
               Action required ({notifications.filter((n) => n.actionRequired).length})
@@ -68,7 +68,7 @@ function NotificationsContent() {
             <button
               type="button"
               onClick={() => void handleMarkAll()}
-              className="inline-flex h-9 items-center gap-1.5 rounded-[6px] border border-[#e5e5e5] bg-white px-3 text-[12.5px] font-medium text-[#0a6662] hover:bg-[#f4f4f5] cursor-pointer"
+              className="inline-flex h-9 items-center gap-1.5 rounded-[6px] border border-[#e5e5e5] bg-white px-3 text-[12.5px] font-medium text-[#4d7c0f] hover:bg-[#f4f4f5] cursor-pointer"
             >
               <CheckCheck className="h-3.5 w-3.5" strokeWidth={1.75} />
               Mark all read
@@ -91,7 +91,7 @@ function NotificationsContent() {
                 type="button"
                 onClick={() => void handleOpen(item)}
                 className={`flex w-full items-start justify-between gap-4 px-6 py-4 text-left transition-colors hover:bg-[#fafafa] cursor-pointer ${
-                  unread ? 'bg-[#f8fbfb]' : 'bg-white'
+                  unread ? 'bg-[#f7faf2]' : 'bg-white'
                 }`}
               >
                 <div className="flex items-start gap-3">
@@ -100,7 +100,7 @@ function NotificationsContent() {
                       unread
                         ? item.actionRequired
                           ? 'bg-[#e11d48]'
-                          : 'bg-[#0a7c78]'
+                          : 'bg-[#65a30d]'
                         : 'bg-[#d4d4d8]'
                     }`}
                   />

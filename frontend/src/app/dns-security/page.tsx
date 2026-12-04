@@ -83,7 +83,7 @@ function DnsSecurityContent() {
             <p className="text-[13.5px] font-medium text-[#171717]">No domains to configure yet.</p>
             <Link
               href="/domains/search"
-              className="mt-3 inline-flex items-center gap-1.5 rounded-[8px] bg-[#0a7c78] px-4 py-2 text-[13px] font-medium text-white hover:bg-[#086763]"
+              className="mt-3 inline-flex items-center gap-1.5 rounded-[8px] bg-[#D8EC36] px-4 py-2 text-[13px] font-semibold text-[#181a15] hover:bg-[#086763]"
             >
               Find a Domain
             </Link>
@@ -96,13 +96,13 @@ function DnsSecurityContent() {
                 className="flex flex-col justify-between gap-4 px-5 py-4 sm:flex-row sm:items-center"
               >
                 <div className="flex items-center gap-3">
-                  <span className="flex h-9 w-9 items-center justify-center rounded-[8px] bg-[#e8f5f0] text-[#0a7c78]">
+                  <span className="flex h-9 w-9 items-center justify-center rounded-[8px] bg-[#ecfccb] text-[#4d7c0f]">
                     <Globe className="h-4 w-4" strokeWidth={1.75} />
                   </span>
                   <div>
                     <Link
                       href={`/domains/${d.domainId}`}
-                      className="text-[14px] font-semibold text-[#171717] hover:text-[#0a6662] hover:underline"
+                      className="text-[14px] font-semibold text-[#171717] hover:text-[#4d7c0f] hover:underline"
                     >
                       {d.nameULabel || d.nameALabel}
                     </Link>
@@ -117,7 +117,7 @@ function DnsSecurityContent() {
                     onClick={() => void toggleSetting(d, 'registrarLock')}
                     className={`inline-flex items-center gap-1.5 rounded-[8px] border px-3 py-1.5 text-[12px] font-medium cursor-pointer ${
                       d.registrarLock
-                        ? 'border-[#0a7c78]/30 bg-[#e8f5f0] text-[#0a6662]'
+                        ? 'border-[#65a30d]/30 bg-[#ecfccb] text-[#4d7c0f]'
                         : 'border-[#e5e5e5] bg-[#fafafa] text-[#525252]'
                     }`}
                   >
@@ -131,7 +131,7 @@ function DnsSecurityContent() {
                     onClick={() => void toggleSetting(d, 'privacyEnabled')}
                     className={`inline-flex items-center gap-1.5 rounded-[8px] border px-3 py-1.5 text-[12px] font-medium cursor-pointer ${
                       d.privacyEnabled
-                        ? 'border-[#0a7c78]/30 bg-[#e8f5f0] text-[#0a6662]'
+                        ? 'border-[#65a30d]/30 bg-[#ecfccb] text-[#4d7c0f]'
                         : 'border-[#e5e5e5] bg-[#fafafa] text-[#525252]'
                     }`}
                   >
@@ -145,7 +145,7 @@ function DnsSecurityContent() {
                     onClick={() => void toggleSetting(d, 'dnssecEnabled')}
                     className={`inline-flex items-center gap-1.5 rounded-[8px] border px-3 py-1.5 text-[12px] font-medium cursor-pointer ${
                       d.dnssecEnabled
-                        ? 'border-[#0a7c78]/30 bg-[#e8f5f0] text-[#0a6662]'
+                        ? 'border-[#65a30d]/30 bg-[#ecfccb] text-[#4d7c0f]'
                         : 'border-[#e5e5e5] bg-[#fafafa] text-[#525252]'
                     }`}
                   >
@@ -155,7 +155,7 @@ function DnsSecurityContent() {
 
                   <Link
                     href={`/domains/${d.domainId}`}
-                    className="inline-flex items-center gap-1 rounded-[8px] border border-[#e5e5e5] bg-white px-3 py-1.5 text-[12px] font-medium text-[#171717] hover:border-[#0a7c78] hover:text-[#0a6662]"
+                    className="inline-flex items-center gap-1 rounded-[8px] border border-[#e5e5e5] bg-white px-3 py-1.5 text-[12px] font-medium text-[#171717] hover:border-[#65a30d] hover:text-[#4d7c0f]"
                   >
                     <span>Manage</span>
                     <ChevronRight className="h-3.5 w-3.5" strokeWidth={2} />
