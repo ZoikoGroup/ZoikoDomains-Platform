@@ -17,7 +17,7 @@ function DomainSearchInner() {
           Domain search
         </h1>
         <p className="mt-0.5 text-[13px] text-[#525252]">
-          Compare registration, renewal, and transfer pricing across 31 extensions and create a checkout quote
+          Search a domain or brand name to check live availability, compare supported extensions, and create a checkout quote
         </p>
       </div>
       <ExtensionCatalog launchQuery={launchQuery} />

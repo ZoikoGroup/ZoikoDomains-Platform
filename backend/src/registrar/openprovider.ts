@@ -1,3 +1,4 @@
+import { resolveNs, resolveSoa } from 'node:dns/promises';
 import { findTldPolicy } from '@zoiko/shared';
 import { fromMinorUnits, toMinorUnits } from '../domain/money.js';
 import {
@@ -86,10 +87,88 @@ export class OpenproviderAdapter implements RegistrarAdapter {
 
   async checkAvailability(names: string[]): Promise<AvailabilityResult[]> {
     if (names.length === 0) return [];
-    const body = await this.call<{ results?: OpCheckResult[] }>('POST', '/domains/check', {
-      domains: names.map((n) => splitDomain(n)),
-      with_price: true,
-    });
+    let rawResults: AvailabilityResult[];
+    if (names.length === 1) {
+      rawResults = await this.checkBatch(names, this.timeoutMs);
+    } else {
+      await this.getToken();
+      const chunkSize = 8;
+      const chunkTimeoutMs = Math.min(this.timeoutMs, 6_000);
+      const itemTimeoutMs = Math.min(this.timeoutMs, 5_000);
+      const chunks: string[][] = [];
+      for (let i = 0; i < names.length; i += chunkSize) {
+        chunks.push(names.slice(i, i + chunkSize));
+      }
+
+      let anySucceeded = false;
+      let lastError: unknown;
+
+      const chunkResults = await Promise.all(
+        chunks.map(async (chunk) => {
+          try {
+            const rows = await this.checkBatch(chunk, chunkTimeoutMs);
+            anySucceeded = true;
+            return rows;
+          } catch (err) {
+            if (err instanceof RegistrarError && (err.status === 401 || err.status === 403)) {
+              throw err;
+            }
+            lastError = err;
+            // Isolate slow/hanging sandbox TLDs inside the chunk so other TLDs still return live results.
+            return Promise.all(
+              chunk.map(async (domainName): Promise<AvailabilityResult> => {
+                try {
+                  const [single] = await this.checkBatch([domainName], itemTimeoutMs);
+                  anySucceeded = true;
+                  return single ?? { domainName, available: false, premium: false, checkFailed: true };
+                } catch (singleErr) {
+                  lastError = singleErr;
+                  return { domainName, available: false, premium: false, checkFailed: true };
+                }
+              }),
+            );
+          }
+        }),
+      );
+
+      if (!anySucceeded && lastError) {
+        throw lastError;
+      }
+      rawResults = chunkResults.flat();
+    }
+
+    // Sandbox OT&E zones miss real-world registered domains (e.g. zoikosocial.com); cross-check live DNS/RDAP when running against real sandbox.
+    if (!this.opts.fetchFn && this.baseUrl.includes('sandbox')) {
+      return this.crossCheckLiveRegistration(rawResults);
+    }
+    return rawResults;
+  }
+
+  private async crossCheckLiveRegistration(results: AvailabilityResult[]): Promise<AvailabilityResult[]> {
+    return Promise.all(
+      results.map(async (item, index) => {
+        if (!item.available) return item;
+        const takenLive = await isRegisteredLive(item.domainName, index === 0);
+        if (!takenLive) return item;
+        return {
+          ...item,
+          available: false,
+        };
+      }),
+    );
+  }
+
+  private async checkBatch(names: string[], timeoutMs: number): Promise<AvailabilityResult[]> {
+    const body = await this.call<{ results?: OpCheckResult[] }>(
+      'POST',
+      '/domains/check',
+      {
+        domains: names.map((n) => splitDomain(n)),
+        with_price: true,
+      },
+      false,
+      timeoutMs,
+    );
 
     const byName = new Map<string, OpCheckResult>();
     for (const item of body.results ?? []) {
@@ -220,7 +299,7 @@ export class OpenproviderAdapter implements RegistrarAdapter {
     if (!handle) {
       throw new RegistrarError(
         'REJECTED',
-        'No customer handle exists in Openprovider account; set OPENPROVIDER_DEFAULT_HANDLE or create a contact handle.',
+        'No default registrant contact handle configured on registrar account.',
         422,
       );
     }
@@ -242,7 +321,7 @@ export class OpenproviderAdapter implements RegistrarAdapter {
       );
       const token = raw.data?.token;
       if (!token) {
-        throw new RegistrarError('REJECTED', raw.desc || 'Openprovider authentication failed', 401);
+        throw new RegistrarError('REJECTED', raw.desc || 'Registrar authentication failed', 401);
       }
       this.cachedToken = { value: token, expiresAt: Date.now() + TOKEN_TTL_MS };
       return token;
@@ -253,14 +332,20 @@ export class OpenproviderAdapter implements RegistrarAdapter {
     return this.inflightLogin;
   }
 
-  private async call<T>(method: string, path: string, body?: unknown, retriedAuth = false): Promise<T> {
+  private async call<T>(
+    method: string,
+    path: string,
+    body?: unknown,
+    retriedAuth = false,
+    timeoutMs = this.timeoutMs,
+  ): Promise<T> {
     const token = await this.getToken();
     try {
-      const envelope = await this.requestJson<OpEnvelope<T>>(method, path, body, token);
+      const envelope = await this.requestJson<OpEnvelope<T>>(method, path, body, token, timeoutMs);
       if (envelope.code !== undefined && envelope.code !== 0) {
         throw new RegistrarError(
           'REJECTED',
-          envelope.desc || `Openprovider error ${envelope.code}`,
+          envelope.desc || `Registrar error ${envelope.code}`,
         );
       }
       return (envelope.data ?? {}) as T;
@@ -268,13 +353,19 @@ export class OpenproviderAdapter implements RegistrarAdapter {
       if (err instanceof RegistrarError && err.status === 401 && !retriedAuth) {
         this.cachedToken = undefined;
         await this.getToken(true);
-        return this.call<T>(method, path, body, true);
+        return this.call<T>(method, path, body, true, timeoutMs);
       }
       throw err;
     }
   }
 
-  private async requestJson<T>(method: string, path: string, body?: unknown, token?: string): Promise<T> {
+  private async requestJson<T>(
+    method: string,
+    path: string,
+    body?: unknown,
+    token?: string,
+    timeoutMs = this.timeoutMs,
+  ): Promise<T> {
     let res: Response;
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (token) headers.Authorization = `Bearer ${token}`;
@@ -284,7 +375,7 @@ export class OpenproviderAdapter implements RegistrarAdapter {
         method,
         headers,
         body: body === undefined ? undefined : JSON.stringify(body),
-        signal: AbortSignal.timeout(this.timeoutMs),
+        signal: AbortSignal.timeout(timeoutMs),
       });
     } catch (err) {
       throw new RegistrarError('AMBIGUOUS', `Registrar request failed: ${(err as Error).name}`);
@@ -361,8 +452,33 @@ function safeMessage(text: string): string | undefined {
     const j = JSON.parse(text) as { desc?: unknown; message?: unknown; code?: unknown };
     const parts = [j.desc, j.message].filter((p): p is string => typeof p === 'string' && p.length > 0);
     if (parts.length) return parts.join(': ').slice(0, 300);
-    return typeof j.code === 'number' ? `Openprovider error ${j.code}` : undefined;
+    return typeof j.code === 'number' ? `Registrar error ${j.code}` : undefined;
   } catch {
     return undefined;
+  }
+}
+
+async function isRegisteredLive(domainName: string, checkRdap: boolean): Promise<boolean> {
+  try {
+    const ns = await resolveNs(domainName);
+    if (ns.length > 0) return true;
+  } catch {
+    // Continue to SOA / RDAP fallback
+  }
+  try {
+    const soa = await resolveSoa(domainName);
+    if (soa?.nsname) return true;
+  } catch {
+    // Continue to RDAP fallback for primary query
+  }
+  if (!checkRdap) return false;
+  try {
+    const res = await fetch(`https://rdap.org/domain/${encodeURIComponent(domainName)}`, {
+      method: 'GET',
+      signal: AbortSignal.timeout(1_500),
+    });
+    return res.status === 200;
+  } catch {
+    return false;
   }
 }

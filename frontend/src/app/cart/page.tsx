@@ -1,0 +1,412 @@
+'use client';
+
+import React, { useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
+import { useRouter } from 'next/navigation';
+import {
+  AlertCircle,
+  ArrowLeft,
+  ArrowRight,
+  Lock,
+  ShieldCheck,
+  ShoppingCart,
+  Tag,
+  Trash2,
+} from 'lucide-react';
+import { findTldPolicy, formatMoneyMinor } from '@zoiko/shared';
+import { Button } from '@/components/ui/Button';
+import { PurchaseStepper } from '@/features/dashboard/PurchaseStepper';
+import { RequirementsBadge } from '@/features/dashboard/RequirementsBadge';
+import { PortalShell } from '@/features/portal/PortalShell';
+import {
+  clearCartDomains,
+  getCartItems,
+  removeFromCart,
+  subscribeCart,
+  summarizeCartByCurrency,
+  updateCartItem,
+  type DomainCartItem,
+} from '@/lib/cart-store';
+import { createQuote } from '@/lib/domain-api';
+
+function formatRenewalMonthYear(years: number): string {
+  const d = new Date();
+  d.setFullYear(d.getFullYear() + years);
+  return d.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+}
+
+function ToggleSwitch({
+  checked,
+  onChange,
+  ariaLabel,
+}: {
+  checked: boolean;
+  onChange: (next: boolean) => void;
+  ariaLabel: string;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={ariaLabel}
+      onClick={() => onChange(!checked)}
+      className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors duration-150 cursor-pointer ${
+        checked
+          ? 'border-[#0a7c78] bg-[#0a7c78]'
+          : 'border-[#d4d4d4] bg-[#e5e5e5]'
+      }`}
+    >
+      <span
+        className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-sm transition-transform duration-150 ${
+          checked ? 'translate-x-[22px]' : 'translate-x-[3px]'
+        }`}
+      />
+    </button>
+  );
+}
+
+function CartContent() {
+  const router = useRouter();
+  const [items, setItems] = useState<DomainCartItem[]>([]);
+  const [mounted, setMounted] = useState(false);
+  const [proceeding, setProceeding] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const [promoOpen, setPromoOpen] = useState(false);
+  const [promoCode, setPromoCode] = useState('');
+  const [promoMessage, setPromoMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    setItems(getCartItems());
+    setMounted(true);
+    return subscribeCart(() => setItems(getCartItems()));
+  }, []);
+
+  const totalsByCurrency = useMemo(() => summarizeCartByCurrency(items), [items]);
+
+  async function handleContinueToCheckout() {
+    if (items.length === 0) return;
+    setError(null);
+    setProceeding(true);
+    try {
+      const quotes = await Promise.all(
+        items.map((item) =>
+          createQuote({
+            domainName: item.domainName,
+            operation: 'REGISTER',
+            years: item.years,
+          }),
+        ),
+      );
+      const quoteIds = quotes.map((q) => q.quoteId).join(',');
+      router.push(`/checkout?quotes=${encodeURIComponent(quoteIds)}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to prepare quotes for checkout');
+    } finally {
+      setProceeding(false);
+    }
+  }
+
+  function handleApplyPromo(e: React.FormEvent) {
+    e.preventDefault();
+    if (!promoCode.trim()) {
+      setPromoMessage('Enter a promo code to apply.');
+      return;
+    }
+    setPromoMessage('No active promotion matches that code.');
+  }
+
+  return (
+    <div className="mx-auto max-w-[1040px] space-y-6">
+      <div className="flex flex-wrap items-end justify-between gap-3 border-b border-[#e5e5e5] pb-4">
+        <div>
+          <Link
+            href="/domains/search"
+            className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[#525252] hover:text-[#171717]"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" strokeWidth={1.75} />
+            Continue selecting domains
+          </Link>
+          <h1 className="mt-1.5 text-[28px] font-semibold tracking-[-0.02em] text-[#171717]">
+            Your Cart
+          </h1>
+          <p className="mt-0.5 text-[13.5px] text-[#525252]">
+            Transparent domain registration pricing with CORE security included at $0.
+          </p>
+        </div>
+
+        {items.length > 0 && (
+          <button
+            type="button"
+            onClick={() => setItems(clearCartDomains())}
+            className="text-[12.5px] font-medium text-[#737373] hover:text-[#dc2626] underline underline-offset-4 cursor-pointer"
+          >
+            Clear cart
+          </button>
+        )}
+      </div>
+
+      <PurchaseStepper currentStep={2} cartCount={items.length} />
+
+      {error && (
+        <div
+          role="alert"
+          className="flex items-center gap-2 rounded-[10px] border border-[#dc2626]/25 bg-[#dc2626]/[0.05] px-4 py-3 text-[13px] text-[#dc2626]"
+        >
+          <AlertCircle className="h-4 w-4 shrink-0" />
+          <span>{error}</span>
+        </div>
+      )}
+
+      {!mounted ? (
+        <div className="rounded-[12px] border border-[#e5e5e5] bg-white p-8 text-center text-[14px] text-[#525252]">
+          Loading cart…
+        </div>
+      ) : items.length === 0 ? (
+        <div className="rounded-[12px] border border-[#e5e5e5] bg-white p-10 text-center shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-[#f4f4f5] text-[#525252]">
+            <ShoppingCart className="h-5 w-5" strokeWidth={1.75} />
+          </div>
+          <h2 className="mt-3 text-[16px] font-semibold text-[#171717]">Your domain cart is empty</h2>
+          <p className="mt-1 text-[13.5px] text-[#525252]">
+            Search for a domain or brand name and add available extensions to your cart.
+          </p>
+          <Link
+            href="/domains/search"
+            className="mt-5 inline-flex h-10 items-center gap-2 rounded-[8px] bg-[#0a7c78] px-5 text-[13.5px] font-medium text-white hover:bg-[#086965]"
+          >
+            <span>Select Domains</span>
+            <ArrowRight className="h-4 w-4" strokeWidth={2} />
+          </Link>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1.65fr)_minmax(310px,1fr)] lg:items-start">
+          {/* Left Column: Cart Item Cards */}
+          <div className="space-y-4">
+            {items.map((item) => {
+              const policy = findTldPolicy(item.domainName);
+              const minYears = policy?.minYears ?? 1;
+              const subtotal = item.unitPriceMinor * item.years;
+              const tldLabel = policy?.tld?.toUpperCase() ?? `.${item.domainName.split('.').slice(1).join('.').toUpperCase()}`;
+
+              return (
+                <div
+                  key={item.domainName}
+                  className="overflow-hidden rounded-[12px] border border-[#e5e5e5] bg-white shadow-[0_1px_3px_rgba(0,0,0,0.04)]"
+                >
+                  {/* Main Domain Row */}
+                  <div className="p-6">
+                    <div className="flex flex-wrap items-start justify-between gap-4">
+                      <div className="flex items-start gap-4">
+                        <div
+                          aria-hidden="true"
+                          className="flex h-16 w-16 shrink-0 items-center justify-center rounded-[8px] bg-[#111111] text-[14px] font-bold tracking-[0.06em] text-white"
+                        >
+                          WWW
+                        </div>
+                        <div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h2 className="font-[family-name:var(--font-mono)] text-[18px] font-semibold text-[#171717]">
+                              {item.displayName ?? item.domainName}
+                            </h2>
+                            {item.premium && (
+                              <span className="rounded-full bg-[#fef3e2] px-2.5 py-0.5 text-[11px] font-medium text-[#9a5b13]">
+                                Registry premium
+                              </span>
+                            )}
+                            {policy?.hasSpecialRequirements && (
+                              <RequirementsBadge summary={policy.requirementSummary} />
+                            )}
+                          </div>
+                          <p className="mt-0.5 text-[12.5px] text-[#737373]">
+                            {tldLabel} Domain Registration
+                          </p>
+
+                          <div className="mt-3 flex flex-wrap items-center gap-3">
+                            <select
+                              aria-label={`Registration term for ${item.domainName}`}
+                              value={item.years}
+                              onChange={(e) =>
+                                setItems(
+                                  updateCartItem(item.domainName, {
+                                    years: Number(e.target.value),
+                                  }),
+                                )
+                              }
+                              className="h-10 min-w-[140px] rounded-[6px] border border-[#d4d4d4] bg-white px-3 text-[13.5px] font-medium text-[#171717] focus:border-[#171717] focus:outline-none cursor-pointer"
+                            >
+                              {Array.from({ length: 11 - minYears }, (_, i) => minYears + i).map((yr) => (
+                                <option key={yr} value={yr}>
+                                  {yr} {yr === 1 ? 'Year' : 'Years'}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          <p className="mt-2.5 text-[12.5px] text-[#525252]">
+                            Renews {formatRenewalMonthYear(item.years)}
+                            {policy && item.currency === 'USD'
+                              ? ` for ${formatMoneyMinor(policy.renewalMinor)}/yr`
+                              : ''}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-col items-end justify-between gap-3">
+                        <div className="text-right">
+                          <div className="font-[family-name:var(--font-mono)] text-[19px] font-semibold tabular-nums text-[#0a7c78]">
+                            {formatMoneyMinor(subtotal, item.currency)}
+                          </div>
+                          <div className="text-[12px] text-[#737373]">
+                            {formatMoneyMinor(item.unitPriceMinor, item.currency)} / yr
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          aria-label={`Remove ${item.domainName}`}
+                          onClick={() => setItems(removeFromCart(item.domainName))}
+                          className="rounded-[6px] p-1.5 text-[#737373] hover:bg-[#fef2f2] hover:text-[#dc2626] cursor-pointer"
+                        >
+                          <Trash2 className="h-4 w-4" strokeWidth={1.75} />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Included CORE Protection + Auto-Renew Toggle Rows */}
+                  <div className="divide-y divide-[#eeeeee] border-t border-[#eeeeee] bg-[#fafafa]/70">
+                    <div className="flex items-start justify-between gap-4 px-6 py-4">
+                      <div className="flex items-start gap-3">
+                        <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0 text-[#0a7c78]" strokeWidth={1.75} />
+                        <div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-[14px] font-semibold text-[#171717]">
+                              CORE Domain Protection &amp; Privacy
+                            </span>
+                            <span className="rounded-[4px] bg-[#e0f2fe] px-2 py-0.5 text-[10.5px] font-semibold uppercase tracking-[0.04em] text-[#0369a1]">
+                              Included $0
+                            </span>
+                          </div>
+                          <ul className="mt-1.5 list-disc space-y-0.5 pl-4 text-[12.5px] text-[#525252]">
+                            <li>Registrar transfer lock, DNSSEC, and authoritative DNS included.</li>
+                            <li>Eligible WHOIS registrant privacy protection at no extra charge.</li>
+                          </ul>
+                        </div>
+                      </div>
+                      <span className="shrink-0 font-[family-name:var(--font-mono)] text-[13.5px] font-semibold text-[#0a7c78]">
+                        $0.00
+                      </span>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-4 px-6 py-4">
+                      <div className="flex items-center gap-3">
+                        <ToggleSwitch
+                          checked={item.autoRenew}
+                          onChange={(next) =>
+                            setItems(updateCartItem(item.domainName, { autoRenew: next }))
+                          }
+                          ariaLabel={`Enable auto-renewal for ${item.domainName}`}
+                        />
+                        <div>
+                          <div className="text-[14px] font-semibold text-[#171717]">
+                            Automatic Renewal
+                          </div>
+                          <p className="text-[12.5px] text-[#525252]">
+                            Optional — renew automatically before expiration so your domain never lapses.
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Right Column: GoDaddy-Style Order Summary */}
+          <aside className="h-fit rounded-[12px] border border-[#e5e5e5] bg-[#fafafa] p-6 shadow-[0_1px_3px_rgba(0,0,0,0.04)]">
+            <h2 className="text-[20px] font-semibold tracking-[-0.01em] text-[#171717]">
+              Order Summary
+            </h2>
+            <p className="mt-1 border-b border-[#e5e5e5] pb-4 text-[13px] text-[#525252]">
+              {items.length} {items.length === 1 ? 'item' : 'items'}
+            </p>
+
+            <div className="mt-4 flex items-baseline justify-between gap-3">
+              <span className="text-[16px] font-semibold text-[#171717]">Subtotal</span>
+              <span className="font-[family-name:var(--font-mono)] text-[22px] font-semibold tabular-nums text-[#0a7c78]">
+                {totalsByCurrency
+                  .map((t) => formatMoneyMinor(t.totalMinor, t.currency))
+                  .join(' + ')}
+              </span>
+            </div>
+            <p className="mt-1 text-[12px] text-[#737373]">
+              Subtotal does not include applicable taxes and fees
+            </p>
+
+            {/* Expandable Promo Code */}
+            <div className="mt-4">
+              <button
+                type="button"
+                onClick={() => setPromoOpen((v) => !v)}
+                className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-[#171717] underline underline-offset-4 hover:text-[#0a6662] cursor-pointer"
+              >
+                <Tag className="h-3.5 w-3.5" strokeWidth={1.75} />
+                Have a promo code?
+              </button>
+
+              {promoOpen && (
+                <form onSubmit={handleApplyPromo} className="mt-2.5 flex gap-2">
+                  <input
+                    type="text"
+                    value={promoCode}
+                    onChange={(e) => {
+                      setPromoCode(e.target.value);
+                      if (promoMessage) setPromoMessage(null);
+                    }}
+                    placeholder="Enter promo code"
+                    className="h-9 flex-1 rounded-[6px] border border-[#d4d4d4] bg-white px-3 text-[13px] text-[#171717] focus:border-[#171717] focus:outline-none"
+                  />
+                  <Button type="submit" variant="secondary" className="h-9 px-3 text-[12.5px]">
+                    Apply
+                  </Button>
+                </form>
+              )}
+              {promoMessage && (
+                <p className="mt-1.5 text-[12px] text-[#737373]">{promoMessage}</p>
+              )}
+            </div>
+
+            <Button
+              type="button"
+              variant="primary"
+              loading={proceeding}
+              loadingText="Preparing checkout"
+              onClick={() => void handleContinueToCheckout()}
+              className="mt-5 h-12 w-full rounded-[8px] text-[14.5px] font-semibold"
+            >
+              Ready for Checkout
+            </Button>
+
+            {/* Secure Payment Footer */}
+            <div className="mt-5 border-t border-[#e5e5e5] pt-4 text-center">
+              <div className="inline-flex items-center gap-1.5 text-[13px] font-medium text-[#171717]">
+                <Lock className="h-3.5 w-3.5 text-[#525252]" strokeWidth={1.75} />
+                Secure Payment
+              </div>
+            </div>
+          </aside>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default function CartPage() {
+  return (
+    <PortalShell>
+      <CartContent />
+    </PortalShell>
+  );
+}

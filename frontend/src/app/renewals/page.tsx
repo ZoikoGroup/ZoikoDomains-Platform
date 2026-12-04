@@ -131,7 +131,6 @@ function RenewalsContent() {
                   <th className="py-2.5 pr-4">Domain</th>
                   <th className="py-2.5 pr-4">Expiration date</th>
                   <th className="py-2.5 pr-4">Auto-renew</th>
-                  <th className="py-2.5 pr-4">Sponsor</th>
                   <th className="py-2.5 text-right">Action</th>
                 </tr>
               </thead>
@@ -148,9 +147,6 @@ function RenewalsContent() {
                     </td>
                     <td className="py-3 pr-4 text-[#525252]">
                       {d.autoRenew ? 'Enabled' : 'Manual renewal'}
-                    </td>
-                    <td className="py-3 pr-4 font-[family-name:var(--font-mono)] text-[12.5px] text-[#525252]">
-                      {d.sponsorId ?? '—'}
                     </td>
                     <td className="py-3 text-right">
                       <Button

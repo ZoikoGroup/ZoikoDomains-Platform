@@ -236,4 +236,60 @@ describe('OpenproviderAdapter', () => {
       kind: 'AMBIGUOUS',
     });
   });
+
+  it('isolates single slow/failing TLD in multi-TLD search without failing healthy TLDs', async () => {
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith('/auth/login')) {
+        return jsonResponse({ code: 0, desc: '', data: { token: 'tok' } });
+      }
+      if (url.endsWith('/domains/check')) {
+        const body = JSON.parse(String(init?.body)) as { domains: Array<{ name: string; extension: string }> };
+        if (body.domains.some((d) => d.extension === 'ai')) {
+          throw new DOMException('Timed out', 'TimeoutError');
+        }
+        return jsonResponse({
+          code: 0,
+          desc: '',
+          data: {
+            results: body.domains.map((d) => ({
+              domain: `${d.name}.${d.extension}`,
+              status: d.extension === 'com' ? 'active' : 'free',
+              price: { product: { price: 11.98, currency: 'USD' } },
+            })),
+          },
+        });
+      }
+      throw new Error(`Unexpected url: ${url}`);
+    });
+
+    const adapter = new OpenproviderAdapter({
+      baseUrl: 'https://api.sandbox.openprovider.nl/v1',
+      username: 'vignesh@zoikogroup.com',
+      password: 'secret',
+      fetchFn: fetchMock,
+    });
+
+    const results = await adapter.checkAvailability(['brand.com', 'brand.net', 'brand.ai']);
+    expect(results).toEqual([
+      {
+        domainName: 'brand.com',
+        available: false,
+        premium: false,
+        purchasePrice: { amountMinor: 1198, currency: 'USD' },
+      },
+      {
+        domainName: 'brand.net',
+        available: true,
+        premium: false,
+        purchasePrice: { amountMinor: 1198, currency: 'USD' },
+      },
+      {
+        domainName: 'brand.ai',
+        available: false,
+        premium: false,
+        checkFailed: true,
+      },
+    ]);
+  });
 });

@@ -37,7 +37,7 @@ function OrdersContent() {
             Billing &amp; orders
           </h1>
           <p className="mt-0.5 text-[13px] text-[#525252]">
-            Order history with separate payment authorization/capture and registrar fulfillment states
+            View your domain order history, payment status, and registration status
           </p>
         </div>
         <Link
@@ -78,7 +78,7 @@ function OrdersContent() {
                   <th className="py-2.5 pr-4">Domain</th>
                   <th className="py-2.5 pr-4">Term</th>
                   <th className="py-2.5 pr-4">Payment</th>
-                  <th className="py-2.5 pr-4">Fulfillment</th>
+                  <th className="py-2.5 pr-4">Domain status</th>
                   <th className="py-2.5 pr-4">Total</th>
                   <th className="py-2.5 pr-4">Date</th>
                   <th className="py-2.5 text-right">Details</th>
@@ -103,7 +103,13 @@ function OrdersContent() {
                               : 'bg-[#fef3e2] text-[#9a5b13]'
                         }`}
                       >
-                        {order.paymentState}
+                        {order.paymentState === 'CAPTURED'
+                          ? 'Paid'
+                          : order.paymentState === 'VOIDED'
+                            ? 'Not charged'
+                            : order.paymentState === 'FAILED'
+                              ? 'Declined'
+                              : 'Processing'}
                       </span>
                     </td>
                     <td className="py-3 pr-4">
@@ -116,7 +122,11 @@ function OrdersContent() {
                               : 'bg-[#fef3e2] text-[#9a5b13]'
                         }`}
                       >
-                        {order.fulfillmentState}
+                        {order.fulfillmentState === 'CONFIRMED'
+                          ? 'Active'
+                          : order.fulfillmentState === 'FAILED'
+                            ? 'Unavailable'
+                            : 'Pending'}
                       </span>
                     </td>
                     <td className="py-3 pr-4 font-[family-name:var(--font-mono)] tabular-nums text-[#171717]">

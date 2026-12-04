@@ -41,6 +41,7 @@ import {
 import type { AuthUser, NotificationDto } from '@zoiko/shared';
 import { BrandMark } from '@/components/ui/BrandMark';
 import { authAdapter } from '@/lib/auth-adapter';
+import { getCartItems, subscribeCart } from '@/lib/cart-store';
 import {
   listNotifications,
   markAllNotificationsRead,
@@ -81,7 +82,13 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
 
   const [notifications, setNotifications] = useState<NotificationDto[]>([]);
   const [dismissedIds, setDismissedIds] = useState<Set<string>>(new Set());
+  const [cartCount, setCartCount] = useState(0);
   const [sidebarHovered, setSidebarHovered] = useState(false);
+
+  useEffect(() => {
+    setCartCount(getCartItems().length);
+    return subscribeCart(() => setCartCount(getCartItems().length));
+  }, []);
   const [sidebarPinned, setSidebarPinned] = useState(false);
   const sidebarExpanded = sidebarPinned || sidebarHovered;
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -756,13 +763,21 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
                 )}
               </div>
 
-              {/* Orders / Cart */}
+              {/* Cart */}
               <Link
-                href="/billing/orders"
-                aria-label="Billing & Orders"
-                className="flex h-9 w-9 items-center justify-center rounded-full text-[#334155] transition-colors hover:bg-[#f4f4f5] hover:text-[#171717]"
+                href="/cart"
+                aria-label={cartCount > 0 ? `View cart (${cartCount} items)` : 'View cart'}
+                className="relative flex h-9 w-9 items-center justify-center rounded-full text-[#334155] transition-colors hover:bg-[#f4f4f5] hover:text-[#171717]"
               >
                 <ShoppingCart className="h-[18px] w-[18px]" strokeWidth={1.75} />
+                {cartCount > 0 && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute right-0.5 top-0.5 flex h-[16px] min-w-[16px] items-center justify-center rounded-full bg-[#D8EC36] px-1 text-[10px] font-bold leading-none tabular-nums text-[#181a15] ring-2 ring-white"
+                  >
+                    {cartCount > 9 ? '9+' : cartCount}
+                  </span>
+                )}
               </Link>
 
               {/* Help */}

@@ -1,0 +1,470 @@
+'use client';
+
+import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import Link from 'next/link';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { ArrowLeft, Check, CheckCircle2, Lock, ShieldCheck } from 'lucide-react';
+import { findTldPolicy, formatMoneyMinor, type OrderDto, type QuoteDto } from '@zoiko/shared';
+import { Button } from '@/components/ui/Button';
+import { PurchaseStepper } from '@/features/dashboard/PurchaseStepper';
+import { RequirementsBadge } from '@/features/dashboard/RequirementsBadge';
+import { PortalShell, usePortal } from '@/features/portal/PortalShell';
+import { clearCartDomains, getCartItems } from '@/lib/cart-store';
+import { createOrderFromQuote, getQuote } from '@/lib/domain-api';
+
+function MultiCheckoutInner() {
+  const router = useRouter();
+  const params = useSearchParams();
+  const rawQuotes = params.get('quotes') ?? '';
+  const quoteIds = useMemo(
+    () =>
+      rawQuotes
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean),
+    [rawQuotes],
+  );
+
+  const { user, refreshNotifications } = usePortal();
+  const [quotes, setQuotes] = useState<QuoteDto[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  const [acceptedTerms, setAcceptedTerms] = useState(false);
+  const [autoRenewByQuote, setAutoRenewByQuote] = useState<Record<string, boolean>>({});
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [completedOrders, setCompletedOrders] = useState<OrderDto[]>([]);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  const idempotencyKeysRef = useRef<Map<string, string>>(new Map());
+
+  useEffect(() => {
+    if (quoteIds.length === 0) {
+      setLoading(false);
+      setLoadError('No checkout quotes provided. Return to your cart to prepare quotes.');
+      return;
+    }
+
+    let active = true;
+    setLoading(true);
+    setLoadError(null);
+    const cartMap = new Map(
+      getCartItems().map((c) => [c.domainName.toLowerCase(), c.autoRenew]),
+    );
+
+    void Promise.all(quoteIds.map((id) => getQuote(id)))
+      .then((loaded) => {
+        if (!active) return;
+        setQuotes(loaded);
+        const initialAutoRenew: Record<string, boolean> = {};
+        for (const q of loaded) {
+          initialAutoRenew[q.quoteId] = cartMap.get(q.domainName.toLowerCase()) ?? false;
+        }
+        setAutoRenewByQuote(initialAutoRenew);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setLoadError(err instanceof Error ? err.message : 'Unable to load checkout quotes');
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [quoteIds]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const secondsLeft = useMemo(() => {
+    if (quotes.length === 0) return 0;
+    const earliestExpiry = Math.min(...quotes.map((q) => new Date(q.expiresAt).getTime()));
+    return Math.max(0, Math.floor((earliestExpiry - nowMs) / 1000));
+  }, [quotes, nowMs]);
+
+  const anyConsumed = quotes.some((q) => Boolean(q.consumedAt));
+  const expired = quotes.length > 0 && (anyConsumed || secondsLeft <= 0);
+
+  const totalsByCurrency = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const q of quotes) {
+      map.set(q.currency, (map.get(q.currency) ?? 0) + q.totalMinor);
+    }
+    return [...map.entries()].map(([currency, totalMinor]) => ({ currency, totalMinor }));
+  }, [quotes]);
+
+  async function handleConfirmAll(e: React.FormEvent) {
+    e.preventDefault();
+    if (quotes.length === 0) return;
+    setSubmitError(null);
+
+    if (!acceptedTerms) {
+      setSubmitError('Accept the registration terms and renewal disclosure before confirming.');
+      return;
+    }
+
+    setSubmitting(true);
+    const created: OrderDto[] = [];
+    try {
+      for (const q of quotes) {
+        let key = idempotencyKeysRef.current.get(q.quoteId);
+        if (!key) {
+          key = `ord-${q.quoteId.slice(0, 8)}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+          idempotencyKeysRef.current.set(q.quoteId, key);
+        }
+        const { order } = await createOrderFromQuote(
+          {
+            quoteId: q.quoteId,
+            acceptedTerms: true,
+            autoRenew: Boolean(autoRenewByQuote[q.quoteId]),
+          },
+          key,
+        );
+        created.push(order);
+      }
+
+      clearCartDomains(quotes.map((q) => q.domainName));
+      await refreshNotifications();
+
+      if (created.length === 1 && created[0]) {
+        router.push(`/billing/orders/${created[0].orderId}`);
+        return;
+      }
+      setCompletedOrders(created);
+    } catch (err) {
+      if (created.length > 0) {
+        clearCartDomains(created.map((o) => o.domainName));
+        await refreshNotifications();
+      }
+      setSubmitError(err instanceof Error ? err.message : 'Unable to complete checkout');
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  if (loading) {
+    return (
+      <div className="mx-auto max-w-[1040px] space-y-6">
+        <PurchaseStepper currentStep={3} />
+        <p className="text-[14px] text-[#525252]">Loading checkout summary…</p>
+      </div>
+    );
+  }
+
+  if (loadError || quotes.length === 0) {
+    return (
+      <div className="mx-auto max-w-[1040px] space-y-5">
+        <PurchaseStepper currentStep={3} />
+        <div
+          role="alert"
+          className="rounded-[10px] border border-[#dc2626]/25 bg-[#dc2626]/[0.05] px-4 py-3 text-[13.5px] text-[#dc2626]"
+        >
+          {loadError ?? 'Checkout quotes unavailable'}
+        </div>
+        <Link
+          href="/cart"
+          className="inline-flex items-center gap-1.5 text-[13px] font-medium text-[#0a6662] hover:underline"
+        >
+          <ArrowLeft className="h-4 w-4" strokeWidth={1.75} />
+          Back to View Cart
+        </Link>
+      </div>
+    );
+  }
+
+  if (completedOrders.length > 0) {
+    return (
+      <div className="mx-auto max-w-[820px] space-y-6">
+        <PurchaseStepper currentStep={3} />
+        <section className="rounded-[12px] border border-[#0a7c78]/35 bg-[#f4fbf8] p-6">
+          <div className="flex items-center gap-3">
+            <CheckCircle2 className="h-6 w-6 text-[#0a7c78]" />
+            <div>
+              <h1 className="text-[20px] font-semibold text-[#171717]">
+                {completedOrders.length} domain orders submitted
+              </h1>
+              <p className="text-[13px] text-[#525252]">
+                Inspect each order receipt or manage your newly registered domains below.
+              </p>
+            </div>
+          </div>
+
+          <div className="mt-5 divide-y divide-[#e5e5e5] rounded-[10px] border border-[#e5e5e5] bg-white">
+            {completedOrders.map((order) => (
+              <div key={order.orderId} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+                <div>
+                  <div className="font-[family-name:var(--font-mono)] text-[14.5px] font-semibold text-[#171717]">
+                    {order.domainName}
+                  </div>
+                  <div className="text-[12px] text-[#525252]">
+                    {order.paymentState === 'CAPTURED' ? 'Paid · Final sale' : order.paymentState === 'VOIDED' ? 'Not charged' : 'Processing'} ·{' '}
+                    {order.fulfillmentState === 'CONFIRMED' ? 'Active' : order.fulfillmentState === 'FAILED' ? 'Unavailable' : 'Pending'}
+                  </div>
+                </div>
+                <Link
+                  href={`/billing/orders/${order.orderId}`}
+                  className="text-[13px] font-medium text-[#0a6662] underline underline-offset-4"
+                >
+                  View order
+                </Link>
+              </div>
+            ))}
+          </div>
+
+          <div className="mt-5 flex flex-wrap gap-3">
+            <Link
+              href="/domains"
+              className="inline-flex h-10 items-center rounded-[8px] bg-[#0a7c78] px-5 text-[13.5px] font-medium text-white hover:bg-[#086965]"
+            >
+              Go to My domains
+            </Link>
+            <Link
+              href="/billing/orders"
+              className="inline-flex h-10 items-center rounded-[8px] border border-[#e5e5e5] bg-white px-5 text-[13.5px] font-medium text-[#171717] hover:bg-[#f4f4f5]"
+            >
+              View all orders
+            </Link>
+          </div>
+        </section>
+      </div>
+    );
+  }
+
+  const mm = String(Math.floor(secondsLeft / 60)).padStart(2, '0');
+  const ss = String(secondsLeft % 60).padStart(2, '0');
+  const formattedTotal = totalsByCurrency
+    .map((t) => formatMoneyMinor(t.totalMinor, t.currency))
+    .join(' + ');
+
+  return (
+    <div className="mx-auto max-w-[1040px] space-y-6">
+      <div className="flex flex-wrap items-end justify-between gap-3 border-b border-[#e5e5e5] pb-4">
+        <div>
+          <Link
+            href="/cart"
+            className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[#525252] hover:text-[#171717]"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" strokeWidth={1.75} />
+            Back to Your Cart
+          </Link>
+          <h1 className="mt-1.5 text-[28px] font-semibold tracking-[-0.02em] text-[#171717]">
+            Checkout
+          </h1>
+          <p className="mt-0.5 text-[13.5px] text-[#525252]">
+            Review your order and complete your purchase. All domain registrations and renewals are final and non-refundable.
+          </p>
+        </div>
+
+        <div className="rounded-[8px] border border-[#e5e5e5] bg-white px-3.5 py-2 text-right">
+          <div className="text-[11px] uppercase tracking-[0.06em] text-[#737373]">
+            {anyConsumed ? 'Order submitted' : expired ? 'Price hold expired' : 'Price hold expires in'}
+          </div>
+          <div className="font-[family-name:var(--font-mono)] text-[14px] font-semibold tabular-nums text-[#171717]">
+            {anyConsumed ? 'Completed' : expired ? '00:00' : `${mm}:${ss}`}
+          </div>
+        </div>
+      </div>
+
+      <PurchaseStepper currentStep={3} />
+
+      <form
+        onSubmit={handleConfirmAll}
+        className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1.65fr)_minmax(310px,1fr)] lg:items-start"
+      >
+        {/* Left Column: Locked Quotes + Registrant + Consent */}
+        <div className="space-y-4">
+          <section className="overflow-hidden rounded-[12px] border border-[#e5e5e5] bg-white shadow-[0_1px_3px_rgba(0,0,0,0.04)]">
+            <div className="divide-y divide-[#eeeeee]">
+              {quotes.map((quote) => {
+                const policy = findTldPolicy(quote.domainName);
+                const tldLabel =
+                  policy?.tld?.toUpperCase() ??
+                  `.${quote.domainName.split('.').slice(1).join('.').toUpperCase()}`;
+
+                return (
+                  <div key={quote.quoteId} className="p-6">
+                    <div className="flex flex-wrap items-start justify-between gap-4">
+                      <div className="flex items-start gap-4">
+                        <div
+                          aria-hidden="true"
+                          className="flex h-14 w-14 shrink-0 items-center justify-center rounded-[8px] bg-[#111111] text-[13px] font-bold tracking-[0.06em] text-white"
+                        >
+                          WWW
+                        </div>
+                        <div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h2 className="font-[family-name:var(--font-mono)] text-[17px] font-semibold text-[#171717]">
+                              {quote.displayName}
+                            </h2>
+                            {policy?.hasSpecialRequirements && (
+                              <RequirementsBadge summary={policy.requirementSummary} />
+                            )}
+                          </div>
+                          <p className="mt-0.5 text-[12.5px] text-[#737373]">
+                            {tldLabel} · {quote.years} {quote.years === 1 ? 'Year' : 'Years'} · Domain Registration
+                          </p>
+                          <label className="mt-2.5 inline-flex cursor-pointer items-center gap-2 select-none">
+                            <span className="relative flex h-4 w-4 shrink-0 items-center justify-center">
+                              <input
+                                type="checkbox"
+                                checked={Boolean(autoRenewByQuote[quote.quoteId])}
+                                onChange={(e) =>
+                                  setAutoRenewByQuote((prev) => ({
+                                    ...prev,
+                                    [quote.quoteId]: e.target.checked,
+                                  }))
+                                }
+                                className="peer sr-only"
+                              />
+                              <span className="flex h-4 w-4 items-center justify-center rounded-[4px] border border-[#d4d4d4] bg-white peer-checked:border-[#0a7c78] peer-checked:bg-[#0a7c78]">
+                                {autoRenewByQuote[quote.quoteId] && (
+                                  <Check className="h-3 w-3 text-white" strokeWidth={2.25} />
+                                )}
+                              </span>
+                            </span>
+                            <span className="text-[12.5px] text-[#525252]">
+                              Enable automatic renewal ({formatMoneyMinor(quote.renewalMinor, quote.currency)}/yr)
+                            </span>
+                          </label>
+                        </div>
+                      </div>
+
+                      <div className="text-right">
+                        <div className="font-[family-name:var(--font-mono)] text-[18px] font-semibold tabular-nums text-[#0a7c78]">
+                          {formatMoneyMinor(quote.totalMinor, quote.currency)}
+                        </div>
+                        <div className="text-[12px] text-[#737373]">
+                          Renews {formatMoneyMinor(quote.renewalMinor, quote.currency)}/yr
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 border-t border-[#eeeeee] bg-[#fafafa]/70 p-6 text-[13px] sm:grid-cols-2">
+              <div>
+                <div className="flex items-center gap-2 font-semibold text-[#171717]">
+                  <ShieldCheck className="h-4 w-4 text-[#0a7c78]" strokeWidth={1.75} />
+                  Included with CORE ($0)
+                </div>
+                <p className="mt-1 text-[12.5px] leading-[18px] text-[#525252]">
+                  Eligible registration privacy, DNSSEC, registrar transfer lock, 2-provider authoritative DNS, and free transfer-out auth codes.
+                </p>
+              </div>
+              <div>
+                <div className="font-semibold text-[#171717]">Account holder</div>
+                <p className="mt-1 text-[12.5px] leading-[18px] text-[#525252]">
+                  {user.displayName} ({user.email})
+                </p>
+              </div>
+            </div>
+          </section>
+
+          <section className="rounded-[12px] border border-[#e5e5e5] bg-white p-5 shadow-[0_1px_3px_rgba(0,0,0,0.04)]">
+            <label className="flex cursor-pointer items-start gap-2.5 select-none">
+              <span className="relative mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center">
+                <input
+                  type="checkbox"
+                  checked={acceptedTerms}
+                  onChange={(e) => {
+                    setAcceptedTerms(e.target.checked);
+                    if (submitError) setSubmitError(null);
+                  }}
+                  className="peer sr-only"
+                />
+                <span className="flex h-4 w-4 items-center justify-center rounded-[4px] border border-[#d4d4d4] bg-white peer-checked:border-[#0a7c78] peer-checked:bg-[#0a7c78]">
+                  {acceptedTerms && <Check className="h-3 w-3 text-white" strokeWidth={2.25} />}
+                </span>
+              </span>
+              <span className="text-[13px] leading-[19px] text-[#171717]">
+                I accept the Registration Agreement and understand that today&apos;s charge of{' '}
+                <span className="font-semibold">{formattedTotal}</span> is final and non-refundable once the domain is registered.
+              </span>
+            </label>
+
+            {submitError && (
+              <div
+                role="alert"
+                className="mt-4 rounded-[6px] border border-[#dc2626]/25 bg-[#dc2626]/[0.05] px-3 py-2 text-[13px] text-[#dc2626]"
+              >
+                {submitError}
+              </div>
+            )}
+          </section>
+        </div>
+
+        {/* Right Column: Matching Order Summary Card */}
+        <aside className="h-fit rounded-[12px] border border-[#e5e5e5] bg-[#fafafa] p-6 shadow-[0_1px_3px_rgba(0,0,0,0.04)]">
+          <h2 className="text-[20px] font-semibold tracking-[-0.01em] text-[#171717]">
+            Order Summary
+          </h2>
+          <p className="mt-1 border-b border-[#e5e5e5] pb-4 text-[13px] text-[#525252]">
+            {quotes.length} {quotes.length === 1 ? 'item' : 'items'}
+          </p>
+
+          <dl className="mt-4 space-y-2 text-[13px]">
+            {quotes.map((q) => (
+              <div key={q.quoteId} className="flex justify-between gap-2">
+                <dt className="truncate font-mono text-[#525252]">
+                  {q.displayName} ({q.years}y)
+                </dt>
+                <dd className="shrink-0 font-mono font-medium tabular-nums text-[#171717]">
+                  {formatMoneyMinor(q.totalMinor, q.currency)}
+                </dd>
+              </div>
+            ))}
+          </dl>
+
+          <div className="mt-4 flex items-baseline justify-between gap-3 border-t border-[#e5e5e5] pt-4">
+            <span className="text-[16px] font-semibold text-[#171717]">Total due today</span>
+            <span className="font-[family-name:var(--font-mono)] text-[22px] font-semibold tabular-nums text-[#0a7c78]">
+              {formattedTotal}
+            </span>
+          </div>
+
+          <Button
+            type="submit"
+            variant="primary"
+            disabled={expired}
+            loading={submitting}
+            loadingText="Submitting order"
+            className="mt-5 h-12 w-full rounded-[8px] text-[14.5px] font-semibold"
+          >
+            Confirm and pay {formattedTotal}
+          </Button>
+
+          <Link
+            href="/cart"
+            className="mt-2.5 flex h-10 w-full items-center justify-center rounded-[8px] border border-[#e5e5e5] bg-white text-[13.5px] font-medium text-[#171717] hover:bg-[#f4f4f5]"
+          >
+            Back to Your Cart
+          </Link>
+
+          <div className="mt-5 border-t border-[#e5e5e5] pt-4 text-center">
+            <div className="inline-flex items-center gap-1.5 text-[13px] font-medium text-[#171717]">
+              <Lock className="h-3.5 w-3.5 text-[#525252]" strokeWidth={1.75} />
+              Secure Payment
+            </div>
+          </div>
+        </aside>
+      </form>
+    </div>
+  );
+}
+
+export default function MultiCheckoutPage() {
+  return (
+    <PortalShell>
+      <Suspense fallback={<p className="text-[14px] text-[#525252]">Loading checkout…</p>}>
+        <MultiCheckoutInner />
+      </Suspense>
+    </PortalShell>
+  );
+}
