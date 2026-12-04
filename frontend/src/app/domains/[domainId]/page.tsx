@@ -147,7 +147,7 @@ function DomainDetailContent() {
             <h1 className="font-[family-name:var(--font-mono)] text-[22px] font-semibold text-[#171717]">
               {domain.nameULabel}
             </h1>
-            <span className="rounded-full bg-[#e8f5f0] px-2.5 py-0.5 text-[12px] font-medium text-[#4d7c0f]">
+            <span className="rounded-full bg-[#ecfccb] px-2.5 py-0.5 text-[12px] font-medium text-[#4d7c0f]">
               {domain.lifecycleState}
             </span>
           </div>

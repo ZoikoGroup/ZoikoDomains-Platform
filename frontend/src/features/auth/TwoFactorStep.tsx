@@ -72,7 +72,7 @@ export function TwoFactorStep({
             onClick={() => onMethodChange('authenticator')}
             className={`flex w-full items-start gap-3 rounded-[6px] border p-3.5 text-left transition-[border-color,background-color] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] cursor-pointer ${
               method === 'authenticator'
-                ? 'border-[#0a7c78] bg-[#0a7c78]/[0.03]'
+                ? 'border-[#65a30d] bg-[#65a30d]/[0.03]'
                 : 'border-[#e5e5e5] bg-white hover:border-[#d4d4d4]'
             }`}
           >
@@ -99,7 +99,7 @@ export function TwoFactorStep({
             onClick={() => onMethodChange('sms')}
             className={`flex w-full items-start gap-3 rounded-[6px] border p-3.5 text-left transition-[border-color,background-color] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] cursor-pointer ${
               method === 'sms'
-                ? 'border-[#0a7c78] bg-[#0a7c78]/[0.03]'
+                ? 'border-[#65a30d] bg-[#65a30d]/[0.03]'
                 : 'border-[#e5e5e5] bg-white hover:border-[#d4d4d4]'
             }`}
           >

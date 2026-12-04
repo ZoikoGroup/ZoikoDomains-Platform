@@ -420,7 +420,7 @@ export function SignupFlow() {
             Already have an account?{' '}
             <Link
               href="/login"
-              className="font-semibold text-[#0a6662] underline-offset-4 hover:underline"
+              className="font-semibold text-[#4d7c0f] underline-offset-4 hover:underline"
             >
               Sign in
             </Link>

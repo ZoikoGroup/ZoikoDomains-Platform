@@ -42,7 +42,7 @@ function OrdersContent() {
         </div>
         <Link
           href="/domains/search"
-          className="inline-flex h-9 items-center rounded-[6px] bg-[#65a30d] px-3.5 text-[13px] font-medium text-white hover:bg-[#086662]"
+          className="inline-flex h-9 items-center rounded-[6px] bg-[#65a30d] px-3.5 text-[13px] font-medium text-white hover:bg-[#cbe028]"
         >
           New domain order
         </Link>

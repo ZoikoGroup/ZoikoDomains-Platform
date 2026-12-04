@@ -168,7 +168,7 @@ function MultiCheckoutInner() {
         </div>
         <Link
           href="/cart"
-          className="inline-flex items-center gap-1.5 text-[13px] font-medium text-[#0a6662] hover:underline"
+          className="inline-flex items-center gap-1.5 text-[13px] font-medium text-[#4d7c0f] hover:underline"
         >
           <ArrowLeft className="h-4 w-4" strokeWidth={1.75} />
           Back to View Cart
@@ -181,9 +181,9 @@ function MultiCheckoutInner() {
     return (
       <div className="mx-auto max-w-[820px] space-y-6">
         <PurchaseStepper currentStep={3} />
-        <section className="rounded-[12px] border border-[#0a7c78]/35 bg-[#f4fbf8] p-6">
+        <section className="rounded-[12px] border border-[#65a30d]/35 bg-[#f4fbf8] p-6">
           <div className="flex items-center gap-3">
-            <CheckCircle2 className="h-6 w-6 text-[#0a7c78]" />
+            <CheckCircle2 className="h-6 w-6 text-[#4d7c0f]" />
             <div>
               <h1 className="text-[20px] font-semibold text-[#171717]">
                 {completedOrders.length} domain orders submitted
@@ -208,7 +208,7 @@ function MultiCheckoutInner() {
                 </div>
                 <Link
                   href={`/billing/orders/${order.orderId}`}
-                  className="text-[13px] font-medium text-[#0a6662] underline underline-offset-4"
+                  className="text-[13px] font-medium text-[#4d7c0f] underline underline-offset-4"
                 >
                   View order
                 </Link>
@@ -219,7 +219,7 @@ function MultiCheckoutInner() {
           <div className="mt-5 flex flex-wrap gap-3">
             <Link
               href="/domains"
-              className="inline-flex h-10 items-center rounded-[8px] bg-[#0a7c78] px-5 text-[13.5px] font-medium text-white hover:bg-[#086965]"
+              className="inline-flex h-10 items-center rounded-[8px] bg-[#D8EC36] px-5 text-[13.5px] font-medium font-semibold text-[#181a15] hover:bg-[#086965]"
             >
               Go to My domains
             </Link>
@@ -321,7 +321,7 @@ function MultiCheckoutInner() {
                                 }
                                 className="peer sr-only"
                               />
-                              <span className="flex h-4 w-4 items-center justify-center rounded-[4px] border border-[#d4d4d4] bg-white peer-checked:border-[#0a7c78] peer-checked:bg-[#0a7c78]">
+                              <span className="flex h-4 w-4 items-center justify-center rounded-[4px] border border-[#d4d4d4] bg-white peer-checked:border-[#65a30d] peer-checked:bg-[#65a30d]">
                                 {autoRenewByQuote[quote.quoteId] && (
                                   <Check className="h-3 w-3 text-white" strokeWidth={2.25} />
                                 )}
@@ -335,7 +335,7 @@ function MultiCheckoutInner() {
                       </div>
 
                       <div className="text-right">
-                        <div className="font-[family-name:var(--font-mono)] text-[18px] font-semibold tabular-nums text-[#0a7c78]">
+                        <div className="font-[family-name:var(--font-mono)] text-[18px] font-semibold tabular-nums text-[#4d7c0f]">
                           {formatMoneyMinor(quote.totalMinor, quote.currency)}
                         </div>
                         <div className="text-[12px] text-[#737373]">
@@ -351,7 +351,7 @@ function MultiCheckoutInner() {
             <div className="grid grid-cols-1 gap-4 border-t border-[#eeeeee] bg-[#fafafa]/70 p-6 text-[13px] sm:grid-cols-2">
               <div>
                 <div className="flex items-center gap-2 font-semibold text-[#171717]">
-                  <ShieldCheck className="h-4 w-4 text-[#0a7c78]" strokeWidth={1.75} />
+                  <ShieldCheck className="h-4 w-4 text-[#4d7c0f]" strokeWidth={1.75} />
                   Included with CORE ($0)
                 </div>
                 <p className="mt-1 text-[12.5px] leading-[18px] text-[#525252]">
@@ -379,7 +379,7 @@ function MultiCheckoutInner() {
                   }}
                   className="peer sr-only"
                 />
-                <span className="flex h-4 w-4 items-center justify-center rounded-[4px] border border-[#d4d4d4] bg-white peer-checked:border-[#0a7c78] peer-checked:bg-[#0a7c78]">
+                <span className="flex h-4 w-4 items-center justify-center rounded-[4px] border border-[#d4d4d4] bg-white peer-checked:border-[#65a30d] peer-checked:bg-[#65a30d]">
                   {acceptedTerms && <Check className="h-3 w-3 text-white" strokeWidth={2.25} />}
                 </span>
               </span>
@@ -424,7 +424,7 @@ function MultiCheckoutInner() {
 
           <div className="mt-4 flex items-baseline justify-between gap-3 border-t border-[#e5e5e5] pt-4">
             <span className="text-[16px] font-semibold text-[#171717]">Total due today</span>
-            <span className="font-[family-name:var(--font-mono)] text-[22px] font-semibold tabular-nums text-[#0a7c78]">
+            <span className="font-[family-name:var(--font-mono)] text-[22px] font-semibold tabular-nums text-[#4d7c0f]">
               {formattedTotal}
             </span>
           </div>

@@ -191,6 +191,13 @@ export class MemoryStore implements Store {
     return u ? { ...u } : null;
   }
 
+  async findUserByCustomerId(customerId: string): Promise<StoredUser | null> {
+    for (const u of this.users.values()) {
+      if (u.customerId === customerId) return { ...u };
+    }
+    return null;
+  }
+
   async createUser(input: CreateUserInput): Promise<StoredUser> {
     const email = input.email.trim().toLowerCase();
     if (await this.findUserByEmail(email)) {
@@ -200,6 +207,7 @@ export class MemoryStore implements Store {
     const user: StoredUser = {
       userId: randomUUID(),
       tenantId: input.tenantId,
+      customerId: input.customerId,
       email,
       passwordHash: input.passwordHash,
       displayName: input.displayName,
@@ -231,6 +239,7 @@ export class MemoryStore implements Store {
     if (!u) throw new Error(`Unknown user ${userId}`);
     if (patch.passwordHash !== undefined) u.passwordHash = patch.passwordHash;
     if (patch.tenantId !== undefined) u.tenantId = patch.tenantId;
+    if (patch.customerId !== undefined) u.customerId = patch.customerId;
     if (patch.displayName !== undefined) u.displayName = patch.displayName;
     if (patch.firstName !== undefined) u.firstName = patch.firstName;
     if (patch.lastName !== undefined) u.lastName = patch.lastName;

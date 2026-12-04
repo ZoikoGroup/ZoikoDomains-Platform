@@ -291,7 +291,7 @@ export function ForgotPasswordFlow() {
               Remembered your password?{' '}
               <Link
                 href="/login"
-                className="font-medium text-[#0a6662] underline-offset-4 hover:underline"
+                className="font-medium text-[#4d7c0f] underline-offset-4 hover:underline"
               >
                 Sign in
               </Link>
@@ -500,7 +500,7 @@ export function ForgotPasswordFlow() {
             <div className="mt-5">
               <Link
                 href="/login"
-                className="inline-flex h-10 w-full items-center justify-center rounded-[6px] bg-[#0a7c78] px-4 text-[14px] font-medium leading-none text-white transition-[background-color,transform] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-[#086662] active:scale-[0.99]"
+                className="inline-flex h-10 w-full items-center justify-center rounded-[6px] bg-[#D8EC36] px-4 text-[14px] font-medium leading-none font-semibold text-[#181a15] transition-[background-color,transform] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-[#cbe028] active:scale-[0.99]"
               >
                 Back to sign in
               </Link>

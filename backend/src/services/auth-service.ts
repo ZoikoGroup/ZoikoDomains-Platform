@@ -6,9 +6,11 @@ import {
   ResetPasswordSchema,
   SignupAccountSchema,
   SignupProfileSchema,
+  UpdateProfileSchema,
   type AuthUser,
   type SignupAccountInput,
   type SignupProfileInput,
+  type UpdateProfileInput,
 } from '@zoiko/shared';
 import type { Store, StoredUser } from '../store/types.js';
 import { ProblemError } from './errors.js';
@@ -32,20 +34,6 @@ export class AuthService {
     const profile = SignupProfileSchema.parse(input.profile);
     const email = account.email.trim().toLowerCase();
 
-    const slug = `${account.firstName}-${account.lastName}`
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-|-$/g, '');
-
-    const tenantId =
-      profile.accountType === 'business' && profile.companyName
-        ? profile.companyName
-            .toLowerCase()
-            .replace(/[^a-z0-9]+/g, '-')
-            .replace(/^-|-$/g, '')
-            .slice(0, 32) || `business-${slug || 'member'}`
-        : `personal-${slug || 'member'}-${randomBytes(3).toString('hex')}`;
-
     const passwordHash = hashPassword(account.password);
     const existing = await this.store.findUserByEmail(email);
 
@@ -53,9 +41,13 @@ export class AuthService {
       throw new ProblemError(409, 'EMAIL_ALREADY_REGISTERED', 'An account with this email already exists. Sign in instead.');
     }
 
+    const customerId = existing?.customerId ?? (await this.generateUniqueCustomerId());
+    const tenantId = existing?.tenantId ?? customerId;
+
     const phone = `${profile.phoneDialCode} ${profile.phoneNumber}`;
     if (existing) {
       await this.store.updateUser(existing.userId, {
+        customerId,
         passwordHash,
         displayName: `${account.firstName} ${account.lastName}`,
         firstName: account.firstName,
@@ -72,6 +64,7 @@ export class AuthService {
     } else {
       await this.store.createUser({
         tenantId,
+        customerId,
         email,
         passwordHash,
         displayName: `${account.firstName} ${account.lastName}`,
@@ -291,6 +284,34 @@ export class AuthService {
   async revokeSession(rawToken: string | undefined): Promise<void> {
     if (!rawToken) return;
     await this.store.revokeSessionByTokenHash(hashToken(rawToken));
+  }
+
+  async updateProfile(userId: string, input: UpdateProfileInput): Promise<AuthUser> {
+    const profile = UpdateProfileSchema.parse(input);
+    const phone = `${profile.phoneDialCode} ${profile.phoneNumber}`;
+    const updated = await this.store.updateUser(userId, {
+      displayName: `${profile.firstName} ${profile.lastName}`,
+      firstName: profile.firstName,
+      lastName: profile.lastName,
+      accountType: profile.accountType,
+      companyName: profile.accountType === 'business' ? profile.companyName : undefined,
+      country: profile.country,
+      phone,
+      addressLine1: profile.addressLine1,
+      city: profile.city,
+      stateRegion: profile.stateRegion,
+      postalCode: profile.postalCode,
+    });
+    return toPublicUser(updated);
+  }
+
+  private async generateUniqueCustomerId(): Promise<string> {
+    for (let attempt = 0; attempt < 10; attempt++) {
+      const candidate = String(randomInt(10_000_000, 100_000_000));
+      const existing = await this.store.findUserByCustomerId(candidate);
+      if (!existing) return candidate;
+    }
+    throw new Error('Unable to allocate unique customer ID');
   }
 
   private async issueSession(

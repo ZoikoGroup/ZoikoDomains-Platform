@@ -9,6 +9,7 @@ import {
   ResetPasswordSchema,
   SignupAccountSchema,
   SignupProfileSchema,
+  UpdateProfileSchema,
   type AuthUser,
 } from '@zoiko/shared';
 import { z } from 'zod';
@@ -266,6 +267,13 @@ export function buildApp(
       return { authenticated: false, user: null };
     }
     return { authenticated: true, user };
+  });
+
+  app.patch('/v1/auth/profile', async (req) => {
+    const user = await requireSession(req);
+    const parsed = UpdateProfileSchema.parse(req.body);
+    const updated = await authService.updateProfile(user.userId, parsed);
+    return { user: updated };
   });
 
   app.post('/v1/auth/password-reset/request', async (req) => {

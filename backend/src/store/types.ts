@@ -106,6 +106,7 @@ export interface StoredUser extends AuthUser {
 
 export interface CreateUserInput {
   tenantId: string;
+  customerId: string;
   email: string;
   passwordHash: string;
   displayName: string;
@@ -128,6 +129,7 @@ export interface CreateUserInput {
 export interface UpdateUserPatch {
   passwordHash?: string;
   tenantId?: string;
+  customerId?: string;
   displayName?: string;
   firstName?: string;
   lastName?: string;
@@ -230,6 +232,7 @@ export interface Store {
   // Auth, sessions & OTP
   findUserByEmail(email: string): Promise<StoredUser | null>;
   findUserById(userId: string): Promise<StoredUser | null>;
+  findUserByCustomerId(customerId: string): Promise<StoredUser | null>;
   createUser(input: CreateUserInput): Promise<StoredUser>;
   updateUser(userId: string, patch: UpdateUserPatch): Promise<StoredUser>;
   createSession(userId: string, tokenHash: string, expiresAt: string): Promise<void>;

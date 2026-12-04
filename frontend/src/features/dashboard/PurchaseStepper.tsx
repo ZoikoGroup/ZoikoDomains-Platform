@@ -29,12 +29,12 @@ export function PurchaseStepper({ currentStep, cartCount }: PurchaseStepperProps
           const circleClass = isCurrent
             ? 'bg-[#dbeafe] text-[#1d4ed8] ring-2 ring-[#bfdbfe]'
             : isCompleted
-              ? 'bg-[#0a7c78] text-white'
+              ? 'bg-[#D8EC36] font-semibold text-[#181a15]'
               : 'bg-[#efefef] text-[#404040]';
           const labelClass = isCurrent
             ? 'font-medium text-[#171717]'
             : isCompleted
-              ? 'font-medium text-[#0a6662]'
+              ? 'font-medium text-[#4d7c0f]'
               : 'text-[#737373]';
 
           const content = (
@@ -62,7 +62,7 @@ export function PurchaseStepper({ currentStep, cartCount }: PurchaseStepperProps
               {idx < steps.length - 1 && (
                 <li
                   aria-hidden="true"
-                  className={`mb-5 h-px flex-1 ${isCompleted ? 'bg-[#0a7c78]/50' : 'bg-[#e5e5e5]'}`}
+                  className={`mb-5 h-px flex-1 ${isCompleted ? 'bg-[#65a30d]/50' : 'bg-[#e5e5e5]'}`}
                 />
               )}
             </React.Fragment>

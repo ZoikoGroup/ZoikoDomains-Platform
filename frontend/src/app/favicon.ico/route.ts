@@ -1,9 +1,10 @@
 import { NextResponse } from 'next/server';
 
 const ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none">
-  <rect width="32" height="32" rx="8" fill="#062038" />
-  <path d="M9 10H23L10.5 22H23" stroke="#FFFFFF" stroke-width="2.75" stroke-linecap="round" stroke-linejoin="round" />
-  <path d="M8.5 26.2C13.5 24.9 18.5 24.9 23.5 26.2" stroke="#F2B544" stroke-width="2" stroke-linecap="round" />
+  <rect width="32" height="32" rx="8" fill="#252820" />
+  <rect x="8.5" y="12" width="3" height="3" rx="0.8" fill="#D8EC36" />
+  <rect x="8.5" y="17.5" width="3" height="3" rx="0.8" fill="#D8EC36" />
+  <path d="M16.2 9.5L13.2 22.5M22.2 9.5L19.2 22.5" stroke="#D8EC36" stroke-width="2.4" stroke-linecap="round" />
 </svg>`;
 
 export function GET() {

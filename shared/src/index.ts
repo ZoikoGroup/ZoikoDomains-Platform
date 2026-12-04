@@ -669,6 +669,58 @@ export const SignupProfileSchema = z
 
 export type SignupProfileInput = z.infer<typeof SignupProfileSchema>;
 
+export const UpdateProfileSchema = z
+  .object({
+    firstName: z.string().trim().min(1, 'Enter your first name').max(60),
+    lastName: z.string().trim().min(1, 'Enter your last name').max(60),
+    accountType: z.enum(['personal', 'business']),
+    companyName: z.string().trim().max(120).optional(),
+    country: z.string().trim().min(2, 'Select a country'),
+    phoneCountryCode: z.string().trim().min(2).optional(),
+    phoneDialCode: z.string().trim().min(1),
+    phoneNumber: z
+      .string()
+      .trim()
+      .min(1, 'Enter your phone number')
+      .regex(/^[0-9\s-]+$/, 'Use digits, spaces, or hyphens only'),
+    addressLine1: z.string().trim().min(3, 'Enter your street address').max(160),
+    city: z.string().trim().min(1, 'Select or enter your city').max(80),
+    stateRegion: z.string().trim().min(1, 'Select or enter state or region').max(80),
+    postalCode: z.string().trim().max(24),
+  })
+  .superRefine((val, ctx) => {
+    const localDigits = val.phoneNumber.replace(/\D/g, '');
+    const bounds = getPhoneDigitBounds(val.phoneCountryCode ?? val.country, val.phoneDialCode);
+    if (localDigits.length < bounds.min || localDigits.length > bounds.max) {
+      const msg =
+        bounds.min === bounds.max
+          ? `Enter a valid ${bounds.min}-digit phone number`
+          : `Enter a valid phone number (${bounds.min}–${bounds.max} digits)`;
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['phoneNumber'],
+        message: msg,
+      });
+    }
+    if (val.accountType === 'business' && (!val.companyName || val.companyName.length < 2)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['companyName'],
+        message: 'Enter your company or organization name',
+      });
+    }
+    const postalError = validatePostalCode(val.postalCode, val.country);
+    if (postalError) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['postalCode'],
+        message: postalError,
+      });
+    }
+  });
+
+export type UpdateProfileInput = z.infer<typeof UpdateProfileSchema>;
+
 export const OtpVerificationSchema = z.object({
   code: z
     .string()
@@ -681,6 +733,7 @@ export type OtpVerificationInput = z.infer<typeof OtpVerificationSchema>;
 export interface AuthUser {
   userId: string;
   tenantId: string;
+  customerId?: string;
   email: string;
   displayName: string;
   firstName?: string;

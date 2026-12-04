@@ -152,7 +152,7 @@ function CheckoutContent() {
         <section className="rounded-[12px] border border-[#e5e5e5] bg-white p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
           <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#eeeeee] pb-4">
             <div>
-              <span className="inline-flex rounded-full bg-[#e8f5f0] px-2.5 py-0.5 font-[family-name:var(--font-mono)] text-[11px] font-medium text-[#4d7c0f]">
+              <span className="inline-flex rounded-full bg-[#ecfccb] px-2.5 py-0.5 font-[family-name:var(--font-mono)] text-[11px] font-medium text-[#4d7c0f]">
                 {quote.operation}
               </span>
               <h2 className="mt-2 font-[family-name:var(--font-mono)] text-[20px] font-semibold text-[#171717]">

@@ -97,7 +97,7 @@ export function LoginForm() {
             labelRight={
               <Link
                 href="/forgot-password"
-                className="text-[12.5px] font-medium leading-[16px] text-[#0a6662] transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:text-[#085350]"
+                className="text-[12.5px] font-medium leading-[16px] text-[#4d7c0f] transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:text-[#365314]"
               >
                 Forgot password?
               </Link>
@@ -140,7 +140,7 @@ export function LoginForm() {
                 onChange={(e) => setRememberMe(e.target.checked)}
                 className="peer sr-only"
               />
-              <span className="flex h-4 w-4 items-center justify-center rounded-[4px] border border-[#d4d4d4] bg-white transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] peer-checked:border-[#0a7c78] peer-checked:bg-[#0a7c78] peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-[#0a7c78]">
+              <span className="flex h-4 w-4 items-center justify-center rounded-[4px] border border-[#d4d4d4] bg-white transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] peer-checked:border-[#65a30d] peer-checked:bg-[#65a30d] peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-[#65a30d]">
                 {rememberMe && <Check className="h-3 w-3 text-white" strokeWidth={2} />}
               </span>
             </span>
@@ -161,7 +161,7 @@ export function LoginForm() {
         Don&apos;t have an account?{' '}
         <Link
           href="/signup"
-          className="font-semibold text-[#0a6662] underline-offset-4 hover:underline"
+          className="font-semibold text-[#4d7c0f] underline-offset-4 hover:underline"
         >
           Sign up
         </Link>

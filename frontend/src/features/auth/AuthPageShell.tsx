@@ -16,10 +16,10 @@ export function AuthPageShell({ children }: AuthPageShellProps) {
           pattern="grid"
           dotRadius={1.35}
           dotSpacing={18}
-          gradientFrom="#062038"
-          gradientTo="#0a7c78"
+          gradientFrom="#252820"
+          gradientTo="#65a30d"
           gradientAngle={135}
-          glowColor="#0a7c78"
+          glowColor="#65a30d"
           glowRadius={160}
           glowIntensity={0.50}
           baseOpacity={0.25}

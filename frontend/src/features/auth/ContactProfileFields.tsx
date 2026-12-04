@@ -344,7 +344,7 @@ export function ContactProfileFields({
               }}
               className="peer sr-only"
             />
-            <span className="flex h-4 w-4 items-center justify-center rounded-[4px] border border-[#d4d4d4] bg-white transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] peer-checked:border-[#0a7c78] peer-checked:bg-[#0a7c78] peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-[#0a7c78]">
+            <span className="flex h-4 w-4 items-center justify-center rounded-[4px] border border-[#d4d4d4] bg-white transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] peer-checked:border-[#65a30d] peer-checked:bg-[#65a30d] peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-[#65a30d]">
               {value.acceptedTerms && <Check className="h-3 w-3 text-white" strokeWidth={2} />}
             </span>
           </span>

@@ -5,11 +5,13 @@ import {
   ResetPasswordSchema,
   SignupAccountSchema,
   SignupProfileSchema,
+  UpdateProfileSchema,
   type AuthSessionResponse,
   type AuthUser,
   type LoginRequest,
   type SignupAccountInput,
   type SignupProfileInput,
+  type UpdateProfileInput,
 } from '@zoiko/shared';
 
 export interface SignupPayload {
@@ -146,6 +148,28 @@ class ApiAuthAdapter {
     if (!res.ok) return null;
     const data = (await res.json()) as AuthSessionResponse;
     return data.authenticated ? data.user : null;
+  }
+
+  async updateProfile(input: UpdateProfileInput): Promise<AuthUser> {
+    const parsed = UpdateProfileSchema.parse(input);
+    const res = await fetch(`${API_BASE}/auth/profile`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify(parsed),
+    });
+    if (!res.ok) {
+      let message = 'Unable to update profile';
+      try {
+        const data = (await res.json()) as { detail?: string; message?: string };
+        message = data.detail ?? data.message ?? message;
+      } catch {
+        // Use fallback
+      }
+      throw new Error(message);
+    }
+    const data = (await res.json()) as { user: AuthUser };
+    return data.user;
   }
 
   async signOut(): Promise<void> {

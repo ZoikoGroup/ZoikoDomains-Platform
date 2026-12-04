@@ -14,6 +14,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import {
   Activity,
   ArrowLeftRight,
+  ArrowRight,
   Bell,
   CheckCheck,
   ChevronDown,
@@ -53,6 +54,7 @@ interface PortalContextValue {
   notifications: NotificationDto[];
   unreadCount: number;
   refreshNotifications: () => Promise<void>;
+  refreshUser: () => Promise<void>;
 }
 
 const PortalContext = createContext<PortalContextValue | null>(null);
@@ -63,7 +65,7 @@ export function usePortal(): PortalContextValue {
   return ctx;
 }
 
-type HeaderMenu = 'notifications' | 'profile' | null;
+type HeaderMenu = 'notifications' | 'ecosystem' | 'profile' | null;
 
 function getInitials(user: AuthUser): string {
   const source = user.displayName?.trim() || user.email;
@@ -104,6 +106,11 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
     } catch {
       // Keep UI responsive; pages surface session/API errors when needed.
     }
+  }, []);
+
+  const refreshUser = useCallback(async () => {
+    const session = await authAdapter.getSession();
+    if (session) setUser(session);
   }, []);
 
   useEffect(() => {
@@ -534,6 +541,7 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
         notifications: visibleNotifications,
         unreadCount,
         refreshNotifications,
+        refreshUser,
       }}
     >
       <div className="flex min-h-screen bg-[#f4f5f4] text-[#171717]">
@@ -571,7 +579,8 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
 
         {/* Right shell: topbar + main workspace */}
         <div className="flex min-w-0 flex-1 flex-col">
-          <header className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-[#e5e5e5] bg-white px-4 lg:px-6">
+          <header className="shrink-0 border-b border-[#e5e5e5] bg-white px-4 sm:px-6">
+            <div className="flex h-14 w-full items-center justify-between gap-3">
             <div className="flex min-w-0 flex-1 items-center gap-3">
               <button
                 type="button"
@@ -582,7 +591,7 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
                 <Menu className="h-5 w-5" strokeWidth={1.75} />
               </button>
 
-              <form onSubmit={handleGlobalSearchSubmit} className="relative w-full max-w-[460px]">
+              <form onSubmit={handleGlobalSearchSubmit} className="relative w-full max-w-[620px]">
                 <Search
                   className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#737373]"
                   strokeWidth={1.75}
@@ -608,16 +617,6 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
             </div>
 
             <div ref={headerMenuRef} className="relative flex items-center gap-1.5 sm:gap-2">
-              <Link
-                href="/account"
-                title="Account country and currency"
-                className="hidden items-center gap-1.5 rounded-[8px] border border-[#e5e5e5] bg-[#fafafa] px-2.5 py-1.5 text-[12px] font-medium text-[#171717] transition-colors hover:border-[#d4d4d4] hover:bg-white sm:inline-flex"
-              >
-                <Globe className="h-3.5 w-3.5 text-[#525252]" strokeWidth={1.75} />
-                <span>{user.country || 'US'} (USD)</span>
-                <ChevronDown className="h-3 w-3 text-[#737373]" strokeWidth={2} />
-              </Link>
-
               {/* Notifications anchor + popover */}
               <div className="relative">
                 <button
@@ -655,6 +654,10 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
                     aria-label="Notifications"
                     className="absolute right-0 top-[50px] z-50 w-[340px] max-w-[calc(100vw-2rem)] rounded-[12px] border border-[#e5e5e5] bg-white shadow-[0_12px_32px_rgba(0,0,0,0.12)]"
                   >
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute -top-[7px] right-3 h-3 w-3 rotate-45 border-l border-t border-[#e5e5e5] bg-white"
+                    />
                     <div className="flex items-center justify-between gap-2 border-b border-[#eeeeee] px-4 py-3">
                       <div className="flex items-center gap-2">
                         <span className="text-[13.5px] font-semibold text-[#171717]">
@@ -789,14 +792,104 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
                 <HelpCircle className="h-[18px] w-[18px]" strokeWidth={1.75} />
               </Link>
 
-              {/* Ecosystem / Connections */}
-              <Link
-                href="/connections"
-                aria-label="Websites & Email"
-                className="hidden h-9 w-9 items-center justify-center rounded-full text-[#334155] transition-colors hover:bg-[#f4f4f5] hover:text-[#171717] sm:flex"
-              >
-                <LayoutGrid className="h-[18px] w-[18px]" strokeWidth={1.75} />
-              </Link>
+              {/* Ecosystem / Apps switcher dropdown */}
+              <div className="relative">
+                <button
+                  type="button"
+                  aria-label="Zoiko Ecosystem products"
+                  aria-expanded={openHeaderMenu === 'ecosystem'}
+                  aria-haspopup="menu"
+                  onClick={() =>
+                    setOpenHeaderMenu((prev) =>
+                      prev === 'ecosystem' ? null : 'ecosystem',
+                    )
+                  }
+                  className={`flex h-9 w-9 items-center justify-center rounded-full transition-colors duration-150 cursor-pointer ${
+                    openHeaderMenu === 'ecosystem'
+                      ? 'bg-[#f4f4f5] text-[#171717]'
+                      : 'text-[#334155] hover:bg-[#f4f4f5] hover:text-[#171717]'
+                  }`}
+                >
+                  <LayoutGrid className="h-[18px] w-[18px]" strokeWidth={1.75} />
+                </button>
+
+                {openHeaderMenu === 'ecosystem' && (
+                  <div
+                    role="menu"
+                    aria-label="Zoiko Ecosystem"
+                    className="absolute right-0 top-[50px] z-50 w-[290px] max-w-[calc(100vw-2rem)] rounded-[12px] border border-[#e5e5e5] bg-white shadow-[0_12px_32px_rgba(0,0,0,0.12)]"
+                  >
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute -top-[7px] right-3 h-3 w-3 rotate-45 border-l border-t border-[#e5e5e5] bg-white"
+                    />
+                    <div className="border-b border-[#eeeeee] px-4 py-3">
+                      <div className="text-[13.5px] font-semibold text-[#171717]">
+                        Zoiko Ecosystem
+                      </div>
+                      <div className="text-[11.5px] text-[#737373]">
+                        Connected Zoiko platforms
+                      </div>
+                    </div>
+
+                    <div className="divide-y divide-[#f4f4f5] p-1.5">
+                      {[
+                        {
+                          name: 'Zoiko Mail',
+                          url: 'https://zoikomail.com',
+                          domain: 'zoikomail.com',
+                          description: 'Business email & calendar',
+                          icon: '/ecosystem/zoikomail-icon.ico',
+                        },
+                        {
+                          name: 'Zoiko Cloud',
+                          url: 'https://zoikocloud.com',
+                          domain: 'zoikocloud.com',
+                          description: 'Cloud infrastructure & hosting',
+                          icon: '/ecosystem/zoikocloud-icon.png',
+                        },
+                        {
+                          name: 'Zoiko iD',
+                          url: 'https://zoikoid.com',
+                          domain: 'zoikoid.com',
+                          description: 'Identity & access',
+                          icon: '/ecosystem/zoikoid-icon.png',
+                        },
+                      ].map((product) => (
+                        <a
+                          key={product.domain}
+                          href={product.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          role="menuitem"
+                          onClick={() => setOpenHeaderMenu(null)}
+                          className="flex items-center justify-between gap-3 rounded-[8px] px-2.5 py-2.5 transition-colors hover:bg-[#f7faf2]"
+                        >
+                          <div className="flex min-w-0 items-center gap-3">
+                            <img
+                              src={product.icon}
+                              alt={product.name}
+                              className="h-8 w-8 shrink-0 rounded-[8px] border border-[#e5e5e5] bg-white object-contain p-1"
+                            />
+                            <div className="min-w-0">
+                              <div className="truncate text-[13px] font-semibold text-[#171717]">
+                                {product.name}
+                              </div>
+                              <div className="truncate text-[11.5px] text-[#737373]">
+                                {product.description}
+                              </div>
+                            </div>
+                          </div>
+                          <ArrowRight
+                            className="h-4 w-4 shrink-0 text-[#D8EC36] transition-transform duration-150 group-hover:translate-x-0.5"
+                            strokeWidth={2.25}
+                          />
+                        </a>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
 
               {/* Profile anchor + popover */}
               <div className="relative">
@@ -823,6 +916,10 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
                     aria-label="Account profile"
                     className="absolute right-0 top-[50px] z-50 w-[268px] rounded-[12px] border border-[#e5e5e5] bg-white p-1.5 shadow-[0_12px_32px_rgba(0,0,0,0.1)]"
                   >
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute -top-[7px] right-[34px] h-3 w-3 rotate-45 border-l border-t border-[#e5e5e5] bg-white"
+                    />
                   <div className="border-b border-[#eeeeee] px-3 py-2.5">
                     <div className="truncate text-[13.5px] font-semibold text-[#171717]">
                       {user.displayName}
@@ -891,10 +988,11 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
               )}
               </div>
             </div>
+            </div>
           </header>
 
-          <main className="flex-1 px-4 pb-10 pt-5 sm:px-6 lg:px-8">
-            <div className="mx-auto w-full max-w-[1200px]">{children}</div>
+          <main className="flex-1 px-4 pb-10 pt-5 sm:px-6">
+            <div className="w-full">{children}</div>
           </main>
         </div>
       </div>

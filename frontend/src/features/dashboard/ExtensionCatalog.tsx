@@ -86,11 +86,11 @@ function CategoryIcon({ category }: { category: ExtensionCategory }) {
       icon: <Star className="h-[18px] w-[18px] text-white" strokeWidth={1.75} />,
     },
     'Country code': {
-      bg: 'bg-[#0a7c78]',
+      bg: 'bg-[#65a30d]',
       icon: <Globe className="h-[18px] w-[18px] text-white" strokeWidth={1.75} />,
     },
     General: {
-      bg: 'bg-[#062038]',
+      bg: 'bg-[#181a15]',
       icon: <Layers className="h-[18px] w-[18px] text-white" strokeWidth={1.75} />,
     },
   };
@@ -417,9 +417,9 @@ export function ExtensionCatalog({ launchQuery }: ExtensionCatalogProps) {
         <div className="space-y-4">
           <PurchaseStepper currentStep={1} cartCount={cartItems.length} />
 
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-[12px] border border-[#0a7c78]/35 bg-[#f4fbf8] px-5 py-3.5 shadow-[0_2px_10px_rgba(10,124,120,0.08)]">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-[12px] border border-[#65a30d]/35 bg-[#f4fbf8] px-5 py-3.5 shadow-[0_2px_10px_rgba(10,124,120,0.08)]">
             <div className="flex items-center gap-3">
-              <div className="flex h-9 w-9 items-center justify-center rounded-full bg-[#0a7c78] text-white">
+              <div className="flex h-9 w-9 items-center justify-center rounded-full bg-[#D8EC36] font-semibold text-[#181a15]">
                 <ShoppingCart className="h-4 w-4" strokeWidth={2} />
               </div>
               <div>
@@ -439,7 +439,7 @@ export function ExtensionCatalog({ launchQuery }: ExtensionCatalogProps) {
 
             <Link
               href="/cart"
-              className="inline-flex h-10 items-center gap-2 rounded-[8px] bg-[#0a7c78] px-5 text-[13.5px] font-medium text-white transition-colors hover:bg-[#086965]"
+              className="inline-flex h-10 items-center gap-2 rounded-[8px] bg-[#D8EC36] px-5 text-[13.5px] font-medium font-semibold text-[#181a15] transition-colors hover:bg-[#086965]"
             >
               <span>View Cart</span>
               <ArrowRight className="h-4 w-4" strokeWidth={2} />
@@ -540,7 +540,7 @@ export function ExtensionCatalog({ launchQuery }: ExtensionCatalogProps) {
           {checking && (
             <div className="rounded-[12px] border border-[#e5e5e5] bg-white p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
               <div className="flex items-center gap-3 text-[14px] font-medium text-[#171717]">
-                <span className="h-4 w-4 animate-spin rounded-full border-2 border-[#0a7c78] border-t-transparent" />
+                <span className="h-4 w-4 animate-spin rounded-full border-2 border-[#65a30d] border-t-transparent" />
                 <span>
                   Checking live availability for <span className="font-mono">{activeSearch.brandLabel}</span> across
                   supported extensions…
@@ -563,7 +563,7 @@ export function ExtensionCatalog({ launchQuery }: ExtensionCatalogProps) {
                     key={item.domainName}
                     className={`rounded-[12px] border-2 p-5 shadow-[0_4px_16px_rgba(0,0,0,0.04)] ${
                       isAvail
-                        ? 'border-[#0a7c78] bg-[#f4fbf8]'
+                        ? 'border-[#65a30d] bg-[#f4fbf8]'
                         : item.checkFailed
                           ? 'border-[#d97706]/40 bg-[#fffbeb]'
                           : 'border-[#d4d4d4] bg-white'
@@ -575,7 +575,7 @@ export function ExtensionCatalog({ launchQuery }: ExtensionCatalogProps) {
                           <span
                             className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11.5px] font-semibold uppercase tracking-[0.04em] ${
                               isAvail
-                                ? 'bg-[#0a7c78] text-white'
+                                ? 'bg-[#D8EC36] font-semibold text-[#181a15]'
                                 : item.checkFailed
                                   ? 'bg-[#fef3c7] text-[#92400e]'
                                   : 'bg-[#e5e5e5] text-[#404040]'
@@ -628,7 +628,7 @@ export function ExtensionCatalog({ launchQuery }: ExtensionCatalogProps) {
                             >
                               {cartNameSet.has(item.domainName.toLowerCase()) ? (
                                 <>
-                                  <Check className="h-4 w-4 text-[#0a7c78]" strokeWidth={2.25} />
+                                  <Check className="h-4 w-4 text-[#4d7c0f]" strokeWidth={2.25} />
                                   In Cart
                                 </>
                               ) : (
@@ -690,7 +690,7 @@ export function ExtensionCatalog({ launchQuery }: ExtensionCatalogProps) {
                   <button
                     type="button"
                     onClick={clearLiveSearch}
-                    className="ml-1 text-[12.5px] font-medium text-[#0a6662] underline underline-offset-4 hover:text-[#085350] cursor-pointer"
+                    className="ml-1 text-[12.5px] font-medium text-[#4d7c0f] underline underline-offset-4 hover:text-[#365314] cursor-pointer"
                   >
                     Clear results
                   </button>
@@ -716,7 +716,7 @@ export function ExtensionCatalog({ launchQuery }: ExtensionCatalogProps) {
                       >
                         <div className="flex min-w-[210px] items-center gap-3">
                           {isAvail ? (
-                            <CheckCircle2 className="h-4 w-4 shrink-0 text-[#0a7c78]" />
+                            <CheckCircle2 className="h-4 w-4 shrink-0 text-[#4d7c0f]" />
                           ) : item.checkFailed ? (
                             <AlertCircle className="h-4 w-4 shrink-0 text-[#d97706]" />
                           ) : (
@@ -769,7 +769,7 @@ export function ExtensionCatalog({ launchQuery }: ExtensionCatalogProps) {
                               >
                                 {cartNameSet.has(item.domainName.toLowerCase()) ? (
                                   <>
-                                    <Check className="h-3.5 w-3.5 text-[#0a7c78]" strokeWidth={2.25} />
+                                    <Check className="h-3.5 w-3.5 text-[#4d7c0f]" strokeWidth={2.25} />
                                     In Cart
                                   </>
                                 ) : (
@@ -846,7 +846,7 @@ export function ExtensionCatalog({ launchQuery }: ExtensionCatalogProps) {
                   onChange={(e) => setCurrentPricesOnly(e.target.checked)}
                   className="peer sr-only"
                 />
-                <span className="flex h-4 w-4 items-center justify-center rounded-[4px] border border-[#d4d4d4] bg-white transition-colors duration-150 peer-checked:border-[#0a7c78] peer-checked:bg-[#0a7c78]">
+                <span className="flex h-4 w-4 items-center justify-center rounded-[4px] border border-[#d4d4d4] bg-white transition-colors duration-150 peer-checked:border-[#65a30d] peer-checked:bg-[#65a30d]">
                   {currentPricesOnly && <Check className="h-3 w-3 text-white" strokeWidth={2.2} />}
                 </span>
               </span>
@@ -899,7 +899,7 @@ export function ExtensionCatalog({ launchQuery }: ExtensionCatalogProps) {
                   setCategory('all');
                   setCurrentPricesOnly(false);
                 }}
-                className="mt-2 text-[13px] font-medium text-[#0a6662] underline underline-offset-4 cursor-pointer"
+                className="mt-2 text-[13px] font-medium text-[#4d7c0f] underline underline-offset-4 cursor-pointer"
               >
                 Reset filters
               </button>
@@ -972,7 +972,7 @@ export function ExtensionCatalog({ launchQuery }: ExtensionCatalogProps) {
                   {ext.hasSpecialRequirements ? (
                     <RequirementsBadge summary={ext.requirementSummary} size="md" />
                   ) : (
-                    <span className="inline-flex items-center gap-2 rounded-full bg-[#e8f5f0] px-3 py-1.5 text-[12px] font-medium leading-[15px] text-[#0a6662]">
+                    <span className="inline-flex items-center gap-2 rounded-full bg-[#ecfccb] px-3 py-1.5 text-[12px] font-medium leading-[15px] text-[#4d7c0f]">
                       <Check className="h-3.5 w-3.5 shrink-0" strokeWidth={2} />
                       <span>No special requirements</span>
                     </span>
@@ -992,7 +992,7 @@ export function ExtensionCatalog({ launchQuery }: ExtensionCatalogProps) {
                   <button
                     type="button"
                     onClick={() => setDetailsExt(ext)}
-                    className="text-[12.5px] font-medium text-[#0a6662] underline underline-offset-4 transition-colors hover:text-[#085350] cursor-pointer"
+                    className="text-[12.5px] font-medium text-[#4d7c0f] underline underline-offset-4 transition-colors hover:text-[#365314] cursor-pointer"
                   >
                     View details
                   </button>
