@@ -96,6 +96,526 @@ export function getPhoneDigitBounds(
   return { min: 6, max: e164Max };
 }
 
+export interface PostalCodeSpec {
+  /** Minimum character length (including any separator). */
+  min: number;
+  /** Maximum character length (including any separator). */
+  max: number;
+  /** Digits only (no letters). */
+  numericOnly: boolean;
+  /** Characters allowed while typing. */
+  allowedChars: RegExp;
+  /** Full-string validation pattern (matched against trimmed uppercase value). */
+  pattern: RegExp;
+  /** Example shown in input placeholder. */
+  placeholder: string;
+  /** Human-readable format description for error messages. */
+  formatHint: string;
+  /** True for countries/territories without a mandatory postal code system. */
+  optional?: boolean;
+}
+
+const DEFAULT_POSTAL_SPEC: PostalCodeSpec = {
+  min: 2,
+  max: 12,
+  numericOnly: false,
+  allowedChars: /[0-9A-Za-z\s-]/g,
+  pattern: /^[0-9A-Za-z][0-9A-Za-z\s-]{0,10}[0-9A-Za-z]$/,
+  placeholder: '10001',
+  formatHint: '2–12 characters',
+};
+
+function digitsSpec(len: number, placeholder: string, pattern?: RegExp): PostalCodeSpec {
+  return {
+    min: len,
+    max: len,
+    numericOnly: true,
+    allowedChars: /[0-9]/g,
+    pattern: pattern ?? new RegExp(`^\\d{${len}}$`),
+    placeholder,
+    formatHint: `${len} digits`,
+  };
+}
+
+function digitsRangeSpec(min: number, max: number, placeholder: string): PostalCodeSpec {
+  return {
+    min,
+    max,
+    numericOnly: true,
+    allowedChars: /[0-9]/g,
+    pattern: new RegExp(`^\\d{${min},${max}}$`),
+    placeholder,
+    formatHint: `${min}–${max} digits`,
+  };
+}
+
+function optionalPostalSpec(placeholder = 'Optional'): PostalCodeSpec {
+  return {
+    min: 0,
+    max: 12,
+    numericOnly: false,
+    allowedChars: /[0-9A-Za-z\s-]/g,
+    pattern: /^([0-9A-Za-z\s-]{2,12})?$/,
+    placeholder,
+    formatHint: 'optional',
+    optional: true,
+  };
+}
+
+/**
+ * Country-specific postal code formats (ISO 3166-1 alpha-2) derived from CLDR / UPU standards.
+ */
+export const COUNTRY_POSTAL_SPECS: Record<string, PostalCodeSpec> = {
+  US: {
+    min: 5,
+    max: 10,
+    numericOnly: false,
+    allowedChars: /[0-9-]/g,
+    pattern: /^\d{5}(-\d{4})?$/,
+    placeholder: '78701',
+    formatHint: '5 digits (or 12345-6789)',
+  },
+  CA: {
+    min: 6,
+    max: 7,
+    numericOnly: false,
+    allowedChars: /[0-9A-Za-z\s]/g,
+    pattern: /^[ABCEGHJ-NPRSTVXY]\d[ABCEGHJ-NPRSTV-Z]\s?\d[ABCEGHJ-NPRSTV-Z]\d$/,
+    placeholder: 'K1A 0B1',
+    formatHint: '6 characters (e.g. K1A 0B1)',
+  },
+  MX: digitsSpec(5, '01000'),
+  GB: {
+    min: 5,
+    max: 8,
+    numericOnly: false,
+    allowedChars: /[0-9A-Za-z\s]/g,
+    pattern: /^(GIR\s?0AA|[A-Z]{1,2}\d[A-Z\d]?\s?\d[A-Z]{2})$/,
+    placeholder: 'SW1A 1AA',
+    formatHint: 'UK postcode (e.g. SW1A 1AA)',
+  },
+  IE: {
+    min: 7,
+    max: 8,
+    numericOnly: false,
+    allowedChars: /[0-9A-Za-z\s]/g,
+    pattern: /^[AC-FHKNPRTV-Y]\d{2}\s?[0-9AC-FHKNPRTV-Y]{4}$|^[D]6W\s?[0-9AC-FHKNPRTV-Y]{4}$/,
+    placeholder: 'D02 X285',
+    formatHint: 'Eircode (e.g. D02 X285)',
+  },
+  DE: digitsSpec(5, '10115'),
+  FR: digitsSpec(5, '75001'),
+  ES: digitsSpec(5, '28001'),
+  IT: digitsSpec(5, '00118'),
+  NL: {
+    min: 6,
+    max: 7,
+    numericOnly: false,
+    allowedChars: /[0-9A-Za-z\s]/g,
+    pattern: /^\d{4}\s?[A-Z]{2}$/,
+    placeholder: '1012 JS',
+    formatHint: '4 digits + 2 letters (e.g. 1012 JS)',
+  },
+  BE: digitsSpec(4, '1000'),
+  CH: digitsSpec(4, '8001'),
+  AT: digitsSpec(4, '1010'),
+  DK: digitsSpec(4, '1050'),
+  NO: digitsSpec(4, '0150'),
+  SE: {
+    min: 5,
+    max: 6,
+    numericOnly: false,
+    allowedChars: /[0-9\s]/g,
+    pattern: /^\d{3}\s?\d{2}$/,
+    placeholder: '111 22',
+    formatHint: '5 digits (e.g. 111 22)',
+  },
+  FI: digitsSpec(5, '00100'),
+  PL: {
+    min: 5,
+    max: 6,
+    numericOnly: false,
+    allowedChars: /[0-9-]/g,
+    pattern: /^\d{2}-\d{3}$|^\d{5}$/,
+    placeholder: '00-001',
+    formatHint: '5 digits (e.g. 00-001)',
+  },
+  PT: {
+    min: 7,
+    max: 8,
+    numericOnly: false,
+    allowedChars: /[0-9-]/g,
+    pattern: /^\d{4}-\d{3}$|^\d{7}$/,
+    placeholder: '1000-001',
+    formatHint: '7 digits (e.g. 1000-001)',
+  },
+  CZ: {
+    min: 5,
+    max: 6,
+    numericOnly: false,
+    allowedChars: /[0-9\s]/g,
+    pattern: /^\d{3}\s?\d{2}$/,
+    placeholder: '110 00',
+    formatHint: '5 digits (e.g. 110 00)',
+  },
+  SK: {
+    min: 5,
+    max: 6,
+    numericOnly: false,
+    allowedChars: /[0-9\s]/g,
+    pattern: /^\d{3}\s?\d{2}$/,
+    placeholder: '811 01',
+    formatHint: '5 digits (e.g. 811 01)',
+  },
+  GR: {
+    min: 5,
+    max: 6,
+    numericOnly: false,
+    allowedChars: /[0-9\s]/g,
+    pattern: /^\d{3}\s?\d{2}$/,
+    placeholder: '105 57',
+    formatHint: '5 digits (e.g. 105 57)',
+  },
+  HU: digitsSpec(4, '1011'),
+  RO: digitsSpec(6, '010011'),
+  BG: digitsSpec(4, '1000'),
+  HR: digitsSpec(5, '10000'),
+  SI: digitsSpec(4, '1000'),
+  EE: digitsSpec(5, '10111'),
+  LV: {
+    min: 4,
+    max: 7,
+    numericOnly: false,
+    allowedChars: /[0-9A-Za-z-]/g,
+    pattern: /^(LV-)?\d{4}$/,
+    placeholder: '1010',
+    formatHint: '4 digits (e.g. LV-1010)',
+  },
+  LT: {
+    min: 5,
+    max: 8,
+    numericOnly: false,
+    allowedChars: /[0-9A-Za-z-]/g,
+    pattern: /^(LT-)?\d{5}$/,
+    placeholder: '01100',
+    formatHint: '5 digits (e.g. 01100)',
+  },
+  LU: digitsSpec(4, '1111'),
+  IS: digitsSpec(3, '101'),
+  CY: digitsSpec(4, '1010'),
+  MT: {
+    min: 7,
+    max: 8,
+    numericOnly: false,
+    allowedChars: /[0-9A-Za-z\s]/g,
+    pattern: /^[A-Z]{3}\s?\d{4}$/,
+    placeholder: 'VLT 1117',
+    formatHint: '3 letters + 4 digits (e.g. VLT 1117)',
+  },
+  UA: digitsSpec(5, '01001'),
+  BY: digitsSpec(6, '220004'),
+  RS: digitsSpec(5, '11000'),
+  BA: digitsSpec(5, '71000'),
+  MK: digitsSpec(4, '1000'),
+  ME: digitsSpec(5, '81000'),
+  AL: digitsSpec(4, '1001'),
+  MD: {
+    min: 4,
+    max: 7,
+    numericOnly: false,
+    allowedChars: /[0-9A-Za-z-]/g,
+    pattern: /^(MD-)?\d{4}$/,
+    placeholder: '2001',
+    formatHint: '4 digits',
+  },
+  AD: {
+    min: 5,
+    max: 5,
+    numericOnly: false,
+    allowedChars: /[0-9A-Za-z]/g,
+    pattern: /^AD\d{3}$/,
+    placeholder: 'AD500',
+    formatHint: 'AD + 3 digits',
+  },
+  MC: digitsSpec(5, '98000'),
+  LI: digitsSpec(4, '9490'),
+  SM: digitsSpec(5, '47890'),
+  VA: digitsSpec(5, '00120'),
+  TR: digitsSpec(5, '06100'),
+  RU: digitsSpec(6, '101000'),
+  IN: digitsSpec(6, '500001', /^[1-9]\d{5}$/),
+  SG: digitsSpec(6, '018956'),
+  JP: {
+    min: 7,
+    max: 8,
+    numericOnly: false,
+    allowedChars: /[0-9-]/g,
+    pattern: /^\d{3}-\d{4}$|^\d{7}$/,
+    placeholder: '100-0001',
+    formatHint: '7 digits (e.g. 100-0001)',
+  },
+  KR: digitsSpec(5, '03000'),
+  CN: digitsSpec(6, '100000'),
+  TW: digitsRangeSpec(3, 6, '100'),
+  AU: digitsSpec(4, '2000'),
+  NZ: digitsSpec(4, '6011'),
+  ID: digitsSpec(5, '10110'),
+  MY: digitsSpec(5, '50000'),
+  TH: digitsSpec(5, '10100'),
+  PH: digitsSpec(4, '1000'),
+  VN: digitsRangeSpec(5, 6, '100000'),
+  PK: digitsSpec(5, '44000'),
+  BD: digitsSpec(4, '1000'),
+  LK: digitsSpec(5, '00100'),
+  NP: digitsSpec(5, '44600'),
+  KH: digitsRangeSpec(5, 6, '12000'),
+  MM: digitsSpec(5, '11181'),
+  LA: digitsSpec(5, '01000'),
+  MN: digitsSpec(5, '14200'),
+  KZ: digitsSpec(6, '010000'),
+  UZ: digitsSpec(6, '100000'),
+  AZ: {
+    min: 4,
+    max: 7,
+    numericOnly: false,
+    allowedChars: /[0-9A-Za-z\s-]/g,
+    pattern: /^(AZ\s?)?\d{4}$/,
+    placeholder: 'AZ1000',
+    formatHint: '4 digits (e.g. AZ1000)',
+  },
+  GE: digitsSpec(4, '0100'),
+  AM: digitsSpec(4, '0010'),
+  KG: digitsSpec(6, '720000'),
+  TJ: digitsSpec(6, '734000'),
+  TM: digitsSpec(6, '744000'),
+  AF: digitsSpec(4, '1001'),
+  MV: digitsSpec(5, '20026'),
+  BT: digitsSpec(5, '11001'),
+  BN: {
+    min: 6,
+    max: 6,
+    numericOnly: false,
+    allowedChars: /[0-9A-Za-z]/g,
+    pattern: /^[A-Z]{2}\d{4}$/,
+    placeholder: 'BB3713',
+    formatHint: '2 letters + 4 digits (e.g. BB3713)',
+  },
+  IL: digitsRangeSpec(5, 7, '6100001'),
+  SA: digitsSpec(5, '11564'),
+  JO: digitsSpec(5, '11118'),
+  LB: {
+    min: 4,
+    max: 9,
+    numericOnly: false,
+    allowedChars: /[0-9\s]/g,
+    pattern: /^\d{4}(\s?\d{4})?$/,
+    placeholder: '1107 2020',
+    formatHint: '4 or 8 digits',
+  },
+  KW: digitsSpec(5, '13001'),
+  OM: digitsSpec(3, '100'),
+  BH: digitsRangeSpec(3, 4, '317'),
+  IQ: digitsSpec(5, '10001'),
+  IR: {
+    min: 10,
+    max: 11,
+    numericOnly: false,
+    allowedChars: /[0-9-]/g,
+    pattern: /^\d{5}-?\d{5}$/,
+    placeholder: '11369-11111',
+    formatHint: '10 digits',
+  },
+  PS: digitsSpec(3, '100'),
+  BR: {
+    min: 8,
+    max: 9,
+    numericOnly: false,
+    allowedChars: /[0-9-]/g,
+    pattern: /^\d{5}-?\d{3}$/,
+    placeholder: '01001-000',
+    formatHint: '8 digits (e.g. 01001-000)',
+  },
+  AR: {
+    min: 4,
+    max: 8,
+    numericOnly: false,
+    allowedChars: /[0-9A-Za-z]/g,
+    pattern: /^([A-Z]\d{4}[A-Z]{3}|\d{4})$/,
+    placeholder: 'C1001AAA',
+    formatHint: '4 digits or CPA (e.g. C1001AAA)',
+  },
+  CL: digitsSpec(7, '8320000'),
+  CO: digitsSpec(6, '110111'),
+  PE: digitsSpec(5, '15001'),
+  EC: digitsSpec(6, '170150'),
+  VE: digitsSpec(4, '1010'),
+  UY: digitsSpec(5, '11000'),
+  PY: digitsRangeSpec(4, 6, '1209'),
+  BO: digitsSpec(4, '0000'),
+  CR: digitsSpec(5, '10101'),
+  GT: digitsSpec(5, '01001'),
+  HN: digitsSpec(5, '11101'),
+  SV: digitsSpec(4, '1101'),
+  NI: digitsSpec(5, '11001'),
+  CU: digitsSpec(5, '10400'),
+  DO: digitsSpec(5, '10101'),
+  HT: digitsSpec(4, '6110'),
+  BB: {
+    min: 7,
+    max: 7,
+    numericOnly: false,
+    allowedChars: /[0-9A-Za-z]/g,
+    pattern: /^BB\d{5}$/,
+    placeholder: 'BB11000',
+    formatHint: 'BB + 5 digits',
+  },
+  JM: digitsSpec(2, '01'),
+  ZA: digitsSpec(4, '0001'),
+  NG: digitsSpec(6, '100001'),
+  KE: digitsSpec(5, '00100'),
+  EG: digitsSpec(5, '11511'),
+  MA: digitsSpec(5, '10000'),
+  TN: digitsSpec(4, '1000'),
+  DZ: digitsSpec(5, '16000'),
+  ET: digitsSpec(4, '1000'),
+  TZ: digitsSpec(5, '11101'),
+  ZM: digitsSpec(5, '10101'),
+  MZ: digitsSpec(4, '1100'),
+  MG: digitsSpec(3, '101'),
+  MU: digitsSpec(5, '11101'),
+  SN: digitsSpec(5, '12500'),
+  SD: digitsSpec(5, '11111'),
+  NA: digitsSpec(5, '10001'),
+  LS: digitsSpec(3, '100'),
+  SZ: {
+    min: 4,
+    max: 4,
+    numericOnly: false,
+    allowedChars: /[0-9A-Za-z]/g,
+    pattern: /^[A-Z]\d{3}$/,
+    placeholder: 'H100',
+    formatHint: '1 letter + 3 digits',
+  },
+  NE: digitsSpec(4, '8001'),
+  GN: digitsSpec(3, '001'),
+  GW: digitsSpec(4, '1000'),
+  CV: digitsSpec(4, '7600'),
+  LR: digitsSpec(4, '1000'),
+  AE: optionalPostalSpec('Optional (e.g. 00000)'),
+  HK: optionalPostalSpec('Optional'),
+  QA: optionalPostalSpec('Optional'),
+  PA: optionalPostalSpec('Optional'),
+  BS: optionalPostalSpec('Optional'),
+  AG: optionalPostalSpec('Optional'),
+  BZ: optionalPostalSpec('Optional'),
+  BJ: optionalPostalSpec('Optional'),
+  BW: optionalPostalSpec('Optional'),
+  BF: optionalPostalSpec('Optional'),
+  BI: optionalPostalSpec('Optional'),
+  CM: optionalPostalSpec('Optional'),
+  CF: optionalPostalSpec('Optional'),
+  TD: optionalPostalSpec('Optional'),
+  KM: optionalPostalSpec('Optional'),
+  CG: optionalPostalSpec('Optional'),
+  CD: optionalPostalSpec('Optional'),
+  CI: optionalPostalSpec('Optional'),
+  DJ: optionalPostalSpec('Optional'),
+  DM: optionalPostalSpec('Optional'),
+  GQ: optionalPostalSpec('Optional'),
+  ER: optionalPostalSpec('Optional'),
+  FJ: optionalPostalSpec('Optional'),
+  GA: optionalPostalSpec('Optional'),
+  GM: optionalPostalSpec('Optional'),
+  GH: optionalPostalSpec('Optional'),
+  GD: optionalPostalSpec('Optional'),
+  GY: optionalPostalSpec('Optional'),
+  KI: optionalPostalSpec('Optional'),
+  KP: optionalPostalSpec('Optional'),
+  LY: optionalPostalSpec('Optional'),
+  MW: optionalPostalSpec('Optional'),
+  ML: optionalPostalSpec('Optional'),
+  MR: optionalPostalSpec('Optional'),
+  NR: optionalPostalSpec('Optional'),
+  PW: optionalPostalSpec('Optional'),
+  RW: optionalPostalSpec('Optional'),
+  KN: optionalPostalSpec('Optional'),
+  LC: optionalPostalSpec('Optional'),
+  ST: optionalPostalSpec('Optional'),
+  SC: optionalPostalSpec('Optional'),
+  SL: optionalPostalSpec('Optional'),
+  SB: optionalPostalSpec('Optional'),
+  SO: optionalPostalSpec('Optional'),
+  SR: optionalPostalSpec('Optional'),
+  SY: optionalPostalSpec('Optional'),
+  TG: optionalPostalSpec('Optional'),
+  TO: optionalPostalSpec('Optional'),
+  TT: optionalPostalSpec('Optional'),
+  TV: optionalPostalSpec('Optional'),
+  UG: optionalPostalSpec('Optional'),
+  VU: optionalPostalSpec('Optional'),
+  YE: optionalPostalSpec('Optional'),
+  ZW: optionalPostalSpec('Optional'),
+  AO: optionalPostalSpec('Optional'),
+  TL: optionalPostalSpec('Optional'),
+  SS: optionalPostalSpec('Optional'),
+  PG: digitsSpec(3, '111'),
+  WS: {
+    min: 6,
+    max: 6,
+    numericOnly: false,
+    allowedChars: /[0-9A-Za-z]/g,
+    pattern: /^WS\d{4}$/,
+    placeholder: 'WS1000',
+    formatHint: 'WS + 4 digits',
+  },
+  VC: {
+    min: 6,
+    max: 6,
+    numericOnly: false,
+    allowedChars: /[0-9A-Za-z]/g,
+    pattern: /^VC\d{4}$/,
+    placeholder: 'VC0100',
+    formatHint: 'VC + 4 digits',
+  },
+  FM: digitsSpec(5, '96941'),
+  MH: digitsSpec(5, '96960'),
+};
+
+export function getPostalCodeSpec(countryCode?: string): PostalCodeSpec {
+  if (!countryCode) return DEFAULT_POSTAL_SPEC;
+  return COUNTRY_POSTAL_SPECS[countryCode.toUpperCase()] ?? DEFAULT_POSTAL_SPEC;
+}
+
+/**
+ * Filters disallowed characters and enforces the selected country's max postal code length.
+ */
+export function trimPostalCodeToCountry(raw: string, countryCode?: string): string {
+  const spec = getPostalCodeSpec(countryCode);
+  const matches = raw.match(spec.allowedChars);
+  const cleaned = matches ? matches.join('') : '';
+  const normalized = spec.numericOnly ? cleaned : cleaned.toUpperCase();
+  return normalized.slice(0, spec.max);
+}
+
+/**
+ * Validates a postal code against the selected country's format and length rules.
+ * Returns null when valid, or a user-facing error message when invalid.
+ */
+export function validatePostalCode(postalCode: string, countryCode?: string): string | null {
+  const spec = getPostalCodeSpec(countryCode);
+  const trimmed = postalCode.trim().toUpperCase();
+
+  if (!trimmed) {
+    return spec.optional ? null : 'Enter postal code';
+  }
+
+  if (trimmed.length < spec.min || trimmed.length > spec.max || !spec.pattern.test(trimmed)) {
+    return `Enter a valid postal code (${spec.formatHint})`;
+  }
+
+  return null;
+}
+
 export const SignupProfileSchema = z
   .object({
     accountType: z.enum(['personal', 'business']),
@@ -109,9 +629,9 @@ export const SignupProfileSchema = z
       .min(1, 'Enter your phone number')
       .regex(/^[0-9\s-]+$/, 'Use digits, spaces, or hyphens only'),
     addressLine1: z.string().trim().min(3, 'Enter your street address').max(160),
-    city: z.string().trim().min(2, 'Enter your city').max(80),
-    stateRegion: z.string().trim().min(1, 'Enter state or region').max(80),
-    postalCode: z.string().trim().min(2, 'Enter postal code').max(24),
+    city: z.string().trim().min(1, 'Select or enter your city').max(80),
+    stateRegion: z.string().trim().min(1, 'Select or enter state or region').max(80),
+    postalCode: z.string().trim().max(24),
     acceptedTerms: z.literal(true, {
       error: 'Accept the Terms of Service and Registration Agreement to continue',
     }),
@@ -135,6 +655,14 @@ export const SignupProfileSchema = z
         code: z.ZodIssueCode.custom,
         path: ['companyName'],
         message: 'Enter your company or organization name',
+      });
+    }
+    const postalError = validatePostalCode(val.postalCode, val.country);
+    if (postalError) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['postalCode'],
+        message: postalError,
       });
     }
   });

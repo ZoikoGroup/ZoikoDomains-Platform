@@ -12,18 +12,29 @@ import React, {
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import {
+  Activity,
+  ArrowLeftRight,
   Bell,
   CheckCheck,
+  ChevronDown,
   ChevronsLeft,
   ChevronsRight,
+  ChevronRight,
   Globe,
+  Headphones,
+  HelpCircle,
   Home,
+  LayoutGrid,
+  Link2,
   LogOut,
   Menu,
+  Plus,
   Receipt,
   RotateCw,
   Search,
+  Shield,
   ShieldCheck,
+  ShoppingCart,
   User,
   X,
 } from 'lucide-react';
@@ -53,6 +64,15 @@ export function usePortal(): PortalContextValue {
 
 type HeaderMenu = 'notifications' | 'profile' | null;
 
+function getInitials(user: AuthUser): string {
+  const source = user.displayName?.trim() || user.email;
+  const parts = source.split(/[\s@._-]+/).filter(Boolean);
+  if (parts.length >= 2) {
+    return `${parts[0]![0] ?? ''}${parts[1]![0] ?? ''}`.toUpperCase();
+  }
+  return source.slice(0, 2).toUpperCase();
+}
+
 export function PortalShell({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
@@ -65,7 +85,9 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
   const sidebarExpanded = sidebarPinned || sidebarHovered;
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [openHeaderMenu, setOpenHeaderMenu] = useState<HeaderMenu>(null);
+  const [globalSearch, setGlobalSearch] = useState('');
   const headerMenuRef = useRef<HTMLDivElement>(null);
+  const globalSearchRef = useRef<HTMLInputElement>(null);
 
   const refreshNotifications = useCallback(async () => {
     try {
@@ -96,6 +118,17 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
       active = false;
     };
   }, [router, refreshNotifications]);
+
+  useEffect(() => {
+    function handleShortcut(event: KeyboardEvent) {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        globalSearchRef.current?.focus();
+      }
+    }
+    document.addEventListener('keydown', handleShortcut);
+    return () => document.removeEventListener('keydown', handleShortcut);
+  }, []);
 
   useEffect(() => {
     if (!openHeaderMenu) return;
@@ -139,6 +172,14 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
     router.push(item.targetRoute || '/notifications');
   }
 
+  function handleGlobalSearchSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    const cleaned = globalSearch.trim();
+    router.push(
+      cleaned ? `/domains/search?q=${encodeURIComponent(cleaned)}` : '/domains/search',
+    );
+  }
+
   if (!checked || !user) {
     return (
       <main className="flex min-h-screen items-center justify-center bg-[#f1f2f4] p-6">
@@ -147,46 +188,88 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
     );
   }
 
-  const primaryNav: Array<{ href: string; label: string; icon: React.ReactNode; matchPrefix?: boolean }> = [
-    {
-      href: '/overview',
-      label: 'Overview',
-      icon: <Home className="h-[19px] w-[19px]" strokeWidth={1.75} />,
-    },
-    {
-      href: '/domains/search',
-      label: 'Domain search',
-      icon: <Search className="h-[19px] w-[19px]" strokeWidth={1.75} />,
-    },
-    {
-      href: '/domains',
-      label: 'My domains',
-      icon: <Globe className="h-[19px] w-[19px]" strokeWidth={1.75} />,
-      matchPrefix: true,
-    },
-    {
-      href: '/renewals',
-      label: 'Renewals',
-      icon: <RotateCw className="h-[19px] w-[19px]" strokeWidth={1.75} />,
-    },
-    {
-      href: '/billing/orders',
-      label: 'Billing & orders',
-      icon: <Receipt className="h-[19px] w-[19px]" strokeWidth={1.75} />,
-      matchPrefix: true,
-    },
-  ];
+  const initials = getInitials(user);
 
-  const utilityNav: Array<{ href: string; label: string; icon: React.ReactNode }> = [
+  const navSections: Array<{
+    title: string;
+    items: Array<{
+      href: string;
+      label: string;
+      icon: React.ReactNode;
+      matchPrefix?: boolean;
+      badge?: number;
+    }>;
+  }> = [
     {
-      href: '/notifications',
-      label: 'Notifications',
-      icon: <Bell className="h-[19px] w-[19px]" strokeWidth={1.75} />,
+      title: 'WORKSPACE',
+      items: [
+        {
+          href: '/overview',
+          label: 'Overview',
+          icon: <Home className="h-[17px] w-[17px]" strokeWidth={1.75} />,
+        },
+      ],
     },
     {
-      href: '/account',
-      label: 'Account',
-      icon: <User className="h-[19px] w-[19px]" strokeWidth={1.75} />,
+      title: 'DOMAIN MANAGEMENT',
+      items: [
+        {
+          href: '/domains',
+          label: 'My Domains',
+          icon: <Globe className="h-[17px] w-[17px]" strokeWidth={1.75} />,
+          matchPrefix: true,
+        },
+        {
+          href: '/renewals',
+          label: 'Renewals & Recovery',
+          icon: <RotateCw className="h-[17px] w-[17px]" strokeWidth={1.75} />,
+        },
+        {
+          href: '/transfers',
+          label: 'Transfers',
+          icon: <ArrowLeftRight className="h-[17px] w-[17px]" strokeWidth={1.75} />,
+          matchPrefix: true,
+        },
+        {
+          href: '/dns-security',
+          label: 'DNS & Security',
+          icon: <Shield className="h-[17px] w-[17px]" strokeWidth={1.75} />,
+          matchPrefix: true,
+        },
+        {
+          href: '/connections',
+          label: 'Websites & Email',
+          icon: <Link2 className="h-[17px] w-[17px]" strokeWidth={1.75} />,
+          matchPrefix: true,
+        },
+      ],
+    },
+    {
+      title: 'ACCOUNT & BILLING',
+      items: [
+        {
+          href: '/billing/orders',
+          label: 'Billing & Orders',
+          icon: <Receipt className="h-[17px] w-[17px]" strokeWidth={1.75} />,
+          matchPrefix: true,
+        },
+      ],
+    },
+    {
+      title: 'SUPPORT',
+      items: [
+        {
+          href: '/support',
+          label: 'Help & Support',
+          icon: <Headphones className="h-[17px] w-[17px]" strokeWidth={1.75} />,
+          matchPrefix: true,
+        },
+        {
+          href: '/status',
+          label: 'Service Status',
+          icon: <Activity className="h-[17px] w-[17px]" strokeWidth={1.75} />,
+        },
+      ],
     },
   ];
 
@@ -197,37 +280,169 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
     return false;
   }
 
-  function renderNavLink(
-    item: { href: string; label: string; icon: React.ReactNode; matchPrefix?: boolean },
-    forceExpanded = false,
-  ) {
-    const active = isNavActive(item.href, item.matchPrefix);
-    const showLabel = forceExpanded || sidebarExpanded;
+  function renderSidebarContent(forceExpanded = false) {
+    if (!user) return null;
+    const expanded = forceExpanded || sidebarExpanded;
 
     return (
-      <Link
-        key={item.href}
-        href={item.href}
-        aria-label={item.label}
-        aria-current={active ? 'page' : undefined}
-        onClick={() => setMobileMenuOpen(false)}
-        className={`group relative flex h-11 w-full items-center justify-start overflow-hidden rounded-[10px] px-[12.5px] transition-[background-color,color,box-shadow] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-          active
-            ? 'bg-white text-[#0a7c78] shadow-[0_1px_3px_rgba(0,0,0,0.08)]'
-            : 'text-[#525866] hover:bg-white/60 hover:text-[#171717]'
-        }`}
-      >
-        <span className="shrink-0">{item.icon}</span>
-        <span
-          className={`overflow-hidden whitespace-nowrap text-[13.5px] font-medium transition-[max-width,opacity,margin] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-            showLabel ? 'ml-3 max-w-[145px] opacity-100' : 'ml-0 max-w-0 opacity-0'
-          } ${
-            active ? 'text-[#171717]' : 'text-[#525866] group-hover:text-[#171717]'
-          }`}
-        >
-          {item.label}
-        </span>
-      </Link>
+      <>
+        <div className="space-y-4">
+          <div className={`flex flex-col ${expanded ? 'items-start' : 'items-center'}`}>
+            <Link
+              href="/overview"
+              onClick={() => setMobileMenuOpen(false)}
+              className="inline-flex items-center focus:outline-none"
+            >
+              {expanded ? (
+                <BrandMark size="sm" tone="dark" />
+              ) : (
+                <img
+                  src="/brand/PNG/zoikodomains-icon-png.png"
+                  alt="Zoiko Domains"
+                  className="h-8 w-8 rounded-[7px] object-contain"
+                />
+              )}
+            </Link>
+            <p
+              className={`overflow-hidden whitespace-nowrap text-[11.5px] font-medium text-[#9ca394] transition-[max-height,opacity,margin] duration-200 ${
+                expanded ? 'mt-1 max-h-5 opacity-100' : 'mt-0 max-h-0 opacity-0'
+              }`}
+            >
+              Customer Portal
+            </p>
+          </div>
+
+          <Link
+            href="/domains/search"
+            aria-label="Find a Domain"
+            onClick={() => setMobileMenuOpen(false)}
+            className={`flex h-10 items-center justify-center rounded-[8px] bg-[#D8EC36] text-[13.5px] font-semibold text-[#181a15] shadow-[0_1px_2px_rgba(0,0,0,0.2)] transition-all duration-150 hover:bg-[#cbe028] ${
+              expanded ? 'w-full gap-2 px-3' : 'mx-auto w-10 px-0'
+            }`}
+          >
+            <Plus className="h-4 w-4 shrink-0" strokeWidth={2.25} />
+            <span
+              className={`overflow-hidden whitespace-nowrap transition-[max-width,opacity] duration-200 ${
+                expanded ? 'max-w-[140px] opacity-100' : 'max-w-0 opacity-0'
+              }`}
+            >
+              Find a Domain
+            </span>
+          </Link>
+
+          <nav aria-label="Primary navigation" className="space-y-3">
+            {navSections.map((section) => (
+              <div key={section.title}>
+                <div
+                  className={`overflow-hidden whitespace-nowrap px-2.5 text-[10.5px] font-semibold tracking-[0.06em] text-[#7a8072] transition-[max-height,opacity,margin] duration-200 ${
+                    expanded ? 'mb-1.5 max-h-5 opacity-100' : 'mb-0 max-h-0 opacity-0'
+                  }`}
+                >
+                  {section.title}
+                </div>
+                <div className="space-y-0.5">
+                  {section.items.map((item) => {
+                    const active = isNavActive(item.href, item.matchPrefix);
+                    return (
+                      <Link
+                        key={item.href}
+                        href={item.href}
+                        aria-label={item.label}
+                        aria-current={active ? 'page' : undefined}
+                        onClick={() => setMobileMenuOpen(false)}
+                        className={`relative flex h-9 items-center rounded-[8px] px-2.5 text-[13px] font-medium transition-colors duration-150 ${
+                          expanded ? 'justify-between' : 'justify-center'
+                        } ${
+                          active
+                            ? 'bg-[#D8EC36]/20 text-white ring-1 ring-[#D8EC36]/30'
+                            : 'text-[#c8cdc2] hover:bg-white/[0.06] hover:text-white'
+                        }`}
+                      >
+                        <span className="flex min-w-0 items-center">
+                          <span className={`shrink-0 ${active ? 'text-[#D8EC36]' : 'text-[#9ca394]'}`}>
+                            {item.icon}
+                          </span>
+                          <span
+                            className={`overflow-hidden whitespace-nowrap transition-[max-width,opacity,margin] duration-200 ${
+                              expanded ? 'ml-2.5 max-w-[140px] opacity-100' : 'ml-0 max-w-0 opacity-0'
+                            }`}
+                          >
+                            {item.label}
+                          </span>
+                        </span>
+                        {item.badge !== undefined && expanded && (
+                          <span className="rounded-full bg-[#D8EC36] px-1.5 py-0.5 font-[family-name:var(--font-mono)] text-[10.5px] font-semibold tabular-nums text-[#181a15]">
+                            {item.badge > 9 ? '9+' : item.badge}
+                          </span>
+                        )}
+                        {item.badge !== undefined && !expanded && (
+                          <span
+                            aria-hidden="true"
+                            className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-[#D8EC36]"
+                          />
+                        )}
+                      </Link>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+          </nav>
+        </div>
+
+        <div className="mt-4 space-y-2">
+          {!forceExpanded && (
+            <button
+              type="button"
+              onClick={() => setSidebarPinned((v) => !v)}
+              aria-label={sidebarPinned ? 'Auto-collapse sidebar' : 'Keep sidebar expanded'}
+              className={`flex h-8 w-full items-center rounded-[8px] px-2.5 text-[12px] font-medium text-[#9ca394] transition-colors hover:bg-white/[0.06] hover:text-white cursor-pointer ${
+                expanded ? 'justify-start gap-2.5' : 'justify-center'
+              }`}
+            >
+              {sidebarPinned ? (
+                <ChevronsLeft className="h-4 w-4 shrink-0" strokeWidth={1.75} />
+              ) : (
+                <ChevronsRight className="h-4 w-4 shrink-0" strokeWidth={1.75} />
+              )}
+              <span
+                className={`overflow-hidden whitespace-nowrap transition-[max-width,opacity] duration-200 ${
+                  expanded ? 'max-w-[130px] opacity-100' : 'max-w-0 opacity-0'
+                }`}
+              >
+                {sidebarPinned ? 'Auto-collapse' : 'Keep open'}
+              </span>
+            </button>
+          )}
+
+          <Link
+            href="/account"
+            onClick={() => setMobileMenuOpen(false)}
+            className={`flex items-center rounded-[10px] border border-white/10 bg-white/[0.05] transition-colors hover:border-white/20 hover:bg-white/[0.08] ${
+              expanded ? 'gap-2.5 p-2.5' : 'justify-center p-1.5'
+            }`}
+          >
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#D8EC36] text-[12px] font-bold text-[#181a15]">
+              {initials}
+            </span>
+            <div
+              className={`min-w-0 overflow-hidden transition-[max-width,opacity] duration-200 ${
+                expanded ? 'max-w-[140px] flex-1 opacity-100' : 'max-w-0 opacity-0'
+              }`}
+            >
+              <div className="truncate text-[12.5px] font-semibold text-white">
+                {user.displayName}
+              </div>
+              <div className="truncate font-[family-name:var(--font-mono)] text-[11px] text-[#9ca394]">
+                {user.email}
+              </div>
+            </div>
+            {expanded && (
+              <ChevronRight className="h-4 w-4 shrink-0 text-[#9ca394]" strokeWidth={1.75} />
+            )}
+          </Link>
+        </div>
+      </>
     );
   }
 
@@ -235,308 +450,328 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
     <PortalContext.Provider
       value={{ user, notifications, unreadCount, refreshNotifications }}
     >
-      <div className="flex min-h-screen flex-col bg-[#f1f2f4] text-[#171717]">
-        {/* Top frame bar */}
-        <header className="flex h-14 shrink-0 items-center justify-between gap-4 bg-[#f1f2f4] px-4 lg:px-5">
-          <div className="flex items-center gap-3">
-            <button
-              type="button"
-              aria-label="Open navigation menu"
-              onClick={() => setMobileMenuOpen(true)}
-              className="flex h-9 w-9 items-center justify-center rounded-[8px] text-[#525252] hover:bg-white/70 hover:text-[#171717] lg:hidden cursor-pointer"
-            >
-              <Menu className="h-5 w-5" strokeWidth={1.75} />
-            </button>
+      <div className="flex min-h-screen bg-[#f4f5f4] text-[#171717]">
+        {/* Desktop left sidebar: dark graphite, collapsed by default, expands on mouse hover */}
+        <aside
+          onMouseEnter={() => setSidebarHovered(true)}
+          onMouseLeave={() => setSidebarHovered(false)}
+          className={`hidden shrink-0 flex-col justify-between overflow-hidden border-r border-[#2a2d25] bg-[#181a15] py-4 transition-[width,padding] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] lg:flex ${
+            sidebarExpanded ? 'w-[236px] px-3.5' : 'w-[68px] px-2.5'
+          }`}
+        >
+          {renderSidebarContent(false)}
+        </aside>
 
-            <Link href="/overview" className="focus:outline-none">
-              <BrandMark size="sm" />
-            </Link>
-          </div>
-
-          <div ref={headerMenuRef} className="relative flex items-center gap-2.5">
-            {/* Notifications icon button */}
-            <button
-              type="button"
-              aria-label={
-                unreadCount > 0 ? `Notifications (${unreadCount} unread)` : 'Notifications'
-              }
-              aria-expanded={openHeaderMenu === 'notifications'}
-              aria-haspopup="menu"
-              onClick={() =>
-                setOpenHeaderMenu((prev) =>
-                  prev === 'notifications' ? null : 'notifications',
-                )
-              }
-              className={`relative flex h-10 w-10 items-center justify-center rounded-full border transition-colors duration-150 cursor-pointer ${
-                openHeaderMenu === 'notifications'
-                  ? 'border-[#0a7c78] bg-white text-[#0a7c78] shadow-[0_1px_3px_rgba(0,0,0,0.08)]'
-                  : 'border-[#d8dce3] bg-white/80 text-[#334155] hover:border-[#c6ccd6] hover:bg-white hover:text-[#171717]'
-              }`}
-            >
-              <Bell className="h-[18px] w-[18px]" strokeWidth={1.75} />
-              {unreadCount > 0 && (
-                <span
-                  aria-hidden="true"
-                  className="absolute -right-1 -top-1 flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-[#e11d48] px-1 text-[10.5px] font-semibold leading-none tabular-nums text-white ring-2 ring-[#f1f2f4]"
-                >
-                  {unreadCount > 9 ? '9+' : unreadCount}
-                </span>
-              )}
-            </button>
-
-            {/* Profile icon button */}
-            <button
-              type="button"
-              aria-label="Account profile menu"
-              aria-expanded={openHeaderMenu === 'profile'}
-              aria-haspopup="menu"
-              onClick={() =>
-                setOpenHeaderMenu((prev) => (prev === 'profile' ? null : 'profile'))
-              }
-              className={`flex h-10 w-10 items-center justify-center rounded-full border transition-colors duration-150 cursor-pointer ${
-                openHeaderMenu === 'profile'
-                  ? 'border-[#0a7c78] bg-white text-[#0a7c78] shadow-[0_1px_3px_rgba(0,0,0,0.08)]'
-                  : 'border-[#d8dce3] bg-white/80 text-[#334155] hover:border-[#c6ccd6] hover:bg-white hover:text-[#171717]'
-              }`}
-            >
-              <User className="h-[18px] w-[18px]" strokeWidth={1.75} />
-            </button>
-
-            {/* Notifications popover */}
-            {openHeaderMenu === 'notifications' && (
-              <div
-                role="menu"
-                aria-label="Notifications"
-                className="absolute right-0 top-12 z-50 w-[330px] rounded-[12px] border border-[#e5e5e5] bg-white shadow-[0_12px_32px_rgba(0,0,0,0.1)]"
-              >
-                <div className="flex items-center justify-between border-b border-[#eeeeee] px-4 py-3">
-                  <div className="flex items-center gap-2">
-                    <span className="text-[13.5px] font-semibold text-[#171717]">
-                      Notifications
-                    </span>
-                    {unreadCount > 0 && (
-                      <span className="rounded-full bg-[#fdf2f4] px-2 py-0.5 font-[family-name:var(--font-mono)] text-[11px] font-medium tabular-nums text-[#be123c]">
-                        {unreadCount} new
-                      </span>
-                    )}
-                  </div>
-                  {unreadCount > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => void handleMarkAllRead()}
-                      className="inline-flex items-center gap-1 text-[12px] font-medium text-[#0a6662] hover:underline underline-offset-4 cursor-pointer"
-                    >
-                      <CheckCheck className="h-3.5 w-3.5" strokeWidth={1.75} />
-                      Mark read
-                    </button>
-                  )}
-                </div>
-
-                <div className="max-h-[300px] divide-y divide-[#f4f4f5] overflow-y-auto">
-                  {notifications.length === 0 ? (
-                    <div className="px-4 py-8 text-center text-[13px] text-[#737373]">
-                      No notifications recorded yet.
-                    </div>
-                  ) : (
-                    notifications.slice(0, 6).map((item) => {
-                      const unread = !item.readAt;
-                      return (
-                        <button
-                          key={item.notificationId}
-                          type="button"
-                          role="menuitem"
-                          onClick={() => void handleNotificationClick(item)}
-                          className={`flex w-full items-start gap-3 px-4 py-3 text-left transition-colors duration-150 hover:bg-[#fafafa] cursor-pointer ${
-                            unread ? 'bg-[#f8fbfb]' : 'bg-white'
-                          }`}
-                        >
-                          <span
-                            className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${
-                              unread
-                                ? item.actionRequired
-                                  ? 'bg-[#e11d48]'
-                                  : 'bg-[#0a7c78]'
-                                : 'bg-[#d4d4d8]'
-                            }`}
-                          />
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="truncate text-[13px] font-medium text-[#171717]">
-                                {item.title}
-                              </span>
-                              <span className="shrink-0 font-[family-name:var(--font-mono)] text-[10.5px] uppercase text-[#737373]">
-                                {item.category}
-                              </span>
-                            </div>
-                            <p className="mt-0.5 text-[12px] leading-[17px] text-[#525252]">
-                              {item.detail}
-                            </p>
-                          </div>
-                        </button>
-                      );
-                    })
-                  )}
-                </div>
-
-                <div className="border-t border-[#eeeeee] px-4 py-2.5 text-center">
-                  <Link
-                    href="/notifications"
-                    onClick={() => setOpenHeaderMenu(null)}
-                    className="text-[12.5px] font-medium text-[#0a6662] hover:underline underline-offset-4"
-                  >
-                    View all notifications
-                  </Link>
-                </div>
-              </div>
-            )}
-
-            {/* Profile popover */}
-            {openHeaderMenu === 'profile' && (
-              <div
-                role="menu"
-                aria-label="Account profile"
-                className="absolute right-0 top-12 z-50 w-[268px] rounded-[12px] border border-[#e5e5e5] bg-white p-1.5 shadow-[0_12px_32px_rgba(0,0,0,0.1)]"
-              >
-                <div className="border-b border-[#eeeeee] px-3 py-2.5">
-                  <div className="truncate text-[13.5px] font-semibold text-[#171717]">
-                    {user.displayName}
-                  </div>
-                  <div className="truncate font-[family-name:var(--font-mono)] text-[11.5px] text-[#737373]">
-                    {user.email}
-                  </div>
-                </div>
-
-                <div className="py-1">
-                  <Link
-                    href="/account"
-                    role="menuitem"
-                    onClick={() => setOpenHeaderMenu(null)}
-                    className="flex w-full items-center gap-2.5 rounded-[8px] px-3 py-2 text-[13px] font-medium text-[#171717] transition-colors hover:bg-[#f4f4f5]"
-                  >
-                    <User className="h-4 w-4 text-[#525866]" strokeWidth={1.75} />
-                    Account details
-                  </Link>
-                  <Link
-                    href="/account"
-                    role="menuitem"
-                    onClick={() => setOpenHeaderMenu(null)}
-                    className="flex w-full items-center justify-between rounded-[8px] px-3 py-2 text-[13px] font-medium text-[#171717] transition-colors hover:bg-[#f4f4f5]"
-                  >
-                    <span className="flex items-center gap-2.5">
-                      <ShieldCheck className="h-4 w-4 text-[#525866]" strokeWidth={1.75} />
-                      Security &amp; 2FA
-                    </span>
-                    <span
-                      className={`rounded-full px-2 py-0.5 font-[family-name:var(--font-mono)] text-[10.5px] ${
-                        user.twoFactorEnabled
-                          ? 'bg-[#e8f5f0] text-[#0a6662]'
-                          : 'bg-[#fef3e2] text-[#9a5b13]'
-                      }`}
-                    >
-                      {user.twoFactorEnabled ? 'On' : 'Off'}
-                    </span>
-                  </Link>
-                  <Link
-                    href="/domains"
-                    role="menuitem"
-                    onClick={() => setOpenHeaderMenu(null)}
-                    className="flex w-full items-center gap-2.5 rounded-[8px] px-3 py-2 text-[13px] font-medium text-[#171717] transition-colors hover:bg-[#f4f4f5]"
-                  >
-                    <Globe className="h-4 w-4 text-[#525866]" strokeWidth={1.75} />
-                    My domains
-                  </Link>
-                </div>
-
-                <div className="border-t border-[#eeeeee] pt-1">
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setOpenHeaderMenu(null);
-                      void handleSignOut();
-                    }}
-                    className="flex w-full items-center gap-2.5 rounded-[8px] px-3 py-2 text-left text-[13px] font-medium text-[#dc2626] transition-colors hover:bg-[#fef3f2] cursor-pointer"
-                  >
-                    <LogOut className="h-4 w-4" strokeWidth={1.75} />
-                    Sign out
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
-        </header>
-
-        <div className="flex flex-1">
-          {/* Desktop left sidebar: expands on hover, auto-collapses on mouse leave */}
-          <aside
-            aria-label="Primary navigation"
-            onMouseEnter={() => setSidebarHovered(true)}
-            onMouseLeave={() => setSidebarHovered(false)}
-            className={`hidden shrink-0 flex-col justify-between overflow-hidden px-3 pb-4 pt-2 transition-[width] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] lg:flex ${
-              sidebarExpanded ? 'w-[216px]' : 'w-[68px]'
-            }`}
-          >
-            <div className="flex w-full flex-col gap-1.5">
-              {primaryNav.map((item) => renderNavLink(item))}
-              <div role="separator" className="my-2.5 h-px w-full bg-[#dcdfe4]" />
-              {utilityNav.map((item) => renderNavLink(item))}
-            </div>
-
-            <div className="flex w-full flex-col">
+        {/* Mobile drawer */}
+        {mobileMenuOpen && (
+          <div className="fixed inset-0 z-50 flex lg:hidden" role="dialog" aria-modal="true">
+            <div
+              className="fixed inset-0 bg-black/40"
+              onClick={() => setMobileMenuOpen(false)}
+            />
+            <aside className="relative z-10 flex w-[252px] flex-col justify-between bg-[#181a15] p-4 shadow-xl">
               <button
                 type="button"
-                onClick={() => setSidebarPinned((v) => !v)}
-                aria-label={sidebarPinned ? 'Auto-collapse sidebar' : 'Keep sidebar expanded'}
-                className="flex h-10 w-full items-center justify-start overflow-hidden rounded-[10px] px-[12.5px] text-[#525866] transition-colors duration-150 hover:bg-white/60 hover:text-[#171717] cursor-pointer"
-              >
-                {sidebarPinned ? (
-                  <ChevronsLeft className="h-[18px] w-[18px] shrink-0" strokeWidth={1.75} />
-                ) : (
-                  <ChevronsRight className="h-[18px] w-[18px] shrink-0" strokeWidth={1.75} />
-                )}
-                <span
-                  className={`overflow-hidden whitespace-nowrap text-[13px] font-medium transition-[max-width,opacity,margin] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-                    sidebarExpanded ? 'ml-3 max-w-[140px] opacity-100' : 'ml-0 max-w-0 opacity-0'
-                  }`}
-                >
-                  {sidebarPinned ? 'Auto-collapse' : 'Keep open'}
-                </span>
-              </button>
-            </div>
-          </aside>
-
-          {/* Mobile drawer */}
-          {mobileMenuOpen && (
-            <div className="fixed inset-0 z-50 flex lg:hidden" role="dialog" aria-modal="true">
-              <div
-                className="fixed inset-0 bg-black/30"
+                aria-label="Close navigation menu"
                 onClick={() => setMobileMenuOpen(false)}
-              />
-              <aside className="relative z-10 flex w-[240px] flex-col justify-between bg-[#f1f2f4] p-4 shadow-xl">
-                <div>
-                  <div className="mb-5 flex items-center justify-between">
-                    <BrandMark size="sm" />
-                    <button
-                      type="button"
-                      aria-label="Close navigation menu"
-                      onClick={() => setMobileMenuOpen(false)}
-                      className="rounded-[6px] p-1 text-[#525252] hover:bg-white/70 hover:text-[#171717] cursor-pointer"
-                    >
-                      <X className="h-4 w-4" strokeWidth={1.75} />
-                    </button>
+                className="absolute right-3 top-3 rounded-[6px] p-1 text-[#9ca394] hover:bg-white/10 hover:text-white cursor-pointer"
+              >
+                <X className="h-4 w-4" strokeWidth={1.75} />
+              </button>
+              {renderSidebarContent(true)}
+            </aside>
+          </div>
+        )}
+
+        {/* Right shell: topbar + main workspace */}
+        <div className="flex min-w-0 flex-1 flex-col">
+          <header className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-[#e5e5e5] bg-white px-4 lg:px-6">
+            <div className="flex min-w-0 flex-1 items-center gap-3">
+              <button
+                type="button"
+                aria-label="Open navigation menu"
+                onClick={() => setMobileMenuOpen(true)}
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[8px] text-[#525252] hover:bg-[#f4f4f5] hover:text-[#171717] lg:hidden cursor-pointer"
+              >
+                <Menu className="h-5 w-5" strokeWidth={1.75} />
+              </button>
+
+              <form onSubmit={handleGlobalSearchSubmit} className="relative w-full max-w-[460px]">
+                <Search
+                  className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#737373]"
+                  strokeWidth={1.75}
+                />
+                <input
+                  ref={globalSearchRef}
+                  type="text"
+                  value={globalSearch}
+                  onChange={(e) => setGlobalSearch(e.target.value)}
+                  placeholder="Search domains, DNS records, orders, or help..."
+                  aria-label="Search domains"
+                  className="h-9 w-full rounded-[8px] border border-[#e5e5e5] bg-[#fafafa] pl-9 pr-16 text-[13px] text-[#171717] placeholder:text-[#a3a3a3] transition-colors focus:border-[#181a15] focus:bg-white focus:outline-none"
+                />
+                <span className="pointer-events-none absolute right-2.5 top-1/2 hidden -translate-y-1/2 items-center gap-1 sm:inline-flex">
+                  <kbd className="rounded border border-[#e5e5e5] bg-white px-1.5 py-0.5 font-[family-name:var(--font-mono)] text-[10px] text-[#525252]">
+                    Ctrl
+                  </kbd>
+                  <kbd className="rounded border border-[#e5e5e5] bg-white px-1.5 py-0.5 font-[family-name:var(--font-mono)] text-[10px] text-[#525252]">
+                    K
+                  </kbd>
+                </span>
+              </form>
+            </div>
+
+            <div ref={headerMenuRef} className="relative flex items-center gap-1.5 sm:gap-2">
+              <Link
+                href="/account"
+                title="Account country and currency"
+                className="hidden items-center gap-1.5 rounded-[8px] border border-[#e5e5e5] bg-[#fafafa] px-2.5 py-1.5 text-[12px] font-medium text-[#171717] transition-colors hover:border-[#d4d4d4] hover:bg-white sm:inline-flex"
+              >
+                <Globe className="h-3.5 w-3.5 text-[#525252]" strokeWidth={1.75} />
+                <span>{user.country || 'US'} (USD)</span>
+                <ChevronDown className="h-3 w-3 text-[#737373]" strokeWidth={2} />
+              </Link>
+
+              {/* Notifications icon button */}
+              <button
+                type="button"
+                aria-label={
+                  unreadCount > 0 ? `Notifications (${unreadCount} unread)` : 'Notifications'
+                }
+                aria-expanded={openHeaderMenu === 'notifications'}
+                aria-haspopup="menu"
+                onClick={() =>
+                  setOpenHeaderMenu((prev) =>
+                    prev === 'notifications' ? null : 'notifications',
+                  )
+                }
+                className={`relative flex h-9 w-9 items-center justify-center rounded-full transition-colors duration-150 cursor-pointer ${
+                  openHeaderMenu === 'notifications'
+                    ? 'bg-[#f4f4f5] text-[#171717]'
+                    : 'text-[#334155] hover:bg-[#f4f4f5] hover:text-[#171717]'
+                }`}
+              >
+                <Bell className="h-[18px] w-[18px]" strokeWidth={1.75} />
+                {unreadCount > 0 && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute right-0.5 top-0.5 flex h-[16px] min-w-[16px] items-center justify-center rounded-full bg-[#D8EC36] px-1 text-[10px] font-bold leading-none tabular-nums text-[#181a15] ring-2 ring-white"
+                  >
+                    {unreadCount > 9 ? '9+' : unreadCount}
+                  </span>
+                )}
+              </button>
+
+              {/* Orders / Cart */}
+              <Link
+                href="/billing/orders"
+                aria-label="Billing & Orders"
+                className="flex h-9 w-9 items-center justify-center rounded-full text-[#334155] transition-colors hover:bg-[#f4f4f5] hover:text-[#171717]"
+              >
+                <ShoppingCart className="h-[18px] w-[18px]" strokeWidth={1.75} />
+              </Link>
+
+              {/* Help */}
+              <Link
+                href="/support"
+                aria-label="Help & Support"
+                className="hidden h-9 w-9 items-center justify-center rounded-full text-[#334155] transition-colors hover:bg-[#f4f4f5] hover:text-[#171717] sm:flex"
+              >
+                <HelpCircle className="h-[18px] w-[18px]" strokeWidth={1.75} />
+              </Link>
+
+              {/* Ecosystem / Connections */}
+              <Link
+                href="/connections"
+                aria-label="Websites & Email"
+                className="hidden h-9 w-9 items-center justify-center rounded-full text-[#334155] transition-colors hover:bg-[#f4f4f5] hover:text-[#171717] sm:flex"
+              >
+                <LayoutGrid className="h-[18px] w-[18px]" strokeWidth={1.75} />
+              </Link>
+
+              {/* Profile avatar button */}
+              <button
+                type="button"
+                aria-label="Account profile menu"
+                aria-expanded={openHeaderMenu === 'profile'}
+                aria-haspopup="menu"
+                onClick={() =>
+                  setOpenHeaderMenu((prev) => (prev === 'profile' ? null : 'profile'))
+                }
+                className="flex items-center gap-1 rounded-full py-0.5 pl-0.5 pr-1.5 transition-colors hover:bg-[#f4f4f5] cursor-pointer"
+              >
+                <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[#181a15] text-[11.5px] font-bold text-white">
+                  {initials}
+                </span>
+                <ChevronDown className="h-3.5 w-3.5 text-[#525252]" strokeWidth={2} />
+              </button>
+
+              {/* Notifications popover */}
+              {openHeaderMenu === 'notifications' && (
+                <div
+                  role="menu"
+                  aria-label="Notifications"
+                  className="absolute right-0 top-11 z-50 w-[330px] rounded-[12px] border border-[#e5e5e5] bg-white shadow-[0_12px_32px_rgba(0,0,0,0.1)]"
+                >
+                  <div className="flex items-center justify-between border-b border-[#eeeeee] px-4 py-3">
+                    <div className="flex items-center gap-2">
+                      <span className="text-[13.5px] font-semibold text-[#171717]">
+                        Notifications
+                      </span>
+                      {unreadCount > 0 && (
+                        <span className="rounded-full bg-[#fdf2f4] px-2 py-0.5 font-[family-name:var(--font-mono)] text-[11px] font-medium tabular-nums text-[#be123c]">
+                          {unreadCount} new
+                        </span>
+                      )}
+                    </div>
+                    {unreadCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => void handleMarkAllRead()}
+                        className="inline-flex items-center gap-1 text-[12px] font-medium text-[#0a6662] hover:underline underline-offset-4 cursor-pointer"
+                      >
+                        <CheckCheck className="h-3.5 w-3.5" strokeWidth={1.75} />
+                        Mark read
+                      </button>
+                    )}
                   </div>
-                  <div className="flex flex-col gap-1.5">
-                    {primaryNav.map((item) => renderNavLink(item, true))}
-                    <div role="separator" className="my-2.5 h-px w-full bg-[#dcdfe4]" />
-                    {utilityNav.map((item) => renderNavLink(item, true))}
+
+                  <div className="max-h-[300px] divide-y divide-[#f4f4f5] overflow-y-auto">
+                    {notifications.length === 0 ? (
+                      <div className="px-4 py-8 text-center text-[13px] text-[#737373]">
+                        No notifications recorded yet.
+                      </div>
+                    ) : (
+                      notifications.slice(0, 6).map((item) => {
+                        const unread = !item.readAt;
+                        return (
+                          <button
+                            key={item.notificationId}
+                            type="button"
+                            role="menuitem"
+                            onClick={() => void handleNotificationClick(item)}
+                            className={`flex w-full items-start gap-3 px-4 py-3 text-left transition-colors duration-150 hover:bg-[#fafafa] cursor-pointer ${
+                              unread ? 'bg-[#f8fbfb]' : 'bg-white'
+                            }`}
+                          >
+                            <span
+                              className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${
+                                unread
+                                  ? item.actionRequired
+                                    ? 'bg-[#e11d48]'
+                                    : 'bg-[#0a7c78]'
+                                  : 'bg-[#d4d4d8]'
+                              }`}
+                            />
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="truncate text-[13px] font-medium text-[#171717]">
+                                  {item.title}
+                                </span>
+                                <span className="shrink-0 font-[family-name:var(--font-mono)] text-[10.5px] uppercase text-[#737373]">
+                                  {item.category}
+                                </span>
+                              </div>
+                              <p className="mt-0.5 text-[12px] leading-[17px] text-[#525252]">
+                                {item.detail}
+                              </p>
+                            </div>
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+
+                  <div className="border-t border-[#eeeeee] px-4 py-2.5 text-center">
+                    <Link
+                      href="/notifications"
+                      onClick={() => setOpenHeaderMenu(null)}
+                      className="text-[12.5px] font-medium text-[#0a6662] hover:underline underline-offset-4"
+                    >
+                      View all notifications
+                    </Link>
                   </div>
                 </div>
-              </aside>
-            </div>
-          )}
+              )}
 
-          <main className="min-w-0 flex-1 rounded-tl-[16px] border-l border-t border-[#e2e4e9] bg-[#fafafa] px-4 py-6 sm:px-6 lg:px-8">
-            <div className="mx-auto max-w-[1200px]">{children}</div>
+              {/* Profile popover */}
+              {openHeaderMenu === 'profile' && (
+                <div
+                  role="menu"
+                  aria-label="Account profile"
+                  className="absolute right-0 top-11 z-50 w-[268px] rounded-[12px] border border-[#e5e5e5] bg-white p-1.5 shadow-[0_12px_32px_rgba(0,0,0,0.1)]"
+                >
+                  <div className="border-b border-[#eeeeee] px-3 py-2.5">
+                    <div className="truncate text-[13.5px] font-semibold text-[#171717]">
+                      {user.displayName}
+                    </div>
+                    <div className="truncate font-[family-name:var(--font-mono)] text-[11.5px] text-[#737373]">
+                      {user.email}
+                    </div>
+                  </div>
+
+                  <div className="py-1">
+                    <Link
+                      href="/account"
+                      role="menuitem"
+                      onClick={() => setOpenHeaderMenu(null)}
+                      className="flex w-full items-center gap-2.5 rounded-[8px] px-3 py-2 text-[13px] font-medium text-[#171717] transition-colors hover:bg-[#f4f4f5]"
+                    >
+                      <User className="h-4 w-4 text-[#525866]" strokeWidth={1.75} />
+                      Account details
+                    </Link>
+                    <Link
+                      href="/account"
+                      role="menuitem"
+                      onClick={() => setOpenHeaderMenu(null)}
+                      className="flex w-full items-center justify-between rounded-[8px] px-3 py-2 text-[13px] font-medium text-[#171717] transition-colors hover:bg-[#f4f4f5]"
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <ShieldCheck className="h-4 w-4 text-[#525866]" strokeWidth={1.75} />
+                        Security &amp; 2FA
+                      </span>
+                      <span
+                        className={`rounded-full px-2 py-0.5 font-[family-name:var(--font-mono)] text-[10.5px] ${
+                          user.twoFactorEnabled
+                            ? 'bg-[#e8f5f0] text-[#0a6662]'
+                            : 'bg-[#fef3e2] text-[#9a5b13]'
+                        }`}
+                      >
+                        {user.twoFactorEnabled ? 'On' : 'Off'}
+                      </span>
+                    </Link>
+                    <Link
+                      href="/domains"
+                      role="menuitem"
+                      onClick={() => setOpenHeaderMenu(null)}
+                      className="flex w-full items-center gap-2.5 rounded-[8px] px-3 py-2 text-[13px] font-medium text-[#171717] transition-colors hover:bg-[#f4f4f5]"
+                    >
+                      <Globe className="h-4 w-4 text-[#525866]" strokeWidth={1.75} />
+                      My domains
+                    </Link>
+                  </div>
+
+                  <div className="border-t border-[#eeeeee] pt-1">
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setOpenHeaderMenu(null);
+                        void handleSignOut();
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-[8px] px-3 py-2 text-left text-[13px] font-medium text-[#dc2626] transition-colors hover:bg-[#fef3f2] cursor-pointer"
+                    >
+                      <LogOut className="h-4 w-4" strokeWidth={1.75} />
+                      Sign out
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          </header>
+
+          <main className="flex-1 px-4 pb-10 pt-5 sm:px-6 lg:px-8">
+            <div className="mx-auto w-full max-w-[1200px]">{children}</div>
           </main>
         </div>
       </div>

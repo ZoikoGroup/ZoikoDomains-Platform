@@ -1,9 +1,14 @@
 'use client';
 
-import React from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Check } from 'lucide-react';
-import { getPhoneDigitBounds } from '@zoiko/shared';
+import {
+  getPhoneDigitBounds,
+  getPostalCodeSpec,
+  trimPostalCodeToCountry,
+} from '@zoiko/shared';
 import { Input } from '@/components/ui/Input';
+import { SearchableSelect, type SelectOption } from '@/components/ui/SearchableSelect';
 import { CountryPicker } from './CountryPicker';
 import { type CountryOption } from './countries';
 
@@ -64,17 +69,91 @@ export function ContactProfileFields({
   onClearError,
 }: ContactProfileFieldsProps) {
   const phoneBounds = getPhoneDigitBounds(value.dialCountryCode, value.phoneDialCode);
+  const postalSpec = useMemo(() => getPostalCodeSpec(value.country), [value.country]);
+
+  const [stateOptions, setStateOptions] = useState<SelectOption[]>([]);
+  const [statesLoading, setStatesLoading] = useState(false);
+  const [selectedStateCode, setSelectedStateCode] = useState('');
+
+  const [cityOptions, setCityOptions] = useState<SelectOption[]>([]);
+  const [citiesLoading, setCitiesLoading] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    setStatesLoading(true);
+    fetch(`/api/locations/states?country=${encodeURIComponent(value.country)}`)
+      .then((res) => res.json())
+      .then((data: { states?: { code: string; name: string }[] }) => {
+        if (cancelled) return;
+        const list = (data.states ?? []).map((s) => ({
+          value: s.name,
+          label: s.name,
+          code: s.code,
+        }));
+        setStateOptions(list);
+        const match = list.find(
+          (s) =>
+            s.label.toLowerCase() === value.stateRegion.toLowerCase() ||
+            (s.code && s.code.toLowerCase() === value.stateRegion.toLowerCase()),
+        );
+        setSelectedStateCode(match?.code ?? '');
+      })
+      .catch(() => {
+        if (!cancelled) setStateOptions([]);
+      })
+      .finally(() => {
+        if (!cancelled) setStatesLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [value.country]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setCitiesLoading(true);
+    const params = new URLSearchParams({ country: value.country });
+    if (selectedStateCode) {
+      params.set('state', selectedStateCode);
+    }
+    fetch(`/api/locations/cities?${params.toString()}`)
+      .then((res) => res.json())
+      .then((data: { cities?: { name: string }[] }) => {
+        if (cancelled) return;
+        const list = (data.cities ?? []).map((c) => ({
+          value: c.name,
+          label: c.name,
+        }));
+        setCityOptions(list);
+      })
+      .catch(() => {
+        if (!cancelled) setCityOptions([]);
+      })
+      .finally(() => {
+        if (!cancelled) setCitiesLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [value.country, selectedStateCode]);
 
   function handleCountrySelect(selected: CountryOption) {
+    setSelectedStateCode('');
     onChange((prev) => ({
       ...prev,
       country: selected.code,
       dialCountryCode: selected.code,
       phoneDialCode: selected.dialCode,
       phoneNumber: trimPhoneToBounds(prev.phoneNumber, selected.code, selected.dialCode),
+      stateRegion: '',
+      city: '',
+      postalCode: trimPostalCodeToCountry(prev.postalCode, selected.code),
     }));
     onClearError('country');
     onClearError('phoneNumber');
+    onClearError('stateRegion');
+    onClearError('city');
+    onClearError('postalCode');
   }
 
   function handleDialCountrySelect(selected: CountryOption) {
@@ -203,40 +282,48 @@ export function ContactProfileFields({
       />
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-        <Input
+        <SearchableSelect
+          label="State / Region"
+          value={value.stateRegion}
+          options={stateOptions}
+          loading={statesLoading}
+          placeholder="Select state"
+          searchPlaceholder="Search state or region"
+          onSelect={(option) => {
+            setSelectedStateCode(option.code ?? '');
+            onChange((prev) => ({
+              ...prev,
+              stateRegion: option.label,
+              city: '',
+            }));
+            onClearError('stateRegion');
+            onClearError('city');
+          }}
+          error={errors.stateRegion}
+        />
+        <SearchableSelect
           label="City"
-          name="city"
-          autoComplete="address-level2"
-          placeholder="Austin"
           value={value.city}
-          onChange={(e) => {
-            const v = e.target.value;
-            onChange((prev) => ({ ...prev, city: v }));
+          options={cityOptions}
+          loading={citiesLoading}
+          placeholder="Select city"
+          searchPlaceholder="Search city"
+          onSelect={(option) => {
+            onChange((prev) => ({ ...prev, city: option.label }));
             onClearError('city');
           }}
           error={errors.city}
         />
         <Input
-          label="State / Region"
-          name="stateRegion"
-          autoComplete="address-level1"
-          placeholder="TX"
-          value={value.stateRegion}
-          onChange={(e) => {
-            const v = e.target.value;
-            onChange((prev) => ({ ...prev, stateRegion: v }));
-            onClearError('stateRegion');
-          }}
-          error={errors.stateRegion}
-        />
-        <Input
           label="Postal code"
           name="postalCode"
           autoComplete="postal-code"
-          placeholder="78701"
+          inputMode={postalSpec.numericOnly ? 'numeric' : 'text'}
+          maxLength={postalSpec.max}
+          placeholder={postalSpec.placeholder}
           value={value.postalCode}
           onChange={(e) => {
-            const v = e.target.value;
+            const v = trimPostalCodeToCountry(e.target.value, value.country);
             onChange((prev) => ({ ...prev, postalCode: v }));
             onClearError('postalCode');
           }}
