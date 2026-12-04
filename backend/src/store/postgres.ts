@@ -1,0 +1,747 @@
+import type pg from 'pg';
+import type {
+  NotificationDto,
+  OrderDto,
+  OrderFulfillmentState,
+  OrderPaymentState,
+  QuoteDto,
+} from '@zoiko/shared';
+import {
+  OpenOperationConflict,
+  type ConfirmRegistration,
+  type ConfirmRenewal,
+  type CreateUserInput,
+  type DomainRecord,
+  type NewNotificationInput,
+  type NewOperation,
+  type NewOrderInput,
+  type NewQuoteInput,
+  type Operation,
+  type OperationAction,
+  type OperationState,
+  type RegistrarAccountRecord,
+  type Store,
+  type StoredOtpChallenge,
+  type StoredUser,
+  type UpdateUserPatch,
+} from './types.js';
+
+const OP_COLUMNS = `operation_id, tenant_id, idempotency_key, request_hash, action, name_alabel, domain_id,
+  account_id, state, years, price_minor, currency, external_ref, reason, version, created_at, updated_at`;
+
+const USER_COLUMNS = `user_id, tenant_id, email, password_hash, display_name, first_name, last_name,
+  account_type, company_name, country, phone, address_line1, city, state_region, postal_code,
+  email_verified, onboarding_completed, two_factor_enabled, two_factor_method, created_at, updated_at`;
+
+const QUOTE_COLUMNS = `quote_id, tenant_id, user_id, domain_alabel, domain_ulabel, tld, operation, years,
+  unit_price_minor, renewal_minor, total_minor, currency, premium, sponsor_id, quote_hash, expires_at,
+  consumed_at, created_at`;
+
+const ORDER_COLUMNS = `order_id, tenant_id, user_id, quote_id, idempotency_key, payment_state, fulfillment_state,
+  operation_id, domain_id, domain_alabel, years, total_minor, currency, auto_renew, consent_version,
+  accepted_at, created_at, updated_at`;
+
+const NOTIFICATION_COLUMNS = `notification_id, tenant_id, category, title, detail, target_route,
+  action_required, read_at, created_at`;
+
+export class PostgresStore implements Store {
+  constructor(private readonly pool: pg.Pool) {}
+
+  async ensureAccount(acc: RegistrarAccountRecord): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO registrar_accounts (account_id, provider_id, sponsor_id, mode, environment)
+       VALUES ($1, $2, $3, $4, $5) ON CONFLICT (account_id) DO NOTHING`,
+      [acc.accountId, acc.providerId, acc.sponsorId, acc.mode, acc.environment],
+    );
+  }
+
+  async findOperationByKey(tenantId: string, key: string): Promise<Operation | null> {
+    const r = await this.pool.query(
+      `SELECT ${OP_COLUMNS} FROM operations WHERE tenant_id = $1 AND idempotency_key = $2`,
+      [tenantId, key],
+    );
+    return r.rows[0] ? mapOp(r.rows[0]) : null;
+  }
+
+  async createOperation(op: NewOperation): Promise<{ op: Operation; created: boolean }> {
+    try {
+      const r = await this.pool.query(
+        `INSERT INTO operations (tenant_id, idempotency_key, request_hash, action, name_alabel, domain_id, account_id,
+           state, years, price_minor, currency)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+         ON CONFLICT (tenant_id, idempotency_key) DO NOTHING
+         RETURNING ${OP_COLUMNS}`,
+        [
+          op.tenantId,
+          op.idempotencyKey,
+          op.requestHash,
+          op.action,
+          op.nameALabel,
+          op.domainId ?? null,
+          op.accountId,
+          op.state,
+          op.years,
+          op.priceMinor,
+          op.currency,
+        ],
+      );
+      if (r.rows[0]) return { op: mapOp(r.rows[0]), created: true };
+      const existing = await this.findOperationByKey(op.tenantId, op.idempotencyKey);
+      if (!existing) throw new Error('Idempotency conflict but no existing row');
+      return { op: existing, created: false };
+    } catch (err) {
+      if (isUniqueViolation(err, 'operations_one_open_register')) {
+        throw new OpenOperationConflict('Another registration for this name is in progress');
+      }
+      throw err;
+    }
+  }
+
+  async getOperation(tenantId: string, operationId: string): Promise<Operation | null> {
+    const r = await this.pool.query(
+      `SELECT ${OP_COLUMNS} FROM operations WHERE tenant_id = $1 AND operation_id = $2`,
+      [tenantId, operationId],
+    );
+    return r.rows[0] ? mapOp(r.rows[0]) : null;
+  }
+
+  async listOperations(tenantId: string): Promise<Operation[]> {
+    const r = await this.pool.query(
+      `SELECT ${OP_COLUMNS} FROM operations WHERE tenant_id = $1 ORDER BY created_at DESC LIMIT 100`,
+      [tenantId],
+    );
+    return r.rows.map(mapOp);
+  }
+
+  async updateOperation(
+    operationId: string,
+    expectedVersion: number,
+    patch: { state: OperationState; reason?: string | null; externalRef?: string | null },
+  ): Promise<Operation> {
+    const r = await this.pool.query(
+      `UPDATE operations SET state = $3, reason = COALESCE($4, reason), external_ref = COALESCE($5, external_ref),
+         version = version + 1, updated_at = now()
+       WHERE operation_id = $1 AND version = $2
+       RETURNING ${OP_COLUMNS}`,
+      [operationId, expectedVersion, patch.state, patch.reason ?? null, patch.externalRef ?? null],
+    );
+    if (!r.rows[0]) throw new Error(`Operation ${operationId} was changed concurrently`);
+    return mapOp(r.rows[0]);
+  }
+
+  async confirmRegistration(c: ConfirmRegistration, expectedVersion: number): Promise<Operation> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const d = await client.query<{ domain_id: string }>(
+        `INSERT INTO domains (tenant_id, name_alabel, name_ulabel, lifecycle_state, expires_at, auto_renew)
+         VALUES ($1, $2, $3, 'ACTIVE', $4, $5) RETURNING domain_id`,
+        [c.tenantId, c.nameALabel, c.nameULabel, c.expiresAt ?? null, Boolean(c.autoRenew)],
+      );
+      const domainId = d.rows[0]!.domain_id;
+      await client.query(
+        `INSERT INTO sponsorship_history (domain_id, epoch, account_id, sponsor_id, external_domain_ref, source, evidence_ref)
+         VALUES ($1, 1, $2, $3, $4, $5, $6)`,
+        [domainId, c.accountId, c.sponsorId, c.nameALabel, c.source, c.externalRef],
+      );
+      await client.query('INSERT INTO current_sponsorship (domain_id, epoch) VALUES ($1, 1)', [domainId]);
+      const r = await client.query(
+        `UPDATE operations SET state = 'CONFIRMED', domain_id = $3, external_ref = $4, reason = NULL,
+           version = version + 1, updated_at = now()
+         WHERE operation_id = $1 AND version = $2 RETURNING ${OP_COLUMNS}`,
+        [c.operationId, expectedVersion, domainId, c.externalRef],
+      );
+      if (!r.rows[0]) throw new Error(`Operation ${c.operationId} was changed concurrently`);
+      await client.query('COMMIT');
+      return mapOp(r.rows[0]);
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  async confirmRenewal(c: ConfirmRenewal, expectedVersion: number): Promise<Operation> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      if (c.expiresAt) {
+        await client.query(
+          `UPDATE domains SET expires_at = $2, updated_at = now() WHERE domain_id = $1`,
+          [c.domainId, c.expiresAt],
+        );
+      }
+      const r = await client.query(
+        `UPDATE operations SET state = 'CONFIRMED', domain_id = $3, external_ref = $4, reason = NULL,
+           version = version + 1, updated_at = now()
+         WHERE operation_id = $1 AND version = $2 RETURNING ${OP_COLUMNS}`,
+        [c.operationId, expectedVersion, c.domainId, c.externalRef],
+      );
+      if (!r.rows[0]) throw new Error(`Operation ${c.operationId} was changed concurrently`);
+      await client.query('COMMIT');
+      return mapOp(r.rows[0]);
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  async listDomains(tenantId: string): Promise<DomainRecord[]> {
+    const r = await this.pool.query(
+      `SELECT d.domain_id, d.tenant_id, d.name_alabel, d.name_ulabel, d.lifecycle_state, d.expires_at,
+              d.auto_renew, d.registrar_lock, d.dnssec_enabled, d.privacy_enabled,
+              h.sponsor_id, h.account_id, cs.epoch
+       FROM domains d
+       LEFT JOIN current_sponsorship cs ON cs.domain_id = d.domain_id
+       LEFT JOIN sponsorship_history h ON h.domain_id = cs.domain_id AND h.epoch = cs.epoch
+       WHERE d.tenant_id = $1 ORDER BY d.created_at DESC`,
+      [tenantId],
+    );
+    return r.rows.map(mapDomain);
+  }
+
+  async getDomain(tenantId: string, domainId: string): Promise<DomainRecord | null> {
+    const r = await this.pool.query(
+      `SELECT d.domain_id, d.tenant_id, d.name_alabel, d.name_ulabel, d.lifecycle_state, d.expires_at,
+              d.auto_renew, d.registrar_lock, d.dnssec_enabled, d.privacy_enabled,
+              h.sponsor_id, h.account_id, cs.epoch
+       FROM domains d
+       LEFT JOIN current_sponsorship cs ON cs.domain_id = d.domain_id
+       LEFT JOIN sponsorship_history h ON h.domain_id = cs.domain_id AND h.epoch = cs.epoch
+       WHERE d.tenant_id = $1 AND d.domain_id = $2`,
+      [tenantId, domainId],
+    );
+    return r.rows[0] ? mapDomain(r.rows[0]) : null;
+  }
+
+  async updateDomainSettings(
+    tenantId: string,
+    domainId: string,
+    patch: {
+      autoRenew?: boolean;
+      registrarLock?: boolean;
+      dnssecEnabled?: boolean;
+      privacyEnabled?: boolean;
+    },
+  ): Promise<DomainRecord | null> {
+    const r = await this.pool.query(
+      `UPDATE domains
+       SET auto_renew = COALESCE($3, auto_renew),
+           registrar_lock = COALESCE($4, registrar_lock),
+           dnssec_enabled = COALESCE($5, dnssec_enabled),
+           privacy_enabled = COALESCE($6, privacy_enabled),
+           updated_at = now()
+       WHERE tenant_id = $1 AND domain_id = $2
+       RETURNING domain_id`,
+      [
+        tenantId,
+        domainId,
+        patch.autoRenew ?? null,
+        patch.registrarLock ?? null,
+        patch.dnssecEnabled ?? null,
+        patch.privacyEnabled ?? null,
+      ],
+    );
+    if (!r.rows[0]) return null;
+    return this.getDomain(tenantId, domainId);
+  }
+
+  async findUserByEmail(email: string): Promise<StoredUser | null> {
+    const r = await this.pool.query(`SELECT ${USER_COLUMNS} FROM users WHERE email = $1`, [
+      email.trim().toLowerCase(),
+    ]);
+    return r.rows[0] ? mapUser(r.rows[0]) : null;
+  }
+
+  async findUserById(userId: string): Promise<StoredUser | null> {
+    const r = await this.pool.query(`SELECT ${USER_COLUMNS} FROM users WHERE user_id = $1`, [userId]);
+    return r.rows[0] ? mapUser(r.rows[0]) : null;
+  }
+
+  async createUser(input: CreateUserInput): Promise<StoredUser> {
+    const r = await this.pool.query(
+      `INSERT INTO users (
+         tenant_id, email, password_hash, display_name, first_name, last_name,
+         account_type, company_name, country, phone, address_line1, city, state_region,
+         postal_code, email_verified, onboarding_completed, two_factor_enabled, two_factor_method
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
+       RETURNING ${USER_COLUMNS}`,
+      [
+        input.tenantId,
+        input.email.trim().toLowerCase(),
+        input.passwordHash,
+        input.displayName,
+        input.firstName ?? null,
+        input.lastName ?? null,
+        input.accountType ?? null,
+        input.companyName ?? null,
+        input.country ?? null,
+        input.phone ?? null,
+        input.addressLine1 ?? null,
+        input.city ?? null,
+        input.stateRegion ?? null,
+        input.postalCode ?? null,
+        Boolean(input.emailVerified),
+        Boolean(input.onboardingCompleted),
+        Boolean(input.twoFactorEnabled),
+        input.twoFactorMethod ?? null,
+      ],
+    );
+    return mapUser(r.rows[0]!);
+  }
+
+  async updateUser(userId: string, patch: UpdateUserPatch): Promise<StoredUser> {
+    const current = await this.findUserById(userId);
+    if (!current) throw new Error(`Unknown user ${userId}`);
+    const r = await this.pool.query(
+      `UPDATE users SET
+         password_hash = $2,
+         tenant_id = $3,
+         display_name = $4,
+         first_name = $5,
+         last_name = $6,
+         account_type = $7,
+         company_name = $8,
+         country = $9,
+         phone = $10,
+         address_line1 = $11,
+         city = $12,
+         state_region = $13,
+         postal_code = $14,
+         email_verified = $15,
+         onboarding_completed = $16,
+         two_factor_enabled = $17,
+         two_factor_method = $18,
+         updated_at = now()
+       WHERE user_id = $1
+       RETURNING ${USER_COLUMNS}`,
+      [
+        userId,
+        patch.passwordHash ?? current.passwordHash,
+        patch.tenantId ?? current.tenantId,
+        patch.displayName ?? current.displayName,
+        patch.firstName ?? current.firstName ?? null,
+        patch.lastName ?? current.lastName ?? null,
+        patch.accountType ?? current.accountType ?? null,
+        patch.companyName ?? current.companyName ?? null,
+        patch.country ?? current.country ?? null,
+        patch.phone ?? current.phone ?? null,
+        patch.addressLine1 ?? current.addressLine1 ?? null,
+        patch.city ?? current.city ?? null,
+        patch.stateRegion ?? current.stateRegion ?? null,
+        patch.postalCode ?? current.postalCode ?? null,
+        patch.emailVerified ?? current.emailVerified,
+        patch.onboardingCompleted ?? current.onboardingCompleted,
+        patch.twoFactorEnabled ?? current.twoFactorEnabled,
+        patch.twoFactorMethod === null ? null : (patch.twoFactorMethod ?? current.twoFactorMethod ?? null),
+      ],
+    );
+    return mapUser(r.rows[0]!);
+  }
+
+  async createSession(userId: string, tokenHash: string, expiresAt: string): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO auth_sessions (user_id, token_hash, expires_at) VALUES ($1, $2, $3)`,
+      [userId, tokenHash, expiresAt],
+    );
+  }
+
+  async findSessionByTokenHash(
+    tokenHash: string,
+  ): Promise<{ sessionId: string; user: StoredUser; expiresAt: string } | null> {
+    const r = await this.pool.query(
+      `SELECT s.session_id, s.expires_at AS session_expires_at, ${USER_COLUMNS.split(',')
+        .map((c) => `u.${c.trim()}`)
+        .join(', ')}
+       FROM auth_sessions s
+       JOIN users u ON u.user_id = s.user_id
+       WHERE s.token_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > now()`,
+      [tokenHash],
+    );
+    if (!r.rows[0]) return null;
+    const row = r.rows[0] as Record<string, unknown>;
+    return {
+      sessionId: String(row.session_id),
+      expiresAt: new Date(row.session_expires_at as string).toISOString(),
+      user: mapUser(row),
+    };
+  }
+
+  async revokeSessionByTokenHash(tokenHash: string): Promise<void> {
+    await this.pool.query(
+      `UPDATE auth_sessions SET revoked_at = now() WHERE token_hash = $1 AND revoked_at IS NULL`,
+      [tokenHash],
+    );
+  }
+
+  async revokeAllUserSessions(userId: string): Promise<void> {
+    await this.pool.query(
+      `UPDATE auth_sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL`,
+      [userId],
+    );
+  }
+
+  async createOtpChallenge(input: {
+    email: string;
+    purpose: 'signup_verify' | 'password_reset';
+    codeHash: string;
+    expiresAt: string;
+  }): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO otp_challenges (email, purpose, code_hash, expires_at) VALUES ($1, $2, $3, $4)`,
+      [input.email.trim().toLowerCase(), input.purpose, input.codeHash, input.expiresAt],
+    );
+  }
+
+  async getLatestOtpChallenge(
+    email: string,
+    purpose: 'signup_verify' | 'password_reset',
+  ): Promise<StoredOtpChallenge | null> {
+    const r = await this.pool.query(
+      `SELECT challenge_id, email, purpose, code_hash, attempts, expires_at, consumed_at, created_at
+       FROM otp_challenges
+       WHERE email = $1 AND purpose = $2 AND consumed_at IS NULL
+       ORDER BY created_at DESC LIMIT 1`,
+      [email.trim().toLowerCase(), purpose],
+    );
+    if (!r.rows[0]) return null;
+    const row = r.rows[0] as Record<string, unknown>;
+    return {
+      challengeId: String(row.challenge_id),
+      email: String(row.email),
+      purpose: row.purpose as 'signup_verify' | 'password_reset',
+      codeHash: String(row.code_hash),
+      attempts: Number(row.attempts),
+      expiresAt: new Date(row.expires_at as string).toISOString(),
+      consumedAt: row.consumed_at ? new Date(row.consumed_at as string).toISOString() : null,
+      createdAt: new Date(row.created_at as string).toISOString(),
+    };
+  }
+
+  async incrementOtpAttempts(challengeId: string): Promise<number> {
+    const r = await this.pool.query<{ attempts: number }>(
+      `UPDATE otp_challenges SET attempts = attempts + 1 WHERE challenge_id = $1 RETURNING attempts`,
+      [challengeId],
+    );
+    return Number(r.rows[0]?.attempts ?? 0);
+  }
+
+  async consumeOtpChallenge(challengeId: string): Promise<void> {
+    await this.pool.query(
+      `UPDATE otp_challenges SET consumed_at = now() WHERE challenge_id = $1 AND consumed_at IS NULL`,
+      [challengeId],
+    );
+  }
+
+  async createQuote(input: NewQuoteInput): Promise<QuoteDto> {
+    const r = await this.pool.query(
+      `INSERT INTO quotes (
+         tenant_id, user_id, domain_alabel, domain_ulabel, tld, operation, years,
+         unit_price_minor, renewal_minor, total_minor, currency, premium, sponsor_id, quote_hash, expires_at
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+       RETURNING ${QUOTE_COLUMNS}`,
+      [
+        input.tenantId,
+        input.userId,
+        input.domainALabel,
+        input.domainULabel,
+        input.tld,
+        input.operation,
+        input.years,
+        input.unitPriceMinor,
+        input.renewalMinor,
+        input.totalMinor,
+        input.currency,
+        input.premium,
+        input.sponsorId,
+        input.quoteHash,
+        input.expiresAt,
+      ],
+    );
+    return mapQuote(r.rows[0]!);
+  }
+
+  async getQuote(tenantId: string, quoteId: string): Promise<QuoteDto | null> {
+    const r = await this.pool.query(
+      `SELECT ${QUOTE_COLUMNS} FROM quotes WHERE tenant_id = $1 AND quote_id = $2`,
+      [tenantId, quoteId],
+    );
+    return r.rows[0] ? mapQuote(r.rows[0]) : null;
+  }
+
+  async consumeQuote(tenantId: string, quoteId: string): Promise<QuoteDto | null> {
+    const r = await this.pool.query(
+      `UPDATE quotes SET consumed_at = now()
+       WHERE tenant_id = $1 AND quote_id = $2 AND consumed_at IS NULL AND expires_at > now()
+       RETURNING ${QUOTE_COLUMNS}`,
+      [tenantId, quoteId],
+    );
+    return r.rows[0] ? mapQuote(r.rows[0]) : null;
+  }
+
+  async findOrderByKey(tenantId: string, idempotencyKey: string): Promise<OrderDto | null> {
+    const r = await this.pool.query(
+      `SELECT ${ORDER_COLUMNS} FROM orders WHERE tenant_id = $1 AND idempotency_key = $2`,
+      [tenantId, idempotencyKey],
+    );
+    return r.rows[0] ? mapOrder(r.rows[0]) : null;
+  }
+
+  async createOrder(input: NewOrderInput): Promise<{ order: OrderDto; created: boolean }> {
+    const r = await this.pool.query(
+      `INSERT INTO orders (
+         tenant_id, user_id, quote_id, idempotency_key, payment_state, fulfillment_state,
+         domain_alabel, years, total_minor, currency, auto_renew, consent_version
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+       ON CONFLICT (tenant_id, idempotency_key) DO NOTHING
+       RETURNING ${ORDER_COLUMNS}`,
+      [
+        input.tenantId,
+        input.userId,
+        input.quoteId,
+        input.idempotencyKey,
+        input.paymentState,
+        input.fulfillmentState,
+        input.domainName,
+        input.years,
+        input.totalMinor,
+        input.currency,
+        input.autoRenew,
+        input.consentVersion,
+      ],
+    );
+    if (r.rows[0]) return { order: mapOrder(r.rows[0]), created: true };
+    const existing = await this.findOrderByKey(input.tenantId, input.idempotencyKey);
+    if (!existing) throw new Error('Order idempotency conflict but no existing row');
+    return { order: existing, created: false };
+  }
+
+  async updateOrder(
+    tenantId: string,
+    orderId: string,
+    patch: {
+      paymentState?: OrderPaymentState;
+      fulfillmentState?: OrderFulfillmentState;
+      operationId?: string | null;
+      domainId?: string | null;
+    },
+  ): Promise<OrderDto | null> {
+    const r = await this.pool.query(
+      `UPDATE orders SET
+         payment_state = COALESCE($3, payment_state),
+         fulfillment_state = COALESCE($4, fulfillment_state),
+         operation_id = COALESCE($5, operation_id),
+         domain_id = COALESCE($6, domain_id),
+         updated_at = now()
+       WHERE tenant_id = $1 AND order_id = $2
+       RETURNING ${ORDER_COLUMNS}`,
+      [
+        tenantId,
+        orderId,
+        patch.paymentState ?? null,
+        patch.fulfillmentState ?? null,
+        patch.operationId ?? null,
+        patch.domainId ?? null,
+      ],
+    );
+    return r.rows[0] ? mapOrder(r.rows[0]) : null;
+  }
+
+  async listOrders(tenantId: string): Promise<OrderDto[]> {
+    const r = await this.pool.query(
+      `SELECT ${ORDER_COLUMNS} FROM orders WHERE tenant_id = $1 ORDER BY created_at DESC LIMIT 100`,
+      [tenantId],
+    );
+    return r.rows.map(mapOrder);
+  }
+
+  async getOrder(tenantId: string, orderId: string): Promise<OrderDto | null> {
+    const r = await this.pool.query(
+      `SELECT ${ORDER_COLUMNS} FROM orders WHERE tenant_id = $1 AND order_id = $2`,
+      [tenantId, orderId],
+    );
+    return r.rows[0] ? mapOrder(r.rows[0]) : null;
+  }
+
+  async findOrderByOperation(tenantId: string, operationId: string): Promise<OrderDto | null> {
+    const r = await this.pool.query(
+      `SELECT ${ORDER_COLUMNS} FROM orders WHERE tenant_id = $1 AND operation_id = $2`,
+      [tenantId, operationId],
+    );
+    return r.rows[0] ? mapOrder(r.rows[0]) : null;
+  }
+
+  async createNotification(input: NewNotificationInput): Promise<NotificationDto> {
+    const r = await this.pool.query(
+      `INSERT INTO notifications (tenant_id, category, title, detail, target_route, action_required)
+       VALUES ($1, $2, $3, $4, $5, $6)
+       RETURNING ${NOTIFICATION_COLUMNS}`,
+      [
+        input.tenantId,
+        input.category,
+        input.title,
+        input.detail,
+        input.targetRoute,
+        Boolean(input.actionRequired),
+      ],
+    );
+    return mapNotification(r.rows[0]!);
+  }
+
+  async listNotifications(tenantId: string): Promise<NotificationDto[]> {
+    const r = await this.pool.query(
+      `SELECT ${NOTIFICATION_COLUMNS} FROM notifications WHERE tenant_id = $1 ORDER BY created_at DESC LIMIT 50`,
+      [tenantId],
+    );
+    return r.rows.map(mapNotification);
+  }
+
+  async markNotificationRead(tenantId: string, notificationId: string): Promise<NotificationDto | null> {
+    const r = await this.pool.query(
+      `UPDATE notifications SET read_at = COALESCE(read_at, now())
+       WHERE tenant_id = $1 AND notification_id = $2
+       RETURNING ${NOTIFICATION_COLUMNS}`,
+      [tenantId, notificationId],
+    );
+    return r.rows[0] ? mapNotification(r.rows[0]) : null;
+  }
+
+  async markAllNotificationsRead(tenantId: string): Promise<void> {
+    await this.pool.query(
+      `UPDATE notifications SET read_at = now() WHERE tenant_id = $1 AND read_at IS NULL`,
+      [tenantId],
+    );
+  }
+}
+
+function mapOp(row: Record<string, unknown>): Operation {
+  return {
+    operationId: String(row.operation_id),
+    tenantId: String(row.tenant_id),
+    idempotencyKey: String(row.idempotency_key),
+    requestHash: String(row.request_hash),
+    action: row.action as OperationAction,
+    nameALabel: String(row.name_alabel),
+    domainId: (row.domain_id as string | null) ?? null,
+    accountId: String(row.account_id),
+    state: row.state as OperationState,
+    years: Number(row.years),
+    priceMinor: Number(row.price_minor),
+    currency: String(row.currency),
+    externalRef: (row.external_ref as string | null) ?? null,
+    reason: (row.reason as string | null) ?? null,
+    version: Number(row.version),
+    createdAt: new Date(row.created_at as string).toISOString(),
+    updatedAt: new Date(row.updated_at as string).toISOString(),
+  };
+}
+
+function mapDomain(row: Record<string, unknown>): DomainRecord {
+  return {
+    domainId: String(row.domain_id),
+    tenantId: String(row.tenant_id),
+    nameALabel: String(row.name_alabel),
+    nameULabel: String(row.name_ulabel),
+    lifecycleState: String(row.lifecycle_state),
+    expiresAt: row.expires_at ? new Date(row.expires_at as string).toISOString() : null,
+    sponsorId: (row.sponsor_id as string | null) ?? null,
+    accountId: (row.account_id as string | null) ?? null,
+    epoch: row.epoch != null ? Number(row.epoch) : null,
+    autoRenew: Boolean(row.auto_renew),
+    registrarLock: Boolean(row.registrar_lock),
+    dnssecEnabled: Boolean(row.dnssec_enabled),
+    privacyEnabled: Boolean(row.privacy_enabled),
+  };
+}
+
+function mapUser(row: Record<string, unknown>): StoredUser {
+  return {
+    userId: String(row.user_id),
+    tenantId: String(row.tenant_id),
+    email: String(row.email),
+    passwordHash: String(row.password_hash),
+    displayName: String(row.display_name),
+    firstName: (row.first_name as string | null) ?? undefined,
+    lastName: (row.last_name as string | null) ?? undefined,
+    accountType: (row.account_type as 'personal' | 'business' | null) ?? undefined,
+    companyName: (row.company_name as string | null) ?? undefined,
+    country: (row.country as string | null) ?? undefined,
+    phone: (row.phone as string | null) ?? undefined,
+    addressLine1: (row.address_line1 as string | null) ?? undefined,
+    city: (row.city as string | null) ?? undefined,
+    stateRegion: (row.state_region as string | null) ?? undefined,
+    postalCode: (row.postal_code as string | null) ?? undefined,
+    emailVerified: Boolean(row.email_verified),
+    onboardingCompleted: Boolean(row.onboarding_completed),
+    twoFactorEnabled: Boolean(row.two_factor_enabled),
+    twoFactorMethod: (row.two_factor_method as 'authenticator' | 'sms' | null) ?? undefined,
+    isFirstLogin: false,
+    authProvider: 'zoiko-id-oidc',
+    createdAt: new Date(row.created_at as string).toISOString(),
+    updatedAt: new Date(row.updated_at as string).toISOString(),
+  };
+}
+
+function mapQuote(row: Record<string, unknown>): QuoteDto {
+  return {
+    quoteId: String(row.quote_id),
+    tenantId: String(row.tenant_id),
+    domainName: String(row.domain_alabel),
+    displayName: String(row.domain_ulabel),
+    tld: String(row.tld),
+    operation: row.operation as 'REGISTER' | 'RENEW',
+    years: Number(row.years),
+    unitPriceMinor: Number(row.unit_price_minor),
+    renewalMinor: Number(row.renewal_minor),
+    totalMinor: Number(row.total_minor),
+    currency: String(row.currency),
+    premium: Boolean(row.premium),
+    sponsorId: String(row.sponsor_id),
+    expiresAt: new Date(row.expires_at as string).toISOString(),
+    consumedAt: row.consumed_at ? new Date(row.consumed_at as string).toISOString() : null,
+    createdAt: new Date(row.created_at as string).toISOString(),
+  };
+}
+
+function mapOrder(row: Record<string, unknown>): OrderDto {
+  return {
+    orderId: String(row.order_id),
+    tenantId: String(row.tenant_id),
+    quoteId: String(row.quote_id),
+    domainName: String(row.domain_alabel),
+    years: Number(row.years),
+    totalMinor: Number(row.total_minor),
+    currency: String(row.currency),
+    autoRenew: Boolean(row.auto_renew),
+    paymentState: row.payment_state as OrderPaymentState,
+    fulfillmentState: row.fulfillment_state as OrderFulfillmentState,
+    operationId: (row.operation_id as string | null) ?? null,
+    domainId: (row.domain_id as string | null) ?? null,
+    consentVersion: String(row.consent_version),
+    acceptedAt: new Date(row.accepted_at as string).toISOString(),
+    createdAt: new Date(row.created_at as string).toISOString(),
+    updatedAt: new Date(row.updated_at as string).toISOString(),
+  };
+}
+
+function mapNotification(row: Record<string, unknown>): NotificationDto {
+  return {
+    notificationId: String(row.notification_id),
+    tenantId: String(row.tenant_id),
+    category: row.category as NotificationDto['category'],
+    title: String(row.title),
+    detail: String(row.detail),
+    targetRoute: String(row.target_route),
+    actionRequired: Boolean(row.action_required),
+    readAt: row.read_at ? new Date(row.read_at as string).toISOString() : null,
+    createdAt: new Date(row.created_at as string).toISOString(),
+  };
+}
+
+function isUniqueViolation(err: unknown, constraint: string): boolean {
+  const e = err as { code?: string; constraint?: string };
+  return e?.code === '23505' && e.constraint === constraint;
+}

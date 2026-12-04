@@ -1,0 +1,93 @@
+import { NextRequest, NextResponse } from 'next/server';
+
+const BACKEND_ORIGIN =
+  process.env.BACKEND_INTERNAL_URL ??
+  process.env.NEXT_PUBLIC_API_URL ??
+  'http://127.0.0.1:3000';
+
+async function proxyRequest(
+  req: NextRequest,
+  context: { params: Promise<{ path: string[] }> },
+) {
+  const { path } = await context.params;
+  const targetUrl = `${BACKEND_ORIGIN.replace(/\/$/, '')}/v1/${path.join('/')}${req.nextUrl.search}`;
+
+  const headers: Record<string, string> = {};
+  const forwardHeaders = ['cookie', 'idempotency-key', 'content-type'];
+  for (const name of forwardHeaders) {
+    const val = req.headers.get(name);
+    if (val) headers[name] = val;
+  }
+
+  try {
+    const body =
+      req.method === 'GET' || req.method === 'HEAD' ? undefined : await req.text();
+    if (!body) {
+      delete headers['content-type'];
+    }
+    const upstream = await fetch(targetUrl, {
+      method: req.method,
+      headers,
+      body: body || undefined,
+      cache: 'no-store',
+    });
+
+    const text = await upstream.text();
+    const response = new NextResponse(text, {
+      status: upstream.status,
+      headers: {
+        'Content-Type': upstream.headers.get('content-type') ?? 'application/json',
+      },
+    });
+
+    const getSetCookie = (
+      upstream.headers as Headers & { getSetCookie?: () => string[] }
+    ).getSetCookie;
+    const setCookies =
+      typeof getSetCookie === 'function'
+        ? getSetCookie.call(upstream.headers)
+        : upstream.headers.get('set-cookie')
+          ? [upstream.headers.get('set-cookie')!]
+          : [];
+
+    for (const cookie of setCookies) {
+      response.headers.append('set-cookie', cookie);
+    }
+
+    return response;
+  } catch {
+    return NextResponse.json(
+      {
+        type: 'https://zoikodomains.com/problems/service_unavailable',
+        title: 'SERVICE_UNAVAILABLE',
+        status: 503,
+        detail: 'Zoiko Domains API server is currently unreachable. Start the backend service and try again.',
+      },
+      {
+        status: 503,
+        headers: { 'Content-Type': 'application/problem+json' },
+      },
+    );
+  }
+}
+
+export async function GET(
+  req: NextRequest,
+  context: { params: Promise<{ path: string[] }> },
+) {
+  return proxyRequest(req, context);
+}
+
+export async function POST(
+  req: NextRequest,
+  context: { params: Promise<{ path: string[] }> },
+) {
+  return proxyRequest(req, context);
+}
+
+export async function PATCH(
+  req: NextRequest,
+  context: { params: Promise<{ path: string[] }> },
+) {
+  return proxyRequest(req, context);
+}

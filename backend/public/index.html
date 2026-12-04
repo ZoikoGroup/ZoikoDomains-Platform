@@ -1,0 +1,272 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Zoiko Domains</title>
+<style>
+  :root {
+    --navy: #0b2545; --blue: #1f5fad; --blue-dark: #174a88; --light: #eaf1fb; --line: #d5deeb;
+    --ink: #1e2532; --muted: #5b6577; --bg: #f5f7fa; --ok: #1a7f37; --ok-bg: #e6f4ea;
+    --bad: #b42318; --bad-bg: #fdecea; --warn: #8a5a00; --warn-bg: #fff6e0;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.5 "Segoe UI", system-ui, -apple-system, sans-serif; color: var(--ink); background: var(--bg); }
+  header { background: var(--navy); color: #fff; padding: 18px max(5vw, 16px); display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; }
+  header h1 { margin: 0; font-size: 22px; letter-spacing: .02em; }
+  header .tag { font-size: 12px; background: #ffffff22; padding: 2px 10px; border-radius: 99px; }
+  main { max-width: 980px; margin: 0 auto; padding: 28px max(5vw, 16px) 60px; display: grid; gap: 22px; }
+  .card { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 22px; }
+  h2 { margin: 0 0 14px; font-size: 18px; color: var(--navy); }
+  form.search { display: flex; gap: 10px; flex-wrap: wrap; }
+  input[type=text] { flex: 1 1 280px; font: inherit; font-size: 16px; padding: 11px 14px; border: 1px solid #b8c4d6; border-radius: 8px; min-width: 0; }
+  input[type=text]:focus { outline: 2px solid var(--blue); outline-offset: 1px; border-color: var(--blue); }
+  button { font: inherit; font-weight: 600; border: 0; border-radius: 8px; padding: 10px 18px; cursor: pointer; background: var(--blue); color: #fff; }
+  button:hover { background: var(--blue-dark); }
+  button:disabled { background: #9fb3cc; cursor: default; }
+  button.ghost { background: transparent; color: var(--blue); border: 1px solid var(--blue); padding: 6px 12px; font-size: 13px; }
+  button.ghost:hover { background: var(--light); }
+  .hint { color: var(--muted); font-size: 13px; margin: 8px 0 0; }
+  .results { display: grid; gap: 10px; margin-top: 18px; }
+  .row { display: flex; align-items: center; gap: 14px; justify-content: space-between; padding: 12px 16px; border: 1px solid var(--line); border-radius: 8px; flex-wrap: wrap; }
+  .row .name { font-weight: 600; font-size: 16px; overflow-wrap: anywhere; }
+  .row .right { display: flex; align-items: center; gap: 14px; }
+  .price { font-weight: 700; color: var(--navy); white-space: nowrap; }
+  .price small { font-weight: 400; color: var(--muted); }
+  .pill { font-size: 12px; font-weight: 600; padding: 2px 10px; border-radius: 99px; white-space: nowrap; }
+  .pill.ok { background: var(--ok-bg); color: var(--ok); }
+  .pill.bad { background: var(--bad-bg); color: var(--bad); }
+  .pill.warn { background: var(--warn-bg); color: var(--warn); }
+  .pill.info { background: var(--light); color: var(--blue); }
+  .msg { padding: 12px 16px; border-radius: 8px; margin-top: 14px; }
+  .msg.ok { background: var(--ok-bg); color: var(--ok); }
+  .msg.bad { background: var(--bad-bg); color: var(--bad); }
+  .msg.warn { background: var(--warn-bg); color: var(--warn); }
+  .scroll { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  th { font-size: 13px; color: var(--muted); font-weight: 600; }
+  td.mono { font-family: Consolas, monospace; font-size: 12px; color: var(--muted); }
+  .head { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 14px; }
+  .head h2 { margin: 0; }
+  .empty { color: var(--muted); padding: 10px 0; }
+  footer { text-align: center; color: var(--muted); font-size: 12px; padding-bottom: 30px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Zoiko Domains</h1>
+  <span class="tag">Prototype · Openprovider sandbox · no real charges</span>
+</header>
+
+<main>
+  <section class="card">
+    <h2>Find a domain</h2>
+    <form class="search" id="searchForm">
+      <input type="text" id="q" placeholder="e.g. mybusiness.com, mybusiness.net" autocomplete="off" aria-label="Domain names">
+      <button type="submit" id="searchBtn">Search</button>
+    </form>
+    <p class="hint">Separate several names with commas. Prices come live from the registrar sandbox.</p>
+    <div id="searchMsg"></div>
+    <div class="results" id="results"></div>
+  </section>
+
+  <section class="card">
+    <div class="head">
+      <h2>Recent operations</h2>
+    </div>
+    <div class="scroll">
+      <table>
+        <thead><tr><th>Domain</th><th>State</th><th>Detail</th><th></th></tr></thead>
+        <tbody id="ops"><tr><td colspan="4" class="empty">No operations in this session yet.</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="head">
+      <h2>My domains</h2>
+      <button class="ghost" id="refreshBtn" type="button">Refresh</button>
+    </div>
+    <div class="scroll">
+      <table>
+        <thead><tr><th>Domain</th><th>Status</th><th>Expires</th><th>Registrar</th><th>Epoch</th><th>Zoiko ID</th></tr></thead>
+        <tbody id="domains"><tr><td colspan="6" class="empty">Loading…</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+<footer>Zoiko Tech Inc. · internal prototype</footer>
+
+<script>
+{
+  const $ = (id) => document.getElementById(id);
+  const ops = []; // operations started in this browser session
+
+  const money = (p) => p ? `$${(p.amountMinor / 100).toFixed(2)}` : '—';
+  const date = (s) => s ? new Date(s).toLocaleDateString() : '—';
+
+  function el(tag, props = {}, children = []) {
+    const e = document.createElement(tag);
+    for (const [k, v] of Object.entries(props)) {
+      if (k === 'class') e.className = v;
+      else if (k === 'text') e.textContent = v;
+      else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+      else e.setAttribute(k, v);
+    }
+    for (const c of [].concat(children)) if (c) e.append(c);
+    return e;
+  }
+
+  function showMsg(box, kind, text) {
+    box.replaceChildren(text ? el('div', { class: `msg ${kind}`, text }) : '');
+  }
+
+  async function api(path, options = {}) {
+    const res = await fetch(path, { ...options, headers: { 'content-type': 'application/json', ...(options.headers || {}) } });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const err = new Error(body.detail || body.message || `Request failed (${res.status})`);
+      err.code = body.title; err.body = body;
+      throw err;
+    }
+    return body;
+  }
+
+  // ---------- Search ----------
+  $('searchForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const names = $('q').value.split(',').map((s) => s.trim()).filter(Boolean);
+    if (!names.length) return;
+    $('searchBtn').disabled = true;
+    showMsg($('searchMsg'), '', '');
+    $('results').replaceChildren(el('div', { class: 'empty', text: 'Checking…' }));
+    try {
+      const { results } = await api(`/v1/domains/availability?names=${encodeURIComponent(names.join(','))}`);
+      $('results').replaceChildren(...results.map(resultRow));
+    } catch (err) {
+      $('results').replaceChildren();
+      showMsg($('searchMsg'), 'bad', err.message);
+    } finally {
+      $('searchBtn').disabled = false;
+    }
+  });
+
+  function resultRow(r) {
+    const right = el('div', { class: 'right' });
+    if (r.available) {
+      right.append(
+        el('span', { class: 'price' }, [money(r.purchasePrice), el('small', { text: ' /yr' })]),
+        el('button', { type: 'button', text: 'Register', onclick: (e) => register(r, e.currentTarget) }),
+      );
+    } else {
+      right.append(el('span', { class: 'pill bad', text: 'Taken' }));
+    }
+    return el('div', { class: 'row' }, [
+      el('div', {}, [
+        el('div', { class: 'name', text: r.displayName || r.domainName }),
+        r.premium ? el('span', { class: 'pill warn', text: 'Premium' }) : null,
+      ]),
+      right,
+    ]);
+  }
+
+  // ---------- Register ----------
+  async function register(r, btn) {
+    const ok = btn.dataset.confirm === '1';
+    if (!ok) { // two-step confirm instead of a browser dialog
+      btn.dataset.confirm = '1';
+      btn.textContent = `Confirm ${money(r.purchasePrice)}`;
+      setTimeout(() => { if (btn.isConnected && !btn.disabled) { btn.dataset.confirm = ''; btn.textContent = 'Register'; } }, 5000);
+      return;
+    }
+    btn.disabled = true;
+    btn.textContent = 'Registering…';
+    // One key per click: retries of this request can never buy twice.
+    const key = 'ui-' + crypto.randomUUID();
+    try {
+      const op = await api('/v1/domains/registrations', {
+        method: 'POST',
+        headers: { 'idempotency-key': key },
+        body: JSON.stringify({ domainName: r.domainName, expectedPriceMinor: r.purchasePrice.amountMinor }),
+      });
+      trackOp(op);
+      if (op.state === 'CONFIRMED') {
+        showMsg($('searchMsg'), 'ok', `${op.domainName} is registered.`);
+        btn.textContent = 'Registered';
+      } else if (op.state === 'REJECTED') {
+        showMsg($('searchMsg'), 'bad', `Registration rejected: ${op.reason || 'unknown reason'}`);
+        btn.textContent = 'Rejected';
+      } else {
+        showMsg($('searchMsg'), 'warn', `Result unclear for ${op.domainName}. Use Reconcile in Recent operations.`);
+        btn.textContent = 'Check status';
+      }
+      loadDomains();
+    } catch (err) {
+      const kind = err.code === 'REQUOTE_REQUIRED' ? 'warn' : 'bad';
+      const text = err.code === 'REQUOTE_REQUIRED' ? 'The price changed. Search again to see the new price.' : err.message;
+      showMsg($('searchMsg'), kind, text);
+      btn.textContent = 'Register';
+      btn.dataset.confirm = '';
+      btn.disabled = false;
+    }
+  }
+
+  // ---------- Operations ----------
+  const SPONSORS = { 'iana:1647': 'Openprovider', 'fake-sponsor-a': 'Test registrar A', 'fake-sponsor-b': 'Test registrar B' };
+  const STATE_PILL = { CONFIRMED: 'ok', REJECTED: 'bad', UNKNOWN_OUTCOME: 'warn', SUBMITTING: 'warn', REVIEW_REQUIRED: 'warn' };
+
+  function trackOp(op) {
+    const i = ops.findIndex((o) => o.id === op.id);
+    if (i >= 0) ops[i] = op; else ops.unshift(op);
+    renderOps();
+  }
+
+  function renderOps() {
+    if (!ops.length) return;
+    $('ops').replaceChildren(...ops.map((op) => el('tr', {}, [
+      el('td', { text: op.domainName }),
+      el('td', {}, el('span', { class: `pill ${STATE_PILL[op.state] || 'info'}`, text: op.state })),
+      el('td', { text: op.reason || money(op.price) }),
+      el('td', {}, op.nextAction === 'RECONCILE'
+        ? el('button', { class: 'ghost', type: 'button', text: 'Reconcile', onclick: () => reconcile(op.id) })
+        : null),
+    ])));
+  }
+
+  async function reconcile(id) {
+    try {
+      trackOp(await api(`/v1/operations/${encodeURIComponent(id)}/reconcile`, { method: 'POST' }));
+      loadDomains();
+    } catch (err) {
+      showMsg($('searchMsg'), 'bad', err.message);
+    }
+  }
+
+  // ---------- Domains ----------
+  async function loadDomains() {
+    try {
+      const { domains } = await api('/v1/domains');
+      if (!domains.length) {
+        $('domains').replaceChildren(el('tr', {}, el('td', { colspan: '6', class: 'empty', text: 'No domains yet. Search and register one above.' })));
+        return;
+      }
+      $('domains').replaceChildren(...domains.map((d) => el('tr', {}, [
+        el('td', { text: d.nameULabel }),
+        el('td', {}, el('span', { class: `pill ${d.lifecycleState === 'ACTIVE' ? 'ok' : 'info'}`, text: d.lifecycleState })),
+        el('td', { text: date(d.expiresAt) }),
+        el('td', { text: SPONSORS[d.sponsorId] || d.sponsorId || '—', title: d.sponsorId || '' }),
+        el('td', { text: d.epoch ?? '—' }),
+        el('td', { class: 'mono', text: d.domainId.slice(0, 8) + '…', title: d.domainId }),
+      ])));
+    } catch (err) {
+      $('domains').replaceChildren(el('tr', {}, el('td', { colspan: '6', class: 'empty', text: err.message })));
+    }
+  }
+
+  $('refreshBtn').addEventListener('click', loadDomains);
+  loadDomains();
+}
+</script>
+</body>
+</html>

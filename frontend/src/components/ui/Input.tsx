@@ -1,0 +1,61 @@
+import React, { useId } from 'react';
+
+interface InputProps extends React.InputHTMLAttributes<HTMLInputElement> {
+  label: string;
+  labelRight?: React.ReactNode;
+  error?: string;
+  rightElement?: React.ReactNode;
+}
+
+export function Input({
+  label,
+  labelRight,
+  error,
+  rightElement,
+  className = '',
+  id,
+  ...props
+}: InputProps) {
+  const generatedId = useId();
+  const inputId = id ?? generatedId;
+  const errorId = `${inputId}-error`;
+
+  return (
+    <div>
+      <div className="mb-1 flex items-center justify-between gap-2">
+        <label
+          htmlFor={inputId}
+          className="block text-[13px] font-medium leading-[18px] text-[#171717]"
+        >
+          {label}
+        </label>
+        {labelRight}
+      </div>
+      <div className="relative flex items-center">
+        <input
+          id={inputId}
+          aria-invalid={Boolean(error)}
+          aria-describedby={error ? errorId : undefined}
+          className={`h-9 w-full rounded-[6px] border bg-white px-3 text-[13.5px] leading-[20px] text-[#171717] placeholder:text-[#a3a3a3] shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-[border-color,box-shadow] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] focus:outline-none ${
+            rightElement ? 'pr-10' : ''
+          } ${
+            error
+              ? 'border-[#dc2626] focus:border-[#dc2626] focus:ring-2 focus:ring-[#dc2626]/10'
+              : 'border-[#e5e5e5] hover:border-[#d4d4d4] focus:border-[#171717] focus:ring-2 focus:ring-[#171717]/8'
+          } ${className}`}
+          {...props}
+        />
+        {rightElement && (
+          <div className="absolute right-2 flex items-center">
+            {rightElement}
+          </div>
+        )}
+      </div>
+      {error && (
+        <p id={errorId} role="alert" className="mt-1.5 text-[12px] leading-[16px] text-[#dc2626]">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}

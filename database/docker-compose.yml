@@ -1,0 +1,19 @@
+# Separate Docker project: own name, container, volume and port (5433),
+# so it never collides with other local projects (e.g. "infra" on 5432).
+name: zoiko-domains
+
+services:
+  db:
+    image: postgres:16
+    container_name: zoiko-domains-db
+    environment:
+      POSTGRES_USER: zoiko
+      POSTGRES_PASSWORD: zoiko_local_dev
+      POSTGRES_DB: zoiko_domains
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - zoiko_domains_pg:/var/lib/postgresql/data
+
+volumes:
+  zoiko_domains_pg:

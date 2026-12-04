@@ -1,0 +1,380 @@
+import { createHash, randomBytes, randomInt, scryptSync, timingSafeEqual } from 'node:crypto';
+import {
+  ForgotPasswordEmailSchema,
+  LoginRequestSchema,
+  OtpVerificationSchema,
+  ResetPasswordSchema,
+  SignupAccountSchema,
+  SignupProfileSchema,
+  type AuthUser,
+  type SignupAccountInput,
+  type SignupProfileInput,
+} from '@zoiko/shared';
+import type { Store, StoredUser } from '../store/types.js';
+import { ProblemError } from './errors.js';
+
+const OTP_TTL_MS = 10 * 60 * 1000;
+const MAX_OTP_ATTEMPTS = 5;
+const SHORT_SESSION_SEC = 24 * 60 * 60;
+const REMEMBER_SESSION_SEC = 30 * 24 * 60 * 60;
+
+export class AuthService {
+  constructor(
+    private readonly store: Store,
+    private readonly opts: { exposeDevPreviewOtp: boolean },
+  ) {}
+
+  async startSignup(input: {
+    account: SignupAccountInput;
+    profile: SignupProfileInput;
+  }): Promise<{ email: string; challengeSent: true; devPreviewCode?: string }> {
+    const account = SignupAccountSchema.parse(input.account);
+    const profile = SignupProfileSchema.parse(input.profile);
+    const email = account.email.trim().toLowerCase();
+
+    const slug = `${account.firstName}-${account.lastName}`
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '');
+
+    const tenantId =
+      profile.accountType === 'business' && profile.companyName
+        ? profile.companyName
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, '-')
+            .replace(/^-|-$/g, '')
+            .slice(0, 32) || `business-${slug || 'member'}`
+        : `personal-${slug || 'member'}-${randomBytes(3).toString('hex')}`;
+
+    const passwordHash = hashPassword(account.password);
+    const existing = await this.store.findUserByEmail(email);
+
+    if (existing && existing.emailVerified) {
+      throw new ProblemError(409, 'EMAIL_ALREADY_REGISTERED', 'An account with this email already exists. Sign in instead.');
+    }
+
+    const phone = `${profile.phoneDialCode} ${profile.phoneNumber}`;
+    if (existing) {
+      await this.store.updateUser(existing.userId, {
+        passwordHash,
+        displayName: `${account.firstName} ${account.lastName}`,
+        firstName: account.firstName,
+        lastName: account.lastName,
+        accountType: profile.accountType,
+        companyName: profile.companyName,
+        country: profile.country,
+        phone,
+        addressLine1: profile.addressLine1,
+        city: profile.city,
+        stateRegion: profile.stateRegion,
+        postalCode: profile.postalCode,
+      });
+    } else {
+      await this.store.createUser({
+        tenantId,
+        email,
+        passwordHash,
+        displayName: `${account.firstName} ${account.lastName}`,
+        firstName: account.firstName,
+        lastName: account.lastName,
+        accountType: profile.accountType,
+        companyName: profile.companyName,
+        country: profile.country,
+        phone,
+        addressLine1: profile.addressLine1,
+        city: profile.city,
+        stateRegion: profile.stateRegion,
+        postalCode: profile.postalCode,
+        emailVerified: false,
+        onboardingCompleted: false,
+        twoFactorEnabled: false,
+      });
+    }
+
+    const code = generateOtp();
+    await this.store.createOtpChallenge({
+      email,
+      purpose: 'signup_verify',
+      codeHash: hashOtp(code),
+      expiresAt: new Date(Date.now() + OTP_TTL_MS).toISOString(),
+    });
+
+    return {
+      email,
+      challengeSent: true,
+      ...(this.opts.exposeDevPreviewOtp ? { devPreviewCode: code } : {}),
+    };
+  }
+
+  async resendSignupOtp(emailInput: string): Promise<{ email: string; challengeSent: true; devPreviewCode?: string }> {
+    const { email } = ForgotPasswordEmailSchema.parse({ email: emailInput });
+    const clean = email.trim().toLowerCase();
+    const user = await this.store.findUserByEmail(clean);
+    if (!user || user.emailVerified) {
+      throw new ProblemError(400, 'VERIFICATION_NOT_PENDING', 'No pending verification for this email');
+    }
+    const code = generateOtp();
+    await this.store.createOtpChallenge({
+      email: clean,
+      purpose: 'signup_verify',
+      codeHash: hashOtp(code),
+      expiresAt: new Date(Date.now() + OTP_TTL_MS).toISOString(),
+    });
+    return {
+      email: clean,
+      challengeSent: true,
+      ...(this.opts.exposeDevPreviewOtp ? { devPreviewCode: code } : {}),
+    };
+  }
+
+  async verifySignupOtp(
+    emailInput: string,
+    codeInput: string,
+  ): Promise<{ user: AuthUser; rawToken: string; maxAgeSec: number }> {
+    const { email } = ForgotPasswordEmailSchema.parse({ email: emailInput });
+    const { code } = OtpVerificationSchema.parse({ code: codeInput });
+    const clean = email.trim().toLowerCase();
+
+    const user = await this.store.findUserByEmail(clean);
+    if (!user) throw new ProblemError(404, 'ACCOUNT_NOT_FOUND', 'Account not found');
+
+    const challenge = await this.store.getLatestOtpChallenge(clean, 'signup_verify');
+    await this.validateAndConsumeOtp(challenge, code);
+
+    const updated = await this.store.updateUser(user.userId, { emailVerified: true });
+    await this.store.createNotification({
+      tenantId: updated.tenantId,
+      category: 'account',
+      title: 'Email address verified',
+      detail: 'Your Zoiko Domains email address has been verified.',
+      targetRoute: '/account',
+      actionRequired: false,
+    });
+
+    const session = await this.issueSession(updated.userId, false);
+    return { user: toPublicUser(updated), ...session };
+  }
+
+  async completeTwoFactorSetup(
+    userId: string,
+    input: { twoFactorEnabled: boolean; twoFactorMethod?: 'authenticator' | 'sms' },
+  ): Promise<AuthUser> {
+    const updated = await this.store.updateUser(userId, {
+      onboardingCompleted: true,
+      twoFactorEnabled: input.twoFactorEnabled,
+      twoFactorMethod: input.twoFactorEnabled ? (input.twoFactorMethod ?? 'authenticator') : null,
+    });
+
+    if (updated.twoFactorEnabled) {
+      await this.store.createNotification({
+        tenantId: updated.tenantId,
+        category: 'security',
+        title: 'Two-factor authentication enabled',
+        detail: `Protected via ${updated.twoFactorMethod ?? 'authenticator'} verification.`,
+        targetRoute: '/account',
+        actionRequired: false,
+      });
+    } else {
+      await this.store.createNotification({
+        tenantId: updated.tenantId,
+        category: 'security',
+        title: 'Two-factor authentication recommended',
+        detail: 'Enable 2FA to safeguard domain transfers and DNS configuration.',
+        targetRoute: '/account',
+        actionRequired: true,
+      });
+    }
+
+    await this.store.createNotification({
+      tenantId: updated.tenantId,
+      category: 'account',
+      title: 'Welcome to Zoiko Domains',
+      detail: 'Your workspace is verified and ready for domain search and registrations.',
+      targetRoute: '/domains/search',
+      actionRequired: false,
+    });
+
+    return toPublicUser(updated);
+  }
+
+  async login(input: {
+    email: string;
+    password: string;
+    rememberMe?: boolean;
+  }): Promise<{ user: AuthUser; rawToken: string; maxAgeSec: number }> {
+    const parsed = LoginRequestSchema.parse(input);
+    const email = parsed.email.trim().toLowerCase();
+    const user = await this.store.findUserByEmail(email);
+
+    if (!user || !verifyPassword(parsed.password, user.passwordHash)) {
+      throw new ProblemError(401, 'INVALID_CREDENTIALS', 'Invalid email address or password');
+    }
+    if (!user.emailVerified) {
+      throw new ProblemError(403, 'EMAIL_NOT_VERIFIED', 'Verify your email address before signing in');
+    }
+
+    const session = await this.issueSession(user.userId, parsed.rememberMe);
+    return { user: toPublicUser(user), ...session };
+  }
+
+  async requestPasswordReset(
+    emailInput: string,
+  ): Promise<{ sent: true; devPreviewCode?: string }> {
+    const { email } = ForgotPasswordEmailSchema.parse({ email: emailInput });
+    const clean = email.trim().toLowerCase();
+    const user = await this.store.findUserByEmail(clean);
+    if (!user) {
+      // Never disclose account existence in public responses.
+      return { sent: true };
+    }
+    const code = generateOtp();
+    await this.store.createOtpChallenge({
+      email: clean,
+      purpose: 'password_reset',
+      codeHash: hashOtp(code),
+      expiresAt: new Date(Date.now() + OTP_TTL_MS).toISOString(),
+    });
+    return {
+      sent: true,
+      ...(this.opts.exposeDevPreviewOtp ? { devPreviewCode: code } : {}),
+    };
+  }
+
+  async verifyPasswordResetOtp(emailInput: string, codeInput: string): Promise<boolean> {
+    const { email } = ForgotPasswordEmailSchema.parse({ email: emailInput });
+    const { code } = OtpVerificationSchema.parse({ code: codeInput });
+    const clean = email.trim().toLowerCase();
+
+    const challenge = await this.store.getLatestOtpChallenge(clean, 'password_reset');
+    await this.validateOtpOnly(challenge, code);
+    return true;
+  }
+
+  async confirmPasswordReset(input: {
+    email: string;
+    code: string;
+    password: string;
+    confirmPassword: string;
+  }): Promise<void> {
+    const { email } = ForgotPasswordEmailSchema.parse({ email: input.email });
+    const { code } = OtpVerificationSchema.parse({ code: input.code });
+    const parsedPass = ResetPasswordSchema.parse({
+      password: input.password,
+      confirmPassword: input.confirmPassword,
+    });
+    const clean = email.trim().toLowerCase();
+
+    const user = await this.store.findUserByEmail(clean);
+    if (!user) throw new ProblemError(400, 'INVALID_RESET_CODE', 'Invalid or expired reset code');
+
+    const challenge = await this.store.getLatestOtpChallenge(clean, 'password_reset');
+    await this.validateAndConsumeOtp(challenge, code);
+
+    await this.store.updateUser(user.userId, { passwordHash: hashPassword(parsedPass.password) });
+    await this.store.revokeAllUserSessions(user.userId);
+    await this.store.createNotification({
+      tenantId: user.tenantId,
+      category: 'security',
+      title: 'Your password was changed',
+      detail: 'All previous active sessions were signed out after your password reset.',
+      targetRoute: '/account',
+      actionRequired: false,
+    });
+  }
+
+  async getSessionUser(rawToken: string | undefined): Promise<AuthUser | null> {
+    if (!rawToken) return null;
+    const found = await this.store.findSessionByTokenHash(hashToken(rawToken));
+    return found ? toPublicUser(found.user) : null;
+  }
+
+  async revokeSession(rawToken: string | undefined): Promise<void> {
+    if (!rawToken) return;
+    await this.store.revokeSessionByTokenHash(hashToken(rawToken));
+  }
+
+  private async issueSession(
+    userId: string,
+    rememberMe: boolean,
+  ): Promise<{ rawToken: string; maxAgeSec: number }> {
+    const rawToken = randomBytes(32).toString('hex');
+    const maxAgeSec = rememberMe ? REMEMBER_SESSION_SEC : SHORT_SESSION_SEC;
+    const expiresAt = new Date(Date.now() + maxAgeSec * 1000).toISOString();
+    await this.store.createSession(userId, hashToken(rawToken), expiresAt);
+    return { rawToken, maxAgeSec };
+  }
+
+  private async validateOtpOnly(
+    challenge: Awaited<ReturnType<Store['getLatestOtpChallenge']>>,
+    code: string,
+  ): Promise<void> {
+    if (!challenge) {
+      throw new ProblemError(400, 'INVALID_OTP', 'Verification code is invalid or expired');
+    }
+    if (challenge.attempts >= MAX_OTP_ATTEMPTS) {
+      throw new ProblemError(429, 'OTP_LOCKED', 'Too many failed attempts. Request a new code.');
+    }
+    if (new Date(challenge.expiresAt).getTime() <= Date.now()) {
+      throw new ProblemError(400, 'OTP_EXPIRED', 'Verification code has expired. Request a new code.');
+    }
+    if (!verifyOtpHash(code, challenge.codeHash)) {
+      await this.store.incrementOtpAttempts(challenge.challengeId);
+      throw new ProblemError(400, 'INVALID_OTP', 'Verification code is invalid');
+    }
+  }
+
+  private async validateAndConsumeOtp(
+    challenge: Awaited<ReturnType<Store['getLatestOtpChallenge']>>,
+    code: string,
+  ): Promise<void> {
+    await this.validateOtpOnly(challenge, code);
+    await this.store.consumeOtpChallenge(challenge!.challengeId);
+  }
+}
+
+function hashPassword(password: string): string {
+  const salt = randomBytes(16).toString('hex');
+  const derived = scryptSync(password, salt, 64).toString('hex');
+  return `scrypt$${salt}$${derived}`;
+}
+
+function verifyPassword(password: string, stored: string): boolean {
+  const parts = stored.split('$');
+  if (parts.length !== 3 || parts[0] !== 'scrypt') return false;
+  const [, salt, hex] = parts;
+  if (!salt || !hex) return false;
+  const expected = Buffer.from(hex, 'hex');
+  const actual = scryptSync(password, salt, 64);
+  if (expected.length !== actual.length) return false;
+  return timingSafeEqual(expected, actual);
+}
+
+function generateOtp(): string {
+  return String(randomInt(100000, 1000000));
+}
+
+function hashOtp(code: string): string {
+  const salt = randomBytes(16).toString('hex');
+  const digest = createHash('sha256').update(`${salt}:${code}`).digest('hex');
+  return `otp$${salt}$${digest}`;
+}
+
+function verifyOtpHash(code: string, stored: string): boolean {
+  const parts = stored.split('$');
+  if (parts.length !== 3 || parts[0] !== 'otp') return false;
+  const [, salt, hex] = parts;
+  if (!salt || !hex) return false;
+  const actual = Buffer.from(createHash('sha256').update(`${salt}:${code}`).digest('hex'), 'hex');
+  const expected = Buffer.from(hex, 'hex');
+  if (expected.length !== actual.length) return false;
+  return timingSafeEqual(expected, actual);
+}
+
+function hashToken(rawToken: string): string {
+  return createHash('sha256').update(rawToken).digest('hex');
+}
+
+function toPublicUser(user: StoredUser): AuthUser {
+  const { passwordHash: _ignored, createdAt: _c, updatedAt: _u, ...rest } = user;
+  return rest;
+}

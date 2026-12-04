@@ -1,0 +1,159 @@
+import {
+  ForgotPasswordEmailSchema,
+  LoginRequestSchema,
+  OtpVerificationSchema,
+  ResetPasswordSchema,
+  SignupAccountSchema,
+  SignupProfileSchema,
+  type AuthSessionResponse,
+  type AuthUser,
+  type LoginRequest,
+  type SignupAccountInput,
+  type SignupProfileInput,
+} from '@zoiko/shared';
+
+export interface SignupPayload {
+  account: SignupAccountInput;
+  profile: SignupProfileInput;
+}
+
+export interface TwoFactorOptions {
+  twoFactorEnabled: boolean;
+  twoFactorMethod?: 'authenticator' | 'sms';
+}
+
+const API_BASE = process.env.NEXT_PUBLIC_API_URL
+  ? `${process.env.NEXT_PUBLIC_API_URL.replace(/\/$/, '')}/v1`
+  : '/api/v1';
+
+async function parseError(res: Response, fallback: string): Promise<Error> {
+  try {
+    const body = (await res.json()) as { detail?: string; message?: string };
+    return new Error(body.detail ?? body.message ?? fallback);
+  } catch {
+    return new Error(fallback);
+  }
+}
+
+async function postJson<T>(path: string, body: unknown, fallbackError: string): Promise<T> {
+  const res = await fetch(`${API_BASE}${path}`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw await parseError(res, fallbackError);
+  return (await res.json()) as T;
+}
+
+class ApiAuthAdapter {
+  async signInWithPassword(input: LoginRequest): Promise<AuthUser> {
+    const parsed = LoginRequestSchema.parse(input);
+    const data = await postJson<{ user: AuthUser }>(
+      '/auth/login',
+      parsed,
+      'Unable to sign in right now',
+    );
+    return data.user;
+  }
+
+  async startSignup(payload: SignupPayload): Promise<{ email: string; devPreviewCode?: string }> {
+    const account = SignupAccountSchema.parse(payload.account);
+    const profile = SignupProfileSchema.parse(payload.profile);
+    return postJson<{ email: string; devPreviewCode?: string }>(
+      '/auth/signup',
+      { account, profile },
+      'Unable to start account registration',
+    );
+  }
+
+  async resendSignupOtp(email: string): Promise<{ email: string; devPreviewCode?: string }> {
+    const parsed = ForgotPasswordEmailSchema.parse({ email });
+    return postJson<{ email: string; devPreviewCode?: string }>(
+      '/auth/signup/resend-otp',
+      parsed,
+      'Unable to resend verification code',
+    );
+  }
+
+  async verifySignupOtp(email: string, code: string): Promise<AuthUser> {
+    const parsedEmail = ForgotPasswordEmailSchema.parse({ email });
+    const parsedCode = OtpVerificationSchema.parse({ code });
+    const data = await postJson<{ user: AuthUser }>(
+      '/auth/signup/verify-otp',
+      { email: parsedEmail.email, code: parsedCode.code },
+      'Verification code is invalid',
+    );
+    return data.user;
+  }
+
+  async completeTwoFactor(options: TwoFactorOptions): Promise<AuthUser> {
+    const data = await postJson<{ user: AuthUser }>(
+      '/auth/signup/complete',
+      options,
+      'Unable to finalize account security setup',
+    );
+    return data.user;
+  }
+
+  async sendPasswordResetOtp(email: string): Promise<{ sent: boolean; devPreviewCode?: string }> {
+    const parsed = ForgotPasswordEmailSchema.parse({ email });
+    return postJson<{ sent: boolean; devPreviewCode?: string }>(
+      '/auth/password-reset/request',
+      parsed,
+      'Unable to send reset code',
+    );
+  }
+
+  async verifyPasswordResetOtp(email: string, code: string): Promise<boolean> {
+    const parsedEmail = ForgotPasswordEmailSchema.parse({ email });
+    const parsedCode = OtpVerificationSchema.parse({ code });
+    const data = await postJson<{ valid: boolean }>(
+      '/auth/password-reset/verify',
+      { email: parsedEmail.email, code: parsedCode.code },
+      'Reset verification code is invalid',
+    );
+    return data.valid;
+  }
+
+  async resetPassword(
+    email: string,
+    code: string,
+    password: string,
+    confirmPassword: string,
+  ): Promise<void> {
+    const parsedEmail = ForgotPasswordEmailSchema.parse({ email });
+    const parsedCode = OtpVerificationSchema.parse({ code });
+    const parsedPass = ResetPasswordSchema.parse({ password, confirmPassword });
+    await postJson<{ ok: boolean }>(
+      '/auth/password-reset/confirm',
+      {
+        email: parsedEmail.email,
+        code: parsedCode.code,
+        password: parsedPass.password,
+        confirmPassword: parsedPass.confirmPassword,
+      },
+      'Unable to reset password',
+    );
+  }
+
+  async getSession(): Promise<AuthUser | null> {
+    const res = await fetch(`${API_BASE}/auth/me`, {
+      method: 'GET',
+      credentials: 'include',
+      cache: 'no-store',
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as AuthSessionResponse;
+    return data.authenticated ? data.user : null;
+  }
+
+  async signOut(): Promise<void> {
+    await fetch(`${API_BASE}/auth/logout`, {
+      method: 'POST',
+      credentials: 'include',
+    }).catch(() => undefined);
+  }
+}
+
+export const authAdapter = new ApiAuthAdapter();

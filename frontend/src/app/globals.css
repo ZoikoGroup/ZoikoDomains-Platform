@@ -1,0 +1,68 @@
+@import "tailwindcss";
+
+:root {
+  /* Graphite light neutral ramp (unslop tokens) */
+  --bg-canvas: #fafafa;
+  --bg-card: #ffffff;
+  --bg-raised: #f4f4f5;
+  --ink-primary: #171717;
+  --ink-secondary: #525252;
+  --ink-muted: #737373;
+  --hairline: rgba(23, 23, 23, 0.1);
+  --hairline-strong: rgba(23, 23, 23, 0.18);
+  --accent: #0a7c78;
+  --accent-hover: #086662;
+  --semantic-positive: #16a34a;
+  --semantic-negative: #dc2626;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg-canvas);
+  color: var(--ink-primary);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+@keyframes stepEnterForward {
+  from {
+    opacity: 0;
+    transform: translateX(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes stepEnterBack {
+  from {
+    opacity: 0;
+    transform: translateX(-10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.animate-step-forward {
+  animation: stepEnterForward 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-step-back {
+  animation: stepEnterBack 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-step-forward,
+  .animate-step-back {
+    animation: none;
+  }
+}

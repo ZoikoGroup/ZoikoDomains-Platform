@@ -1,0 +1,63 @@
+# Secrets
+.env
+.env.*
+!.env.example
+!.env*.example
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Dependencies
+node_modules/
+.venv/
+venv/
+__pycache__/
+*.pyc
+
+# Build output & caches
+dist/
+build/
+out/
+.next/
+.turbo/
+.eslintcache
+*.tsbuildinfo
+coverage/
+
+# Test & Playwright artifacts
+playwright-report/
+test-results/
+blob-report/
+
+# Logs & runtime
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pids/
+*.pid
+*.seed
+*.pid.lock
+
+# Local databases & dumps
+*.sqlite
+*.sqlite3
+*.db
+pgdata/
+postgres-data/
+*.dump
+
+# Office lock / temp files
+~$*
+*.tmp
+.tmp/
+tmp/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+.idea/

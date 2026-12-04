@@ -1,0 +1,27 @@
+{
+  "name": "zoiko-domains-workspace",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Zoiko Domains monorepo (frontend, backend, database, shared)",
+  "workspaces": [
+    "frontend",
+    "backend",
+    "database",
+    "shared"
+  ],
+  "scripts": {
+    "dev": "npm run dev --workspace=@zoiko/frontend",
+    "dev:frontend": "npm run dev --workspace=@zoiko/frontend",
+    "dev:backend": "npm run dev --workspace=@zoiko/backend",
+    "build": "npm run build --workspaces --if-present",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "npm run test --workspace=@zoiko/backend",
+    "sandbox:smoke": "npm run sandbox:smoke --workspace=@zoiko/backend",
+    "db:up": "docker compose -f database/docker-compose.yml up -d db",
+    "db:down": "docker compose -f database/docker-compose.yml down",
+    "migrate": "npm run migrate --workspace=@zoiko/database"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
