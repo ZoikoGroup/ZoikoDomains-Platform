@@ -23,9 +23,12 @@ export function CountryPicker({
 }: CountryPickerProps) {
   const id = useId();
   const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
+  const optionRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
+  const [activeIndex, setActiveIndex] = useState(0);
 
   const selected = useMemo(
     () => COUNTRIES.find((c) => c.code === selectedCountryCode) ?? COUNTRIES.find((c) => c.code === 'US')!,
@@ -45,13 +48,32 @@ export function CountryPicker({
 
   useEffect(() => {
     if (!open) return;
+    const selectedIdx = filtered.findIndex((c) => c.code === selected.code);
+    setActiveIndex(selectedIdx >= 0 ? selectedIdx : 0);
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    setActiveIndex(filtered.length > 0 ? 0 : -1);
+  }, [query]);
+
+  useEffect(() => {
+    if (!open || activeIndex < 0) return;
+    optionRefs.current[activeIndex]?.scrollIntoView({ block: 'nearest' });
+  }, [open, activeIndex]);
+
+  useEffect(() => {
+    if (!open) return;
     const handleOutside = (e: MouseEvent) => {
       if (!rootRef.current?.contains(e.target as Node)) {
         setOpen(false);
       }
     };
     const handleEsc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false);
+      if (e.key === 'Escape') {
+        setOpen(false);
+        triggerRef.current?.focus();
+      }
     };
     document.addEventListener('mousedown', handleOutside);
     document.addEventListener('keydown', handleEsc);
@@ -66,6 +88,32 @@ export function CountryPicker({
     onSelect(item);
     setOpen(false);
     setQuery('');
+    triggerRef.current?.focus();
+  }
+
+  const activeItem = activeIndex >= 0 ? filtered[activeIndex] : undefined;
+
+  function handleSearchKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (filtered.length === 0) return;
+      setActiveIndex((prev) => (prev + 1) % filtered.length);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (filtered.length === 0) return;
+      setActiveIndex((prev) => (prev <= 0 ? filtered.length - 1 : prev - 1));
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      if (filtered.length > 0) setActiveIndex(0);
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      if (filtered.length > 0) setActiveIndex(filtered.length - 1);
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      if (activeItem) {
+        handlePick(activeItem);
+      }
+    }
   }
 
   return (
@@ -80,6 +128,7 @@ export function CountryPicker({
       )}
 
       <button
+        ref={triggerRef}
         id={id}
         type="button"
         aria-haspopup="listbox"
@@ -130,6 +179,10 @@ export function CountryPicker({
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={handleSearchKeyDown}
+              aria-activedescendant={
+                activeItem ? `${id}-option-${activeItem.code}` : undefined
+              }
               placeholder={mode === 'dial' ? 'Search country or +code' : 'Search country'}
               aria-label={mode === 'dial' ? 'Search country or dial code' : 'Search country'}
               className="w-full bg-transparent text-[13px] text-[#171717] placeholder:text-[#a3a3a3] focus:outline-none"
@@ -145,19 +198,27 @@ export function CountryPicker({
                 No matching country
               </li>
             ) : (
-              filtered.map((item) => {
+              filtered.map((item, index) => {
                 const isSelected = item.code === selected.code;
+                const isActive = index === activeIndex;
                 return (
                   <li key={item.code}>
                     <button
+                      ref={(el) => {
+                        optionRefs.current[index] = el;
+                      }}
+                      id={`${id}-option-${item.code}`}
                       type="button"
                       role="option"
                       aria-selected={isSelected}
+                      onMouseEnter={() => setActiveIndex(index)}
                       onClick={() => handlePick(item)}
                       className={`flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-[13px] transition-colors duration-100 cursor-pointer ${
-                        isSelected
-                          ? 'bg-[#f4f4f5] font-medium text-[#171717]'
-                          : 'text-[#171717] hover:bg-[#fafafa]'
+                        isActive
+                          ? 'bg-[#e5e5e5]/70 font-medium text-[#171717]'
+                          : isSelected
+                            ? 'bg-[#f4f4f5] font-medium text-[#171717]'
+                            : 'text-[#171717] hover:bg-[#fafafa]'
                       }`}
                     >
                       <span className="flex min-w-0 items-center gap-2">

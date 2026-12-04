@@ -7,41 +7,49 @@ interface BrandMarkProps {
 }
 
 /**
- * Official Zoiko Domains wordmark (#062038 navy + #f2b544 arc under ZOIKO).
+ * Official Zoiko Domains logo mark.
  */
 export function BrandMark({
   className = '',
   tone = 'light',
   size = 'md',
 }: BrandMarkProps) {
-  const textColor = tone === 'dark' ? 'text-white' : 'text-[#062038]';
-  const textSize = size === 'sm' ? 'text-[20px]' : 'text-[25px]';
-  const arcHeight = size === 'sm' ? 'h-[5px]' : 'h-[6px]';
+  const heightClass = size === 'sm' ? 'h-[24px]' : 'h-[30px]';
+
+  if (tone === 'dark') {
+    const iconSize = size === 'sm' ? 'h-6 w-6' : 'h-7 w-7';
+    const textSize = size === 'sm' ? 'text-[17px]' : 'text-[20px]';
+    return (
+      <span
+        className={`inline-flex items-center gap-2 select-none leading-none ${className}`}
+        aria-label="Zoiko Domains"
+      >
+        <img
+          src="/brand/PNG/zoikodomains-icon-png.png"
+          alt=""
+          aria-hidden="true"
+          className={`${iconSize} shrink-0 rounded-[6px] object-contain ring-1 ring-[#D8EC36]/40`}
+        />
+        <span className={`inline-flex items-baseline tracking-[-0.02em] ${textSize}`}>
+          <span className="font-bold text-[#D8EC36]">Z</span>
+          <span className="font-bold text-white">OIKO</span>
+          <span className="ml-1 font-normal text-[#e5e7eb]">Domains</span>
+          <sup className="ml-0.5 text-[9px] font-medium text-[#9ca394]">™</sup>
+        </span>
+      </span>
+    );
+  }
 
   return (
-    <div
-      className={`inline-flex items-start gap-[0.20em] leading-none select-none ${textColor} ${textSize} ${className}`}
-      aria-label="Zoiko Domains"
-    >
-      <span className="relative inline-flex flex-col items-stretch">
-        <span className="font-bold tracking-[0.02em]">ZOIKO</span>
-        <svg
-          viewBox="0 0 132 10"
-          fill="none"
-          xmlns="http://www.w3.org/2000/svg"
-          aria-hidden="true"
-          preserveAspectRatio="none"
-          className={`mt-[2px] w-[112%] ${arcHeight}`}
-        >
-          <path
-            d="M 2 7.5 Q 64 1 130 6.5"
-            stroke="#f2b544"
-            strokeWidth="3.2"
-            strokeLinecap="round"
-          />
-        </svg>
-      </span>
-      <span className="font-light tracking-[0.03em]">DOMAINS</span>
-    </div>
+    <span className={`inline-flex items-center select-none ${className}`}>
+      <picture>
+        <source srcSet="/brand/WebP/zoikodomains-logo-webp.webp" type="image/webp" />
+        <img
+          src="/brand/PNG/zoikodomains-logo-png.png"
+          alt="Zoiko Domains"
+          className={`${heightClass} w-auto object-contain`}
+        />
+      </picture>
+    </span>
   );
 }
