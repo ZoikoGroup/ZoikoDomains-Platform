@@ -1,23 +1,37 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
-import { useRouter } from 'next/navigation';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import Link from 'next/link';
 import {
+  AlertCircle,
+  ArrowRight,
   Briefcase,
   Check,
+  CheckCircle2,
   ChevronDown,
   Code2,
   Globe,
   Layers,
   Search,
-  Shield,
+  ShoppingCart,
+  Sparkles,
   Star,
   X,
+  XCircle,
 } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
+import { PurchaseStepper } from '@/features/dashboard/PurchaseStepper';
+import { RequirementsBadge } from '@/features/dashboard/RequirementsBadge';
+import {
+  addToCart,
+  getCartItems,
+  removeFromCart,
+  subscribeCart,
+  summarizeCartByCurrency,
+  type DomainCartItem,
+} from '@/lib/cart-store';
 import {
   checkDomainAvailability,
-  createQuote,
   fetchCatalogTlds,
   type AvailabilityResultDto,
 } from '@/lib/domain-api';
@@ -31,6 +45,28 @@ import {
 } from '@zoiko/shared';
 
 type SortOption = 'az' | 'reg_asc' | 'reg_desc' | 'ren_asc';
+type ResultFilter = 'all' | 'available' | 'taken';
+
+const PRIORITY_TLDS = [
+  '.com',
+  '.net',
+  '.org',
+  '.io',
+  '.co',
+  '.ai',
+  '.app',
+  '.dev',
+  '.co.uk',
+  '.uk',
+  '.xyz',
+  '.tech',
+  '.store',
+  '.shop',
+  '.online',
+  '.eu',
+  '.de',
+  '.cloud',
+];
 
 const ROW_GRID =
   'grid grid-cols-1 gap-4 lg:grid-cols-[minmax(200px,1.35fr)_minmax(185px,1.25fr)_minmax(155px,1fr)_minmax(145px,1fr)_minmax(175px,1fr)_148px] lg:gap-5';
@@ -69,27 +105,122 @@ function CategoryIcon({ category }: { category: ExtensionCategory }) {
   );
 }
 
+function cleanToken(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, '')
+    .split('/')[0]!
+    .replace(/\.$/, '');
+}
+
+function extractBrandAndTld(token: string): { brand: string; tld: string | null } {
+  if (!token.includes('.')) {
+    return { brand: token.replace(/[^a-z0-9-]/g, ''), tld: null };
+  }
+  const policy = findTldPolicy(token);
+  if (policy && token.endsWith(policy.tld)) {
+    const brand = token.slice(0, -policy.tld.length);
+    return { brand, tld: policy.tld };
+  }
+  const idx = token.indexOf('.');
+  return {
+    brand: token.slice(0, idx),
+    tld: token.slice(idx),
+  };
+}
+
+function orderExtensions(extensions: DomainExtension[]): DomainExtension[] {
+  const rank = new Map(PRIORITY_TLDS.map((t, i) => [t, i]));
+  return [...extensions].sort((a, b) => {
+    const ra = rank.get(a.tld) ?? Number.MAX_SAFE_INTEGER;
+    const rb = rank.get(b.tld) ?? Number.MAX_SAFE_INTEGER;
+    if (ra !== rb) return ra - rb;
+    return a.tld.localeCompare(b.tld);
+  });
+}
+
+function buildSearchPlan(
+  rawInput: string,
+  catalog: DomainExtension[],
+): {
+  mode: 'brand' | 'specific';
+  brandLabel: string;
+  exactNames: string[];
+  allNames: string[];
+} | null {
+  const tokens = rawInput
+    .split(',')
+    .map(cleanToken)
+    .filter((t) => Boolean(t) && !t.startsWith('.'));
+
+  if (tokens.length === 0) return null;
+
+  const exactNames: string[] = [];
+  let brandLabel = '';
+
+  for (const tok of tokens) {
+    const { brand, tld } = extractBrandAndTld(tok);
+    if (!brandLabel && brand) brandLabel = brand;
+    if (tld && brand) {
+      const full = `${brand}${tld}`;
+      if (!exactNames.includes(full)) exactNames.push(full);
+    }
+  }
+
+  if (!brandLabel) return null;
+
+  const ordered = orderExtensions(catalog);
+  const allNames: string[] = [...exactNames];
+  for (const ext of ordered) {
+    const candidate = `${brandLabel}${ext.tld}`;
+    if (!allNames.includes(candidate)) {
+      allNames.push(candidate);
+    }
+  }
+
+  return {
+    mode: exactNames.length > 0 ? 'specific' : 'brand',
+    brandLabel,
+    exactNames,
+    allNames: allNames.slice(0, 50),
+  };
+}
+
 interface ExtensionCatalogProps {
   launchQuery?: { query: string; nonce: number } | null;
 }
 
 export function ExtensionCatalog({ launchQuery }: ExtensionCatalogProps) {
-  const router = useRouter();
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
   const [catalog, setCatalog] = useState<DomainExtension[]>(EXTENSIONS_CATALOG);
   const [searchDraft, setSearchDraft] = useState('');
-  const [appliedSearch, setAppliedSearch] = useState('');
+  const [extFilter, setExtFilter] = useState('');
   const [category, setCategory] = useState<'all' | ExtensionCategory>('all');
   const [currentPricesOnly, setCurrentPricesOnly] = useState(false);
   const [sortBy, setSortBy] = useState<SortOption>('az');
 
-  // Modals
-  const [detailsExt, setDetailsExt] = useState<DomainExtension | null>(null);
-  const [searchModalTld, setSearchModalTld] = useState<string | null>(null);
-  const [domainInput, setDomainInput] = useState('');
+  // Inline live search state
+  const [activeSearch, setActiveSearch] = useState<{
+    query: string;
+    mode: 'brand' | 'specific';
+    brandLabel: string;
+    exactNames: string[];
+  } | null>(null);
   const [checking, setChecking] = useState(false);
-  const [availability, setAvailability] = useState<AvailabilityResultDto[]>([]);
-  const [availabilityError, setAvailabilityError] = useState<string | null>(null);
-  const [quotingName, setQuotingName] = useState<string | null>(null);
+  const [results, setResults] = useState<AvailabilityResultDto[]>([]);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [resultFilter, setResultFilter] = useState<ResultFilter>('all');
+  const [cartItems, setCartItems] = useState<DomainCartItem[]>([]);
+
+  // Details policy modal
+  const [detailsExt, setDetailsExt] = useState<DomainExtension | null>(null);
+
+  useEffect(() => {
+    setCartItems(getCartItems());
+    return subscribeCart(() => setCartItems(getCartItems()));
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -106,24 +237,159 @@ export function ExtensionCatalog({ launchQuery }: ExtensionCatalogProps) {
   useEffect(() => {
     if (!launchQuery || !launchQuery.query.trim()) return;
     const raw = launchQuery.query.trim();
+    setSearchDraft(raw);
     if (raw.startsWith('.')) {
-      setSearchDraft(raw);
-      setAppliedSearch(raw);
+      setExtFilter(raw);
+      setActiveSearch(null);
+      setResults([]);
       return;
     }
-    const domainList = raw.includes('.')
-      ? raw
-      : `${raw}.com, ${raw}.ai, ${raw}.io`;
-    setSearchModalTld('.com');
-    setDomainInput(domainList);
-    setAvailability([]);
-    setAvailabilityError(null);
-    void runAvailabilityCheck(domainList);
+    void executeSearch(raw);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [launchQuery?.nonce]);
 
+  async function executeSearch(rawInput: string) {
+    const trimmed = rawInput.trim();
+    if (!trimmed) {
+      clearLiveSearch();
+      return;
+    }
+    if (trimmed.startsWith('.')) {
+      setExtFilter(trimmed);
+      setActiveSearch(null);
+      setResults([]);
+      setSearchError(null);
+      return;
+    }
+
+    const plan = buildSearchPlan(trimmed, catalog);
+    if (!plan) {
+      setSearchError('Enter a domain or brand name (letters, numbers, or hyphens).');
+      return;
+    }
+
+    setExtFilter('');
+    setActiveSearch({
+      query: trimmed,
+      mode: plan.mode,
+      brandLabel: plan.brandLabel,
+      exactNames: plan.exactNames,
+    });
+    setResultFilter('all');
+    setSearchError(null);
+    setChecking(true);
+
+    try {
+      const res = await checkDomainAvailability(plan.allNames);
+      setResults(res.results);
+    } catch (err) {
+      setResults([]);
+      setSearchError(err instanceof Error ? err.message : 'Unable to check domain availability');
+    } finally {
+      setChecking(false);
+    }
+  }
+
+  function clearLiveSearch() {
+    setSearchDraft('');
+    setExtFilter('');
+    setActiveSearch(null);
+    setResults([]);
+    setSearchError(null);
+    setResultFilter('all');
+  }
+
+  function handleFormSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    void executeSearch(searchDraft);
+  }
+
+  function handleToggleCartItem(item: AvailabilityResultDto) {
+    if (!item.available || !item.purchasePrice) return;
+    const exists = cartItems.some(
+      (c) => c.domainName.toLowerCase() === item.domainName.toLowerCase(),
+    );
+    if (exists) {
+      setCartItems(removeFromCart(item.domainName));
+      return;
+    }
+    const minYears = findTldPolicy(item.domainName)?.minYears ?? 1;
+    setCartItems(
+      addToCart({
+        domainName: item.domainName,
+        displayName: item.displayName ?? item.domainName,
+        unitPriceMinor: item.purchasePrice.amountMinor,
+        currency: item.purchasePrice.currency,
+        years: minYears,
+        premium: item.premium,
+        autoRenew: false,
+      }),
+    );
+  }
+
+  const cartNameSet = useMemo(
+    () => new Set(cartItems.map((c) => c.domainName.toLowerCase())),
+    [cartItems],
+  );
+  const cartSummary = useMemo(() => summarizeCartByCurrency(cartItems), [cartItems]);
+
+  function handleSearchTldInline(tld: string) {
+    const currentBrand = activeSearch?.brandLabel || extractBrandAndTld(cleanToken(searchDraft)).brand;
+    if (currentBrand) {
+      const full = `${currentBrand}${tld}`;
+      setSearchDraft(full);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      void executeSearch(full);
+      return;
+    }
+    const sample = `yourbrand${tld}`;
+    setSearchDraft(sample);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    searchInputRef.current?.focus();
+    searchInputRef.current?.select();
+  }
+
+  const { exactResults, otherResults, availableCount, takenCount } = useMemo(() => {
+    const exactSet = new Set((activeSearch?.exactNames ?? []).map((n) => n.toLowerCase()));
+    const exact: AvailabilityResultDto[] = [];
+    const others: AvailabilityResultDto[] = [];
+    let avail = 0;
+    let taken = 0;
+
+    for (const r of results) {
+      if (r.available) avail++;
+      else if (!r.checkFailed) taken++;
+
+      if (exactSet.has(r.domainName.toLowerCase())) {
+        exact.push(r);
+      } else {
+        others.push(r);
+      }
+    }
+
+    // Put available extensions before taken ones inside "More extensions" when viewing All
+    const sortedOthers = [...others].sort((a, b) => {
+      if (a.available !== b.available) return a.available ? -1 : 1;
+      if (Boolean(a.checkFailed) !== Boolean(b.checkFailed)) return a.checkFailed ? 1 : -1;
+      return 0;
+    });
+
+    const filteredOthers = sortedOthers.filter((r) => {
+      if (resultFilter === 'available') return r.available;
+      if (resultFilter === 'taken') return !r.available && !r.checkFailed;
+      return true;
+    });
+
+    return {
+      exactResults: exact,
+      otherResults: filteredOthers,
+      availableCount: avail,
+      takenCount: taken,
+    };
+  }, [results, activeSearch, resultFilter]);
+
   const filteredExtensions = useMemo(() => {
-    const q = appliedSearch.trim().toLowerCase().replace(/^\./, '');
+    const q = extFilter.trim().toLowerCase().replace(/^\./, '');
     const list = catalog.filter((ext) => {
       if (category !== 'all' && ext.category !== category) return false;
       if (currentPricesOnly && (ext.registrationMinor <= 0 || ext.renewalMinor <= 0)) return false;
@@ -142,88 +408,59 @@ export function ExtensionCatalog({ launchQuery }: ExtensionCatalogProps) {
       if (sortBy === 'ren_asc') return a.renewalMinor - b.renewalMinor;
       return a.tld.localeCompare(b.tld);
     });
-  }, [catalog, appliedSearch, category, currentPricesOnly, sortBy]);
-
-  function handleFilterSearch(e: React.FormEvent) {
-    e.preventDefault();
-    const raw = searchDraft.trim();
-    // If the user typed a full domain like mybrand.com, open live domain availability check directly.
-    if (raw.includes('.') && !raw.startsWith('.') && raw.indexOf('.') > 0) {
-      openDomainSearchModal(undefined, raw);
-      return;
-    }
-    setAppliedSearch(raw);
-  }
-
-  function openDomainSearchModal(tld?: string, prefillDomain?: string) {
-    setSearchModalTld(tld ?? '.com');
-    const initial = prefillDomain ?? (tld ? `yourbrand${tld}` : 'yourbrand.com');
-    setDomainInput(initial);
-    setAvailability([]);
-    setAvailabilityError(null);
-    if (prefillDomain) {
-      void runAvailabilityCheck(prefillDomain);
-    }
-  }
-
-  async function runAvailabilityCheck(rawInput: string) {
-    const names = rawInput
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean)
-      .map((name) => (name.includes('.') ? name : `${name}${searchModalTld ?? '.com'}`));
-
-    if (names.length === 0) {
-      setAvailabilityError('Enter at least one domain name');
-      return;
-    }
-    setChecking(true);
-    setAvailabilityError(null);
-    try {
-      const res = await checkDomainAvailability(names);
-      setAvailability(res.results);
-    } catch (err) {
-      setAvailabilityError(err instanceof Error ? err.message : 'Unable to check availability');
-    } finally {
-      setChecking(false);
-    }
-  }
-
-  async function handleSelectForCheckout(item: AvailabilityResultDto) {
-    setQuotingName(item.domainName);
-    setAvailabilityError(null);
-    try {
-      const policy = findTldPolicy(item.domainName);
-      const minYears = policy?.minYears ?? 1;
-      const quote = await createQuote({
-        domainName: item.domainName,
-        operation: 'REGISTER',
-        years: minYears,
-      });
-      setSearchModalTld(null);
-      router.push(`/checkout/${quote.quoteId}`);
-    } catch (err) {
-      setAvailabilityError(err instanceof Error ? err.message : 'Unable to create checkout quote');
-    } finally {
-      setQuotingName(null);
-    }
-  }
+  }, [catalog, extFilter, category, currentPricesOnly, sortBy]);
 
   return (
-    <div className="space-y-5">
-      {/* Filter & search bar */}
+    <div className="space-y-6">
+      {/* Purchase Stepper & Cart Bar (shown once at least one domain is selected) */}
+      {cartItems.length > 0 && (
+        <div className="space-y-4">
+          <PurchaseStepper currentStep={1} cartCount={cartItems.length} />
+
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-[12px] border border-[#0a7c78]/35 bg-[#f4fbf8] px-5 py-3.5 shadow-[0_2px_10px_rgba(10,124,120,0.08)]">
+            <div className="flex items-center gap-3">
+              <div className="flex h-9 w-9 items-center justify-center rounded-full bg-[#0a7c78] text-white">
+                <ShoppingCart className="h-4 w-4" strokeWidth={2} />
+              </div>
+              <div>
+                <div className="text-[14px] font-semibold text-[#171717]">
+                  {cartItems.length} {cartItems.length === 1 ? 'domain' : 'domains'} in cart
+                </div>
+                <div className="text-[12.5px] text-[#525252]">
+                  Subtotal:{' '}
+                  <span className="font-semibold text-[#171717]">
+                    {cartSummary
+                      .map((s) => formatMoneyMinor(s.totalMinor, s.currency))
+                      .join(' + ')}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <Link
+              href="/cart"
+              className="inline-flex h-10 items-center gap-2 rounded-[8px] bg-[#0a7c78] px-5 text-[13.5px] font-medium text-white transition-colors hover:bg-[#086965]"
+            >
+              <span>View Cart</span>
+              <ArrowRight className="h-4 w-4" strokeWidth={2} />
+            </Link>
+          </div>
+        </div>
+      )}
+
+      {/* Unified Inline Domain & Extension Search Bar */}
       <form
-        onSubmit={handleFilterSearch}
+        onSubmit={handleFormSubmit}
         className="rounded-[12px] border border-[#e5e5e5] bg-white px-5 py-4 shadow-[0_1px_2px_rgba(0,0,0,0.03)]"
       >
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(280px,1.5fr)_minmax(190px,1fr)_auto_minmax(190px,1fr)] lg:items-end">
-          {/* Search extensions */}
-          <div>
+        <div className="flex flex-col gap-3 lg:flex-row lg:items-end">
+          <div className="flex-1">
             <label
-              htmlFor="ext-search"
+              htmlFor="domain-or-ext-search"
               className="mb-1.5 block text-[12.5px] font-medium leading-[18px] text-[#525252]"
             >
-              Search extensions
+              Search domain name or brand (e.g. <span className="font-mono text-[#171717]">zoikodomains</span> or{' '}
+              <span className="font-mono text-[#171717]">zoikodomains.com</span>, or <span className="font-mono text-[#171717]">.ai</span> to filter TLDs)
             </label>
             <div className="flex items-center gap-2">
               <div className="relative flex-1">
@@ -233,40 +470,358 @@ export function ExtensionCatalog({ launchQuery }: ExtensionCatalogProps) {
                   className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#737373]"
                 />
                 <input
-                  id="ext-search"
+                  ref={searchInputRef}
+                  id="domain-or-ext-search"
                   type="text"
                   value={searchDraft}
                   onChange={(e) => {
                     const val = e.target.value;
                     setSearchDraft(val);
-                    if (!val.includes('.') || val.startsWith('.')) {
-                      setAppliedSearch(val);
+                    if (val.startsWith('.')) {
+                      setExtFilter(val);
+                    } else if (!val.trim()) {
+                      setExtFilter('');
                     }
                   }}
-                  placeholder="e.g., .com"
-                  className="h-10 w-full rounded-[6px] border border-[#e5e5e5] bg-white pl-9 pr-3 text-[13.5px] text-[#171717] placeholder:text-[#a3a3a3] transition-[border-color,box-shadow] duration-150 focus:border-[#171717] focus:outline-none focus:ring-2 focus:ring-[#171717]/8"
+                  placeholder="Enter brand (zoikodomains) or full domain (zoikodomains.eu)"
+                  className="h-10 w-full rounded-[6px] border border-[#e5e5e5] bg-white pl-9 pr-9 text-[13.5px] text-[#171717] placeholder:text-[#a3a3a3] transition-[border-color,box-shadow] duration-150 focus:border-[#171717] focus:outline-none focus:ring-2 focus:ring-[#171717]/8"
                 />
+                {searchDraft && (
+                  <button
+                    type="button"
+                    aria-label="Clear search"
+                    onClick={clearLiveSearch}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-1 text-[#737373] hover:bg-[#f4f4f5] hover:text-[#171717] cursor-pointer"
+                  >
+                    <X className="h-3.5 w-3.5" strokeWidth={2} />
+                  </button>
+                )}
               </div>
-              <Button type="submit" variant="primary" className="h-10 shrink-0 px-5">
-                Search
+              <Button
+                type="submit"
+                variant="primary"
+                loading={checking}
+                loadingText="Checking"
+                className="h-10 shrink-0 px-5"
+              >
+                Search domains
               </Button>
             </div>
           </div>
+        </div>
+      </form>
 
-          {/* Category */}
-          <div>
-            <label
-              htmlFor="ext-category"
-              className="mb-1.5 block text-[12.5px] font-medium leading-[18px] text-[#525252]"
+      {/* Inline Search Error */}
+      {searchError && (
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-3 rounded-[10px] border border-[#dc2626]/25 bg-[#dc2626]/[0.05] px-4 py-3 text-[13px] text-[#dc2626]"
+        >
+          <div className="flex items-center gap-2">
+            <AlertCircle className="h-4 w-4 shrink-0" />
+            <span>{searchError}</span>
+          </div>
+          {activeSearch && (
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => void executeSearch(activeSearch.query)}
+              className="h-8 px-3 text-[12px]"
             >
-              Category
-            </label>
-            <div className="relative">
+              Retry
+            </Button>
+          )}
+        </div>
+      )}
+
+      {/* Inline Live Domain Availability Results */}
+      {activeSearch && (
+        <section aria-live="polite" className="space-y-4">
+          {checking && (
+            <div className="rounded-[12px] border border-[#e5e5e5] bg-white p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+              <div className="flex items-center gap-3 text-[14px] font-medium text-[#171717]">
+                <span className="h-4 w-4 animate-spin rounded-full border-2 border-[#0a7c78] border-t-transparent" />
+                <span>
+                  Checking live availability for <span className="font-mono">{activeSearch.brandLabel}</span> across
+                  supported extensions…
+                </span>
+              </div>
+            </div>
+          )}
+
+          {/* Featured / Exact Match Card(s) highlighted at top when user typed a specific domain */}
+          {!checking && exactResults.length > 0 && (
+            <div className="space-y-3">
+              {exactResults.map((item) => {
+                const policy = findTldPolicy(item.domainName);
+                const minYears = policy?.minYears ?? 1;
+                const estTotal = (item.purchasePrice?.amountMinor ?? 0) * minYears;
+                const isAvail = item.available && Boolean(item.purchasePrice);
+
+                return (
+                  <div
+                    key={item.domainName}
+                    className={`rounded-[12px] border-2 p-5 shadow-[0_4px_16px_rgba(0,0,0,0.04)] ${
+                      isAvail
+                        ? 'border-[#0a7c78] bg-[#f4fbf8]'
+                        : item.checkFailed
+                          ? 'border-[#d97706]/40 bg-[#fffbeb]'
+                          : 'border-[#d4d4d4] bg-white'
+                    }`}
+                  >
+                    <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+                      <div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span
+                            className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11.5px] font-semibold uppercase tracking-[0.04em] ${
+                              isAvail
+                                ? 'bg-[#0a7c78] text-white'
+                                : item.checkFailed
+                                  ? 'bg-[#fef3c7] text-[#92400e]'
+                                  : 'bg-[#e5e5e5] text-[#404040]'
+                            }`}
+                          >
+                            <Sparkles className="h-3 w-3" />
+                            Exact match · {isAvail ? 'Available' : item.checkFailed ? 'Check timed out' : 'Taken'}
+                          </span>
+                          {item.premium && isAvail && (
+                            <span className="rounded-full bg-[#fef3e2] px-2.5 py-0.5 text-[11.5px] font-medium text-[#9a5b13]">
+                              Registry premium
+                            </span>
+                          )}
+                          {policy?.hasSpecialRequirements && (
+                            <RequirementsBadge summary={policy.requirementSummary} />
+                          )}
+                        </div>
+
+                        <h2 className="mt-2 font-[family-name:var(--font-mono)] text-[22px] font-semibold tracking-[-0.015em] text-[#171717]">
+                          {item.displayName ?? item.domainName}
+                        </h2>
+                        <p className="mt-1 text-[13px] text-[#525252]">
+                          {isAvail
+                            ? 'Ready to register now — live availability and pricing confirmed.'
+                            : item.checkFailed
+                              ? 'This registry is temporarily unreachable. Available alternatives are listed below.'
+                              : `Sorry, ${item.displayName ?? item.domainName} is already taken. Check the available alternatives below.`}
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-4">
+                        {isAvail && item.purchasePrice ? (
+                          <>
+                            <div className="text-left sm:text-right">
+                              <div className="text-[22px] font-semibold tabular-nums leading-tight text-[#171717]">
+                                {formatMoneyMinor(estTotal, item.purchasePrice.currency)}
+                              </div>
+                              <div className="text-[12px] text-[#525252]">
+                                for {minYears} {minYears === 1 ? 'year' : 'years'}
+                                {policy && item.purchasePrice.currency === 'USD'
+                                  ? ` · renews ${formatMoneyMinor(policy.renewalMinor)}/yr`
+                                  : ''}
+                              </div>
+                            </div>
+                            <Button
+                              type="button"
+                              variant={cartNameSet.has(item.domainName.toLowerCase()) ? 'secondary' : 'primary'}
+                              onClick={() => handleToggleCartItem(item)}
+                              className="h-11 shrink-0 gap-1.5 px-5 text-[13.5px]"
+                            >
+                              {cartNameSet.has(item.domainName.toLowerCase()) ? (
+                                <>
+                                  <Check className="h-4 w-4 text-[#0a7c78]" strokeWidth={2.25} />
+                                  In Cart
+                                </>
+                              ) : (
+                                <>
+                                  <ShoppingCart className="h-4 w-4" strokeWidth={1.75} />
+                                  Add to Cart
+                                </>
+                              )}
+                            </Button>
+                          </>
+                        ) : (
+                          <span className="inline-flex items-center gap-1.5 rounded-full bg-[#eceff4] px-3.5 py-1.5 text-[12.5px] font-medium text-[#525252]">
+                            <XCircle className="h-4 w-4 text-[#737373]" />
+                            {item.checkFailed ? 'Check unavailable' : 'Taken'}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* All / Alternative TLDs Results List */}
+          {!checking && results.length > 0 && (
+            <div className="rounded-[12px] border border-[#e5e5e5] bg-white shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#eeeeee] px-5 py-3.5">
+                <div>
+                  <h3 className="text-[14.5px] font-semibold text-[#171717]">
+                    {exactResults.length > 0
+                      ? `More extensions for “${activeSearch.brandLabel}”`
+                      : `Availability for “${activeSearch.brandLabel}”`}
+                  </h3>
+                  <p className="mt-0.5 text-[12.5px] text-[#525252]">
+                    {availableCount} available · {takenCount} taken
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {(['all', 'available', 'taken'] as const).map((tab) => (
+                    <button
+                      key={tab}
+                      type="button"
+                      onClick={() => setResultFilter(tab)}
+                      className={`rounded-full px-3 py-1 text-[12px] font-medium capitalize transition-colors cursor-pointer ${
+                        resultFilter === tab
+                          ? 'bg-[#171717] text-white'
+                          : 'bg-[#f4f4f5] text-[#525252] hover:bg-[#e5e5e5]'
+                      }`}
+                    >
+                      {tab === 'all'
+                        ? `All (${Math.max(0, results.length - exactResults.length)})`
+                        : tab === 'available'
+                          ? 'Available only'
+                          : 'Taken'}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={clearLiveSearch}
+                    className="ml-1 text-[12.5px] font-medium text-[#0a6662] underline underline-offset-4 hover:text-[#085350] cursor-pointer"
+                  >
+                    Clear results
+                  </button>
+                </div>
+              </div>
+
+              {otherResults.length === 0 ? (
+                <div className="p-6 text-center text-[13.5px] text-[#525252]">
+                  No extensions match the selected availability filter.
+                </div>
+              ) : (
+                <div className="divide-y divide-[#eeeeee]">
+                  {otherResults.map((item) => {
+                    const policy = findTldPolicy(item.domainName);
+                    const minYears = policy?.minYears ?? 1;
+                    const estTotal = (item.purchasePrice?.amountMinor ?? 0) * minYears;
+                    const isAvail = item.available && Boolean(item.purchasePrice);
+
+                    return (
+                      <div
+                        key={item.domainName}
+                        className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 transition-colors hover:bg-[#fafafa]"
+                      >
+                        <div className="flex min-w-[210px] items-center gap-3">
+                          {isAvail ? (
+                            <CheckCircle2 className="h-4 w-4 shrink-0 text-[#0a7c78]" />
+                          ) : item.checkFailed ? (
+                            <AlertCircle className="h-4 w-4 shrink-0 text-[#d97706]" />
+                          ) : (
+                            <XCircle className="h-4 w-4 shrink-0 text-[#a3a3a3]" />
+                          )}
+                          <div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span
+                                className={`font-[family-name:var(--font-mono)] text-[14.5px] font-medium ${
+                                  isAvail ? 'text-[#171717]' : 'text-[#737373]'
+                                }`}
+                              >
+                                {item.displayName ?? item.domainName}
+                              </span>
+                              {item.premium && isAvail && (
+                                <span className="rounded-full bg-[#fef3e2] px-2 py-0.5 text-[11px] font-medium text-[#9a5b13]">
+                                  Premium
+                                </span>
+                              )}
+                              {policy?.hasSpecialRequirements && isAvail && (
+                                <RequirementsBadge summary={policy.requirementSummary} />
+                              )}
+                            </div>
+                            <div className="text-[12px] text-[#737373]">
+                              {isAvail
+                                ? policy?.category ?? 'Available'
+                                : item.checkFailed
+                                  ? 'Registry temporarily unavailable'
+                                  : 'Already taken'}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-3.5">
+                          {isAvail && item.purchasePrice ? (
+                            <>
+                              <div className="text-right">
+                                <div className="text-[15px] font-semibold tabular-nums text-[#171717]">
+                                  {formatMoneyMinor(estTotal, item.purchasePrice.currency)}
+                                </div>
+                                <div className="text-[11px] text-[#737373]">
+                                  {minYears} {minYears === 1 ? 'yr' : 'yrs'}
+                                </div>
+                              </div>
+                              <Button
+                                type="button"
+                                variant={cartNameSet.has(item.domainName.toLowerCase()) ? 'secondary' : 'primary'}
+                                onClick={() => handleToggleCartItem(item)}
+                                className="h-9 gap-1.5 px-3.5 text-[12.5px]"
+                              >
+                                {cartNameSet.has(item.domainName.toLowerCase()) ? (
+                                  <>
+                                    <Check className="h-3.5 w-3.5 text-[#0a7c78]" strokeWidth={2.25} />
+                                    In Cart
+                                  </>
+                                ) : (
+                                  <>
+                                    <ShoppingCart className="h-3.5 w-3.5" strokeWidth={1.75} />
+                                    Add to Cart
+                                  </>
+                                )}
+                              </Button>
+                            </>
+                          ) : (
+                            <span
+                              className={`rounded-full px-3 py-1 text-[12px] font-medium ${
+                                item.checkFailed
+                                  ? 'bg-[#fef3c7] text-[#92400e]'
+                                  : 'bg-[#eceff4] text-[#525252]'
+                              }`}
+                            >
+                              {item.checkFailed ? 'Check unavailable' : 'Taken'}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Extension Directory Filters + Reference Catalog */}
+      <div className="space-y-4 pt-2">
+        <div className="flex flex-wrap items-end justify-between gap-4 border-t border-[#e5e5e5] pt-5">
+          <div>
+            <h2 className="text-[15px] font-semibold text-[#171717]">
+              Extension directory
+            </h2>
+            <p className="mt-0.5 text-[12.5px] text-[#525252]">
+              Baseline pricing, renewal, transfer rates, and registry policies across our catalog
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            {/* Category */}
+            <div className="relative min-w-[175px]">
               <select
-                id="ext-category"
+                aria-label="Filter extensions by category"
                 value={category}
                 onChange={(e) => setCategory(e.target.value as 'all' | ExtensionCategory)}
-                className="h-10 w-full appearance-none rounded-[6px] border border-[#e5e5e5] bg-white pl-3 pr-9 text-[13.5px] font-medium text-[#171717] focus:border-[#171717] focus:outline-none focus:ring-2 focus:ring-[#171717]/8 cursor-pointer"
+                className="h-9 w-full appearance-none rounded-[6px] border border-[#e5e5e5] bg-white pl-3 pr-8 text-[13px] font-medium text-[#171717] focus:border-[#171717] focus:outline-none cursor-pointer"
               >
                 <option value="all">All categories</option>
                 {EXTENSION_CATEGORIES.map((cat) => (
@@ -278,14 +833,12 @@ export function ExtensionCatalog({ launchQuery }: ExtensionCatalogProps) {
               <ChevronDown
                 aria-hidden="true"
                 strokeWidth={1.5}
-                className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#737373]"
+                className="pointer-events-none absolute right-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#737373]"
               />
             </div>
-          </div>
 
-          {/* Checkbox */}
-          <div className="flex min-h-10 items-center lg:px-1">
-            <label className="inline-flex cursor-pointer items-center gap-2.5 select-none">
+            {/* Checkbox */}
+            <label className="inline-flex cursor-pointer items-center gap-2 select-none">
               <span className="relative flex h-4 w-4 shrink-0 items-center justify-center">
                 <input
                   type="checkbox"
@@ -297,26 +850,16 @@ export function ExtensionCatalog({ launchQuery }: ExtensionCatalogProps) {
                   {currentPricesOnly && <Check className="h-3 w-3 text-white" strokeWidth={2.2} />}
                 </span>
               </span>
-              <span className="max-w-[165px] text-[12.5px] leading-[16px] text-[#525252]">
-                Current registration + renewal prices
-              </span>
+              <span className="text-[12.5px] text-[#525252]">With live pricing</span>
             </label>
-          </div>
 
-          {/* Sort by */}
-          <div>
-            <label
-              htmlFor="ext-sort"
-              className="mb-1.5 block text-[12.5px] font-medium leading-[18px] text-[#525252]"
-            >
-              Sort by
-            </label>
-            <div className="relative">
+            {/* Sort by */}
+            <div className="relative min-w-[175px]">
               <select
-                id="ext-sort"
+                aria-label="Sort extensions"
                 value={sortBy}
                 onChange={(e) => setSortBy(e.target.value as SortOption)}
-                className="h-10 w-full appearance-none rounded-[6px] border border-[#e5e5e5] bg-white pl-3 pr-9 text-[13.5px] font-medium text-[#171717] focus:border-[#171717] focus:outline-none focus:ring-2 focus:ring-[#171717]/8 cursor-pointer"
+                className="h-9 w-full appearance-none rounded-[6px] border border-[#e5e5e5] bg-white pl-3 pr-8 text-[13px] font-medium text-[#171717] focus:border-[#171717] focus:outline-none cursor-pointer"
               >
                 <option value="az">Extension A–Z</option>
                 <option value="reg_asc">Registration: Low to High</option>
@@ -326,159 +869,141 @@ export function ExtensionCatalog({ launchQuery }: ExtensionCatalogProps) {
               <ChevronDown
                 aria-hidden="true"
                 strokeWidth={1.5}
-                className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#737373]"
+                className="pointer-events-none absolute right-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#737373]"
               />
             </div>
           </div>
         </div>
-      </form>
 
-      {/* Count & quick live domain check bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 px-0.5">
-        <p className="text-[13px] font-semibold text-[#171717]">
-          {filteredExtensions.length} {filteredExtensions.length === 1 ? 'extension' : 'extensions'}
-        </p>
-        <button
-          type="button"
-          onClick={() => openDomainSearchModal('.com')}
-          className="text-[13px] font-medium text-[#0a6662] underline underline-offset-4 transition-colors hover:text-[#085350] cursor-pointer"
+        {/* Table Header */}
+        <div
+          className={`hidden lg:grid ${ROW_GRID} items-center px-5 text-[11px] font-semibold uppercase tracking-[0.06em] text-[#6b7280]`}
         >
-          Check live domain availability
-        </button>
-      </div>
+          <span>Extension</span>
+          <span>Registration</span>
+          <span>Renewal</span>
+          <span>Transfer</span>
+          <span>Requirements</span>
+          <span className="text-center">Actions</span>
+        </div>
 
-      {/* Table Header */}
-      <div
-        className={`hidden lg:grid ${ROW_GRID} items-center px-5 text-[11px] font-semibold uppercase tracking-[0.06em] text-[#6b7280]`}
-      >
-        <span>Extension</span>
-        <span>Registration</span>
-        <span>Renewal</span>
-        <span>Transfer</span>
-        <span>Requirements</span>
-        <span className="text-center">Actions</span>
-      </div>
+        {/* Extension Rows */}
+        <div className="space-y-3">
+          {filteredExtensions.length === 0 ? (
+            <div className="rounded-[12px] border border-[#e5e5e5] bg-white p-8 text-center">
+              <p className="text-[14px] text-[#525252]">No extensions match your filter.</p>
+              <button
+                type="button"
+                onClick={() => {
+                  setExtFilter('');
+                  setCategory('all');
+                  setCurrentPricesOnly(false);
+                }}
+                className="mt-2 text-[13px] font-medium text-[#0a6662] underline underline-offset-4 cursor-pointer"
+              >
+                Reset filters
+              </button>
+            </div>
+          ) : (
+            filteredExtensions.map((ext) => (
+              <div
+                key={ext.tld}
+                className={`${ROW_GRID} items-center rounded-[12px] border border-[#e5e5e5] bg-white px-5 py-4 shadow-[0_1px_2px_rgba(0,0,0,0.02)] transition-[border-color,box-shadow] duration-150 hover:border-[#d4d4d4] hover:shadow-[0_2px_8px_rgba(0,0,0,0.04)]`}
+              >
+                {/* Extension */}
+                <div className="flex items-center gap-3.5">
+                  <CategoryIcon category={ext.category} />
+                  <div className="min-w-0">
+                    <div className="text-[16px] font-semibold leading-tight text-[#171717]">
+                      {ext.tld}
+                    </div>
+                    <div className="mt-0.5 text-[12px] leading-[16px] text-[#737373]">
+                      {ext.category}
+                    </div>
+                  </div>
+                </div>
 
-      {/* Extension Rows */}
-      <div className="space-y-3">
-        {filteredExtensions.length === 0 ? (
-          <div className="rounded-[12px] border border-[#e5e5e5] bg-white p-8 text-center">
-            <p className="text-[14px] text-[#525252]">No extensions match your filter.</p>
-            <button
-              type="button"
-              onClick={() => {
-                setSearchDraft('');
-                setAppliedSearch('');
-                setCategory('all');
-                setCurrentPricesOnly(false);
-              }}
-              className="mt-2 text-[13px] font-medium text-[#0a6662] underline underline-offset-4 cursor-pointer"
-            >
-              Reset filters
-            </button>
-          </div>
-        ) : (
-          filteredExtensions.map((ext) => (
-            <div
-              key={ext.tld}
-              className={`${ROW_GRID} items-center rounded-[12px] border border-[#e5e5e5] bg-white px-5 py-4 shadow-[0_1px_2px_rgba(0,0,0,0.02)] transition-[border-color,box-shadow] duration-150 hover:border-[#d4d4d4] hover:shadow-[0_2px_8px_rgba(0,0,0,0.04)]`}
-            >
-              {/* Extension */}
-              <div className="flex items-center gap-3.5">
-                <CategoryIcon category={ext.category} />
-                <div className="min-w-0">
-                  <div className="text-[16px] font-semibold leading-tight text-[#171717]">
-                    {ext.tld}
+                {/* Registration */}
+                <div className="lg:self-start lg:pt-0.5">
+                  <span className="mb-1 block text-[11px] font-semibold uppercase tracking-[0.05em] text-[#737373] lg:hidden">
+                    Registration
+                  </span>
+                  <div className="font-[family-name:var(--font-sans)] text-[16px] font-semibold tabular-nums leading-tight text-[#171717]">
+                    {formatMoneyMinor(ext.registrationMinor)}
                   </div>
                   <div className="mt-0.5 text-[12px] leading-[16px] text-[#737373]">
-                    {ext.category}
+                    {ext.registrationTerm}
+                  </div>
+                  {ext.registrationNote && (
+                    <div className="mt-0.5 text-[11.5px] italic leading-[15px] text-[#737373]">
+                      {ext.registrationNote}
+                    </div>
+                  )}
+                </div>
+
+                {/* Renewal */}
+                <div className="lg:self-start lg:pt-0.5">
+                  <span className="mb-1 block text-[11px] font-semibold uppercase tracking-[0.05em] text-[#737373] lg:hidden">
+                    Renewal
+                  </span>
+                  <div className="text-[16px] font-semibold tabular-nums leading-tight text-[#171717]">
+                    {formatMoneyMinor(ext.renewalMinor)}
+                  </div>
+                  <div className="mt-0.5 text-[12px] leading-[16px] text-[#737373]">
+                    {ext.renewalTerm}
                   </div>
                 </div>
-              </div>
 
-              {/* Registration */}
-              <div className="lg:self-start lg:pt-0.5">
-                <span className="mb-1 block text-[11px] font-semibold uppercase tracking-[0.05em] text-[#737373] lg:hidden">
-                  Registration
-                </span>
-                <div className="font-[family-name:var(--font-sans)] text-[16px] font-semibold tabular-nums leading-tight text-[#171717]">
-                  {formatMoneyMinor(ext.registrationMinor)}
-                </div>
-                <div className="mt-0.5 text-[12px] leading-[16px] text-[#737373]">
-                  {ext.registrationTerm}
-                </div>
-                {ext.registrationNote && (
-                  <div className="mt-0.5 text-[11.5px] italic leading-[15px] text-[#737373]">
-                    {ext.registrationNote}
+                {/* Transfer */}
+                <div className="lg:self-start lg:pt-0.5">
+                  <span className="mb-1 block text-[11px] font-semibold uppercase tracking-[0.05em] text-[#737373] lg:hidden">
+                    Transfer
+                  </span>
+                  <div className="text-[16px] font-semibold tabular-nums leading-tight text-[#171717]">
+                    {ext.transferMinor === 0 ? 'Free' : formatMoneyMinor(ext.transferMinor)}
                   </div>
-                )}
-              </div>
-
-              {/* Renewal */}
-              <div className="lg:self-start lg:pt-0.5">
-                <span className="mb-1 block text-[11px] font-semibold uppercase tracking-[0.05em] text-[#737373] lg:hidden">
-                  Renewal
-                </span>
-                <div className="text-[16px] font-semibold tabular-nums leading-tight text-[#171717]">
-                  {formatMoneyMinor(ext.renewalMinor)}
+                  <div className="mt-0.5 text-[12px] leading-[16px] text-[#737373]">
+                    {ext.transferTerm}
+                  </div>
                 </div>
-                <div className="mt-0.5 text-[12px] leading-[16px] text-[#737373]">
-                  {ext.renewalTerm}
+
+                {/* Requirements */}
+                <div className="flex items-center">
+                  {ext.hasSpecialRequirements ? (
+                    <RequirementsBadge summary={ext.requirementSummary} size="md" />
+                  ) : (
+                    <span className="inline-flex items-center gap-2 rounded-full bg-[#e8f5f0] px-3 py-1.5 text-[12px] font-medium leading-[15px] text-[#0a6662]">
+                      <Check className="h-3.5 w-3.5 shrink-0" strokeWidth={2} />
+                      <span>No special requirements</span>
+                    </span>
+                  )}
+                </div>
+
+                {/* Actions */}
+                <div className="flex flex-col items-center justify-center gap-2">
+                  <Button
+                    type="button"
+                    variant="primary"
+                    onClick={() => handleSearchTldInline(ext.tld)}
+                    className="h-9 w-full rounded-[6px] text-[13px]"
+                  >
+                    Search {ext.tld}
+                  </Button>
+                  <button
+                    type="button"
+                    onClick={() => setDetailsExt(ext)}
+                    className="text-[12.5px] font-medium text-[#0a6662] underline underline-offset-4 transition-colors hover:text-[#085350] cursor-pointer"
+                  >
+                    View details
+                  </button>
                 </div>
               </div>
-
-              {/* Transfer */}
-              <div className="lg:self-start lg:pt-0.5">
-                <span className="mb-1 block text-[11px] font-semibold uppercase tracking-[0.05em] text-[#737373] lg:hidden">
-                  Transfer
-                </span>
-                <div className="text-[16px] font-semibold tabular-nums leading-tight text-[#171717]">
-                  {ext.transferMinor === 0 ? 'Free' : formatMoneyMinor(ext.transferMinor)}
-                </div>
-                <div className="mt-0.5 text-[12px] leading-[16px] text-[#737373]">
-                  {ext.transferTerm}
-                </div>
-              </div>
-
-              {/* Requirements */}
-              <div className="flex items-center">
-                {ext.hasSpecialRequirements ? (
-                  <span className="inline-flex items-center gap-2 rounded-full bg-[#fef3e2] px-3 py-1.5 text-[12px] font-medium leading-[15px] text-[#9a5b13]">
-                    <Shield className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
-                    <span>Requirements apply</span>
-                  </span>
-                ) : (
-                  <span className="inline-flex items-center gap-2 rounded-full bg-[#e8f5f0] px-3 py-1.5 text-[12px] font-medium leading-[15px] text-[#0a6662]">
-                    <Check className="h-3.5 w-3.5 shrink-0" strokeWidth={2} />
-                    <span>No special requirements</span>
-                  </span>
-                )}
-              </div>
-
-              {/* Actions */}
-              <div className="flex flex-col items-center justify-center gap-2">
-                <Button
-                  type="button"
-                  variant="primary"
-                  onClick={() => openDomainSearchModal(ext.tld)}
-                  className="h-9 w-full rounded-[6px] text-[13px]"
-                >
-                  Search domains
-                </Button>
-                <button
-                  type="button"
-                  onClick={() => setDetailsExt(ext)}
-                  className="text-[12.5px] font-medium text-[#0a6662] underline underline-offset-4 transition-colors hover:text-[#085350] cursor-pointer"
-                >
-                  View details
-                </button>
-              </div>
-            </div>
-          ))
-        )}
+            ))
+          )}
+        </div>
       </div>
 
-      {/* View Details Modal */}
+      {/* View Details Modal (Policy Info Only) */}
       {detailsExt && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 px-4 py-6"
@@ -563,129 +1088,12 @@ export function ExtensionCatalog({ launchQuery }: ExtensionCatalogProps) {
                 onClick={() => {
                   const tld = detailsExt.tld;
                   setDetailsExt(null);
-                  openDomainSearchModal(tld);
+                  handleSearchTldInline(tld);
                 }}
               >
                 Search {detailsExt.tld} domains
               </Button>
             </div>
-          </div>
-        </div>
-      )}
-
-      {/* Live Domain Availability & Registration Modal */}
-      {searchModalTld && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 px-4 py-6"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="domain-check-title"
-        >
-          <div className="w-full max-w-[540px] rounded-[10px] border border-[#e5e5e5] bg-white p-6 shadow-[0_20px_50px_rgba(0,0,0,0.16)]">
-            <div className="flex items-start justify-between gap-4 border-b border-[#eeeeee] pb-4">
-              <div>
-                <h2 id="domain-check-title" className="text-[18px] font-semibold text-[#171717]">
-                  Search domain availability
-                </h2>
-                <p className="mt-0.5 text-[13px] text-[#525252]">
-                  Check one or multiple comma-separated names ({searchModalTld})
-                </p>
-              </div>
-              <button
-                type="button"
-                aria-label="Close availability search"
-                onClick={() => setSearchModalTld(null)}
-                className="rounded-[6px] p-1 text-[#737373] hover:bg-[#f4f4f5] hover:text-[#171717] cursor-pointer"
-              >
-                <X className="h-4 w-4" strokeWidth={1.75} />
-              </button>
-            </div>
-
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                void runAvailabilityCheck(domainInput);
-              }}
-              className="mt-4 flex gap-2"
-            >
-              <input
-                type="text"
-                value={domainInput}
-                onChange={(e) => setDomainInput(e.target.value)}
-                placeholder={`mybusiness${searchModalTld}, mybusiness.net`}
-                className="h-10 flex-1 rounded-[6px] border border-[#e5e5e5] bg-white px-3 text-[13.5px] text-[#171717] placeholder:text-[#a3a3a3] focus:border-[#171717] focus:outline-none focus:ring-2 focus:ring-[#171717]/8"
-              />
-              <Button type="submit" variant="primary" loading={checking} loadingText="Checking">
-                Check
-              </Button>
-            </form>
-
-            {availabilityError && (
-              <div
-                role="alert"
-                className="mt-4 rounded-[6px] border border-[#dc2626]/25 bg-[#dc2626]/[0.05] px-3 py-2 text-[13px] text-[#dc2626]"
-              >
-                {availabilityError}
-              </div>
-            )}
-
-            {availability.length > 0 && (
-              <div className="mt-4 space-y-2.5">
-                {availability.map((item) => {
-                  const minYears = findTldPolicy(item.domainName)?.minYears ?? 1;
-                  const unitPrice = item.purchasePrice?.amountMinor ?? 0;
-                  const estTotal = unitPrice * minYears;
-                  return (
-                    <div
-                      key={item.domainName}
-                      className="flex flex-wrap items-center justify-between gap-3 rounded-[8px] border border-[#e5e5e5] bg-[#fafafa] px-4 py-3"
-                    >
-                      <div>
-                        <div className="font-[family-name:var(--font-mono)] text-[14px] font-medium text-[#171717]">
-                          {item.displayName ?? item.domainName}
-                        </div>
-                        <div className="mt-0.5 text-[12px] text-[#525252]">
-                          {item.available
-                            ? item.premium
-                              ? 'Available · Registry premium'
-                              : 'Available'
-                            : 'Unavailable'}
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-3">
-                        {item.available && item.purchasePrice ? (
-                          <>
-                            <div className="text-right">
-                              <div className="text-[14px] font-semibold tabular-nums text-[#171717]">
-                                {formatMoneyMinor(estTotal, item.purchasePrice.currency)}
-                              </div>
-                              <div className="text-[11px] text-[#737373]">
-                                {minYears} {minYears === 1 ? 'year' : 'years'}
-                              </div>
-                            </div>
-                            <Button
-                              type="button"
-                              variant="primary"
-                              loading={quotingName === item.domainName}
-                              loadingText="Preparing quote"
-                              onClick={() => void handleSelectForCheckout(item)}
-                              className="h-9 px-3.5 text-[13px]"
-                            >
-                              Quote &amp; checkout
-                            </Button>
-                          </>
-                        ) : (
-                          <span className="rounded-full bg-[#eceff4] px-2.5 py-1 text-[12px] font-medium text-[#525252]">
-                            Taken
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
           </div>
         </div>
       )}

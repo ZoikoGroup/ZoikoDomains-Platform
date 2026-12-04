@@ -6,6 +6,7 @@ import { useParams, useRouter } from 'next/navigation';
 import { ArrowLeft, Check, ShieldCheck } from 'lucide-react';
 import { formatMoneyMinor, type QuoteDto } from '@zoiko/shared';
 import { Button } from '@/components/ui/Button';
+import { PurchaseStepper } from '@/features/dashboard/PurchaseStepper';
 import { PortalShell, usePortal } from '@/features/portal/PortalShell';
 import { createOrderFromQuote, getQuote } from '@/lib/domain-api';
 
@@ -119,6 +120,7 @@ function CheckoutContent() {
 
   return (
     <div className="mx-auto max-w-[780px] space-y-6">
+      <PurchaseStepper currentStep={3} />
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#e5e5e5] pb-4">
         <div>
           <Link
@@ -129,16 +131,16 @@ function CheckoutContent() {
             Back to domain search
           </Link>
           <h1 className="mt-1.5 text-[22px] font-semibold tracking-[-0.015em] text-[#171717]">
-            Review quote &amp; checkout
+            Review &amp; checkout
           </h1>
           <p className="mt-0.5 text-[13px] text-[#525252]">
-            Viewing a quote does not reserve the domain until registrar confirmation succeeds.
+            Review your order and complete your purchase. All domain registrations and renewals are final and non-refundable.
           </p>
         </div>
 
         <div className="rounded-[8px] border border-[#e5e5e5] bg-white px-3.5 py-2 text-right">
           <div className="text-[11px] uppercase tracking-[0.06em] text-[#737373]">
-            {quote.consumedAt ? 'Order submitted' : expired ? 'Quote expired' : 'Quote expires in'}
+            {quote.consumedAt ? 'Order submitted' : expired ? 'Price hold expired' : 'Price hold expires in'}
           </div>
           <div className="font-[family-name:var(--font-mono)] text-[14px] font-semibold tabular-nums text-[#171717]">
             {quote.consumedAt ? 'Completed' : expired ? '00:00' : `${mm}:${ss}`}
@@ -157,10 +159,7 @@ function CheckoutContent() {
                 {quote.displayName}
               </h2>
               <p className="mt-1 text-[13px] text-[#525252]">
-                Term: {quote.years} {quote.years === 1 ? 'year' : 'years'} · Sponsoring registrar:{' '}
-                <span className="font-[family-name:var(--font-mono)] text-[#171717]">
-                  {quote.sponsorId}
-                </span>
+                Term: {quote.years} {quote.years === 1 ? 'year' : 'years'} · Domain {quote.operation === 'RENEW' ? 'Renewal' : 'Registration'}
               </p>
             </div>
             <div className="text-right">
@@ -185,12 +184,9 @@ function CheckoutContent() {
               </p>
             </div>
             <div className="rounded-[8px] border border-[#eeeeee] bg-[#fafafa] p-3.5">
-              <div className="font-medium text-[#171717]">Registrant &amp; payer</div>
+              <div className="font-medium text-[#171717]">Account holder</div>
               <p className="mt-1 text-[12.5px] leading-[18px] text-[#525252]">
-                {user.displayName} ({user.email}) · Tenant{' '}
-                <span className="font-[family-name:var(--font-mono)] text-[#171717]">
-                  {user.tenantId}
-                </span>
+                {user.displayName} ({user.email})
               </p>
             </div>
           </div>
@@ -212,11 +208,11 @@ function CheckoutContent() {
                 </span>
               </span>
               <span className="text-[13px] leading-[19px] text-[#171717]">
-                I accept the Registration Agreement and confirm today&apos;s charge of{' '}
+                I accept the Registration Agreement and understand that today&apos;s charge of{' '}
                 <span className="font-semibold">
                   {formatMoneyMinor(quote.totalMinor, quote.currency)}
                 </span>{' '}
-                plus future standard renewal disclosures.
+                is final and non-refundable once completed.
               </span>
             </label>
 

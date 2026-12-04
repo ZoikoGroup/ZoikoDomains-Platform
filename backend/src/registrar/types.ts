@@ -23,6 +23,8 @@ export interface AvailabilityResult {
   domainName: string;
   available: boolean;
   premium: boolean;
+  /** Set when an individual TLD in a multi-TLD lookup failed or timed out upstream. */
+  checkFailed?: boolean;
   purchasePrice?: Money;
   renewalPrice?: Money;
 }

@@ -113,35 +113,47 @@ function OrderDetailContent() {
           <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[#6b7280]">
             Payment status
           </div>
-          <div className="mt-2 text-[17px] font-semibold text-[#171717]">{order.paymentState}</div>
+          <div className="mt-2 text-[17px] font-semibold text-[#171717]">
+            {order.paymentState === 'CAPTURED'
+              ? 'Paid · Final sale'
+              : order.paymentState === 'VOIDED'
+                ? 'Not charged'
+                : order.paymentState === 'FAILED'
+                  ? 'Declined'
+                  : 'Processing'}
+          </div>
           <p className="mt-1 text-[12.5px] text-[#525252]">
             {order.paymentState === 'CAPTURED'
-              ? 'Payment captured after confirmed registrar result.'
+              ? 'Payment completed. All domain purchases are final and non-refundable.'
               : order.paymentState === 'VOIDED'
-                ? 'Authorization voided because registrar refused fulfillment.'
-                : 'Payment authorized; capture awaits authoritative fulfillment confirmation.'}
+                ? 'Your card was not charged because the domain could not be registered.'
+                : 'Payment is on hold while your domain registration finishes.'}
           </p>
         </div>
 
         <div className="rounded-[12px] border border-[#e5e5e5] bg-white p-5 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
           <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[#6b7280]">
-            Registrar fulfillment
+            Registration status
           </div>
           <div className="mt-2 text-[17px] font-semibold text-[#171717]">
-            {order.fulfillmentState}
+            {order.fulfillmentState === 'CONFIRMED'
+              ? 'Active'
+              : order.fulfillmentState === 'FAILED'
+                ? 'Unavailable'
+                : 'Pending'}
           </div>
           <p className="mt-1 text-[12.5px] text-[#525252]">
             {operation?.reason ??
               (order.fulfillmentState === 'CONFIRMED'
-                ? 'Domain registration/renewal confirmed by sponsoring registrar.'
-                : 'Awaiting authoritative confirmation. Do not place a duplicate order.')}
+                ? 'Your domain is registered and active.'
+                : 'Still confirming with the registry. Please do not place a duplicate order.')}
           </p>
         </div>
       </section>
 
       <section className="rounded-[12px] border border-[#e5e5e5] bg-white p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
         <h2 className="border-b border-[#eeeeee] pb-3 text-[15px] font-semibold text-[#171717]">
-          Consent &amp; reconciliation record
+          Order summary &amp; agreement
         </h2>
         <dl className="mt-4 grid grid-cols-1 gap-4 text-[13px] sm:grid-cols-2">
           <div>
@@ -152,9 +164,9 @@ function OrderDetailContent() {
             </dd>
           </div>
           <div>
-            <dt className="text-[12px] text-[#737373]">Consent snapshot</dt>
+            <dt className="text-[12px] text-[#737373]">Terms accepted</dt>
             <dd className="mt-0.5 font-[family-name:var(--font-mono)] text-[12.5px] text-[#171717]">
-              {order.consentVersion} · {new Date(order.acceptedAt).toLocaleString()}
+              {new Date(order.acceptedAt).toLocaleString()}
             </dd>
           </div>
         </dl>
@@ -165,11 +177,11 @@ function OrderDetailContent() {
               type="button"
               variant="primary"
               loading={reconciling}
-              loadingText="Checking registrar"
+              loadingText="Checking status"
               onClick={() => void handleReconcile()}
               className="h-9 px-4 text-[13px]"
             >
-              Reconcile registrar outcome
+              Check status
             </Button>
           )}
           {order.domainId && (

@@ -205,7 +205,7 @@ export function buildApp(
 
   app.get('/api', async () => ({
     service: 'Zoiko Domains API',
-    registrar: 'Openprovider sandbox',
+    registrar: 'Wholesale registrar sandbox',
     endpoints: {
       health: 'GET /health',
       catalog: 'GET /v1/catalog/tlds',

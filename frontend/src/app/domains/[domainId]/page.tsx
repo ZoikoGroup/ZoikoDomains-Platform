@@ -152,8 +152,7 @@ function DomainDetailContent() {
             </span>
           </div>
           <p className="mt-0.5 text-[13px] text-[#525252]">
-            Sponsoring registrar: <span className="font-[family-name:var(--font-mono)] text-[#171717]">{domain.sponsorId ?? '—'}</span> · Sponsorship epoch:{' '}
-            <span className="font-[family-name:var(--font-mono)] text-[#171717]">{domain.epoch ?? '—'}</span> · Expires:{' '}
+            Expires:{' '}
             <span className="font-[family-name:var(--font-mono)] text-[#171717]">
               {domain.expiresAt ? new Date(domain.expiresAt).toLocaleDateString() : '—'}
             </span>

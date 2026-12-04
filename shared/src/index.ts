@@ -1363,5 +1363,8 @@ export function findTldPolicy(domainName: string): DomainExtension | undefined {
 export function formatMoneyMinor(amountMinor: number, currency = 'USD'): string {
   const value = (amountMinor / 100).toFixed(2);
   if (currency === 'USD') return `$${value}`;
+  if (currency === 'GBP') return `£${value}`;
+  if (currency === 'EUR') return `€${value}`;
+  if (currency === 'INR') return `₹${value}`;
   return `${value} ${currency}`;
 }

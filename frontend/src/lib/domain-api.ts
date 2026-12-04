@@ -17,6 +17,7 @@ export interface AvailabilityResultDto {
   displayName?: string;
   available: boolean;
   premium: boolean;
+  checkFailed?: boolean;
   purchasePrice?: MoneyDto;
   renewalPrice?: MoneyDto;
 }

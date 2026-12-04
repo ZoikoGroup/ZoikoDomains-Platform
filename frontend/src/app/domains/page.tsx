@@ -36,10 +36,7 @@ function DomainsListContent() {
             My domains
           </h1>
           <p className="mt-0.5 text-[13px] text-[#525252]">
-            Registered domains for tenant{' '}
-            <span className="font-[family-name:var(--font-mono)] text-[#171717]">
-              {user.tenantId}
-            </span>
+            Manage your registered domains, renewals, and security settings
           </p>
         </div>
 
@@ -79,7 +76,7 @@ function DomainsListContent() {
               href="/domains/search"
               className="mt-2 inline-block text-[13px] font-medium text-[#0a6662] underline underline-offset-4"
             >
-              Browse 31 extensions and get a quote
+              Browse supported extensions and get a quote
             </Link>
           </div>
         ) : (
@@ -90,7 +87,6 @@ function DomainsListContent() {
                   <th className="py-2.5 pr-4">Domain</th>
                   <th className="py-2.5 pr-4">Status</th>
                   <th className="py-2.5 pr-4">Expires</th>
-                  <th className="py-2.5 pr-4">Registrar sponsor</th>
                   <th className="py-2.5 pr-4">Auto-renew</th>
                   <th className="py-2.5 pr-4">Lock / DNSSEC</th>
                   <th className="py-2.5 text-right">Manage</th>
@@ -109,9 +105,6 @@ function DomainsListContent() {
                     </td>
                     <td className="py-3 pr-4 font-[family-name:var(--font-mono)] text-[12.5px] text-[#525252]">
                       {d.expiresAt ? new Date(d.expiresAt).toLocaleDateString() : '—'}
-                    </td>
-                    <td className="py-3 pr-4 font-[family-name:var(--font-mono)] text-[12.5px] text-[#525252]">
-                      {d.sponsorId ?? '—'}
                     </td>
                     <td className="py-3 pr-4 text-[12.5px] text-[#525252]">
                       {d.autoRenew ? 'On' : 'Off'}
