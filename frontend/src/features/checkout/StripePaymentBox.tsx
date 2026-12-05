@@ -1,0 +1,129 @@
+'use client';
+
+import React, { useEffect, useMemo } from 'react';
+import { Elements, PaymentElement, useElements, useStripe } from '@stripe/react-stripe-js';
+import { loadStripe, type Stripe } from '@stripe/stripe-js';
+import { CreditCard, Lock } from 'lucide-react';
+
+const stripeCache = new Map<string, Promise<Stripe | null>>();
+
+function getStripePromise(publishableKey: string): Promise<Stripe | null> {
+  const existing = stripeCache.get(publishableKey);
+  if (existing) return existing;
+  const created = loadStripe(publishableKey);
+  stripeCache.set(publishableKey, created);
+  return created;
+}
+
+function InnerPaymentForm({
+  onBindConfirm,
+}: {
+  onBindConfirm: (fn: (() => Promise<string>) | null) => void;
+}) {
+  const stripe = useStripe();
+  const elements = useElements();
+
+  useEffect(() => {
+    if (!stripe || !elements) {
+      onBindConfirm(null);
+      return;
+    }
+
+    onBindConfirm(async () => {
+      const result = await stripe.confirmPayment({
+        elements,
+        redirect: 'if_required',
+      });
+      if (result.error) {
+        throw new Error(result.error.message ?? 'Card verification failed. Please check your details.');
+      }
+      const pi = result.paymentIntent;
+      if (!pi || (pi.status !== 'requires_capture' && pi.status !== 'succeeded')) {
+        throw new Error('Payment authorization did not complete. Please try again.');
+      }
+      return pi.id;
+    });
+
+    return () => onBindConfirm(null);
+  }, [stripe, elements, onBindConfirm]);
+
+  return (
+    <div className="space-y-3">
+      <PaymentElement options={{ layout: 'tabs' }} />
+      <p className="flex items-center gap-1.5 text-[12px] text-[#737373]">
+        <Lock className="h-3.5 w-3.5 text-[#0a7c78]" strokeWidth={1.75} />
+        Your card is only charged if the domain registration succeeds. All completed purchases are final and non-refundable.
+      </p>
+    </div>
+  );
+}
+
+interface StripePaymentBoxProps {
+  configured: boolean;
+  publishableKey: string | null;
+  clientSecret: string | null;
+  loading: boolean;
+  error: string | null;
+  onBindConfirm: (fn: (() => Promise<string>) | null) => void;
+}
+
+export function StripePaymentBox({
+  configured,
+  publishableKey,
+  clientSecret,
+  loading,
+  error,
+  onBindConfirm,
+}: StripePaymentBoxProps) {
+  const stripePromise = useMemo(
+    () => (publishableKey ? getStripePromise(publishableKey) : null),
+    [publishableKey],
+  );
+
+  return (
+    <section className="rounded-[12px] border border-[#e5e5e5] bg-white p-6 shadow-[0_1px_3px_rgba(0,0,0,0.04)]">
+      <div className="mb-4 flex items-center justify-between gap-2 border-b border-[#eeeeee] pb-3">
+        <div className="flex items-center gap-2">
+          <CreditCard className="h-4 w-4 text-[#0a7c78]" strokeWidth={1.75} />
+          <h2 className="text-[15px] font-semibold text-[#171717]">Payment method</h2>
+        </div>
+        <span className="text-[11.5px] font-medium text-[#737373]">Powered by Stripe</span>
+      </div>
+
+      {!configured ? (
+        <div className="rounded-[8px] border border-[#f59e0b]/30 bg-[#fef3e2]/60 px-4 py-3 text-[13px] text-[#9a5b13]">
+          Stripe test keys are not set in <code className="font-mono">.env</code> yet (
+          <code className="font-mono">STRIPE_SECRET_KEY</code> and{' '}
+          <code className="font-mono">NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY</code>). You can still
+          complete test orders in sandbox mode, or add your Stripe test keys to test live card holds.
+        </div>
+      ) : error ? (
+        <div
+          role="alert"
+          className="rounded-[8px] border border-[#dc2626]/25 bg-[#dc2626]/[0.05] px-4 py-3 text-[13px] text-[#dc2626]"
+        >
+          {error}
+        </div>
+      ) : loading || !clientSecret || !stripePromise ? (
+        <div className="py-4 text-[13.5px] text-[#737373]">Preparing secure card form…</div>
+      ) : (
+        <Elements
+          stripe={stripePromise}
+          options={{
+            clientSecret,
+            appearance: {
+              theme: 'stripe',
+              variables: {
+                colorPrimary: '#0a7c78',
+                colorText: '#171717',
+                borderRadius: '6px',
+              },
+            },
+          }}
+        >
+          <InnerPaymentForm onBindConfirm={onBindConfirm} />
+        </Elements>
+      )}
+    </section>
+  );
+}

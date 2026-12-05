@@ -1,10 +1,24 @@
 import { randomUUID } from 'node:crypto';
 import type {
+  AdminAuditLogDto,
+  AuthUser,
+  ChildNameserverDto,
+  DnsHistoryEntryDto,
+  DnsRecordDto,
+  DnsRecordType,
+  DnssecDsRecordDto,
+  DomainActivityCategory,
+  DomainActivityLogDto,
+  DomainContactsDto,
+  DomainRedirectDto,
+  DomainSslCertDto,
   NotificationDto,
   OrderDto,
   OrderFulfillmentState,
   OrderPaymentState,
+  PricingRoundingMode,
   QuoteDto,
+  TldPricingRuleDto,
 } from '@zoiko/shared';
 import {
   OpenOperationConflict,
@@ -38,8 +52,32 @@ export class MemoryStore implements Store {
   readonly sessions = new Map<string, { sessionId: string; userId: string; tokenHash: string; expiresAt: string; revokedAt: string | null }>();
   readonly otpChallenges: StoredOtpChallenge[] = [];
   readonly quotes = new Map<string, QuoteDto>();
-  readonly orders = new Map<string, OrderDto & { idempotencyKey: string }>();
+  readonly orders = new Map<
+    string,
+    OrderDto & { idempotencyKey: string; stripePaymentMethodId?: string | null }
+  >();
   readonly notifications = new Map<string, NotificationDto>();
+  readonly pricingRules = new Map<string, TldPricingRuleDto>();
+  readonly auditLogs: AdminAuditLogDto[] = [];
+  readonly dnsRecords = new Map<string, DnsRecordDto & { tenantId: string }>();
+  readonly childNameservers = new Map<string, ChildNameserverDto & { tenantId: string }>();
+  readonly redirects = new Map<string, DomainRedirectDto & { tenantId: string }>();
+  readonly sslCerts = new Map<string, DomainSslCertDto & { tenantId: string }>();
+  readonly dnsHistory: Array<DnsHistoryEntryDto & { tenantId: string }> = [];
+  readonly domainActivityLogs: Array<DomainActivityLogDto & { tenantId: string }> = [];
+
+  constructor() {
+    const now = new Date().toISOString();
+    this.pricingRules.set('*', {
+      tld: '*',
+      commissionBps: 3000,
+      minMarginMinor: 0,
+      roundingMode: 'EXACT',
+      active: true,
+      updatedAt: now,
+    });
+  }
+  readonly webhookEvents = new Set<string>();
 
   async ensureAccount(acc: RegistrarAccountRecord): Promise<void> {
     if (!this.accounts.has(acc.accountId)) this.accounts.set(acc.accountId, acc);
@@ -124,6 +162,9 @@ export class MemoryStore implements Store {
       registrarLock: true,
       dnssecEnabled: true,
       privacyEnabled: true,
+      nameservers: ['ns1.zoikodomains.com', 'ns2.zoikodomains.com'],
+      contacts: {},
+      dnssecDsRecords: [],
     });
     op.state = 'CONFIRMED';
     op.domainId = domainId;
@@ -167,6 +208,11 @@ export class MemoryStore implements Store {
       registrarLock?: boolean;
       dnssecEnabled?: boolean;
       privacyEnabled?: boolean;
+      nameservers?: string[];
+      contacts?: DomainContactsDto;
+      dnssecDsRecords?: DnssecDsRecordDto[];
+      lifecycleState?: string;
+      expiresAt?: string | null;
     },
   ): Promise<DomainRecord | null> {
     const d = this.domains.get(domainId);
@@ -175,7 +221,303 @@ export class MemoryStore implements Store {
     if (patch.registrarLock !== undefined) d.registrarLock = patch.registrarLock;
     if (patch.dnssecEnabled !== undefined) d.dnssecEnabled = patch.dnssecEnabled;
     if (patch.privacyEnabled !== undefined) d.privacyEnabled = patch.privacyEnabled;
+    if (patch.nameservers !== undefined) d.nameservers = [...patch.nameservers];
+    if (patch.contacts !== undefined) d.contacts = { ...patch.contacts };
+    if (patch.dnssecDsRecords !== undefined) d.dnssecDsRecords = [...patch.dnssecDsRecords];
+    if (patch.lifecycleState !== undefined) d.lifecycleState = patch.lifecycleState;
+    if (patch.expiresAt !== undefined) d.expiresAt = patch.expiresAt;
     return { ...d };
+  }
+
+  async listDnsRecords(tenantId: string, domainId: string): Promise<DnsRecordDto[]> {
+    return [...this.dnsRecords.values()]
+      .filter((r) => r.tenantId === tenantId && r.domainId === domainId)
+      .map(({ tenantId: _t, ...rest }) => ({ ...rest }));
+  }
+
+  async createDnsRecord(input: {
+    tenantId: string;
+    domainId: string;
+    type: DnsRecordType;
+    name: string;
+    value: string;
+    ttl: number;
+    priority: number | null;
+  }): Promise<DnsRecordDto> {
+    const now = new Date().toISOString();
+    const rec: DnsRecordDto & { tenantId: string } = {
+      recordId: randomUUID(),
+      domainId: input.domainId,
+      tenantId: input.tenantId,
+      type: input.type,
+      name: input.name,
+      value: input.value,
+      ttl: input.ttl,
+      priority: input.priority,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.dnsRecords.set(rec.recordId, rec);
+    const { tenantId: _t, ...pub } = rec;
+    return { ...pub };
+  }
+
+  async updateDnsRecord(
+    tenantId: string,
+    domainId: string,
+    recordId: string,
+    patch: Partial<{ type: DnsRecordType; name: string; value: string; ttl: number; priority: number | null }>,
+  ): Promise<DnsRecordDto | null> {
+    const rec = this.dnsRecords.get(recordId);
+    if (!rec || rec.tenantId !== tenantId || rec.domainId !== domainId) return null;
+    if (patch.type !== undefined) rec.type = patch.type;
+    if (patch.name !== undefined) rec.name = patch.name;
+    if (patch.value !== undefined) rec.value = patch.value;
+    if (patch.ttl !== undefined) rec.ttl = patch.ttl;
+    if (patch.priority !== undefined) rec.priority = patch.priority;
+    rec.updatedAt = new Date().toISOString();
+    const { tenantId: _t, ...pub } = rec;
+    return { ...pub };
+  }
+
+  async deleteDnsRecord(tenantId: string, domainId: string, recordId: string): Promise<boolean> {
+    const rec = this.dnsRecords.get(recordId);
+    if (!rec || rec.tenantId !== tenantId || rec.domainId !== domainId) return false;
+    return this.dnsRecords.delete(recordId);
+  }
+
+  async replaceDnsRecords(
+    tenantId: string,
+    domainId: string,
+    records: Array<{ type: DnsRecordType; name: string; value: string; ttl: number; priority: number | null }>,
+  ): Promise<DnsRecordDto[]> {
+    for (const [id, rec] of this.dnsRecords.entries()) {
+      if (rec.tenantId === tenantId && rec.domainId === domainId) {
+        this.dnsRecords.delete(id);
+      }
+    }
+    const created: DnsRecordDto[] = [];
+    for (const r of records) {
+      created.push(await this.createDnsRecord({ tenantId, domainId, ...r }));
+    }
+    return created;
+  }
+
+  async listChildNameservers(tenantId: string, domainId: string): Promise<ChildNameserverDto[]> {
+    return [...this.childNameservers.values()]
+      .filter((c) => c.tenantId === tenantId && c.domainId === domainId)
+      .map(({ tenantId: _t, ...rest }) => ({ ...rest, ipAddresses: [...rest.ipAddresses] }));
+  }
+
+  async upsertChildNameserver(input: {
+    tenantId: string;
+    domainId: string;
+    hostname: string;
+    ipAddresses: string[];
+  }): Promise<ChildNameserverDto> {
+    const existing = [...this.childNameservers.values()].find(
+      (c) => c.tenantId === input.tenantId && c.domainId === input.domainId && c.hostname === input.hostname,
+    );
+    if (existing) {
+      existing.ipAddresses = [...input.ipAddresses];
+      const { tenantId: _t, ...pub } = existing;
+      return { ...pub, ipAddresses: [...pub.ipAddresses] };
+    }
+    const item: ChildNameserverDto & { tenantId: string } = {
+      childNsId: randomUUID(),
+      domainId: input.domainId,
+      tenantId: input.tenantId,
+      hostname: input.hostname,
+      ipAddresses: [...input.ipAddresses],
+      createdAt: new Date().toISOString(),
+    };
+    this.childNameservers.set(item.childNsId, item);
+    const { tenantId: _t, ...pub } = item;
+    return { ...pub, ipAddresses: [...pub.ipAddresses] };
+  }
+
+  async deleteChildNameserver(
+    tenantId: string,
+    domainId: string,
+    childNsId: string,
+  ): Promise<ChildNameserverDto | null> {
+    const item = this.childNameservers.get(childNsId);
+    if (!item || item.tenantId !== tenantId || item.domainId !== domainId) return null;
+    this.childNameservers.delete(childNsId);
+    const { tenantId: _t, ...pub } = item;
+    return { ...pub, ipAddresses: [...pub.ipAddresses] };
+  }
+
+  async listRedirects(tenantId: string, domainId: string): Promise<DomainRedirectDto[]> {
+    return [...this.redirects.values()]
+      .filter((r) => r.tenantId === tenantId && r.domainId === domainId)
+      .map(({ tenantId: _t, ...rest }) => ({ ...rest }));
+  }
+
+  async findRedirectForHost(domainALabel: string, sourceHost: string): Promise<DomainRedirectDto | null> {
+    const dom = [...this.domains.values()].find((d) => d.nameALabel === domainALabel.toLowerCase());
+    if (!dom) return null;
+    const match = [...this.redirects.values()].find(
+      (r) => r.domainId === dom.domainId && r.sourceHost === sourceHost.toLowerCase(),
+    );
+    if (!match) return null;
+    const { tenantId: _t, ...pub } = match;
+    return { ...pub };
+  }
+
+  async upsertRedirect(input: {
+    tenantId: string;
+    domainId: string;
+    sourceHost: string;
+    targetUrl: string;
+    redirectType: 301 | 302;
+    forwardPath: boolean;
+  }): Promise<DomainRedirectDto> {
+    const existing = [...this.redirects.values()].find(
+      (r) => r.tenantId === input.tenantId && r.domainId === input.domainId && r.sourceHost === input.sourceHost,
+    );
+    if (existing) {
+      existing.targetUrl = input.targetUrl;
+      existing.redirectType = input.redirectType;
+      existing.forwardPath = input.forwardPath;
+      const { tenantId: _t, ...pub } = existing;
+      return { ...pub };
+    }
+    const item: DomainRedirectDto & { tenantId: string } = {
+      redirectId: randomUUID(),
+      domainId: input.domainId,
+      tenantId: input.tenantId,
+      sourceHost: input.sourceHost,
+      targetUrl: input.targetUrl,
+      redirectType: input.redirectType,
+      forwardPath: input.forwardPath,
+      createdAt: new Date().toISOString(),
+    };
+    this.redirects.set(item.redirectId, item);
+    const { tenantId: _t, ...pub } = item;
+    return { ...pub };
+  }
+
+  async deleteRedirect(tenantId: string, domainId: string, redirectId: string): Promise<boolean> {
+    const item = this.redirects.get(redirectId);
+    if (!item || item.tenantId !== tenantId || item.domainId !== domainId) return false;
+    return this.redirects.delete(redirectId);
+  }
+
+  async listSslCerts(tenantId: string, domainId: string): Promise<DomainSslCertDto[]> {
+    return [...this.sslCerts.values()]
+      .filter((s) => s.tenantId === tenantId && s.domainId === domainId)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .map(({ tenantId: _t, ...rest }) => ({ ...rest }));
+  }
+
+  async createSslCert(input: {
+    tenantId: string;
+    domainId: string;
+    commonName: string;
+    productName: string;
+    status: DomainSslCertDto['status'];
+    validationMethod: string;
+    externalRef?: string | null;
+    issuedAt?: string | null;
+    expiresAt?: string | null;
+  }): Promise<DomainSslCertDto> {
+    const item: DomainSslCertDto & { tenantId: string } = {
+      sslId: randomUUID(),
+      domainId: input.domainId,
+      tenantId: input.tenantId,
+      commonName: input.commonName,
+      productName: input.productName,
+      status: input.status,
+      validationMethod: input.validationMethod,
+      issuedAt: input.issuedAt ?? null,
+      expiresAt: input.expiresAt ?? null,
+      createdAt: new Date().toISOString(),
+    };
+    this.sslCerts.set(item.sslId, item);
+    const { tenantId: _t, ...pub } = item;
+    return { ...pub };
+  }
+
+  async createDnsHistory(input: {
+    tenantId: string;
+    domainId: string;
+    actorUserId: string;
+    actorEmail: string;
+    changeType: string;
+    summary: string;
+    snapshot: DnsRecordDto[];
+  }): Promise<DnsHistoryEntryDto> {
+    const entry: DnsHistoryEntryDto & { tenantId: string } = {
+      historyId: randomUUID(),
+      domainId: input.domainId,
+      tenantId: input.tenantId,
+      actorEmail: input.actorEmail,
+      changeType: input.changeType,
+      summary: input.summary,
+      snapshot: input.snapshot.map((s) => ({ ...s })),
+      createdAt: new Date().toISOString(),
+    };
+    this.dnsHistory.unshift(entry);
+    const { tenantId: _t, ...pub } = entry;
+    return { ...pub };
+  }
+
+  async listDnsHistory(tenantId: string, domainId: string, limit = 50): Promise<DnsHistoryEntryDto[]> {
+    return this.dnsHistory
+      .filter((h) => h.tenantId === tenantId && h.domainId === domainId)
+      .slice(0, limit)
+      .map(({ tenantId: _t, ...rest }) => ({ ...rest, snapshot: rest.snapshot.map((s) => ({ ...s })) }));
+  }
+
+  async getDnsHistoryEntry(
+    tenantId: string,
+    domainId: string,
+    historyId: string,
+  ): Promise<DnsHistoryEntryDto | null> {
+    const h = this.dnsHistory.find(
+      (entry) => entry.tenantId === tenantId && entry.domainId === domainId && entry.historyId === historyId,
+    );
+    if (!h) return null;
+    const { tenantId: _t, ...pub } = h;
+    return { ...pub, snapshot: pub.snapshot.map((s) => ({ ...s })) };
+  }
+
+  async createDomainActivityLog(input: {
+    tenantId: string;
+    domainId: string;
+    actorUserId: string;
+    actorEmail: string;
+    category: DomainActivityCategory;
+    action: string;
+    summary: string;
+    detail?: Record<string, unknown>;
+  }): Promise<DomainActivityLogDto> {
+    const log: DomainActivityLogDto & { tenantId: string } = {
+      logId: randomUUID(),
+      domainId: input.domainId,
+      tenantId: input.tenantId,
+      actorEmail: input.actorEmail,
+      category: input.category,
+      action: input.action,
+      summary: input.summary,
+      detail: { ...(input.detail ?? {}) },
+      createdAt: new Date().toISOString(),
+    };
+    this.domainActivityLogs.unshift(log);
+    const { tenantId: _t, ...pub } = log;
+    return { ...pub };
+  }
+
+  async listDomainActivityLogs(
+    tenantId: string,
+    domainId: string,
+    limit = 100,
+  ): Promise<DomainActivityLogDto[]> {
+    return this.domainActivityLogs
+      .filter((l) => l.tenantId === tenantId && l.domainId === domainId)
+      .slice(0, limit)
+      .map(({ tenantId: _t, ...rest }) => ({ ...rest, detail: { ...rest.detail } }));
   }
 
   async findUserByEmail(email: string): Promise<StoredUser | null> {
@@ -215,6 +557,7 @@ export class MemoryStore implements Store {
       postalCode: input.postalCode,
       emailVerified: Boolean(input.emailVerified),
       onboardingCompleted: Boolean(input.onboardingCompleted),
+      role: input.role ?? 'customer',
       twoFactorEnabled: Boolean(input.twoFactorEnabled),
       twoFactorMethod: input.twoFactorMethod,
       isFirstLogin: false,
@@ -248,6 +591,8 @@ export class MemoryStore implements Store {
     if (patch.twoFactorMethod !== undefined) {
       u.twoFactorMethod = patch.twoFactorMethod ?? undefined;
     }
+    if (patch.role !== undefined) u.role = patch.role;
+    if (patch.stripeCustomerId !== undefined) u.stripeCustomerId = patch.stripeCustomerId;
     u.updatedAt = new Date().toISOString();
     return { ...u };
   }
@@ -335,6 +680,8 @@ export class MemoryStore implements Store {
       unitPriceMinor: input.unitPriceMinor,
       renewalMinor: input.renewalMinor,
       totalMinor: input.totalMinor,
+      wholesaleUnitMinor: input.wholesaleUnitMinor ?? null,
+      commissionBps: input.commissionBps ?? null,
       currency: input.currency,
       premium: input.premium,
       sponsorId: input.sponsorId,
@@ -372,19 +719,23 @@ export class MemoryStore implements Store {
     const existing = await this.findOrderByKey(input.tenantId, input.idempotencyKey);
     if (existing) return { order: existing, created: false };
     const now = new Date().toISOString();
-    const order: OrderDto & { idempotencyKey: string } = {
+    const order: OrderDto & { idempotencyKey: string; stripePaymentMethodId?: string | null } = {
       orderId: randomUUID(),
       tenantId: input.tenantId,
       quoteId: input.quoteId,
       domainName: input.domainName,
       years: input.years,
       totalMinor: input.totalMinor,
+      wholesaleTotalMinor: input.wholesaleTotalMinor ?? null,
+      commissionBps: input.commissionBps ?? null,
       currency: input.currency,
       autoRenew: input.autoRenew,
       paymentState: input.paymentState,
       fulfillmentState: input.fulfillmentState,
       operationId: null,
       domainId: null,
+      stripePaymentIntentId: input.stripePaymentIntentId ?? null,
+      stripePaymentMethodId: input.stripePaymentMethodId ?? null,
       consentVersion: input.consentVersion,
       acceptedAt: now,
       createdAt: now,
@@ -403,6 +754,8 @@ export class MemoryStore implements Store {
       fulfillmentState?: OrderFulfillmentState;
       operationId?: string | null;
       domainId?: string | null;
+      stripePaymentIntentId?: string | null;
+      stripePaymentMethodId?: string | null;
     },
   ): Promise<OrderDto | null> {
     const o = this.orders.get(orderId);
@@ -411,6 +764,8 @@ export class MemoryStore implements Store {
     if (patch.fulfillmentState !== undefined) o.fulfillmentState = patch.fulfillmentState;
     if (patch.operationId !== undefined) o.operationId = patch.operationId;
     if (patch.domainId !== undefined) o.domainId = patch.domainId;
+    if (patch.stripePaymentIntentId !== undefined) o.stripePaymentIntentId = patch.stripePaymentIntentId;
+    if (patch.stripePaymentMethodId !== undefined) o.stripePaymentMethodId = patch.stripePaymentMethodId;
     o.updatedAt = new Date().toISOString();
     return stripOrderKey(o);
   }
@@ -432,6 +787,20 @@ export class MemoryStore implements Store {
       if (o.tenantId === tenantId && o.operationId === operationId) return stripOrderKey(o);
     }
     return null;
+  }
+
+  async findOrdersByPaymentIntent(paymentIntentId: string): Promise<OrderDto[]> {
+    const out: OrderDto[] = [];
+    for (const o of this.orders.values()) {
+      if (o.stripePaymentIntentId === paymentIntentId) out.push(stripOrderKey(o));
+    }
+    return out;
+  }
+
+  async recordStripeWebhookEvent(eventId: string, _eventType: string): Promise<boolean> {
+    if (this.webhookEvents.has(eventId)) return false;
+    this.webhookEvents.add(eventId);
+    return true;
   }
 
   async createNotification(input: NewNotificationInput): Promise<NotificationDto> {
@@ -471,6 +840,86 @@ export class MemoryStore implements Store {
     }
   }
 
+  async listPricingRules(): Promise<TldPricingRuleDto[]> {
+    return [...this.pricingRules.values()]
+      .sort((a, b) => (a.tld === '*' ? -1 : b.tld === '*' ? 1 : a.tld.localeCompare(b.tld)))
+      .map((r) => ({ ...r }));
+  }
+
+  async upsertPricingRule(input: {
+    tld: string;
+    commissionBps: number;
+    minMarginMinor: number;
+    roundingMode: PricingRoundingMode;
+    active: boolean;
+    updatedBy: string;
+  }): Promise<TldPricingRuleDto> {
+    const tld = input.tld === '*' ? '*' : `.${input.tld.trim().toLowerCase().replace(/^\.+/, '')}`;
+    const rule: TldPricingRuleDto = {
+      tld,
+      commissionBps: input.commissionBps,
+      minMarginMinor: input.minMarginMinor,
+      roundingMode: input.roundingMode,
+      active: input.active,
+      updatedAt: new Date().toISOString(),
+    };
+    this.pricingRules.set(tld, rule);
+    return { ...rule };
+  }
+
+  async listAllOrders(limit = 100): Promise<OrderDto[]> {
+    return [...this.orders.values()]
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .slice(0, limit)
+      .map(stripOrderKey);
+  }
+
+  async listAllDomains(limit = 100): Promise<DomainRecord[]> {
+    return [...this.domains.values()]
+      .sort((a, b) => a.nameALabel.localeCompare(b.nameALabel))
+      .slice(0, limit)
+      .map((d) => ({ ...d }));
+  }
+
+  async listAllCustomers(limit = 100): Promise<AuthUser[]> {
+    return [...this.users.values()]
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .slice(0, limit)
+      .map((u) => {
+        const { passwordHash: _pw, stripeCustomerId: _sc, createdAt: _c, updatedAt: _u, ...rest } = u;
+        return { ...rest, role: u.role ?? 'customer' };
+      });
+  }
+
+  async getOperationById(operationId: string): Promise<Operation | null> {
+    const op = this.operations.get(operationId);
+    return op ? { ...op } : null;
+  }
+
+  async createAuditLog(input: {
+    actorUserId: string;
+    actorEmail: string;
+    action: string;
+    target: string;
+    detail: Record<string, unknown>;
+  }): Promise<AdminAuditLogDto> {
+    const entry: AdminAuditLogDto = {
+      auditId: randomUUID(),
+      actorUserId: input.actorUserId,
+      actorEmail: input.actorEmail,
+      action: input.action,
+      target: input.target,
+      detail: { ...input.detail },
+      createdAt: new Date().toISOString(),
+    };
+    this.auditLogs.unshift(entry);
+    return { ...entry };
+  }
+
+  async listAuditLogs(limit = 100): Promise<AdminAuditLogDto[]> {
+    return this.auditLogs.slice(0, limit).map((a) => ({ ...a, detail: { ...a.detail } }));
+  }
+
   private mustGet(operationId: string, expectedVersion: number): Operation {
     const op = this.operations.get(operationId);
     if (!op || op.version !== expectedVersion) {
@@ -480,7 +929,9 @@ export class MemoryStore implements Store {
   }
 }
 
-function stripOrderKey(o: OrderDto & { idempotencyKey: string }): OrderDto {
-  const { idempotencyKey: _ignored, ...rest } = o;
+function stripOrderKey(
+  o: OrderDto & { idempotencyKey: string; stripePaymentMethodId?: string | null },
+): OrderDto {
+  const { idempotencyKey: _ignored, stripePaymentMethodId: _pm, ...rest } = o;
   return { ...rest };
 }

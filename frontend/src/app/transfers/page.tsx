@@ -3,30 +3,55 @@
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { ArrowLeftRight, ChevronRight, Lock, Unlock } from 'lucide-react';
-import { PortalShell } from '@/features/portal/PortalShell';
+import { Button } from '@/components/ui/Button';
+import { Input } from '@/components/ui/Input';
+import { PortalShell, usePortal } from '@/features/portal/PortalShell';
 import { listManagedDomains, type ManagedDomainDto } from '@/lib/domain-api';
+import { initiateDomainTransfer } from '@/lib/domain-dns-api';
 
 function TransfersContent() {
+  const { notify } = usePortal();
   const [domains, setDomains] = useState<ManagedDomainDto[]>([]);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [transferDomain, setTransferDomain] = useState('');
+  const [authCode, setAuthCode] = useState('');
+  const [transferring, setTransferring] = useState(false);
+
+  async function loadDomains() {
+    setLoading(true);
+    try {
+      setDomains(await listManagedDomains());
+    } catch (err) {
+      notify({ type: 'error', message: err instanceof Error ? err.message : 'Unable to load domains' });
+    } finally {
+      setLoading(false);
+    }
+  }
 
   useEffect(() => {
-    let active = true;
-    listManagedDomains()
-      .then((rows) => {
-        if (active) setDomains(rows);
-      })
-      .catch((err) => {
-        if (active) setError(err instanceof Error ? err.message : 'Unable to load domains');
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => {
-      active = false;
-    };
+    void loadDomains();
   }, []);
+
+  async function handleTransferSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setTransferring(true);
+    try {
+      const res = await initiateDomainTransfer({
+        domainName: transferDomain,
+        authCode,
+        years: 1,
+        autoRenew: true,
+      });
+      notify({ type: 'success', message: `Transfer initiated for ${res.domainName}.` });
+      setTransferDomain('');
+      setAuthCode('');
+      await loadDomains();
+    } catch (err) {
+      notify({ type: 'error', message: err instanceof Error ? err.message : 'Unable to initiate transfer' });
+    } finally {
+      setTransferring(false);
+    }
+  }
 
   return (
     <div className="space-y-5">
@@ -35,18 +60,32 @@ function TransfersContent() {
           Transfers
         </h1>
         <p className="mt-1 text-[13.5px] text-[#525252]">
-          Review transfer lock readiness on your existing domains. Inbound and outbound transfer execution is scheduled after sandbox certification.
+          Transfer domains into Zoiko Domains using an EPP authorization code, or manage outbound transfer locks and auth codes.
         </p>
       </div>
 
-      {error && (
-        <div
-          role="alert"
-          className="rounded-[10px] border border-[#dc2626]/25 bg-[#dc2626]/[0.05] px-4 py-3 text-[13px] text-[#dc2626]"
-        >
-          {error}
+      <form onSubmit={handleTransferSubmit} className="rounded-[12px] border border-[#e5e5e5] bg-white p-5 space-y-4 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+        <h2 className="text-[15px] font-semibold text-[#171717]">Transfer a Domain Into Zoiko</h2>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Input
+            label="Domain Name"
+            placeholder="example.com"
+            required
+            value={transferDomain}
+            onChange={(e) => setTransferDomain(e.target.value)}
+          />
+          <Input
+            label="EPP / Authorization Code"
+            placeholder="Enter auth code from current registrar"
+            required
+            value={authCode}
+            onChange={(e) => setAuthCode(e.target.value)}
+          />
         </div>
-      )}
+        <Button type="submit" loading={transferring} loadingText="Initiating transfer">
+          Initiate Inbound Transfer
+        </Button>
+      </form>
 
       <div className="rounded-[12px] border border-[#e5e5e5] bg-white shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
         <div className="flex items-center gap-2 border-b border-[#eeeeee] px-5 py-3.5">

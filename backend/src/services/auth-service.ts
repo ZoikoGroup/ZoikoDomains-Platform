@@ -209,8 +209,37 @@ export class AuthService {
     if (!user || !verifyPassword(parsed.password, user.passwordHash)) {
       throw new ProblemError(401, 'INVALID_CREDENTIALS', 'Invalid email address or password');
     }
+    if (user.role === 'admin') {
+      throw new ProblemError(403, 'USE_ADMIN_SIGNIN', 'Administrator accounts must sign in via /admin/signin');
+    }
     if (!user.emailVerified) {
       throw new ProblemError(403, 'EMAIL_NOT_VERIFIED', 'Verify your email address before signing in');
+    }
+
+    const session = await this.issueSession(user.userId, parsed.rememberMe);
+    return { user: toPublicUser(user), ...session };
+  }
+
+  async loginAdmin(input: {
+    email: string;
+    password: string;
+    rememberMe?: boolean;
+  }): Promise<{ user: AuthUser; rawToken: string; maxAgeSec: number }> {
+    const parsed = LoginRequestSchema.parse(input);
+    const email = parsed.email.trim().toLowerCase();
+    const user = await this.store.findUserByEmail(email);
+
+    if (!user || !verifyPassword(parsed.password, user.passwordHash)) {
+      throw new ProblemError(401, 'INVALID_CREDENTIALS', 'Invalid administrator email or password');
+    }
+    if (user.role !== 'admin') {
+      throw new ProblemError(403, 'ADMIN_REQUIRED', 'Only administrator accounts can sign in here');
+    }
+    if (!user.emailVerified) {
+      throw new ProblemError(403, 'EMAIL_NOT_VERIFIED', 'Verify your email address before signing in');
+    }
+    if (!user.twoFactorEnabled) {
+      throw new ProblemError(403, 'ADMIN_2FA_REQUIRED', 'Two-factor authentication must be enabled for administrator access');
     }
 
     const session = await this.issueSession(user.userId, parsed.rememberMe);
@@ -375,6 +404,12 @@ function hashToken(rawToken: string): string {
 }
 
 function toPublicUser(user: StoredUser): AuthUser {
-  const { passwordHash: _ignored, createdAt: _c, updatedAt: _u, ...rest } = user;
-  return rest;
+  const {
+    passwordHash: _ignored,
+    stripeCustomerId: _sc,
+    createdAt: _c,
+    updatedAt: _u,
+    ...rest
+  } = user;
+  return { ...rest, role: rest.role ?? 'customer' };
 }

@@ -17,6 +17,9 @@ const schema = z.object({
   OPENPROVIDER_PASSWORD: z.string().optional(),
   OPENPROVIDER_API_URL: z.string().url().default('https://api.sandbox.openprovider.nl/v1'),
   OPENPROVIDER_DEFAULT_HANDLE: z.string().optional(),
+  STRIPE_SECRET_KEY: z.string().optional(),
+  STRIPE_WEBHOOK_SECRET: z.string().optional(),
+  NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: z.string().optional(),
 });
 
 const parsed = schema.safeParse(process.env);
