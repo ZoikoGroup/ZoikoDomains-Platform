@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import {
   EXTENSIONS_CATALOG,
   findTldPolicy,
+  formatMoneyMinor,
   type NotificationDto,
   type OrderDto,
   type OrderFulfillmentState,
@@ -12,6 +13,7 @@ import { InvalidDomainNameError, normalizeDomainName, type NormalizedName } from
 import { RegistrarError, type AvailabilityResult, type RegistrarAdapter } from '../registrar/types.js';
 import { OpenOperationConflict, type DomainRecord, type Operation, type Store } from '../store/types.js';
 import { ProblemError } from './errors.js';
+import type { EmailService } from './email-service.js';
 import type { PaymentService } from './payment-service.js';
 import { calculateRetailMinor, type PricingService } from './pricing-service.js';
 
@@ -70,6 +72,7 @@ export class DomainService {
     private readonly registrar: RegistrarAdapter,
     private readonly paymentService?: PaymentService,
     private readonly pricingService?: PricingService,
+    private readonly emailService?: EmailService,
   ) {}
 
   listCatalog() {
@@ -808,6 +811,59 @@ export class DomainService {
         targetRoute: `/billing/orders/${order.orderId}`,
         actionRequired: true,
       });
+    }
+
+    if (this.emailService && (op.state === 'CONFIRMED' || op.state === 'REJECTED')) {
+      try {
+        const owner = await this.store.findOwnerEmailByTenant(tenantId);
+        if (owner) {
+          if (op.state === 'CONFIRMED') {
+            const totalFormatted = formatMoneyMinor(order.totalMinor, order.currency);
+            if (op.action === 'renew') {
+              await this.emailService.sendRenewalReceiptEmail({
+                userId: owner.userId,
+                to: owner.email,
+                name: owner.displayName,
+                domainName: op.nameALabel,
+                years: op.years,
+                totalFormatted,
+                orderId: order.orderId,
+                paymentStatus: 'CAPTURED',
+              });
+            } else {
+              await this.emailService.sendOrderReceiptEmail({
+                userId: owner.userId,
+                to: owner.email,
+                name: owner.displayName,
+                domainName: op.nameALabel,
+                years: op.years,
+                totalFormatted,
+                orderId: order.orderId,
+                paymentStatus: 'CAPTURED',
+              });
+              const domain = op.domainId ? await this.store.getDomain(tenantId, op.domainId) : null;
+              await this.emailService.sendDomainRegisteredEmail({
+                userId: owner.userId,
+                to: owner.email,
+                name: owner.displayName,
+                domainName: op.nameALabel,
+                expiresAt: domain?.expiresAt ?? null,
+                domainId: op.domainId ?? order.orderId,
+              });
+            }
+          } else if (op.state === 'REJECTED') {
+            await this.emailService.sendPaymentVoidedEmail({
+              userId: owner.userId,
+              to: owner.email,
+              name: owner.displayName,
+              domainName: op.nameALabel,
+              reason: op.reason ?? 'Domain registration was rejected; authorization hold released.',
+            });
+          }
+        }
+      } catch {
+        // Non-blocking: never fail domain order lifecycle on email error.
+      }
     }
   }
 

@@ -6,6 +6,7 @@ import { useParams, useRouter } from 'next/navigation';
 import { ArrowLeft, Check, ShieldCheck } from 'lucide-react';
 import { formatMoneyMinor, type QuoteDto } from '@zoiko/shared';
 import { Button } from '@/components/ui/Button';
+import { Loader } from '@/components/ui/Loader';
 import { StripePaymentBox } from '@/features/checkout/StripePaymentBox';
 import { PurchaseStepper } from '@/features/dashboard/PurchaseStepper';
 import { PortalShell, usePortal } from '@/features/portal/PortalShell';
@@ -148,7 +149,7 @@ function CheckoutContent() {
   }
 
   if (loading) {
-    return <p className="text-[14px] text-[#525252]">Loading quote summary</p>;
+    return <Loader />;
   }
 
   if (loadError || !quote) {

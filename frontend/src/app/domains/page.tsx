@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { ArrowRight } from 'lucide-react';
+import { Loader } from '@/components/ui/Loader';
 import { PortalShell, usePortal } from '@/features/portal/PortalShell';
 import { listManagedDomains, type ManagedDomainDto } from '@/lib/domain-api';
 
@@ -68,7 +69,7 @@ function DomainsListContent() {
 
       <section className="rounded-[12px] border border-[#e5e5e5] bg-white p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
         {loading ? (
-          <p className="py-8 text-center text-[13.5px] text-[#737373]">Loading domains</p>
+          <Loader />
         ) : domains.length === 0 ? (
           <div className="py-10 text-center">
             <p className="text-[14px] text-[#525252]">No domains registered yet.</p>

@@ -1,10 +1,28 @@
 'use client';
 
-import React, { useState } from 'react';
-import { Pencil, X } from 'lucide-react';
-import { UpdateProfileSchema, type AuthUser } from '@zoiko/shared';
+import React, { Suspense, useEffect, useState } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
+import {
+  Bell,
+  KeyRound,
+  Lock,
+  LogOut,
+  Mail,
+  Pencil,
+  ShieldCheck,
+  User,
+  X,
+} from 'lucide-react';
+import {
+  ChangePasswordSchema,
+  UpdateProfileSchema,
+  type AuthUser,
+  type EmailPreferencesDto,
+} from '@zoiko/shared';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
+import { Loader } from '@/components/ui/Loader';
+import { PasswordStrengthMeter } from '@/components/ui/PasswordStrengthMeter';
 import {
   ContactProfileFields,
   type ContactProfileDraft,
@@ -12,6 +30,19 @@ import {
 import { COUNTRIES } from '@/features/auth/countries';
 import { PortalShell, usePortal } from '@/features/portal/PortalShell';
 import { authAdapter } from '@/lib/auth-adapter';
+
+type AccountTab = 'profile' | 'security' | 'notifications';
+
+const ACCOUNT_TABS: Array<{ id: AccountTab; label: string; icon: React.ComponentType<{ className?: string; strokeWidth?: number }> }> = [
+  { id: 'profile', label: 'Profile', icon: User },
+  { id: 'security', label: 'Security', icon: ShieldCheck },
+  { id: 'notifications', label: 'Notification Preferences', icon: Bell },
+];
+
+function parseAccountTab(value: string | null): AccountTab {
+  if (value === 'security' || value === 'notifications') return value;
+  return 'profile';
+}
 
 function buildDraftFromUser(user: AuthUser): {
   firstName: string;
@@ -62,15 +93,65 @@ function buildDraftFromUser(user: AuthUser): {
 }
 
 function AccountContent() {
-  const { user, refreshUser } = usePortal();
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const activeTab = parseAccountTab(searchParams.get('tab'));
+
+  const { user, refreshUser, notify } = usePortal();
+
+  // Profile state
   const [editing, setEditing] = useState(false);
   const [firstName, setFirstName] = useState('');
   const [lastName, setLastName] = useState('');
   const [profile, setProfile] = useState<ContactProfileDraft>(() => buildDraftFromUser(user).profile);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [saveError, setSaveError] = useState<string | null>(null);
-  const [saveSuccess, setSaveSuccess] = useState(false);
   const [saving, setSaving] = useState(false);
+
+  // Security: 2FA & Password state
+  const [twoFactorMethod, setTwoFactorMethod] = useState<'authenticator' | 'sms'>(
+    user.twoFactorMethod === 'sms' ? 'sms' : 'authenticator',
+  );
+  const [twoFactorSaving, setTwoFactorSaving] = useState(false);
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [passwordErrors, setPasswordErrors] = useState<Record<string, string>>({});
+  const [passwordFormError, setPasswordFormError] = useState<string | null>(null);
+  const [passwordSaving, setPasswordSaving] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
+
+  // Notification preferences state
+  const [emailPrefs, setEmailPrefs] = useState<EmailPreferencesDto | null>(null);
+  const [prefsLoading, setPrefsLoading] = useState(true);
+  const [prefsSaving, setPrefsSaving] = useState(false);
+
+  useEffect(() => {
+    setTwoFactorMethod(user.twoFactorMethod === 'sms' ? 'sms' : 'authenticator');
+  }, [user.twoFactorMethod]);
+
+  useEffect(() => {
+    let active = true;
+    authAdapter
+      .getEmailPreferences()
+      .then((prefs) => {
+        if (active) setEmailPrefs(prefs);
+      })
+      .catch(() => {
+        // Keep UI responsive; defaults shown if unavailable
+      })
+      .finally(() => {
+        if (active) setPrefsLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  function selectTab(tab: AccountTab) {
+    if (tab !== 'profile') setEditing(false);
+    router.replace(`/account?tab=${tab}`, { scroll: false });
+  }
 
   function startEditing() {
     const initial = buildDraftFromUser(user);
@@ -79,7 +160,6 @@ function AccountContent() {
     setProfile(initial.profile);
     setErrors({});
     setSaveError(null);
-    setSaveSuccess(false);
     setEditing(true);
   }
 
@@ -92,10 +172,18 @@ function AccountContent() {
     });
   }
 
-  async function handleSave(e: React.FormEvent) {
+  function clearPasswordError(field: string) {
+    setPasswordErrors((prev) => {
+      if (!prev[field]) return prev;
+      const next = { ...prev };
+      delete next[field];
+      return next;
+    });
+  }
+
+  async function handleSaveProfile(e: React.FormEvent) {
     e.preventDefault();
     setSaveError(null);
-    setSaveSuccess(false);
 
     const payload = {
       firstName: firstName.trim(),
@@ -128,7 +216,10 @@ function AccountContent() {
       await authAdapter.updateProfile(parsed.data);
       await refreshUser();
       setEditing(false);
-      setSaveSuccess(true);
+      notify({
+        type: 'success',
+        message: 'Profile details updated.',
+      });
     } catch (err) {
       setSaveError(err instanceof Error ? err.message : 'Unable to save profile');
     } finally {
@@ -136,19 +227,117 @@ function AccountContent() {
     }
   }
 
+  async function handleTwoFactorUpdate(enabled: boolean, method: 'authenticator' | 'sms') {
+    setTwoFactorSaving(true);
+    try {
+      await authAdapter.completeTwoFactor(
+        enabled
+          ? { twoFactorEnabled: true, twoFactorMethod: method }
+          : { twoFactorEnabled: false },
+      );
+      await refreshUser();
+      notify({
+        type: 'success',
+        message: enabled
+          ? `Two-factor authentication enabled (${method}).`
+          : 'Two-factor authentication disabled.',
+      });
+    } catch (err) {
+      notify({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Unable to update two-factor settings.',
+      });
+    } finally {
+      setTwoFactorSaving(false);
+    }
+  }
+
+  async function handleChangePassword(e: React.FormEvent) {
+    e.preventDefault();
+    setPasswordFormError(null);
+
+    const parsed = ChangePasswordSchema.safeParse({
+      currentPassword,
+      newPassword,
+      confirmPassword,
+    });
+
+    if (!parsed.success) {
+      const nextErrors: Record<string, string> = {};
+      for (const issue of parsed.error.issues) {
+        const key = String(issue.path[0] ?? 'form');
+        if (!nextErrors[key]) nextErrors[key] = issue.message;
+      }
+      setPasswordErrors(nextErrors);
+      return;
+    }
+
+    setPasswordSaving(true);
+    try {
+      await authAdapter.changePassword(parsed.data);
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmPassword('');
+      setPasswordErrors({});
+      notify({
+        type: 'success',
+        message: 'Password updated successfully.',
+      });
+    } catch (err) {
+      setPasswordFormError(err instanceof Error ? err.message : 'Unable to update password');
+    } finally {
+      setPasswordSaving(false);
+    }
+  }
+
+  async function handleSignOut() {
+    setSigningOut(true);
+    try {
+      await authAdapter.signOut();
+      router.push('/login');
+    } finally {
+      setSigningOut(false);
+    }
+  }
+
+  async function handleSaveEmailPrefs() {
+    if (!emailPrefs) return;
+    setPrefsSaving(true);
+    try {
+      const updated = await authAdapter.updateEmailPreferences({
+        domainRegistrationOn: emailPrefs.domainRegistrationOn,
+        dnsAndSslAlertsOn: emailPrefs.dnsAndSslAlertsOn,
+        productUpdatesOn: emailPrefs.productUpdatesOn,
+      });
+      setEmailPrefs(updated);
+      notify({
+        type: 'success',
+        message: 'Email preferences saved.',
+      });
+    } catch (err) {
+      notify({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Unable to save preferences.',
+      });
+    } finally {
+      setPrefsSaving(false);
+    }
+  }
+
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#e5e5e5] pb-3.5">
+      {/* Page Header */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-[20px] font-semibold tracking-[-0.015em] text-[#171717]">
             Account
           </h1>
           <p className="mt-0.5 text-[13px] text-[#525252]">
-            Verified identity, registrant contact details, and two-factor authentication
+            Manage your profile, account security, and email notification preferences
           </p>
         </div>
 
-        {!editing && (
+        {activeTab === 'profile' && !editing && (
           <Button
             type="button"
             variant="secondary"
@@ -161,130 +350,492 @@ function AccountContent() {
         )}
       </div>
 
-      {saveSuccess && (
-        <div className="rounded-[10px] border border-[#65a30d]/30 bg-[#f4f9ec] px-4 py-2.5 text-[13px] font-medium text-[#4d7c0f]">
-          Profile details updated.
+      {/* Sub-navigation Tabs */}
+      <nav aria-label="Account sections" className="border-b border-[#e5e5e5]">
+        <div className="-mb-px flex flex-wrap gap-1.5 sm:gap-2">
+          {ACCOUNT_TABS.map((tab) => {
+            const Icon = tab.icon;
+            const isActive = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={isActive}
+                onClick={() => selectTab(tab.id)}
+                className={`inline-flex items-center gap-2 border-b-2 px-3 py-2.5 text-[13.5px] font-medium transition-colors cursor-pointer ${
+                  isActive
+                    ? 'border-[#181a15] text-[#171717]'
+                    : 'border-transparent text-[#737373] hover:border-[#d4d4d8] hover:text-[#171717]'
+                }`}
+              >
+                <Icon
+                  className={`h-4 w-4 ${isActive ? 'text-[#4d7c0f]' : 'text-[#737373]'}`}
+                  strokeWidth={1.9}
+                />
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
         </div>
+      </nav>
+
+      {/* Profile Tab */}
+      {activeTab === 'profile' && (
+        <section className="rounded-[12px] border border-[#e5e5e5] bg-white p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#eeeeee] pb-4">
+            <div>
+              <h2 className="text-[16px] font-semibold text-[#171717]">{user.displayName}</h2>
+              <p className="font-[family-name:var(--font-mono)] text-[12.5px] text-[#737373]">
+                {user.email}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 font-[family-name:var(--font-mono)] text-[12px]">
+              <span className="rounded-full bg-[#ecfccb] px-3 py-1 font-medium text-[#4d7c0f]">
+                Email verified
+              </span>
+              <span className="rounded-full bg-[#f4f4f5] px-3 py-1 text-[#525252]">
+                {user.twoFactorEnabled
+                  ? `2FA enabled (${user.twoFactorMethod ?? 'authenticator'})`
+                  : '2FA skipped'}
+              </span>
+            </div>
+          </div>
+
+          {!editing ? (
+            <dl className="mt-5 grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
+              <div>
+                <dt className="text-[12px] text-[#737373]">Account type</dt>
+                <dd className="mt-1 text-[14px] font-medium capitalize text-[#171717]">
+                  {user.accountType ?? 'Personal'}
+                  {user.companyName ? ` · ${user.companyName}` : ''}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-[12px] text-[#737373]">Customer ID</dt>
+                <dd className="mt-1 font-[family-name:var(--font-mono)] text-[13px] font-medium tabular-nums text-[#171717]">
+                  {user.customerId ?? '—'}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-[12px] text-[#737373]">Country / Phone</dt>
+                <dd className="mt-1 font-[family-name:var(--font-mono)] text-[13px] text-[#171717]">
+                  {user.country ?? 'US'}
+                  {user.phone ? ` · ${user.phone}` : ''}
+                </dd>
+              </div>
+              <div className="sm:col-span-2 lg:col-span-3">
+                <dt className="text-[12px] text-[#737373]">Billing &amp; registrant address</dt>
+                <dd className="mt-1 text-[13px] text-[#171717]">
+                  {user.addressLine1
+                    ? `${user.addressLine1}, ${user.city ?? ''}${user.stateRegion ? ` ${user.stateRegion}` : ''} ${user.postalCode ?? ''}`
+                    : 'On file'}
+                </dd>
+              </div>
+            </dl>
+          ) : (
+            <form onSubmit={(e) => void handleSaveProfile(e)} className="mt-5 space-y-4">
+              <div className="flex items-center justify-between">
+                <h3 className="text-[14px] font-semibold text-[#171717]">Edit profile</h3>
+                <button
+                  type="button"
+                  onClick={() => setEditing(false)}
+                  className="inline-flex items-center gap-1 text-[12.5px] font-medium text-[#737373] hover:text-[#171717] cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" strokeWidth={1.75} />
+                  <span>Cancel</span>
+                </button>
+              </div>
+
+              {saveError && (
+                <div
+                  role="alert"
+                  className="rounded-[8px] border border-[#dc2626]/25 bg-[#dc2626]/[0.05] px-3.5 py-2.5 text-[13px] text-[#dc2626]"
+                >
+                  {saveError}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <Input
+                  label="First name"
+                  name="firstName"
+                  value={firstName}
+                  onChange={(e) => {
+                    setFirstName(e.target.value);
+                    clearError('firstName');
+                  }}
+                  error={errors.firstName}
+                />
+                <Input
+                  label="Last name"
+                  name="lastName"
+                  value={lastName}
+                  onChange={(e) => {
+                    setLastName(e.target.value);
+                    clearError('lastName');
+                  }}
+                  error={errors.lastName}
+                />
+              </div>
+
+              <ContactProfileFields
+                value={profile}
+                onChange={setProfile}
+                errors={errors}
+                onClearError={clearError}
+              />
+
+              <div className="flex items-center justify-end gap-2.5 border-t border-[#eeeeee] pt-4">
+                <Button type="button" variant="secondary" onClick={() => setEditing(false)}>
+                  Cancel
+                </Button>
+                <Button type="submit" variant="primary" loading={saving} loadingText="Saving">
+                  Save changes
+                </Button>
+              </div>
+            </form>
+          )}
+        </section>
       )}
 
-      <section className="rounded-[12px] border border-[#e5e5e5] bg-white p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#eeeeee] pb-4">
-          <div>
-            <h2 className="text-[16px] font-semibold text-[#171717]">{user.displayName}</h2>
-            <p className="font-[family-name:var(--font-mono)] text-[12.5px] text-[#737373]">
-              {user.email}
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2 font-[family-name:var(--font-mono)] text-[12px]">
-            <span className="rounded-full bg-[#ecfccb] px-3 py-1 font-medium text-[#4d7c0f]">
-              Email verified
-            </span>
-            <span className="rounded-full bg-[#f4f4f5] px-3 py-1 text-[#525252]">
-              {user.twoFactorEnabled
-                ? `2FA enabled (${user.twoFactorMethod ?? 'authenticator'})`
-                : '2FA skipped'}
-            </span>
-          </div>
-        </div>
-
-        {!editing ? (
-          <dl className="mt-5 grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
-            <div>
-              <dt className="text-[12px] text-[#737373]">Account type</dt>
-              <dd className="mt-1 text-[14px] font-medium capitalize text-[#171717]">
-                {user.accountType ?? 'Personal'}
-                {user.companyName ? ` · ${user.companyName}` : ''}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-[12px] text-[#737373]">Customer ID</dt>
-              <dd className="mt-1 font-[family-name:var(--font-mono)] text-[13px] font-medium tabular-nums text-[#171717]">
-                {user.customerId ?? '—'}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-[12px] text-[#737373]">Country / Phone</dt>
-              <dd className="mt-1 font-[family-name:var(--font-mono)] text-[13px] text-[#171717]">
-                {user.country ?? 'US'}{user.phone ? ` · ${user.phone}` : ''}
-              </dd>
-            </div>
-            <div className="sm:col-span-2 lg:col-span-3">
-              <dt className="text-[12px] text-[#737373]">Billing &amp; registrant address</dt>
-              <dd className="mt-1 text-[13px] text-[#171717]">
-                {user.addressLine1
-                  ? `${user.addressLine1}, ${user.city ?? ''}${user.stateRegion ? ` ${user.stateRegion}` : ''} ${user.postalCode ?? ''}`
-                  : 'On file'}
-              </dd>
-            </div>
-          </dl>
-        ) : (
-          <form onSubmit={(e) => void handleSave(e)} className="mt-5 space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="text-[14px] font-semibold text-[#171717]">Edit profile</h3>
-              <button
-                type="button"
-                onClick={() => setEditing(false)}
-                className="inline-flex items-center gap-1 text-[12.5px] font-medium text-[#737373] hover:text-[#171717] cursor-pointer"
-              >
-                <X className="h-3.5 w-3.5" strokeWidth={1.75} />
-                <span>Cancel</span>
-              </button>
-            </div>
-
-            {saveError && (
-              <div
-                role="alert"
-                className="rounded-[8px] border border-[#dc2626]/25 bg-[#dc2626]/[0.05] px-3.5 py-2.5 text-[13px] text-[#dc2626]"
-              >
-                {saveError}
+      {/* Security Tab */}
+      {activeTab === 'security' && (
+        <div className="space-y-5">
+          {/* Two-Factor Authentication */}
+          <section className="rounded-[12px] border border-[#e5e5e5] bg-white p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#eeeeee] pb-4">
+              <div className="flex items-center gap-2.5">
+                <ShieldCheck className="h-4 w-4 text-[#4d7c0f]" strokeWidth={2} />
+                <div>
+                  <h2 className="text-[16px] font-semibold text-[#171717]">
+                    Two-Factor Authentication
+                  </h2>
+                  <p className="text-[12.5px] text-[#737373]">
+                    Add an extra layer of protection to your Zoiko Domains account.
+                  </p>
+                </div>
               </div>
-            )}
-
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <Input
-                label="First name"
-                name="firstName"
-                value={firstName}
-                onChange={(e) => {
-                  setFirstName(e.target.value);
-                  clearError('firstName');
-                }}
-                error={errors.firstName}
-              />
-              <Input
-                label="Last name"
-                name="lastName"
-                value={lastName}
-                onChange={(e) => {
-                  setLastName(e.target.value);
-                  clearError('lastName');
-                }}
-                error={errors.lastName}
-              />
+              <span
+                className={`rounded-full px-3 py-1 font-[family-name:var(--font-mono)] text-[12px] font-medium ${
+                  user.twoFactorEnabled
+                    ? 'bg-[#ecfccb] text-[#4d7c0f]'
+                    : 'bg-[#f4f4f5] text-[#525252]'
+                }`}
+              >
+                {user.twoFactorEnabled
+                  ? `Enabled (${user.twoFactorMethod ?? 'authenticator'})`
+                  : 'Not enabled'}
+              </span>
             </div>
 
-            <ContactProfileFields
-              value={profile}
-              onChange={setProfile}
-              errors={errors}
-              onClearError={clearError}
-            />
+            <div className="mt-5 space-y-4">
+              <div>
+                <div className="text-[12.5px] font-medium text-[#171717]">Verification method</div>
+                <div className="mt-2 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  {[
+                    {
+                      id: 'authenticator' as const,
+                      title: 'Authenticator app',
+                      detail: 'Use a time-based code from your authenticator app.',
+                    },
+                    {
+                      id: 'sms' as const,
+                      title: 'SMS verification',
+                      detail: user.phone
+                        ? `Receive verification codes on ${user.phone}.`
+                        : 'Receive verification codes via text message.',
+                    },
+                  ].map((option) => {
+                    const selected = twoFactorMethod === option.id;
+                    return (
+                      <button
+                        key={option.id}
+                        type="button"
+                        onClick={() => setTwoFactorMethod(option.id)}
+                        className={`rounded-[10px] border p-3.5 text-left transition-colors cursor-pointer ${
+                          selected
+                            ? 'border-[#65a30d] bg-[#f4f9ec]'
+                            : 'border-[#e5e5e5] bg-white hover:border-[#d4d4d8]'
+                        }`}
+                      >
+                        <div className="text-[13.5px] font-semibold text-[#171717]">
+                          {option.title}
+                        </div>
+                        <div className="mt-0.5 text-[12px] text-[#737373]">{option.detail}</div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
 
-            <div className="flex items-center justify-end gap-2.5 border-t border-[#eeeeee] pt-4">
+              <div className="flex flex-wrap items-center justify-end gap-2.5 border-t border-[#eeeeee] pt-4">
+                {user.twoFactorEnabled && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    loading={twoFactorSaving}
+                    loadingText="Updating"
+                    onClick={() => void handleTwoFactorUpdate(false, twoFactorMethod)}
+                  >
+                    Disable 2FA
+                  </Button>
+                )}
+                <Button
+                  type="button"
+                  variant="primary"
+                  loading={twoFactorSaving}
+                  loadingText="Saving"
+                  onClick={() => void handleTwoFactorUpdate(true, twoFactorMethod)}
+                >
+                  {user.twoFactorEnabled ? 'Update 2FA method' : 'Enable 2FA'}
+                </Button>
+              </div>
+            </div>
+          </section>
+
+          {/* Change Password */}
+          <section className="rounded-[12px] border border-[#e5e5e5] bg-white p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+            <div className="flex items-center gap-2.5 border-b border-[#eeeeee] pb-4">
+              <KeyRound className="h-4 w-4 text-[#4d7c0f]" strokeWidth={2} />
+              <div>
+                <h2 className="text-[16px] font-semibold text-[#171717]">Change Password</h2>
+                <p className="text-[12.5px] text-[#737373]">
+                  Use a strong password with at least 8 characters, one uppercase letter, and one
+                  number.
+                </p>
+              </div>
+            </div>
+
+            <form onSubmit={(e) => void handleChangePassword(e)} className="mt-5 space-y-4">
+              {passwordFormError && (
+                <div
+                  role="alert"
+                  className="rounded-[8px] border border-[#dc2626]/25 bg-[#dc2626]/[0.05] px-3.5 py-2.5 text-[13px] text-[#dc2626]"
+                >
+                  {passwordFormError}
+                </div>
+              )}
+
+              <div className="max-w-md space-y-4">
+                <Input
+                  label="Current password"
+                  name="currentPassword"
+                  type="password"
+                  autoComplete="current-password"
+                  value={currentPassword}
+                  onChange={(e) => {
+                    setCurrentPassword(e.target.value);
+                    clearPasswordError('currentPassword');
+                  }}
+                  error={passwordErrors.currentPassword}
+                />
+
+                <div>
+                  <Input
+                    label="New password"
+                    name="newPassword"
+                    type="password"
+                    autoComplete="new-password"
+                    value={newPassword}
+                    onChange={(e) => {
+                      setNewPassword(e.target.value);
+                      clearPasswordError('newPassword');
+                    }}
+                    error={passwordErrors.newPassword}
+                  />
+                  <PasswordStrengthMeter password={newPassword} />
+                </div>
+
+                <Input
+                  label="Confirm new password"
+                  name="confirmPassword"
+                  type="password"
+                  autoComplete="new-password"
+                  value={confirmPassword}
+                  onChange={(e) => {
+                    setConfirmPassword(e.target.value);
+                    clearPasswordError('confirmPassword');
+                  }}
+                  error={passwordErrors.confirmPassword}
+                />
+              </div>
+
+              <div className="flex justify-end border-t border-[#eeeeee] pt-4">
+                <Button
+                  type="submit"
+                  variant="primary"
+                  loading={passwordSaving}
+                  loadingText="Updating"
+                >
+                  Update password
+                </Button>
+              </div>
+            </form>
+          </section>
+
+          {/* Session Management */}
+          <section className="rounded-[12px] border border-[#e5e5e5] bg-white p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div>
+                <h2 className="text-[15px] font-semibold text-[#171717]">Current Session</h2>
+                <p className="mt-0.5 text-[12.5px] text-[#737373]">
+                  Signed in as{' '}
+                  <span className="font-[family-name:var(--font-mono)] text-[#171717]">
+                    {user.email}
+                  </span>
+                </p>
+              </div>
               <Button
                 type="button"
                 variant="secondary"
-                onClick={() => setEditing(false)}
+                loading={signingOut}
+                loadingText="Signing out"
+                onClick={() => void handleSignOut()}
               >
-                Cancel
-              </Button>
-              <Button type="submit" variant="primary" loading={saving} loadingText="Saving">
-                Save changes
+                <LogOut className="h-3.5 w-3.5" strokeWidth={1.75} />
+                <span>Sign out</span>
               </Button>
             </div>
-          </form>
-        )}
-      </section>
+          </section>
+        </div>
+      )}
+
+      {/* Notification Preferences Tab */}
+      {activeTab === 'notifications' && (
+        <section className="rounded-[12px] border border-[#e5e5e5] bg-white p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+          <div className="flex items-center gap-2 border-b border-[#eeeeee] pb-4">
+            <Mail className="h-4 w-4 text-[#4d7c0f]" strokeWidth={2} />
+            <div>
+              <h2 className="text-[16px] font-semibold text-[#171717]">Email Notifications</h2>
+              <p className="text-[12.5px] text-[#737373]">
+                Critical security and billing notices are always enabled. Manage optional alerts
+                below.
+              </p>
+            </div>
+          </div>
+
+          <div className="mt-5 space-y-6">
+            {/* Always On (Locked) */}
+            <div>
+              <h3 className="text-[12px] font-semibold uppercase tracking-[0.05em] text-[#737373]">
+                Always On (Security &amp; Billing)
+              </h3>
+              <div className="mt-2.5 divide-y divide-[#f4f4f5] rounded-[10px] border border-[#eeeeee] bg-[#fafafa] px-4">
+                {[
+                  {
+                    title: 'Account & Security OTPs',
+                    detail: 'Signup verification, password resets, and administrator sign-in alerts.',
+                  },
+                  {
+                    title: 'Billing & Payment Receipts',
+                    detail:
+                      'Order receipts, renewal receipts, and failed or released payment holds.',
+                  },
+                  {
+                    title: 'Critical Domain Security & Expiry',
+                    detail:
+                      'Expiry reminders (30d, 7d, 1d), transfer lock disabled, EPP auth code viewed, ownership changes, transfers, and delete/restore.',
+                  },
+                ].map((item) => (
+                  <div key={item.title} className="flex items-center justify-between gap-4 py-3">
+                    <div>
+                      <div className="text-[13.5px] font-medium text-[#171717]">{item.title}</div>
+                      <div className="text-[12px] text-[#737373]">{item.detail}</div>
+                    </div>
+                    <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#ecfccb] px-2.5 py-0.5 font-[family-name:var(--font-mono)] text-[11px] font-medium text-[#4d7c0f]">
+                      <Lock className="h-3 w-3" strokeWidth={2} />
+                      Always On
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Optional Notifications */}
+            <div>
+              <h3 className="text-[12px] font-semibold uppercase tracking-[0.05em] text-[#737373]">
+                Optional Notifications
+              </h3>
+
+              {prefsLoading || !emailPrefs ? (
+                <Loader size="sm" className="py-4" />
+              ) : (
+                <>
+                  <div className="mt-2.5 divide-y divide-[#f4f4f5] rounded-[10px] border border-[#e5e5e5] bg-white px-4">
+                    {[
+                      {
+                        key: 'domainRegistrationOn' as const,
+                        title: 'Domain Registration Confirmations',
+                        detail:
+                          'Receive a confirmation email when a new domain registration completes.',
+                      },
+                      {
+                        key: 'dnsAndSslAlertsOn' as const,
+                        title: 'DNS & SSL Activity Alerts',
+                        detail:
+                          'Updates for nameserver changes, DNS zone resets/restores, and SSL provisioning.',
+                      },
+                      {
+                        key: 'productUpdatesOn' as const,
+                        title: 'Product Updates & Announcements',
+                        detail: 'Occasional Zoiko Domains feature updates and announcements.',
+                      },
+                    ].map((item) => {
+                      const enabled = emailPrefs[item.key];
+                      return (
+                        <div
+                          key={item.key}
+                          className="flex items-center justify-between gap-4 py-3.5"
+                        >
+                          <div>
+                            <div className="text-[13.5px] font-medium text-[#171717]">
+                              {item.title}
+                            </div>
+                            <div className="text-[12px] text-[#737373]">{item.detail}</div>
+                          </div>
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={enabled}
+                            aria-label={item.title}
+                            onClick={() =>
+                              setEmailPrefs((prev) =>
+                                prev ? { ...prev, [item.key]: !prev[item.key] } : prev,
+                              )
+                            }
+                            className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors duration-150 cursor-pointer ${
+                              enabled ? 'bg-[#65a30d]' : 'bg-[#d4d4d8]'
+                            }`}
+                          >
+                            <span
+                              className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform duration-150 ${
+                                enabled ? 'translate-x-[18px]' : 'translate-x-[3px]'
+                              }`}
+                            />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <div className="mt-4 flex justify-end">
+                    <Button
+                      type="button"
+                      variant="primary"
+                      loading={prefsSaving}
+                      loadingText="Saving"
+                      onClick={() => void handleSaveEmailPrefs()}
+                    >
+                      Save Preferences
+                    </Button>
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+        </section>
+      )}
     </div>
   );
 }
@@ -292,7 +843,9 @@ function AccountContent() {
 export default function AccountPage() {
   return (
     <PortalShell>
-      <AccountContent />
+      <Suspense fallback={<Loader size="md" className="py-16" />}>
+        <AccountContent />
+      </Suspense>
     </PortalShell>
   );
 }

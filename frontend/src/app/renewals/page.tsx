@@ -1,29 +1,70 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, useEffect, useState } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { RefreshCw, RotateCw } from 'lucide-react';
 import { formatMoneyMinor } from '@zoiko/shared';
 import { Button } from '@/components/ui/Button';
+import { Loader } from '@/components/ui/Loader';
 import { PortalShell, usePortal } from '@/features/portal/PortalShell';
 import {
   createQuote,
   listManagedDomains,
   listOperations,
   reconcileOperation,
+  updateDomainSettings,
   type ManagedDomainDto,
   type OperationDto,
 } from '@/lib/domain-api';
 
+type RenewalsTab = 'upcoming' | 'auto';
+
+function ToggleSwitch({
+  checked,
+  disabled,
+  onChange,
+  label,
+}: {
+  checked: boolean;
+  disabled?: boolean;
+  onChange: () => void;
+  label: string;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      disabled={disabled}
+      onClick={onChange}
+      className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+        checked ? 'bg-[#65a30d]' : 'bg-[#d4d4d4]'
+      }`}
+    >
+      <span
+        className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
+          checked ? 'translate-x-6' : 'translate-x-1'
+        }`}
+      />
+    </button>
+  );
+}
+
 function RenewalsContent() {
   const router = useRouter();
-  const { refreshNotifications } = usePortal();
+  const searchParams = useSearchParams();
+  const activeTab: RenewalsTab = searchParams.get('tab') === 'auto' ? 'auto' : 'upcoming';
+
+  const { refreshNotifications, notify } = usePortal();
 
   const [domains, setDomains] = useState<ManagedDomainDto[]>([]);
   const [operations, setOperations] = useState<OperationDto[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [renewingDomainId, setRenewingDomainId] = useState<string | null>(null);
+  const [togglingDomainId, setTogglingDomainId] = useState<string | null>(null);
   const [reconcilingId, setReconcilingId] = useState<string | null>(null);
 
   async function refresh() {
@@ -47,6 +88,10 @@ function RenewalsContent() {
     void refresh();
   }, []);
 
+  function selectTab(tab: RenewalsTab) {
+    router.replace(tab === 'auto' ? '/renewals?tab=auto' : '/renewals', { scroll: false });
+  }
+
   async function handleRenewDomain(domain: ManagedDomainDto) {
     setRenewingDomainId(domain.domainId);
     setError(null);
@@ -64,6 +109,30 @@ function RenewalsContent() {
     }
   }
 
+  async function handleToggleAutoRenew(domain: ManagedDomainDto) {
+    const nextValue = !domain.autoRenew;
+    setTogglingDomainId(domain.domainId);
+    setError(null);
+    try {
+      await updateDomainSettings(domain.domainId, { autoRenew: nextValue });
+      setDomains((prev) =>
+        prev.map((d) =>
+          d.domainId === domain.domainId ? { ...d, autoRenew: nextValue } : d,
+        ),
+      );
+      notify({
+        type: 'success',
+        message: `Auto-renewal ${nextValue ? 'enabled' : 'disabled'} for ${domain.nameULabel}.`,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to update auto-renewal';
+      setError(msg);
+      notify({ type: 'error', message: msg });
+    } finally {
+      setTogglingDomainId(null);
+    }
+  }
+
   async function handleReconcile(opId: string) {
     setReconcilingId(opId);
     setError(null);
@@ -78,24 +147,58 @@ function RenewalsContent() {
   }
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#e5e5e5] pb-3.5">
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-[20px] font-semibold tracking-[-0.015em] text-[#171717]">
-            Renewals &amp; operations
+            Renewals &amp; recovery
           </h1>
           <p className="mt-0.5 text-[13px] text-[#525252]">
-            Manage upcoming domain expirations and reconcile pending registrar operations
+            Manage upcoming domain expirations, automatic renewals, and registrar operations
           </p>
         </div>
         <button
           type="button"
           onClick={() => void refresh()}
-          className="inline-flex h-9 items-center rounded-[6px] border border-[#e5e5e5] bg-white px-3.5 text-[13px] font-medium text-[#171717] hover:bg-[#f4f4f5] cursor-pointer"
+          className="inline-flex h-9 items-center gap-1.5 rounded-[6px] border border-[#e5e5e5] bg-white px-3.5 text-[13px] font-medium text-[#171717] hover:bg-[#f4f4f5] cursor-pointer"
         >
+          <RefreshCw className="h-3.5 w-3.5 text-[#525252]" strokeWidth={1.75} />
           Refresh
         </button>
       </div>
+
+      {/* Sub-navigation Tabs */}
+      <nav aria-label="Renewals sections" className="border-b border-[#e5e5e5]">
+        <div className="-mb-px flex flex-wrap gap-2">
+          {[
+            { id: 'upcoming' as const, label: 'Upcoming Renewals', icon: RotateCw },
+            { id: 'auto' as const, label: 'Auto-Renewal', icon: RefreshCw },
+          ].map((tab) => {
+            const Icon = tab.icon;
+            const isActive = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={isActive}
+                onClick={() => selectTab(tab.id)}
+                className={`inline-flex items-center gap-2 border-b-2 px-3 py-2.5 text-[13.5px] font-medium transition-colors cursor-pointer ${
+                  isActive
+                    ? 'border-[#181a15] text-[#171717]'
+                    : 'border-transparent text-[#737373] hover:border-[#d4d4d8] hover:text-[#171717]'
+                }`}
+              >
+                <Icon
+                  className={`h-4 w-4 ${isActive ? 'text-[#4d7c0f]' : 'text-[#737373]'}`}
+                  strokeWidth={1.9}
+                />
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
 
       {error && (
         <div
@@ -106,137 +209,212 @@ function RenewalsContent() {
         </div>
       )}
 
-      {/* Upcoming Renewals */}
-      <section className="rounded-[12px] border border-[#e5e5e5] bg-white p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
-        <h2 className="border-b border-[#eeeeee] pb-3 text-[16px] font-semibold text-[#171717]">
-          Domain renewals
-        </h2>
-        {loading ? (
-          <p className="py-8 text-center text-[13.5px] text-[#737373]">Loading domains</p>
-        ) : domains.length === 0 ? (
-          <div className="py-8 text-center">
-            <p className="text-[14px] text-[#525252]">No domains available to renew yet.</p>
-            <Link
-              href="/domains/search"
-              className="mt-2 inline-block text-[13px] font-medium text-[#4d7c0f] underline underline-offset-4"
-            >
-              Find and register a domain
-            </Link>
+      {activeTab === 'auto' ? (
+        <section className="rounded-[12px] border border-[#e5e5e5] bg-white p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+          <div className="border-b border-[#eeeeee] pb-3">
+            <h2 className="text-[16px] font-semibold text-[#171717]">Auto-Renewal Settings</h2>
+            <p className="mt-0.5 text-[12.5px] text-[#737373]">
+              Domains with auto-renewal enabled are automatically renewed before their expiration date.
+            </p>
           </div>
-        ) : (
-          <div className="mt-4 overflow-x-auto">
-            <table className="w-full border-collapse text-left text-[13px]">
-              <thead>
-                <tr className="border-b border-[#eeeeee] text-[11px] font-semibold uppercase tracking-[0.06em] text-[#6b7280]">
-                  <th className="py-2.5 pr-4">Domain</th>
-                  <th className="py-2.5 pr-4">Expiration date</th>
-                  <th className="py-2.5 pr-4">Auto-renew</th>
-                  <th className="py-2.5 text-right">Action</th>
-                </tr>
-              </thead>
-              <tbody>
-                {domains.map((d) => (
-                  <tr key={d.domainId} className="border-b border-[#f4f4f5] last:border-0">
-                    <td className="py-3 pr-4 font-[family-name:var(--font-mono)] font-medium text-[#171717]">
-                      <Link href={`/domains/${d.domainId}`} className="hover:underline">
-                        {d.nameULabel}
-                      </Link>
-                    </td>
-                    <td className="py-3 pr-4 font-[family-name:var(--font-mono)] text-[12.5px] text-[#525252]">
-                      {d.expiresAt ? new Date(d.expiresAt).toLocaleDateString() : '—'}
-                    </td>
-                    <td className="py-3 pr-4 text-[#525252]">
-                      {d.autoRenew ? 'Enabled' : 'Manual renewal'}
-                    </td>
-                    <td className="py-3 text-right">
-                      <Button
-                        type="button"
-                        variant="primary"
-                        loading={renewingDomainId === d.domainId}
-                        loadingText="Quoting"
-                        onClick={() => void handleRenewDomain(d)}
-                        className="h-8 px-3 text-[12px]"
-                      >
-                        Renew 1 year
-                      </Button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
 
-      {/* Durable Operations */}
-      <section className="rounded-[12px] border border-[#e5e5e5] bg-white p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
-        <h2 className="border-b border-[#eeeeee] pb-3 text-[16px] font-semibold text-[#171717]">
-          Lifecycle operations log
-        </h2>
-        {operations.length === 0 ? (
-          <p className="py-8 text-center text-[13.5px] text-[#737373]">
-            No registration or renewal operations recorded yet.
-          </p>
-        ) : (
-          <div className="mt-4 overflow-x-auto">
-            <table className="w-full border-collapse text-left text-[13px]">
-              <thead>
-                <tr className="border-b border-[#eeeeee] text-[11px] font-semibold uppercase tracking-[0.06em] text-[#6b7280]">
-                  <th className="py-2.5 pr-4">Domain</th>
-                  <th className="py-2.5 pr-4">Action</th>
-                  <th className="py-2.5 pr-4">State</th>
-                  <th className="py-2.5 pr-4">Price</th>
-                  <th className="py-2.5 pr-4">Detail</th>
-                  <th className="py-2.5 text-right">Action</th>
-                </tr>
-              </thead>
-              <tbody>
-                {operations.map((op) => (
-                  <tr key={op.id} className="border-b border-[#f4f4f5] last:border-0">
-                    <td className="py-3 pr-4 font-[family-name:var(--font-mono)] font-medium text-[#171717]">
-                      {op.domainName}
-                    </td>
-                    <td className="py-3 pr-4 font-[family-name:var(--font-mono)] uppercase text-[12px] text-[#525252]">
-                      {op.action}
-                    </td>
-                    <td className="py-3 pr-4">
-                      <span
-                        className={`inline-flex rounded-full px-2.5 py-0.5 text-[12px] font-medium ${
-                          op.state === 'CONFIRMED'
-                            ? 'bg-[#ecfccb] text-[#4d7c0f]'
-                            : op.state === 'REJECTED'
-                              ? 'bg-[#fef3f2] text-[#dc2626]'
-                              : 'bg-[#fef3e2] text-[#9a5b13]'
-                        }`}
-                      >
-                        {op.state}
-                      </span>
-                    </td>
-                    <td className="py-3 pr-4 font-[family-name:var(--font-mono)] tabular-nums text-[#171717]">
-                      {formatMoneyMinor(op.price.amountMinor, op.price.currency)}
-                    </td>
-                    <td className="py-3 pr-4 text-[#525252]">{op.reason ?? 'Completed'}</td>
-                    <td className="py-3 text-right">
-                      {op.nextAction === 'RECONCILE' && (
-                        <Button
-                          type="button"
-                          variant="secondary"
-                          loading={reconcilingId === op.id}
-                          loadingText="Checking"
-                          onClick={() => void handleReconcile(op.id)}
-                          className="h-8 px-3 text-[12px]"
-                        >
-                          Reconcile
-                        </Button>
-                      )}
-                    </td>
+          {loading ? (
+            <Loader />
+          ) : domains.length === 0 ? (
+            <div className="py-8 text-center">
+              <p className="text-[14px] text-[#525252]">No domains in your workspace yet.</p>
+              <Link
+                href="/domains/search"
+                className="mt-2 inline-block text-[13px] font-medium text-[#4d7c0f] underline underline-offset-4"
+              >
+                Find and register a domain
+              </Link>
+            </div>
+          ) : (
+            <div className="mt-4 overflow-x-auto">
+              <table className="w-full border-collapse text-left text-[13px]">
+                <thead>
+                  <tr className="border-b border-[#eeeeee] text-[11px] font-semibold uppercase tracking-[0.06em] text-[#6b7280]">
+                    <th className="py-2.5 pr-4">Domain</th>
+                    <th className="py-2.5 pr-4">Expiration date</th>
+                    <th className="py-2.5 pr-4">Status</th>
+                    <th className="py-2.5 text-right">Auto-renew</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
+                </thead>
+                <tbody>
+                  {domains.map((d) => (
+                    <tr key={d.domainId} className="border-b border-[#f4f4f5] last:border-0">
+                      <td className="py-3.5 pr-4 font-[family-name:var(--font-mono)] font-medium text-[#171717]">
+                        <Link href={`/domains/${d.domainId}`} className="hover:underline">
+                          {d.nameULabel}
+                        </Link>
+                      </td>
+                      <td className="py-3.5 pr-4 font-[family-name:var(--font-mono)] text-[12.5px] text-[#525252]">
+                        {d.expiresAt ? new Date(d.expiresAt).toLocaleDateString() : '—'}
+                      </td>
+                      <td className="py-3.5 pr-4">
+                        <span
+                          className={`inline-flex rounded-full px-2.5 py-0.5 text-[12px] font-medium ${
+                            d.autoRenew
+                              ? 'bg-[#ecfccb] text-[#4d7c0f]'
+                              : 'bg-[#f4f4f5] text-[#525252]'
+                          }`}
+                        >
+                          {d.autoRenew ? 'Enabled' : 'Manual renewal'}
+                        </span>
+                      </td>
+                      <td className="py-3.5 text-right">
+                        <div className="inline-flex items-center justify-end">
+                          <ToggleSwitch
+                            checked={d.autoRenew}
+                            disabled={togglingDomainId === d.domainId}
+                            label={`Toggle auto-renewal for ${d.nameULabel}`}
+                            onChange={() => void handleToggleAutoRenew(d)}
+                          />
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      ) : (
+        <>
+          {/* Upcoming Renewals */}
+          <section className="rounded-[12px] border border-[#e5e5e5] bg-white p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+            <h2 className="border-b border-[#eeeeee] pb-3 text-[16px] font-semibold text-[#171717]">
+              Domain renewals
+            </h2>
+            {loading ? (
+              <Loader />
+            ) : domains.length === 0 ? (
+              <div className="py-8 text-center">
+                <p className="text-[14px] text-[#525252]">No domains available to renew yet.</p>
+                <Link
+                  href="/domains/search"
+                  className="mt-2 inline-block text-[13px] font-medium text-[#4d7c0f] underline underline-offset-4"
+                >
+                  Find and register a domain
+                </Link>
+              </div>
+            ) : (
+              <div className="mt-4 overflow-x-auto">
+                <table className="w-full border-collapse text-left text-[13px]">
+                  <thead>
+                    <tr className="border-b border-[#eeeeee] text-[11px] font-semibold uppercase tracking-[0.06em] text-[#6b7280]">
+                      <th className="py-2.5 pr-4">Domain</th>
+                      <th className="py-2.5 pr-4">Expiration date</th>
+                      <th className="py-2.5 pr-4">Auto-renew</th>
+                      <th className="py-2.5 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {domains.map((d) => (
+                      <tr key={d.domainId} className="border-b border-[#f4f4f5] last:border-0">
+                        <td className="py-3 pr-4 font-[family-name:var(--font-mono)] font-medium text-[#171717]">
+                          <Link href={`/domains/${d.domainId}`} className="hover:underline">
+                            {d.nameULabel}
+                          </Link>
+                        </td>
+                        <td className="py-3 pr-4 font-[family-name:var(--font-mono)] text-[12.5px] text-[#525252]">
+                          {d.expiresAt ? new Date(d.expiresAt).toLocaleDateString() : '—'}
+                        </td>
+                        <td className="py-3 pr-4 text-[#525252]">
+                          {d.autoRenew ? 'Enabled' : 'Manual renewal'}
+                        </td>
+                        <td className="py-3 text-right">
+                          <Button
+                            type="button"
+                            variant="primary"
+                            loading={renewingDomainId === d.domainId}
+                            loadingText="Quoting"
+                            onClick={() => void handleRenewDomain(d)}
+                            className="h-8 px-3 text-[12px]"
+                          >
+                            Renew 1 year
+                          </Button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+
+          {/* Durable Operations */}
+          <section className="rounded-[12px] border border-[#e5e5e5] bg-white p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+            <h2 className="border-b border-[#eeeeee] pb-3 text-[16px] font-semibold text-[#171717]">
+              Lifecycle operations log
+            </h2>
+            {operations.length === 0 ? (
+              <p className="py-8 text-center text-[13.5px] text-[#737373]">
+                No registration or renewal operations recorded yet.
+              </p>
+            ) : (
+              <div className="mt-4 overflow-x-auto">
+                <table className="w-full border-collapse text-left text-[13px]">
+                  <thead>
+                    <tr className="border-b border-[#eeeeee] text-[11px] font-semibold uppercase tracking-[0.06em] text-[#6b7280]">
+                      <th className="py-2.5 pr-4">Domain</th>
+                      <th className="py-2.5 pr-4">Action</th>
+                      <th className="py-2.5 pr-4">State</th>
+                      <th className="py-2.5 pr-4">Price</th>
+                      <th className="py-2.5 pr-4">Detail</th>
+                      <th className="py-2.5 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {operations.map((op) => (
+                      <tr key={op.id} className="border-b border-[#f4f4f5] last:border-0">
+                        <td className="py-3 pr-4 font-[family-name:var(--font-mono)] font-medium text-[#171717]">
+                          {op.domainName}
+                        </td>
+                        <td className="py-3 pr-4 font-[family-name:var(--font-mono)] uppercase text-[12px] text-[#525252]">
+                          {op.action}
+                        </td>
+                        <td className="py-3 pr-4">
+                          <span
+                            className={`inline-flex rounded-full px-2.5 py-0.5 text-[12px] font-medium ${
+                              op.state === 'CONFIRMED'
+                                ? 'bg-[#ecfccb] text-[#4d7c0f]'
+                                : op.state === 'REJECTED'
+                                  ? 'bg-[#fef3f2] text-[#dc2626]'
+                                  : 'bg-[#fef3e2] text-[#9a5b13]'
+                            }`}
+                          >
+                            {op.state}
+                          </span>
+                        </td>
+                        <td className="py-3 pr-4 font-[family-name:var(--font-mono)] tabular-nums text-[#171717]">
+                          {formatMoneyMinor(op.price.amountMinor, op.price.currency)}
+                        </td>
+                        <td className="py-3 pr-4 text-[#525252]">{op.reason ?? 'Completed'}</td>
+                        <td className="py-3 text-right">
+                          {op.nextAction === 'RECONCILE' && (
+                            <Button
+                              type="button"
+                              variant="secondary"
+                              loading={reconcilingId === op.id}
+                              loadingText="Checking"
+                              onClick={() => void handleReconcile(op.id)}
+                              className="h-8 px-3 text-[12px]"
+                            >
+                              Reconcile
+                            </Button>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+        </>
+      )}
     </div>
   );
 }
@@ -244,7 +422,9 @@ function RenewalsContent() {
 export default function RenewalsPage() {
   return (
     <PortalShell>
-      <RenewalsContent />
+      <Suspense fallback={<Loader />}>
+        <RenewalsContent />
+      </Suspense>
     </PortalShell>
   );
 }

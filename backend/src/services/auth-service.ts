@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomInt, scryptSync, timingSafeEqual } from 'node:crypto';
 import {
+  ChangePasswordSchema,
   ForgotPasswordEmailSchema,
   LoginRequestSchema,
   OtpVerificationSchema,
@@ -8,11 +9,13 @@ import {
   SignupProfileSchema,
   UpdateProfileSchema,
   type AuthUser,
+  type ChangePasswordInput,
   type SignupAccountInput,
   type SignupProfileInput,
   type UpdateProfileInput,
 } from '@zoiko/shared';
 import type { Store, StoredUser } from '../store/types.js';
+import type { EmailService } from './email-service.js';
 import { ProblemError } from './errors.js';
 
 const OTP_TTL_MS = 10 * 60 * 1000;
@@ -24,6 +27,7 @@ export class AuthService {
   constructor(
     private readonly store: Store,
     private readonly opts: { exposeDevPreviewOtp: boolean },
+    private readonly emailService?: EmailService,
   ) {}
 
   async startSignup(input: {
@@ -91,6 +95,12 @@ export class AuthService {
       codeHash: hashOtp(code),
       expiresAt: new Date(Date.now() + OTP_TTL_MS).toISOString(),
     });
+    await this.emailService?.sendOtpEmail({
+      to: email,
+      name: account.firstName,
+      code,
+      purpose: 'signup_verify',
+    });
 
     return {
       email,
@@ -112,6 +122,13 @@ export class AuthService {
       purpose: 'signup_verify',
       codeHash: hashOtp(code),
       expiresAt: new Date(Date.now() + OTP_TTL_MS).toISOString(),
+    });
+    await this.emailService?.sendOtpEmail({
+      userId: user.userId,
+      to: clean,
+      name: user.firstName ?? user.displayName,
+      code,
+      purpose: 'signup_verify',
     });
     return {
       email: clean,
@@ -210,6 +227,14 @@ export class AuthService {
     }
 
     const session = await this.issueSession(user.userId, parsed.rememberMe);
+    void this.emailService
+      ?.sendAdminLoginAlertEmail({
+        userId: user.userId,
+        to: user.email,
+        name: user.displayName,
+        timestamp: new Date().toISOString(),
+      })
+      .catch(() => undefined);
     return { user: toPublicUser(user), ...session };
   }
 
@@ -236,6 +261,14 @@ export class AuthService {
     }
 
     const session = await this.issueSession(user.userId, parsed.rememberMe);
+    void this.emailService
+      ?.sendAdminLoginAlertEmail({
+        userId: user.userId,
+        to: user.email,
+        name: user.displayName,
+        timestamp: new Date().toISOString(),
+      })
+      .catch(() => undefined);
     return { user: toPublicUser(user), ...session };
   }
 
@@ -255,6 +288,13 @@ export class AuthService {
       purpose: 'password_reset',
       codeHash: hashOtp(code),
       expiresAt: new Date(Date.now() + OTP_TTL_MS).toISOString(),
+    });
+    await this.emailService?.sendOtpEmail({
+      userId: user.userId,
+      to: clean,
+      name: user.displayName,
+      code,
+      purpose: 'password_reset',
     });
     return {
       sent: true,
@@ -302,6 +342,13 @@ export class AuthService {
       targetRoute: '/account',
       actionRequired: false,
     });
+    void this.emailService
+      ?.sendPasswordChangedEmail({
+        userId: user.userId,
+        to: user.email,
+        name: user.displayName,
+      })
+      .catch(() => undefined);
   }
 
   async getSessionUser(rawToken: string | undefined): Promise<AuthUser | null> {
@@ -332,6 +379,46 @@ export class AuthService {
       postalCode: profile.postalCode,
     });
     return toPublicUser(updated);
+  }
+
+  async changePassword(
+    userId: string,
+    input: ChangePasswordInput,
+    currentRawToken?: string,
+  ): Promise<void> {
+    const parsed = ChangePasswordSchema.parse(input);
+    const user = await this.store.findUserById(userId);
+    if (!user) {
+      throw new ProblemError(404, 'ACCOUNT_NOT_FOUND', 'Account not found');
+    }
+    if (!verifyPassword(parsed.currentPassword, user.passwordHash)) {
+      throw new ProblemError(400, 'INVALID_CURRENT_PASSWORD', 'Current password is incorrect');
+    }
+    if (verifyPassword(parsed.newPassword, user.passwordHash)) {
+      throw new ProblemError(400, 'PASSWORD_UNCHANGED', 'New password must not match your current password');
+    }
+    await this.store.updateUser(user.userId, {
+      passwordHash: hashPassword(parsed.newPassword),
+    });
+    await this.store.revokeAllUserSessions(
+      user.userId,
+      currentRawToken ? hashToken(currentRawToken) : undefined,
+    );
+    await this.store.createNotification({
+      tenantId: user.tenantId,
+      category: 'security',
+      title: 'Your password was changed',
+      detail: 'Your account password was updated from Account Security settings.',
+      targetRoute: '/account?tab=security',
+      actionRequired: false,
+    });
+    void this.emailService
+      ?.sendPasswordChangedEmail({
+        userId: user.userId,
+        to: user.email,
+        name: user.displayName,
+      })
+      .catch(() => undefined);
   }
 
   private async generateUniqueCustomerId(): Promise<string> {

@@ -4,6 +4,7 @@ import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { ArrowLeftRight, ChevronRight, Lock, Unlock } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
+import { Loader } from '@/components/ui/Loader';
 import { Input } from '@/components/ui/Input';
 import { PortalShell, usePortal } from '@/features/portal/PortalShell';
 import { listManagedDomains, type ManagedDomainDto } from '@/lib/domain-api';
@@ -96,15 +97,13 @@ function TransfersContent() {
         </div>
 
         {loading ? (
-          <div className="px-5 py-10 text-center text-[13px] text-[#737373]">
-            Loading domains...
-          </div>
+          <Loader />
         ) : domains.length === 0 ? (
           <div className="px-5 py-10 text-center">
             <p className="text-[13.5px] font-medium text-[#171717]">No domains in your portfolio yet.</p>
             <Link
               href="/domains/search"
-              className="mt-3 inline-flex items-center gap-1.5 rounded-[8px] bg-[#D8EC36] px-4 py-2 text-[13px] font-semibold text-[#181a15] hover:bg-[#086763]"
+              className="mt-3 inline-flex items-center gap-1.5 rounded-[8px] bg-[#D8EC36] px-4 py-2 text-[13px] font-semibold text-[#181a15] hover:bg-[#cbe028]"
             >
               Find a Domain
             </Link>

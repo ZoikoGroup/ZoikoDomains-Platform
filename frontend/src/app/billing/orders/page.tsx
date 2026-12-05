@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { ArrowRight } from 'lucide-react';
 import { formatMoneyMinor, type OrderDto } from '@zoiko/shared';
 import { PortalShell } from '@/features/portal/PortalShell';
+import { Loader } from '@/components/ui/Loader';
 import { listOrders } from '@/lib/domain-api';
 
 function OrdersContent() {
@@ -42,7 +43,7 @@ function OrdersContent() {
         </div>
         <Link
           href="/domains/search"
-          className="inline-flex h-9 items-center rounded-[6px] bg-[#65a30d] px-3.5 text-[13px] font-medium text-white hover:bg-[#cbe028]"
+          className="inline-flex h-9 items-center rounded-[6px] bg-[#D8EC36] px-4 text-[13px] font-semibold text-[#181a15] transition-colors hover:bg-[#cbe028]"
         >
           New domain order
         </Link>
@@ -59,7 +60,7 @@ function OrdersContent() {
 
       <section className="rounded-[12px] border border-[#e5e5e5] bg-white p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
         {loading ? (
-          <p className="py-8 text-center text-[13.5px] text-[#737373]">Loading orders</p>
+          <Loader />
         ) : orders.length === 0 ? (
           <div className="py-10 text-center">
             <p className="text-[14px] text-[#525252]">No domain orders placed yet.</p>

@@ -22,6 +22,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { EXTENSIONS_CATALOG, formatMoneyMinor, type OrderDto } from '@zoiko/shared';
+import { Loader } from '@/components/ui/Loader';
 import { PortalShell, usePortal } from '@/features/portal/PortalShell';
 import {
   listManagedDomains,
@@ -473,9 +474,7 @@ function OverviewContent() {
           </div>
 
           {loading ? (
-            <div className="px-5 py-10 text-center text-[13px] text-[#737373]">
-              Loading your domains...
-            </div>
+            <Loader />
           ) : domains.length === 0 ? (
             <div className="px-5 py-10 text-center">
               <p className="text-[13.5px] font-medium text-[#171717]">

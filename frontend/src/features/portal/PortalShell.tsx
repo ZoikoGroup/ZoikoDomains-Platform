@@ -43,6 +43,7 @@ import {
 } from 'lucide-react';
 import type { AuthUser, NotificationDto } from '@zoiko/shared';
 import { BrandMark } from '@/components/ui/BrandMark';
+import { Loader } from '@/components/ui/Loader';
 import { authAdapter } from '@/lib/auth-adapter';
 import { getCartItems, subscribeCart } from '@/lib/cart-store';
 import {
@@ -76,6 +77,13 @@ export function usePortal(): PortalContextValue {
 
 type HeaderMenu = 'notifications' | 'ecosystem' | 'profile' | null;
 
+let cachedPortalUser: AuthUser | null = null;
+let cachedPortalNotifications: NotificationDto[] = [];
+
+function isValidPortalUser(session: AuthUser | null): session is AuthUser {
+  return Boolean(session && session.emailVerified && session.onboardingCompleted);
+}
+
 function getInitials(user: AuthUser): string {
   const source = user.displayName?.trim() || user.email;
   const parts = source.split(/[\s@._-]+/).filter(Boolean);
@@ -88,10 +96,13 @@ function getInitials(user: AuthUser): string {
 export function PortalShell({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
-  const [user, setUser] = useState<AuthUser | null>(null);
-  const [checked, setChecked] = useState(false);
+  const [user, setUser] = useState<AuthUser | null>(() => cachedPortalUser);
+  const [checked, setChecked] = useState(() => isValidPortalUser(cachedPortalUser));
 
-  const [notifications, setNotifications] = useState<NotificationDto[]>([]);
+  const [notifications, setNotifications] = useState<NotificationDto[]>(
+    () => cachedPortalNotifications,
+  );
+  const [currentSearch, setCurrentSearch] = useState('');
   const [dismissedIds, setDismissedIds] = useState<Set<string>>(new Set());
   const [cartCount, setCartCount] = useState(0);
   const [sidebarHovered, setSidebarHovered] = useState(false);
@@ -100,8 +111,17 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
     setCartCount(getCartItems().length);
     return subscribeCart(() => setCartCount(getCartItems().length));
   }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const syncSearch = () => setCurrentSearch(window.location.search);
+    syncSearch();
+    window.addEventListener('popstate', syncSearch);
+    return () => window.removeEventListener('popstate', syncSearch);
+  }, [pathname]);
   const [sidebarPinned, setSidebarPinned] = useState(false);
   const sidebarExpanded = sidebarPinned || sidebarHovered;
+  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [openHeaderMenu, setOpenHeaderMenu] = useState<HeaderMenu>(null);
   const [globalSearch, setGlobalSearch] = useState('');
@@ -144,6 +164,7 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
   const refreshNotifications = useCallback(async () => {
     try {
       const items = await listNotifications();
+      cachedPortalNotifications = items;
       setNotifications(items);
     } catch {
       // Keep UI responsive; pages surface session/API errors when needed.
@@ -152,7 +173,12 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
 
   const refreshUser = useCallback(async () => {
     const session = await authAdapter.getSession();
-    if (session) setUser(session);
+    if (isValidPortalUser(session)) {
+      cachedPortalUser = session;
+      setUser(session);
+    } else {
+      cachedPortalUser = null;
+    }
   }, []);
 
   useEffect(() => {
@@ -160,13 +186,17 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
     void authAdapter.getSession().then((session) => {
       if (!active) return;
       if (!session || !session.emailVerified) {
+        cachedPortalUser = null;
+        cachedPortalNotifications = [];
         router.replace(pathname.startsWith('/admin') ? '/admin/signin' : '/login');
         return;
       }
       if (!session.onboardingCompleted) {
+        cachedPortalUser = null;
         router.replace('/onboarding');
         return;
       }
+      cachedPortalUser = session;
       setUser(session);
       setChecked(true);
       try {
@@ -311,11 +341,7 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
   }
 
   if (!checked || !user) {
-    return (
-      <main className="flex min-h-screen items-center justify-center bg-[#f1f2f4] p-6">
-        <p className="text-[14px] text-[#525252]">Loading workspace</p>
-      </main>
-    );
+    return <Loader fullScreen />;
   }
 
   const initials = getInitials(user);
@@ -328,6 +354,7 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
       icon: React.ReactNode;
       matchPrefix?: boolean;
       badge?: number;
+      children?: Array<{ href: string; label: string }>;
     }>;
   }> = [
     {
@@ -348,29 +375,51 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
           label: 'My Domains',
           icon: <Globe className="h-[17px] w-[17px]" strokeWidth={1.75} />,
           matchPrefix: true,
+          children: [
+            { href: '/domains', label: 'All Domains' },
+            { href: '/account', label: 'Contacts & Verification' },
+          ],
         },
         {
           href: '/renewals',
           label: 'Renewals & Recovery',
           icon: <RotateCw className="h-[17px] w-[17px]" strokeWidth={1.75} />,
+          children: [
+            { href: '/renewals', label: 'Upcoming Renewals' },
+            { href: '/renewals?tab=auto', label: 'Auto-Renewal' },
+          ],
         },
         {
           href: '/transfers',
           label: 'Transfers',
           icon: <ArrowLeftRight className="h-[17px] w-[17px]" strokeWidth={1.75} />,
           matchPrefix: true,
+          children: [
+            { href: '/transfers', label: 'Transfer to Zoiko' },
+            { href: '/transfers?tab=status', label: 'Transfer Status' },
+          ],
         },
         {
           href: '/dns-security',
           label: 'DNS & Security',
           icon: <Shield className="h-[17px] w-[17px]" strokeWidth={1.75} />,
           matchPrefix: true,
+          children: [
+            { href: '/dns-security', label: 'DNS Management' },
+            { href: '/dns-security?tab=nameservers', label: 'Nameservers' },
+            { href: '/dns-security?tab=security', label: 'Domain Security' },
+            { href: '/dns-security?tab=history', label: 'Change History' },
+          ],
         },
         {
           href: '/connections',
           label: 'Websites & Email',
           icon: <Link2 className="h-[17px] w-[17px]" strokeWidth={1.75} />,
           matchPrefix: true,
+          children: [
+            { href: '/connections', label: 'Connect a Website' },
+            { href: '/connections?tab=email', label: 'Connect Email' },
+          ],
         },
       ],
     },
@@ -382,6 +431,10 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
           label: 'Billing & Orders',
           icon: <Receipt className="h-[17px] w-[17px]" strokeWidth={1.75} />,
           matchPrefix: true,
+          children: [
+            { href: '/billing/orders', label: 'Orders & Invoices' },
+            { href: '/account', label: 'Account Settings' },
+          ],
         },
       ],
     },
@@ -393,6 +446,10 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
           label: 'Help & Support',
           icon: <Headphones className="h-[17px] w-[17px]" strokeWidth={1.75} />,
           matchPrefix: true,
+          children: [
+            { href: '/support', label: 'Help Center' },
+            { href: '/support#abuse', label: 'Report Abuse' },
+          ],
         },
         {
           href: '/status',
@@ -419,10 +476,15 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
   ];
 
   function isNavActive(href: string, matchPrefix = false) {
-    if (href === '/domains' && pathname === '/domains/search') return false;
-    if (pathname === href) return true;
-    if (matchPrefix && pathname.startsWith(`${href}/`)) return true;
+    const cleanHref = href.split('?')[0]?.split('#')[0] ?? href;
+    if (cleanHref === '/domains' && pathname === '/domains/search') return false;
+    if (pathname === cleanHref) return true;
+    if (matchPrefix && pathname.startsWith(`${cleanHref}/`)) return true;
     return false;
+  }
+
+  function toggleGroup(label: string) {
+    setOpenGroups((prev) => ({ ...prev, [label]: !prev[label] }));
   }
 
   function renderSidebarContent(forceExpanded = false) {
@@ -430,112 +492,164 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
     const expanded = forceExpanded || sidebarExpanded;
 
     return (
-      <>
-        <div className="space-y-4">
-          <div className={`flex flex-col ${expanded ? 'items-start' : 'items-center'}`}>
+      <div className="flex h-full flex-col justify-between">
+        <div className="flex min-h-0 flex-1 flex-col">
+          {/* Top white logo header bar matching topbar height (seamless with navbar) */}
+          <div className="flex h-14 shrink-0 items-center overflow-hidden border-b border-[#e5e5e5] bg-white px-[18px]">
             <Link
               href="/overview"
               onClick={() => setMobileMenuOpen(false)}
-              className="inline-flex items-center focus:outline-none"
+              className="flex items-center focus:outline-none"
             >
-              {expanded ? (
-                <BrandMark size="sm" tone="dark" />
-              ) : (
-                <img
-                  src="/brand/PNG/zoikodomains-icon-png.png"
-                  alt="Zoiko Domains"
-                  className="h-8 w-8 rounded-[7px] object-contain"
-                />
-              )}
+              <img
+                src="/brand/PNG/zoikodomains-icon-png.png"
+                alt="Zoiko Domains"
+                className={`h-8 w-8 shrink-0 rounded-[7px] object-contain ${
+                  expanded ? 'hidden' : 'block'
+                }`}
+              />
+              <span className={expanded ? 'block' : 'hidden'}>
+                <BrandMark size="sm" tone="light" />
+              </span>
             </Link>
-            <p
-              className={`overflow-hidden whitespace-nowrap text-[11.5px] font-medium text-[#9ca394] transition-[max-height,opacity,margin] duration-200 ${
-                expanded ? 'mt-1 max-h-5 opacity-100' : 'mt-0 max-h-0 opacity-0'
-              }`}
-            >
-              Customer Portal
-            </p>
           </div>
 
-          <Link
-            href="/domains/search"
-            aria-label="Find a Domain"
-            onClick={() => setMobileMenuOpen(false)}
-            className={`flex h-10 items-center justify-center rounded-[8px] bg-[#D8EC36] text-[13.5px] font-semibold text-[#181a15] shadow-[0_1px_2px_rgba(0,0,0,0.2)] transition-all duration-150 hover:bg-[#cbe028] ${
-              expanded ? 'w-full gap-2 px-3' : 'mx-auto w-10 px-0'
-            }`}
-          >
-            <Plus className="h-4 w-4 shrink-0" strokeWidth={2.25} />
-            <span
-              className={`overflow-hidden whitespace-nowrap transition-[max-width,opacity] duration-200 ${
-                expanded ? 'max-w-[140px] opacity-100' : 'max-w-0 opacity-0'
+          <div className="flex-1 space-y-4 overflow-y-auto px-3 pt-3">
+            <Link
+              href="/domains/search"
+              aria-label="Find a Domain"
+              onClick={() => setMobileMenuOpen(false)}
+              className={`flex h-10 items-center justify-center rounded-[8px] bg-[#D8EC36] text-[13.5px] font-semibold text-[#181a15] shadow-[0_1px_2px_rgba(0,0,0,0.2)] hover:bg-[#cbe028] ${
+                expanded ? 'w-full gap-2 px-3' : 'mx-auto w-10 px-0'
               }`}
             >
-              Find a Domain
-            </span>
-          </Link>
+              <Plus className="h-4 w-4 shrink-0" strokeWidth={2.25} />
+              {expanded && <span className="whitespace-nowrap">Find a Domain</span>}
+            </Link>
 
-          <nav aria-label="Primary navigation" className="space-y-3">
-            {navSections.map((section) => (
-              <div key={section.title}>
-                <div
-                  className={`overflow-hidden whitespace-nowrap px-2.5 text-[10.5px] font-semibold tracking-[0.06em] text-[#7a8072] transition-[max-height,opacity,margin] duration-200 ${
-                    expanded ? 'mb-1.5 max-h-5 opacity-100' : 'mb-0 max-h-0 opacity-0'
-                  }`}
-                >
-                  {section.title}
+            <nav aria-label="Primary navigation" className="space-y-3">
+              {navSections.map((section) => (
+                <div key={section.title}>
+                  {expanded && (
+                    <div className="mb-1.5 whitespace-nowrap px-2.5 text-[10.5px] font-semibold tracking-[0.06em] text-[#7a8072]">
+                      {section.title}
+                    </div>
+                  )}
+                  <div className="space-y-0.5">
+                    {section.items.map((item) => {
+                      const active = isNavActive(item.href, item.matchPrefix);
+                      const hasChildren = Boolean(item.children && item.children.length > 0);
+                      const isGroupOpen =
+                        expanded && hasChildren && (openGroups[item.label] ?? active);
+
+                      if (hasChildren && expanded) {
+                        return (
+                          <div key={item.label}>
+                            <button
+                              type="button"
+                              aria-expanded={isGroupOpen}
+                              onClick={() => toggleGroup(item.label)}
+                              className={`flex h-9 w-full items-center justify-between rounded-[8px] px-2.5 text-[13px] font-medium cursor-pointer ${
+                                active
+                                  ? 'bg-[#D8EC36]/15 text-[#D8EC36]'
+                                  : 'text-[#c8cdc2] hover:bg-white/[0.06] hover:text-white'
+                              }`}
+                            >
+                              <span className="flex min-w-0 items-center">
+                                <span
+                                  className={`shrink-0 ${
+                                    active ? 'text-[#D8EC36]' : 'text-[#9ca394]'
+                                  }`}
+                                >
+                                  {item.icon}
+                                </span>
+                                <span className="ml-2.5 truncate">{item.label}</span>
+                              </span>
+                              <ChevronDown
+                                className={`h-3.5 w-3.5 shrink-0 ${
+                                  isGroupOpen ? 'rotate-180' : ''
+                                } ${active ? 'text-[#D8EC36]' : 'text-[#7a8072]'}`}
+                                strokeWidth={2}
+                              />
+                            </button>
+
+                            {isGroupOpen && (
+                              <div className="mt-0.5 space-y-0.5 pl-4">
+                                {item.children!.map((child) => {
+                                  const [childBasePath, childQuery = ''] = child.href.split('#')[0]!.split('?');
+                                  const childBase = childBasePath ?? child.href;
+                                  const childActive = childQuery
+                                    ? pathname === childBase && currentSearch === `?${childQuery}`
+                                    : pathname === childBase && !currentSearch && !child.href.includes('#');
+                                  return (
+                                    <Link
+                                      key={child.href}
+                                      href={child.href}
+                                      onClick={() => {
+                                        setMobileMenuOpen(false);
+                                        setCurrentSearch(childQuery ? `?${childQuery}` : '');
+                                      }}
+                                      className={`block rounded-r-[6px] border-l-2 py-1.5 pl-4 pr-2 text-[12.5px] transition-colors ${
+                                        childActive
+                                          ? 'border-[#D8EC36] bg-white/[0.04] font-semibold text-white'
+                                          : 'border-white/10 text-[#9ca394] hover:border-white/30 hover:text-white'
+                                      }`}
+                                    >
+                                      {child.label}
+                                    </Link>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      }
+
+                      return (
+                        <Link
+                          key={item.href}
+                          href={item.href}
+                          aria-label={item.label}
+                          aria-current={active ? 'page' : undefined}
+                          onClick={() => setMobileMenuOpen(false)}
+                          className={`relative flex h-9 items-center rounded-[8px] px-2.5 text-[13px] font-medium ${
+                            expanded ? 'justify-between' : 'justify-center'
+                          } ${
+                            active
+                              ? 'bg-[#D8EC36]/20 text-white ring-1 ring-[#D8EC36]/30'
+                              : 'text-[#c8cdc2] hover:bg-white/[0.06] hover:text-white'
+                          }`}
+                        >
+                          <span className="flex min-w-0 items-center">
+                            <span className={`shrink-0 ${active ? 'text-[#D8EC36]' : 'text-[#9ca394]'}`}>
+                              {item.icon}
+                            </span>
+                            {expanded && (
+                              <span className="ml-2.5 whitespace-nowrap">{item.label}</span>
+                            )}
+                          </span>
+                          {item.badge !== undefined && expanded && (
+                            <span className="rounded-full bg-[#D8EC36] px-1.5 py-0.5 font-[family-name:var(--font-mono)] text-[10.5px] font-semibold tabular-nums text-[#181a15]">
+                              {item.badge > 9 ? '9+' : item.badge}
+                            </span>
+                          )}
+                          {item.badge !== undefined && !expanded && (
+                            <span
+                              aria-hidden="true"
+                              className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-[#D8EC36]"
+                            />
+                          )}
+                        </Link>
+                      );
+                    })}
+                  </div>
                 </div>
-                <div className="space-y-0.5">
-                  {section.items.map((item) => {
-                    const active = isNavActive(item.href, item.matchPrefix);
-                    return (
-                      <Link
-                        key={item.href}
-                        href={item.href}
-                        aria-label={item.label}
-                        aria-current={active ? 'page' : undefined}
-                        onClick={() => setMobileMenuOpen(false)}
-                        className={`relative flex h-9 items-center rounded-[8px] px-2.5 text-[13px] font-medium transition-colors duration-150 ${
-                          expanded ? 'justify-between' : 'justify-center'
-                        } ${
-                          active
-                            ? 'bg-[#D8EC36]/20 text-white ring-1 ring-[#D8EC36]/30'
-                            : 'text-[#c8cdc2] hover:bg-white/[0.06] hover:text-white'
-                        }`}
-                      >
-                        <span className="flex min-w-0 items-center">
-                          <span className={`shrink-0 ${active ? 'text-[#D8EC36]' : 'text-[#9ca394]'}`}>
-                            {item.icon}
-                          </span>
-                          <span
-                            className={`overflow-hidden whitespace-nowrap transition-[max-width,opacity,margin] duration-200 ${
-                              expanded ? 'ml-2.5 max-w-[140px] opacity-100' : 'ml-0 max-w-0 opacity-0'
-                            }`}
-                          >
-                            {item.label}
-                          </span>
-                        </span>
-                        {item.badge !== undefined && expanded && (
-                          <span className="rounded-full bg-[#D8EC36] px-1.5 py-0.5 font-[family-name:var(--font-mono)] text-[10.5px] font-semibold tabular-nums text-[#181a15]">
-                            {item.badge > 9 ? '9+' : item.badge}
-                          </span>
-                        )}
-                        {item.badge !== undefined && !expanded && (
-                          <span
-                            aria-hidden="true"
-                            className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-[#D8EC36]"
-                          />
-                        )}
-                      </Link>
-                    );
-                  })}
-                </div>
-              </div>
-            ))}
-          </nav>
+              ))}
+            </nav>
+          </div>
         </div>
 
-        <div className="mt-4 space-y-2">
+        <div className="mt-4 space-y-2 px-3 pb-4">
           {!forceExpanded && (
             <button
               type="button"
@@ -550,11 +664,7 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
               ) : (
                 <ChevronsRight className="h-4 w-4 shrink-0" strokeWidth={1.75} />
               )}
-              <span
-                className={`overflow-hidden whitespace-nowrap transition-[max-width,opacity] duration-200 ${
-                  expanded ? 'max-w-[130px] opacity-100' : 'max-w-0 opacity-0'
-                }`}
-              >
+              <span className={expanded ? 'whitespace-nowrap' : 'hidden'}>
                 {sidebarPinned ? 'Auto-collapse' : 'Keep open'}
               </span>
             </button>
@@ -563,31 +673,29 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
           <Link
             href="/account"
             onClick={() => setMobileMenuOpen(false)}
-            className={`flex items-center rounded-[10px] border border-white/10 bg-white/[0.05] transition-colors hover:border-white/20 hover:bg-white/[0.08] ${
+            className={`flex items-center rounded-[10px] border border-white/10 bg-white/[0.05] hover:border-white/20 hover:bg-white/[0.08] ${
               expanded ? 'gap-2.5 p-2.5' : 'justify-center p-1.5'
             }`}
           >
             <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#D8EC36] text-[12px] font-bold text-[#181a15]">
               {initials}
             </span>
-            <div
-              className={`min-w-0 overflow-hidden transition-[max-width,opacity] duration-200 ${
-                expanded ? 'max-w-[140px] flex-1 opacity-100' : 'max-w-0 opacity-0'
-              }`}
-            >
-              <div className="truncate text-[12.5px] font-semibold text-white">
-                {user.displayName}
+            {expanded && (
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-[12.5px] font-semibold text-white">
+                  {user.displayName}
+                </div>
+                <div className="truncate font-[family-name:var(--font-mono)] text-[11px] text-[#9ca394]">
+                  {user.email}
+                </div>
               </div>
-              <div className="truncate font-[family-name:var(--font-mono)] text-[11px] text-[#9ca394]">
-                {user.email}
-              </div>
-            </div>
+            )}
             {expanded && (
               <ChevronRight className="h-4 w-4 shrink-0 text-[#9ca394]" strokeWidth={1.75} />
             )}
           </Link>
         </div>
-      </>
+      </div>
     );
   }
 
@@ -603,12 +711,12 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
       }}
     >
       <div className="flex min-h-screen bg-[#f4f5f4] text-[#171717]">
-        {/* Desktop left sidebar: dark graphite, collapsed by default, expands on mouse hover */}
+        {/* Desktop left sidebar: dark graphite, sticky to viewport, lightweight width transition */}
         <aside
           onMouseEnter={() => setSidebarHovered(true)}
           onMouseLeave={() => setSidebarHovered(false)}
-          className={`hidden shrink-0 flex-col justify-between overflow-hidden border-r border-[#2a2d25] bg-[#181a15] py-4 transition-[width,padding] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] lg:flex ${
-            sidebarExpanded ? 'w-[236px] px-3.5' : 'w-[68px] px-2.5'
+          className={`sticky top-0 hidden h-screen shrink-0 flex-col justify-between overflow-hidden bg-[#181a15] transition-[width] duration-150 ease-out lg:flex ${
+            sidebarExpanded ? 'w-[236px]' : 'w-[68px]'
           }`}
         >
           {renderSidebarContent(false)}
@@ -621,12 +729,12 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
               className="fixed inset-0 bg-black/40"
               onClick={() => setMobileMenuOpen(false)}
             />
-            <aside className="relative z-10 flex w-[252px] flex-col justify-between bg-[#181a15] p-4 shadow-xl">
+            <aside className="relative z-10 flex w-[252px] flex-col justify-between bg-[#181a15] shadow-xl">
               <button
                 type="button"
                 aria-label="Close navigation menu"
                 onClick={() => setMobileMenuOpen(false)}
-                className="absolute right-3 top-3 rounded-[6px] p-1 text-[#9ca394] hover:bg-white/10 hover:text-white cursor-pointer"
+                className="absolute right-3 top-3.5 z-10 rounded-[6px] p-1 text-[#525252] hover:bg-[#f4f4f5] hover:text-[#171717] cursor-pointer"
               >
                 <X className="h-4 w-4" strokeWidth={1.75} />
               </button>
@@ -637,7 +745,7 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
 
         {/* Right shell: topbar + main workspace */}
         <div className="flex min-w-0 flex-1 flex-col">
-          <header className="shrink-0 border-b border-[#e5e5e5] bg-white px-4 sm:px-6">
+          <header className="sticky top-0 z-30 shrink-0 border-b border-[#e5e5e5] bg-white px-4 sm:px-6">
             <div className="flex h-14 w-full items-center justify-between gap-3">
             <div className="flex min-w-0 flex-1 items-center gap-3">
               <button
@@ -985,11 +1093,16 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
                     <div className="truncate font-[family-name:var(--font-mono)] text-[11.5px] text-[#737373]">
                       {user.email}
                     </div>
+                    {user.customerId && (
+                      <div className="mt-1 font-[family-name:var(--font-mono)] text-[11px] text-[#525252]">
+                        Customer ID: <span className="font-medium text-[#171717]">{user.customerId}</span>
+                      </div>
+                    )}
                   </div>
 
                   <div className="py-1">
                     <Link
-                      href="/account"
+                      href="/account?tab=profile"
                       role="menuitem"
                       onClick={() => setOpenHeaderMenu(null)}
                       className="flex w-full items-center gap-2.5 rounded-[8px] px-3 py-2 text-[13px] font-medium text-[#171717] transition-colors hover:bg-[#f4f4f5]"
@@ -998,7 +1111,7 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
                       Account details
                     </Link>
                     <Link
-                      href="/account"
+                      href="/account?tab=security"
                       role="menuitem"
                       onClick={() => setOpenHeaderMenu(null)}
                       className="flex w-full items-center justify-between rounded-[8px] px-3 py-2 text-[13px] font-medium text-[#171717] transition-colors hover:bg-[#f4f4f5]"
@@ -1018,6 +1131,15 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
                       </span>
                     </Link>
                     <Link
+                      href="/account?tab=notifications"
+                      role="menuitem"
+                      onClick={() => setOpenHeaderMenu(null)}
+                      className="flex w-full items-center gap-2.5 rounded-[8px] px-3 py-2 text-[13px] font-medium text-[#171717] transition-colors hover:bg-[#f4f4f5]"
+                    >
+                      <Bell className="h-4 w-4 text-[#525866]" strokeWidth={1.75} />
+                      Notification preferences
+                    </Link>
+                    <Link
                       href="/domains"
                       role="menuitem"
                       onClick={() => setOpenHeaderMenu(null)}
@@ -1025,6 +1147,33 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
                     >
                       <Globe className="h-4 w-4 text-[#525866]" strokeWidth={1.75} />
                       My domains
+                    </Link>
+                    <Link
+                      href="/renewals?tab=auto"
+                      role="menuitem"
+                      onClick={() => setOpenHeaderMenu(null)}
+                      className="flex w-full items-center gap-2.5 rounded-[8px] px-3 py-2 text-[13px] font-medium text-[#171717] transition-colors hover:bg-[#f4f4f5]"
+                    >
+                      <RotateCw className="h-4 w-4 text-[#525866]" strokeWidth={1.75} />
+                      Auto-Renewal
+                    </Link>
+                    <Link
+                      href="/billing/orders"
+                      role="menuitem"
+                      onClick={() => setOpenHeaderMenu(null)}
+                      className="flex w-full items-center gap-2.5 rounded-[8px] px-3 py-2 text-[13px] font-medium text-[#171717] transition-colors hover:bg-[#f4f4f5]"
+                    >
+                      <Receipt className="h-4 w-4 text-[#525866]" strokeWidth={1.75} />
+                      Billing &amp; orders
+                    </Link>
+                    <Link
+                      href="/support"
+                      role="menuitem"
+                      onClick={() => setOpenHeaderMenu(null)}
+                      className="flex w-full items-center gap-2.5 rounded-[8px] px-3 py-2 text-[13px] font-medium text-[#171717] transition-colors hover:bg-[#f4f4f5]"
+                    >
+                      <Headphones className="h-4 w-4 text-[#525866]" strokeWidth={1.75} />
+                      Help &amp; support
                     </Link>
                   </div>
 

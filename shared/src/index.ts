@@ -721,6 +721,23 @@ export const UpdateProfileSchema = z
 
 export type UpdateProfileInput = z.infer<typeof UpdateProfileSchema>;
 
+export const ChangePasswordSchema = z
+  .object({
+    currentPassword: z.string().min(1, 'Enter your current password'),
+    newPassword: PasswordRuleSchema,
+    confirmPassword: z.string().min(1, 'Confirm your new password'),
+  })
+  .refine((val) => val.newPassword !== val.currentPassword, {
+    path: ['newPassword'],
+    message: 'New password must not match your current password',
+  })
+  .refine((val) => val.newPassword === val.confirmPassword, {
+    path: ['confirmPassword'],
+    message: 'Passwords do not match',
+  });
+
+export type ChangePasswordInput = z.infer<typeof ChangePasswordSchema>;
+
 export const OtpVerificationSchema = z.object({
   code: z
     .string()
@@ -759,6 +776,30 @@ export interface AuthSessionResponse {
   authenticated: boolean;
   user: AuthUser | null;
 }
+
+export interface AuthSessionDeviceDto {
+  sessionId: string;
+  deviceName: string;
+  ipAddress?: string | null;
+  createdAt: string;
+  expiresAt: string;
+  current: boolean;
+}
+
+export interface EmailPreferencesDto {
+  mandatorySecurityAndBilling: true;
+  domainRegistrationOn: boolean;
+  dnsAndSslAlertsOn: boolean;
+  productUpdatesOn: boolean;
+  updatedAt: string;
+}
+
+export const UpdateEmailPreferencesSchema = z.object({
+  domainRegistrationOn: z.boolean(),
+  dnsAndSslAlertsOn: z.boolean(),
+  productUpdatesOn: z.boolean(),
+});
+export type UpdateEmailPreferencesInput = z.infer<typeof UpdateEmailPreferencesSchema>;
 
 export interface ProblemDetails {
   type: string;

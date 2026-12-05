@@ -1,16 +1,21 @@
 import {
+  ChangePasswordSchema,
   ForgotPasswordEmailSchema,
   LoginRequestSchema,
   OtpVerificationSchema,
   ResetPasswordSchema,
   SignupAccountSchema,
   SignupProfileSchema,
+  UpdateEmailPreferencesSchema,
   UpdateProfileSchema,
   type AuthSessionResponse,
   type AuthUser,
+  type ChangePasswordInput,
+  type EmailPreferencesDto,
   type LoginRequest,
   type SignupAccountInput,
   type SignupProfileInput,
+  type UpdateEmailPreferencesInput,
   type UpdateProfileInput,
 } from '@zoiko/shared';
 
@@ -170,6 +175,54 @@ class ApiAuthAdapter {
     }
     const data = (await res.json()) as { user: AuthUser };
     return data.user;
+  }
+
+  async getEmailPreferences(): Promise<EmailPreferencesDto> {
+    const res = await fetch(`${API_BASE}/account/email-preferences`, {
+      method: 'GET',
+      credentials: 'include',
+      cache: 'no-store',
+    });
+    if (!res.ok) {
+      throw new Error('Unable to load email preferences');
+    }
+    const data = (await res.json()) as { preferences: EmailPreferencesDto };
+    return data.preferences;
+  }
+
+  async updateEmailPreferences(input: UpdateEmailPreferencesInput): Promise<EmailPreferencesDto> {
+    const parsed = UpdateEmailPreferencesSchema.parse(input);
+    const res = await fetch(`${API_BASE}/account/email-preferences`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify(parsed),
+    });
+    if (!res.ok) {
+      throw new Error('Unable to save email preferences');
+    }
+    const data = (await res.json()) as { preferences: EmailPreferencesDto };
+    return data.preferences;
+  }
+
+  async changePassword(input: ChangePasswordInput): Promise<void> {
+    const parsed = ChangePasswordSchema.parse(input);
+    const res = await fetch(`${API_BASE}/auth/password/change`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify(parsed),
+    });
+    if (!res.ok) {
+      let message = 'Unable to update password';
+      try {
+        const data = (await res.json()) as { detail?: string; message?: string };
+        message = data.detail ?? data.message ?? message;
+      } catch {
+        // Use fallback
+      }
+      throw new Error(message);
+    }
   }
 
   async signOut(): Promise<void> {

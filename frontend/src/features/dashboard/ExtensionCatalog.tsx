@@ -20,14 +20,11 @@ import {
   XCircle,
 } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
-import { PurchaseStepper } from '@/features/dashboard/PurchaseStepper';
 import { RequirementsBadge } from '@/features/dashboard/RequirementsBadge';
 import {
   addToCart,
   getCartItems,
-  removeFromCart,
   subscribeCart,
-  summarizeCartByCurrency,
   type DomainCartItem,
 } from '@/lib/cart-store';
 import {
@@ -304,15 +301,12 @@ export function ExtensionCatalog({ launchQuery }: ExtensionCatalogProps) {
     void executeSearch(searchDraft);
   }
 
-  function handleToggleCartItem(item: AvailabilityResultDto) {
+  function handleAddToCart(item: AvailabilityResultDto) {
     if (!item.available || !item.purchasePrice) return;
     const exists = cartItems.some(
       (c) => c.domainName.toLowerCase() === item.domainName.toLowerCase(),
     );
-    if (exists) {
-      setCartItems(removeFromCart(item.domainName));
-      return;
-    }
+    if (exists) return;
     const minYears = findTldPolicy(item.domainName)?.minYears ?? 1;
     setCartItems(
       addToCart({
@@ -322,7 +316,7 @@ export function ExtensionCatalog({ launchQuery }: ExtensionCatalogProps) {
         currency: item.purchasePrice.currency,
         years: minYears,
         premium: item.premium,
-        autoRenew: false,
+        autoRenew: true,
       }),
     );
   }
@@ -331,7 +325,6 @@ export function ExtensionCatalog({ launchQuery }: ExtensionCatalogProps) {
     () => new Set(cartItems.map((c) => c.domainName.toLowerCase())),
     [cartItems],
   );
-  const cartSummary = useMemo(() => summarizeCartByCurrency(cartItems), [cartItems]);
 
   function handleSearchTldInline(tld: string) {
     const currentBrand = activeSearch?.brandLabel || extractBrandAndTld(cleanToken(searchDraft)).brand;
@@ -412,42 +405,6 @@ export function ExtensionCatalog({ launchQuery }: ExtensionCatalogProps) {
 
   return (
     <div className="space-y-6">
-      {/* Purchase Stepper & Cart Bar (shown once at least one domain is selected) */}
-      {cartItems.length > 0 && (
-        <div className="space-y-4">
-          <PurchaseStepper currentStep={1} cartCount={cartItems.length} />
-
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-[12px] border border-[#65a30d]/35 bg-[#f4fbf8] px-5 py-3.5 shadow-[0_2px_10px_rgba(10,124,120,0.08)]">
-            <div className="flex items-center gap-3">
-              <div className="flex h-9 w-9 items-center justify-center rounded-full bg-[#D8EC36] font-semibold text-[#181a15]">
-                <ShoppingCart className="h-4 w-4" strokeWidth={2} />
-              </div>
-              <div>
-                <div className="text-[14px] font-semibold text-[#171717]">
-                  {cartItems.length} {cartItems.length === 1 ? 'domain' : 'domains'} in cart
-                </div>
-                <div className="text-[12.5px] text-[#525252]">
-                  Subtotal:{' '}
-                  <span className="font-semibold text-[#171717]">
-                    {cartSummary
-                      .map((s) => formatMoneyMinor(s.totalMinor, s.currency))
-                      .join(' + ')}
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            <Link
-              href="/cart"
-              className="inline-flex h-10 items-center gap-2 rounded-[8px] bg-[#D8EC36] px-5 text-[13.5px] font-medium font-semibold text-[#181a15] transition-colors hover:bg-[#086965]"
-            >
-              <span>View Cart</span>
-              <ArrowRight className="h-4 w-4" strokeWidth={2} />
-            </Link>
-          </div>
-        </div>
-      )}
-
       {/* Unified Inline Domain & Extension Search Bar */}
       <form
         onSubmit={handleFormSubmit}
@@ -620,24 +577,25 @@ export function ExtensionCatalog({ launchQuery }: ExtensionCatalogProps) {
                                   : ''}
                               </div>
                             </div>
-                            <Button
-                              type="button"
-                              variant={cartNameSet.has(item.domainName.toLowerCase()) ? 'secondary' : 'primary'}
-                              onClick={() => handleToggleCartItem(item)}
-                              className="h-11 shrink-0 gap-1.5 px-5 text-[13.5px]"
-                            >
-                              {cartNameSet.has(item.domainName.toLowerCase()) ? (
-                                <>
-                                  <Check className="h-4 w-4 text-[#4d7c0f]" strokeWidth={2.25} />
-                                  In Cart
-                                </>
-                              ) : (
-                                <>
-                                  <ShoppingCart className="h-4 w-4" strokeWidth={1.75} />
-                                  Add to Cart
-                                </>
-                              )}
-                            </Button>
+                            {cartNameSet.has(item.domainName.toLowerCase()) ? (
+                              <Link
+                                href="/cart"
+                                className="inline-flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-[8px] bg-[#181a15] px-5 text-[13.5px] font-semibold text-[#D8EC36] transition-colors hover:bg-[#2a2d24]"
+                              >
+                                <span>Go to Cart</span>
+                                <ArrowRight className="h-4 w-4" strokeWidth={2} />
+                              </Link>
+                            ) : (
+                              <Button
+                                type="button"
+                                variant="primary"
+                                onClick={() => handleAddToCart(item)}
+                                className="h-11 shrink-0 gap-1.5 px-5 text-[13.5px]"
+                              >
+                                <ShoppingCart className="h-4 w-4" strokeWidth={1.75} />
+                                Add to Cart
+                              </Button>
+                            )}
                           </>
                         ) : (
                           <span className="inline-flex items-center gap-1.5 rounded-full bg-[#eceff4] px-3.5 py-1.5 text-[12.5px] font-medium text-[#525252]">
@@ -761,24 +719,25 @@ export function ExtensionCatalog({ launchQuery }: ExtensionCatalogProps) {
                                   {minYears} {minYears === 1 ? 'yr' : 'yrs'}
                                 </div>
                               </div>
-                              <Button
-                                type="button"
-                                variant={cartNameSet.has(item.domainName.toLowerCase()) ? 'secondary' : 'primary'}
-                                onClick={() => handleToggleCartItem(item)}
-                                className="h-9 gap-1.5 px-3.5 text-[12.5px]"
-                              >
-                                {cartNameSet.has(item.domainName.toLowerCase()) ? (
-                                  <>
-                                    <Check className="h-3.5 w-3.5 text-[#4d7c0f]" strokeWidth={2.25} />
-                                    In Cart
-                                  </>
-                                ) : (
-                                  <>
-                                    <ShoppingCart className="h-3.5 w-3.5" strokeWidth={1.75} />
-                                    Add to Cart
-                                  </>
-                                )}
-                              </Button>
+                              {cartNameSet.has(item.domainName.toLowerCase()) ? (
+                                <Link
+                                  href="/cart"
+                                  className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-[8px] bg-[#181a15] px-3.5 text-[12.5px] font-semibold text-[#D8EC36] transition-colors hover:bg-[#2a2d24]"
+                                >
+                                  <span>Go to Cart</span>
+                                  <ArrowRight className="h-3.5 w-3.5" strokeWidth={2} />
+                                </Link>
+                              ) : (
+                                <Button
+                                  type="button"
+                                  variant="primary"
+                                  onClick={() => handleAddToCart(item)}
+                                  className="h-9 gap-1.5 px-3.5 text-[12.5px]"
+                                >
+                                  <ShoppingCart className="h-3.5 w-3.5" strokeWidth={1.75} />
+                                  Add to Cart
+                                </Button>
+                              )}
                             </>
                           ) : (
                             <span

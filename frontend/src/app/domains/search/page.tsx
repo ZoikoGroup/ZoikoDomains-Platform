@@ -2,6 +2,7 @@
 
 import React, { Suspense, useMemo } from 'react';
 import { useSearchParams } from 'next/navigation';
+import { Loader } from '@/components/ui/Loader';
 import { ExtensionCatalog } from '@/features/dashboard/ExtensionCatalog';
 import { PortalShell } from '@/features/portal/PortalShell';
 
@@ -28,7 +29,7 @@ function DomainSearchInner() {
 export default function DomainSearchPage() {
   return (
     <PortalShell>
-      <Suspense fallback={<p className="text-[14px] text-[#525252]">Loading domain search</p>}>
+      <Suspense fallback={<Loader />}>
         <DomainSearchInner />
       </Suspense>
     </PortalShell>

@@ -6,6 +6,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { ArrowLeft, Check, CheckCircle2, Lock, ShieldCheck } from 'lucide-react';
 import { findTldPolicy, formatMoneyMinor, type OrderDto, type QuoteDto } from '@zoiko/shared';
 import { Button } from '@/components/ui/Button';
+import { Loader } from '@/components/ui/Loader';
 import { StripePaymentBox } from '@/features/checkout/StripePaymentBox';
 import { PurchaseStepper } from '@/features/dashboard/PurchaseStepper';
 import { RequirementsBadge } from '@/features/dashboard/RequirementsBadge';
@@ -31,7 +32,8 @@ function MultiCheckoutInner() {
     [rawQuotes],
   );
 
-  const { user, refreshNotifications } = usePortal();
+  const { user, refreshNotifications, notify } = usePortal();
+  const agreementRef = useRef<HTMLElement | null>(null);
   const [quotes, setQuotes] = useState<QuoteDto[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -160,7 +162,10 @@ function MultiCheckoutInner() {
     setSubmitError(null);
 
     if (!acceptedTerms) {
-      setSubmitError('Accept the registration terms and renewal disclosure before confirming.');
+      const msg = 'Please check the Registration Agreement box before confirming your order.';
+      setSubmitError(msg);
+      notify({ type: 'error', message: msg });
+      agreementRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
       return;
     }
 
@@ -205,7 +210,7 @@ function MultiCheckoutInner() {
     return (
       <div className="mx-auto max-w-[1040px] space-y-6">
         <PurchaseStepper currentStep={3} />
-        <p className="text-[14px] text-[#525252]">Loading checkout summary…</p>
+        <Loader />
       </div>
     );
   }
@@ -346,9 +351,9 @@ function MultiCheckoutInner() {
                       <div className="flex items-start gap-4">
                         <div
                           aria-hidden="true"
-                          className="flex h-14 w-14 shrink-0 items-center justify-center rounded-[8px] bg-[#111111] text-[13px] font-bold tracking-[0.06em] text-white"
+                          className="flex h-14 w-14 shrink-0 items-center justify-center rounded-[8px] bg-[#111111] text-[24px] leading-none"
                         >
-                          WWW
+                          🌐
                         </div>
                         <div>
                           <div className="flex flex-wrap items-center gap-2">
@@ -430,7 +435,14 @@ function MultiCheckoutInner() {
             onBindConfirm={bindStripeConfirm}
           />
 
-          <section className="rounded-[12px] border border-[#e5e5e5] bg-white p-5 shadow-[0_1px_3px_rgba(0,0,0,0.04)]">
+          <section
+            ref={agreementRef}
+            className={`rounded-[12px] border bg-white p-5 shadow-[0_1px_3px_rgba(0,0,0,0.04)] transition-colors ${
+              submitError && !acceptedTerms
+                ? 'border-[#dc2626] ring-2 ring-[#dc2626]/15'
+                : 'border-[#e5e5e5]'
+            }`}
+          >
             <label className="flex cursor-pointer items-start gap-2.5 select-none">
               <span className="relative mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center">
                 <input
@@ -492,13 +504,22 @@ function MultiCheckoutInner() {
             </span>
           </div>
 
+          {submitError && (
+            <div
+              role="alert"
+              className="mt-4 rounded-[8px] border border-[#dc2626]/25 bg-[#dc2626]/[0.06] px-3 py-2 text-[12.5px] font-medium text-[#dc2626]"
+            >
+              {submitError}
+            </div>
+          )}
+
           <Button
             type="submit"
             variant="primary"
             disabled={expired}
             loading={submitting}
             loadingText="Submitting order"
-            className="mt-5 h-12 w-full rounded-[8px] text-[14.5px] font-semibold"
+            className="mt-4 h-12 w-full rounded-[8px] text-[14.5px] font-semibold"
           >
             Confirm and pay {formattedTotal}
           </Button>
@@ -525,7 +546,7 @@ function MultiCheckoutInner() {
 export default function MultiCheckoutPage() {
   return (
     <PortalShell>
-      <Suspense fallback={<p className="text-[14px] text-[#525252]">Loading checkout…</p>}>
+      <Suspense fallback={<Loader />}>
         <MultiCheckoutInner />
       </Suspense>
     </PortalShell>

@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { findTldPolicy, formatMoneyMinor } from '@zoiko/shared';
 import { Button } from '@/components/ui/Button';
+import { Loader } from '@/components/ui/Loader';
 import { PurchaseStepper } from '@/features/dashboard/PurchaseStepper';
 import { RequirementsBadge } from '@/features/dashboard/RequirementsBadge';
 import { PortalShell } from '@/features/portal/PortalShell';
@@ -160,8 +161,8 @@ function CartContent() {
       )}
 
       {!mounted ? (
-        <div className="rounded-[12px] border border-[#e5e5e5] bg-white p-8 text-center text-[14px] text-[#525252]">
-          Loading cart…
+        <div className="rounded-[12px] border border-[#e5e5e5] bg-white p-8">
+          <Loader />
         </div>
       ) : items.length === 0 ? (
         <div className="rounded-[12px] border border-[#e5e5e5] bg-white p-10 text-center shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
@@ -201,9 +202,9 @@ function CartContent() {
                       <div className="flex items-start gap-4">
                         <div
                           aria-hidden="true"
-                          className="flex h-16 w-16 shrink-0 items-center justify-center rounded-[8px] bg-[#111111] text-[14px] font-bold tracking-[0.06em] text-white"
+                          className="flex h-16 w-16 shrink-0 items-center justify-center rounded-[8px] bg-[#111111] text-[26px] leading-none"
                         >
-                          WWW
+                          🌐
                         </div>
                         <div>
                           <div className="flex flex-wrap items-center gap-2">
