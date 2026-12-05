@@ -12,6 +12,7 @@ import type {
   DomainContactsDto,
   DomainRedirectDto,
   DomainSslCertDto,
+  EmailPreferencesDto,
   NotificationDto,
   OrderDto,
   OrderFulfillmentState,
@@ -19,6 +20,7 @@ import type {
   PricingRoundingMode,
   QuoteDto,
   TldPricingRuleDto,
+  UpdateEmailPreferencesInput,
 } from '@zoiko/shared';
 import {
   OpenOperationConflict,
@@ -43,7 +45,7 @@ import {
 const OP_COLUMNS = `operation_id, tenant_id, idempotency_key, request_hash, action, name_alabel, domain_id,
   account_id, state, years, price_minor, currency, external_ref, reason, version, created_at, updated_at`;
 
-const USER_COLUMNS = `user_id, tenant_id, email, password_hash, display_name, first_name, last_name,
+const USER_COLUMNS = `user_id, tenant_id, customer_id, email, password_hash, display_name, first_name, last_name,
   account_type, company_name, country, phone, address_line1, city, state_region, postal_code,
   email_verified, onboarding_completed, two_factor_enabled, two_factor_method, role, stripe_customer_id, created_at, updated_at`;
 
@@ -622,16 +624,22 @@ export class PostgresStore implements Store {
     return r.rows[0] ? mapUser(r.rows[0]) : null;
   }
 
+  async findUserByCustomerId(customerId: string): Promise<StoredUser | null> {
+    const r = await this.pool.query(`SELECT ${USER_COLUMNS} FROM users WHERE customer_id = $1`, [customerId]);
+    return r.rows[0] ? mapUser(r.rows[0]) : null;
+  }
+
   async createUser(input: CreateUserInput): Promise<StoredUser> {
     const r = await this.pool.query(
       `INSERT INTO users (
-         tenant_id, email, password_hash, display_name, first_name, last_name,
+         tenant_id, customer_id, email, password_hash, display_name, first_name, last_name,
          account_type, company_name, country, phone, address_line1, city, state_region,
          postal_code, email_verified, onboarding_completed, two_factor_enabled, two_factor_method
-       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
        RETURNING ${USER_COLUMNS}`,
       [
         input.tenantId,
+        input.customerId,
         input.email.trim().toLowerCase(),
         input.passwordHash,
         input.displayName,
@@ -661,23 +669,24 @@ export class PostgresStore implements Store {
       `UPDATE users SET
          password_hash = $2,
          tenant_id = $3,
-         display_name = $4,
-         first_name = $5,
-         last_name = $6,
-         account_type = $7,
-         company_name = $8,
-         country = $9,
-         phone = $10,
-         address_line1 = $11,
-         city = $12,
-         state_region = $13,
-         postal_code = $14,
-         email_verified = $15,
-         onboarding_completed = $16,
-         two_factor_enabled = $17,
-         two_factor_method = $18,
-         role = $19,
-         stripe_customer_id = $20,
+         customer_id = $4,
+         display_name = $5,
+         first_name = $6,
+         last_name = $7,
+         account_type = $8,
+         company_name = $9,
+         country = $10,
+         phone = $11,
+         address_line1 = $12,
+         city = $13,
+         state_region = $14,
+         postal_code = $15,
+         email_verified = $16,
+         onboarding_completed = $17,
+         two_factor_enabled = $18,
+         two_factor_method = $19,
+         role = $20,
+         stripe_customer_id = $21,
          updated_at = now()
        WHERE user_id = $1
        RETURNING ${USER_COLUMNS}`,
@@ -685,6 +694,7 @@ export class PostgresStore implements Store {
         userId,
         patch.passwordHash ?? current.passwordHash,
         patch.tenantId ?? current.tenantId,
+        patch.customerId ?? current.customerId ?? null,
         patch.displayName ?? current.displayName,
         patch.firstName ?? current.firstName ?? null,
         patch.lastName ?? current.lastName ?? null,
@@ -707,10 +717,23 @@ export class PostgresStore implements Store {
     return mapUser(r.rows[0]!);
   }
 
-  async createSession(userId: string, tokenHash: string, expiresAt: string): Promise<void> {
+  async createSession(
+    userId: string,
+    tokenHash: string,
+    expiresAt: string,
+    meta?: { deviceName?: string; userAgent?: string; ipAddress?: string },
+  ): Promise<void> {
     await this.pool.query(
-      `INSERT INTO auth_sessions (user_id, token_hash, expires_at) VALUES ($1, $2, $3)`,
-      [userId, tokenHash, expiresAt],
+      `INSERT INTO auth_sessions (user_id, token_hash, expires_at, device_name, user_agent, ip_address)
+       VALUES ($1, $2, $3, $4, $5, $6)`,
+      [
+        userId,
+        tokenHash,
+        expiresAt,
+        meta?.deviceName ?? null,
+        meta?.userAgent ?? null,
+        meta?.ipAddress ?? null,
+      ],
     );
   }
 
@@ -735,6 +758,33 @@ export class PostgresStore implements Store {
     };
   }
 
+  async listActiveUserSessions(userId: string): Promise<
+    Array<{
+      sessionId: string;
+      tokenHash: string;
+      deviceName: string | null;
+      ipAddress: string | null;
+      createdAt: string;
+      expiresAt: string;
+    }>
+  > {
+    const r = await this.pool.query(
+      `SELECT session_id, token_hash, device_name, ip_address, created_at, expires_at
+       FROM auth_sessions
+       WHERE user_id = $1 AND revoked_at IS NULL AND expires_at > now()
+       ORDER BY created_at DESC`,
+      [userId],
+    );
+    return r.rows.map((row: Record<string, unknown>) => ({
+      sessionId: String(row.session_id),
+      tokenHash: String(row.token_hash),
+      deviceName: row.device_name ? String(row.device_name) : null,
+      ipAddress: row.ip_address ? String(row.ip_address) : null,
+      createdAt: new Date(row.created_at as string).toISOString(),
+      expiresAt: new Date(row.expires_at as string).toISOString(),
+    }));
+  }
+
   async revokeSessionByTokenHash(tokenHash: string): Promise<void> {
     await this.pool.query(
       `UPDATE auth_sessions SET revoked_at = now() WHERE token_hash = $1 AND revoked_at IS NULL`,
@@ -742,7 +792,24 @@ export class PostgresStore implements Store {
     );
   }
 
-  async revokeAllUserSessions(userId: string): Promise<void> {
+  async revokeUserSessionById(userId: string, sessionId: string): Promise<boolean> {
+    const r = await this.pool.query(
+      `UPDATE auth_sessions
+       SET revoked_at = now()
+       WHERE user_id = $1 AND session_id = $2 AND revoked_at IS NULL`,
+      [userId, sessionId],
+    );
+    return (r.rowCount ?? 0) > 0;
+  }
+
+  async revokeAllUserSessions(userId: string, exceptTokenHash?: string): Promise<void> {
+    if (exceptTokenHash) {
+      await this.pool.query(
+        `UPDATE auth_sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL AND token_hash <> $2`,
+        [userId, exceptTokenHash],
+      );
+      return;
+    }
     await this.pool.query(
       `UPDATE auth_sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL`,
       [userId],
@@ -1111,6 +1178,101 @@ export class PostgresStore implements Store {
     );
     return r.rows.map(mapAuditLog);
   }
+
+  async getEmailPreferences(userId: string): Promise<EmailPreferencesDto> {
+    const r = await this.pool.query(
+      `SELECT domain_registration_on, dns_and_ssl_alerts_on, product_updates_on, updated_at
+       FROM email_preferences
+       WHERE user_id = $1`,
+      [userId],
+    );
+    const row = r.rows[0];
+    if (!row) {
+      return {
+        mandatorySecurityAndBilling: true,
+        domainRegistrationOn: true,
+        dnsAndSslAlertsOn: true,
+        productUpdatesOn: false,
+        updatedAt: new Date(0).toISOString(),
+      };
+    }
+    return {
+      mandatorySecurityAndBilling: true,
+      domainRegistrationOn: Boolean(row.domain_registration_on),
+      dnsAndSslAlertsOn: Boolean(row.dns_and_ssl_alerts_on),
+      productUpdatesOn: Boolean(row.product_updates_on),
+      updatedAt: new Date(row.updated_at as string).toISOString(),
+    };
+  }
+
+  async upsertEmailPreferences(
+    userId: string,
+    input: UpdateEmailPreferencesInput,
+  ): Promise<EmailPreferencesDto> {
+    const r = await this.pool.query(
+      `INSERT INTO email_preferences (user_id, domain_registration_on, dns_and_ssl_alerts_on, product_updates_on, updated_at)
+       VALUES ($1, $2, $3, $4, now())
+       ON CONFLICT (user_id) DO UPDATE SET
+         domain_registration_on = EXCLUDED.domain_registration_on,
+         dns_and_ssl_alerts_on = EXCLUDED.dns_and_ssl_alerts_on,
+         product_updates_on = EXCLUDED.product_updates_on,
+         updated_at = now()
+       RETURNING domain_registration_on, dns_and_ssl_alerts_on, product_updates_on, updated_at`,
+      [userId, input.domainRegistrationOn, input.dnsAndSslAlertsOn, input.productUpdatesOn],
+    );
+    const row = r.rows[0]!;
+    return {
+      mandatorySecurityAndBilling: true,
+      domainRegistrationOn: Boolean(row.domain_registration_on),
+      dnsAndSslAlertsOn: Boolean(row.dns_and_ssl_alerts_on),
+      productUpdatesOn: Boolean(row.product_updates_on),
+      updatedAt: new Date(row.updated_at as string).toISOString(),
+    };
+  }
+
+  async recordEmailDelivery(input: {
+    userId?: string | null;
+    recipient: string;
+    eventKey: string;
+    subject: string;
+    status: 'SENT' | 'SKIPPED_OPT_OUT' | 'DEV_NOOP' | 'FAILED';
+    providerId?: string | null;
+    errorMessage?: string | null;
+  }): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO email_delivery_logs (user_id, recipient, event_key, subject, status, provider_id, error_message)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+      [
+        input.userId ?? null,
+        input.recipient,
+        input.eventKey,
+        input.subject,
+        input.status,
+        input.providerId ?? null,
+        input.errorMessage ?? null,
+      ],
+    );
+  }
+
+  async findOwnerEmailByTenant(
+    tenantId: string,
+  ): Promise<{ userId: string; email: string; displayName: string } | null> {
+    const r = await this.pool.query(
+      `SELECT user_id, email, display_name
+       FROM users
+       WHERE tenant_id = $1
+       ORDER BY created_at ASC
+       LIMIT 1`,
+      [tenantId],
+    );
+    const row = r.rows[0];
+    if (!row) return null;
+    return {
+      userId: String(row.user_id),
+      email: String(row.email),
+      displayName: String(row.display_name),
+    };
+  }
 }
 
 function mapOp(row: Record<string, unknown>): Operation {
@@ -1237,6 +1399,7 @@ function mapUser(row: Record<string, unknown>): StoredUser {
   return {
     userId: String(row.user_id),
     tenantId: String(row.tenant_id),
+    customerId: (row.customer_id as string | null) ?? undefined,
     email: String(row.email),
     passwordHash: String(row.password_hash),
     displayName: String(row.display_name),

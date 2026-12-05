@@ -12,6 +12,7 @@ import type {
   DomainContactsDto,
   DomainRedirectDto,
   DomainSslCertDto,
+  EmailPreferencesDto,
   NotificationDto,
   OrderDto,
   OrderFulfillmentState,
@@ -19,6 +20,7 @@ import type {
   PricingRoundingMode,
   QuoteDto,
   TldPricingRuleDto,
+  UpdateEmailPreferencesInput,
 } from '@zoiko/shared';
 import {
   OpenOperationConflict,
@@ -49,7 +51,20 @@ export class MemoryStore implements Store {
   readonly operations = new Map<string, Operation>();
   readonly domains = new Map<string, DomainRecord>();
   readonly users = new Map<string, StoredUser>();
-  readonly sessions = new Map<string, { sessionId: string; userId: string; tokenHash: string; expiresAt: string; revokedAt: string | null }>();
+  readonly sessions = new Map<
+    string,
+    {
+      sessionId: string;
+      userId: string;
+      tokenHash: string;
+      deviceName: string | null;
+      userAgent: string | null;
+      ipAddress: string | null;
+      createdAt: string;
+      expiresAt: string;
+      revokedAt: string | null;
+    }
+  >();
   readonly otpChallenges: StoredOtpChallenge[] = [];
   readonly quotes = new Map<string, QuoteDto>();
   readonly orders = new Map<
@@ -59,6 +74,18 @@ export class MemoryStore implements Store {
   readonly notifications = new Map<string, NotificationDto>();
   readonly pricingRules = new Map<string, TldPricingRuleDto>();
   readonly auditLogs: AdminAuditLogDto[] = [];
+  readonly emailPreferences = new Map<string, EmailPreferencesDto>();
+  readonly emailDeliveryLogs: Array<{
+    deliveryId: string;
+    userId: string | null;
+    recipient: string;
+    eventKey: string;
+    subject: string;
+    status: 'SENT' | 'SKIPPED_OPT_OUT' | 'DEV_NOOP' | 'FAILED';
+    providerId: string | null;
+    errorMessage: string | null;
+    createdAt: string;
+  }> = [];
   readonly dnsRecords = new Map<string, DnsRecordDto & { tenantId: string }>();
   readonly childNameservers = new Map<string, ChildNameserverDto & { tenantId: string }>();
   readonly redirects = new Map<string, DomainRedirectDto & { tenantId: string }>();
@@ -533,6 +560,13 @@ export class MemoryStore implements Store {
     return u ? { ...u } : null;
   }
 
+  async findUserByCustomerId(customerId: string): Promise<StoredUser | null> {
+    for (const u of this.users.values()) {
+      if (u.customerId === customerId) return { ...u };
+    }
+    return null;
+  }
+
   async createUser(input: CreateUserInput): Promise<StoredUser> {
     const email = input.email.trim().toLowerCase();
     if (await this.findUserByEmail(email)) {
@@ -542,6 +576,7 @@ export class MemoryStore implements Store {
     const user: StoredUser = {
       userId: randomUUID(),
       tenantId: input.tenantId,
+      customerId: input.customerId,
       email,
       passwordHash: input.passwordHash,
       displayName: input.displayName,
@@ -574,6 +609,7 @@ export class MemoryStore implements Store {
     if (!u) throw new Error(`Unknown user ${userId}`);
     if (patch.passwordHash !== undefined) u.passwordHash = patch.passwordHash;
     if (patch.tenantId !== undefined) u.tenantId = patch.tenantId;
+    if (patch.customerId !== undefined) u.customerId = patch.customerId;
     if (patch.displayName !== undefined) u.displayName = patch.displayName;
     if (patch.firstName !== undefined) u.firstName = patch.firstName;
     if (patch.lastName !== undefined) u.lastName = patch.lastName;
@@ -597,9 +633,24 @@ export class MemoryStore implements Store {
     return { ...u };
   }
 
-  async createSession(userId: string, tokenHash: string, expiresAt: string): Promise<void> {
+  async createSession(
+    userId: string,
+    tokenHash: string,
+    expiresAt: string,
+    meta?: { deviceName?: string; userAgent?: string; ipAddress?: string },
+  ): Promise<void> {
     const sessionId = randomUUID();
-    this.sessions.set(tokenHash, { sessionId, userId, tokenHash, expiresAt, revokedAt: null });
+    this.sessions.set(tokenHash, {
+      sessionId,
+      userId,
+      tokenHash,
+      deviceName: meta?.deviceName ?? null,
+      userAgent: meta?.userAgent ?? null,
+      ipAddress: meta?.ipAddress ?? null,
+      createdAt: new Date().toISOString(),
+      expiresAt,
+      revokedAt: null,
+    });
   }
 
   async findSessionByTokenHash(
@@ -612,15 +663,51 @@ export class MemoryStore implements Store {
     return { sessionId: s.sessionId, user: { ...user }, expiresAt: s.expiresAt };
   }
 
+  async listActiveUserSessions(userId: string): Promise<
+    Array<{
+      sessionId: string;
+      tokenHash: string;
+      deviceName: string | null;
+      ipAddress: string | null;
+      createdAt: string;
+      expiresAt: string;
+    }>
+  > {
+    const now = Date.now();
+    return [...this.sessions.values()]
+      .filter((s) => s.userId === userId && !s.revokedAt && new Date(s.expiresAt).getTime() > now)
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+      .map((s) => ({
+        sessionId: s.sessionId,
+        tokenHash: s.tokenHash,
+        deviceName: s.deviceName,
+        ipAddress: s.ipAddress,
+        createdAt: s.createdAt,
+        expiresAt: s.expiresAt,
+      }));
+  }
+
   async revokeSessionByTokenHash(tokenHash: string): Promise<void> {
     const s = this.sessions.get(tokenHash);
     if (s) s.revokedAt = new Date().toISOString();
   }
 
-  async revokeAllUserSessions(userId: string): Promise<void> {
-    const now = new Date().toISOString();
+  async revokeUserSessionById(userId: string, sessionId: string): Promise<boolean> {
     for (const s of this.sessions.values()) {
-      if (s.userId === userId && !s.revokedAt) s.revokedAt = now;
+      if (s.userId === userId && s.sessionId === sessionId && !s.revokedAt) {
+        s.revokedAt = new Date().toISOString();
+        return true;
+      }
+    }
+    return false;
+  }
+
+  async revokeAllUserSessions(userId: string, exceptTokenHash?: string): Promise<void> {
+    const now = new Date().toISOString();
+    for (const [tokenHash, s] of this.sessions.entries()) {
+      if (s.userId === userId && !s.revokedAt && tokenHash !== exceptTokenHash) {
+        s.revokedAt = now;
+      }
     }
   }
 
@@ -918,6 +1005,66 @@ export class MemoryStore implements Store {
 
   async listAuditLogs(limit = 100): Promise<AdminAuditLogDto[]> {
     return this.auditLogs.slice(0, limit).map((a) => ({ ...a, detail: { ...a.detail } }));
+  }
+
+  async getEmailPreferences(userId: string): Promise<EmailPreferencesDto> {
+    const existing = this.emailPreferences.get(userId);
+    if (existing) return { ...existing };
+    return {
+      mandatorySecurityAndBilling: true,
+      domainRegistrationOn: true,
+      dnsAndSslAlertsOn: true,
+      productUpdatesOn: false,
+      updatedAt: new Date(0).toISOString(),
+    };
+  }
+
+  async upsertEmailPreferences(
+    userId: string,
+    input: UpdateEmailPreferencesInput,
+  ): Promise<EmailPreferencesDto> {
+    const pref: EmailPreferencesDto = {
+      mandatorySecurityAndBilling: true,
+      domainRegistrationOn: input.domainRegistrationOn,
+      dnsAndSslAlertsOn: input.dnsAndSslAlertsOn,
+      productUpdatesOn: input.productUpdatesOn,
+      updatedAt: new Date().toISOString(),
+    };
+    this.emailPreferences.set(userId, pref);
+    return { ...pref };
+  }
+
+  async recordEmailDelivery(input: {
+    userId?: string | null;
+    recipient: string;
+    eventKey: string;
+    subject: string;
+    status: 'SENT' | 'SKIPPED_OPT_OUT' | 'DEV_NOOP' | 'FAILED';
+    providerId?: string | null;
+    errorMessage?: string | null;
+  }): Promise<void> {
+    this.emailDeliveryLogs.unshift({
+      deliveryId: randomUUID(),
+      userId: input.userId ?? null,
+      recipient: input.recipient,
+      eventKey: input.eventKey,
+      subject: input.subject,
+      status: input.status,
+      providerId: input.providerId ?? null,
+      errorMessage: input.errorMessage ?? null,
+      createdAt: new Date().toISOString(),
+    });
+  }
+
+  async findOwnerEmailByTenant(
+    tenantId: string,
+  ): Promise<{ userId: string; email: string; displayName: string } | null> {
+    for (const u of this.users.values()) {
+      if (u.tenantId === tenantId) {
+        return { userId: u.userId, email: u.email, displayName: u.displayName };
+      }
+    }
+    return null;
   }
 
   private mustGet(operationId: string, expectedVersion: number): Operation {

@@ -1,16 +1,21 @@
 import { createHash, randomBytes, randomInt, scryptSync, timingSafeEqual } from 'node:crypto';
 import {
+  ChangePasswordSchema,
   ForgotPasswordEmailSchema,
   LoginRequestSchema,
   OtpVerificationSchema,
   ResetPasswordSchema,
   SignupAccountSchema,
   SignupProfileSchema,
+  UpdateProfileSchema,
   type AuthUser,
+  type ChangePasswordInput,
   type SignupAccountInput,
   type SignupProfileInput,
+  type UpdateProfileInput,
 } from '@zoiko/shared';
 import type { Store, StoredUser } from '../store/types.js';
+import type { EmailService } from './email-service.js';
 import { ProblemError } from './errors.js';
 
 const OTP_TTL_MS = 10 * 60 * 1000;
@@ -22,6 +27,7 @@ export class AuthService {
   constructor(
     private readonly store: Store,
     private readonly opts: { exposeDevPreviewOtp: boolean },
+    private readonly emailService?: EmailService,
   ) {}
 
   async startSignup(input: {
@@ -32,20 +38,6 @@ export class AuthService {
     const profile = SignupProfileSchema.parse(input.profile);
     const email = account.email.trim().toLowerCase();
 
-    const slug = `${account.firstName}-${account.lastName}`
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-|-$/g, '');
-
-    const tenantId =
-      profile.accountType === 'business' && profile.companyName
-        ? profile.companyName
-            .toLowerCase()
-            .replace(/[^a-z0-9]+/g, '-')
-            .replace(/^-|-$/g, '')
-            .slice(0, 32) || `business-${slug || 'member'}`
-        : `personal-${slug || 'member'}-${randomBytes(3).toString('hex')}`;
-
     const passwordHash = hashPassword(account.password);
     const existing = await this.store.findUserByEmail(email);
 
@@ -53,9 +45,13 @@ export class AuthService {
       throw new ProblemError(409, 'EMAIL_ALREADY_REGISTERED', 'An account with this email already exists. Sign in instead.');
     }
 
+    const customerId = existing?.customerId ?? (await this.generateUniqueCustomerId());
+    const tenantId = existing?.tenantId ?? customerId;
+
     const phone = `${profile.phoneDialCode} ${profile.phoneNumber}`;
     if (existing) {
       await this.store.updateUser(existing.userId, {
+        customerId,
         passwordHash,
         displayName: `${account.firstName} ${account.lastName}`,
         firstName: account.firstName,
@@ -72,6 +68,7 @@ export class AuthService {
     } else {
       await this.store.createUser({
         tenantId,
+        customerId,
         email,
         passwordHash,
         displayName: `${account.firstName} ${account.lastName}`,
@@ -98,6 +95,12 @@ export class AuthService {
       codeHash: hashOtp(code),
       expiresAt: new Date(Date.now() + OTP_TTL_MS).toISOString(),
     });
+    await this.emailService?.sendOtpEmail({
+      to: email,
+      name: account.firstName,
+      code,
+      purpose: 'signup_verify',
+    });
 
     return {
       email,
@@ -119,6 +122,13 @@ export class AuthService {
       purpose: 'signup_verify',
       codeHash: hashOtp(code),
       expiresAt: new Date(Date.now() + OTP_TTL_MS).toISOString(),
+    });
+    await this.emailService?.sendOtpEmail({
+      userId: user.userId,
+      to: clean,
+      name: user.firstName ?? user.displayName,
+      code,
+      purpose: 'signup_verify',
     });
     return {
       email: clean,
@@ -217,6 +227,14 @@ export class AuthService {
     }
 
     const session = await this.issueSession(user.userId, parsed.rememberMe);
+    void this.emailService
+      ?.sendAdminLoginAlertEmail({
+        userId: user.userId,
+        to: user.email,
+        name: user.displayName,
+        timestamp: new Date().toISOString(),
+      })
+      .catch(() => undefined);
     return { user: toPublicUser(user), ...session };
   }
 
@@ -243,6 +261,14 @@ export class AuthService {
     }
 
     const session = await this.issueSession(user.userId, parsed.rememberMe);
+    void this.emailService
+      ?.sendAdminLoginAlertEmail({
+        userId: user.userId,
+        to: user.email,
+        name: user.displayName,
+        timestamp: new Date().toISOString(),
+      })
+      .catch(() => undefined);
     return { user: toPublicUser(user), ...session };
   }
 
@@ -262,6 +288,13 @@ export class AuthService {
       purpose: 'password_reset',
       codeHash: hashOtp(code),
       expiresAt: new Date(Date.now() + OTP_TTL_MS).toISOString(),
+    });
+    await this.emailService?.sendOtpEmail({
+      userId: user.userId,
+      to: clean,
+      name: user.displayName,
+      code,
+      purpose: 'password_reset',
     });
     return {
       sent: true,
@@ -309,6 +342,13 @@ export class AuthService {
       targetRoute: '/account',
       actionRequired: false,
     });
+    void this.emailService
+      ?.sendPasswordChangedEmail({
+        userId: user.userId,
+        to: user.email,
+        name: user.displayName,
+      })
+      .catch(() => undefined);
   }
 
   async getSessionUser(rawToken: string | undefined): Promise<AuthUser | null> {
@@ -320,6 +360,74 @@ export class AuthService {
   async revokeSession(rawToken: string | undefined): Promise<void> {
     if (!rawToken) return;
     await this.store.revokeSessionByTokenHash(hashToken(rawToken));
+  }
+
+  async updateProfile(userId: string, input: UpdateProfileInput): Promise<AuthUser> {
+    const profile = UpdateProfileSchema.parse(input);
+    const phone = `${profile.phoneDialCode} ${profile.phoneNumber}`;
+    const updated = await this.store.updateUser(userId, {
+      displayName: `${profile.firstName} ${profile.lastName}`,
+      firstName: profile.firstName,
+      lastName: profile.lastName,
+      accountType: profile.accountType,
+      companyName: profile.accountType === 'business' ? profile.companyName : undefined,
+      country: profile.country,
+      phone,
+      addressLine1: profile.addressLine1,
+      city: profile.city,
+      stateRegion: profile.stateRegion,
+      postalCode: profile.postalCode,
+    });
+    return toPublicUser(updated);
+  }
+
+  async changePassword(
+    userId: string,
+    input: ChangePasswordInput,
+    currentRawToken?: string,
+  ): Promise<void> {
+    const parsed = ChangePasswordSchema.parse(input);
+    const user = await this.store.findUserById(userId);
+    if (!user) {
+      throw new ProblemError(404, 'ACCOUNT_NOT_FOUND', 'Account not found');
+    }
+    if (!verifyPassword(parsed.currentPassword, user.passwordHash)) {
+      throw new ProblemError(400, 'INVALID_CURRENT_PASSWORD', 'Current password is incorrect');
+    }
+    if (verifyPassword(parsed.newPassword, user.passwordHash)) {
+      throw new ProblemError(400, 'PASSWORD_UNCHANGED', 'New password must not match your current password');
+    }
+    await this.store.updateUser(user.userId, {
+      passwordHash: hashPassword(parsed.newPassword),
+    });
+    await this.store.revokeAllUserSessions(
+      user.userId,
+      currentRawToken ? hashToken(currentRawToken) : undefined,
+    );
+    await this.store.createNotification({
+      tenantId: user.tenantId,
+      category: 'security',
+      title: 'Your password was changed',
+      detail: 'Your account password was updated from Account Security settings.',
+      targetRoute: '/account?tab=security',
+      actionRequired: false,
+    });
+    void this.emailService
+      ?.sendPasswordChangedEmail({
+        userId: user.userId,
+        to: user.email,
+        name: user.displayName,
+      })
+      .catch(() => undefined);
+  }
+
+  private async generateUniqueCustomerId(): Promise<string> {
+    for (let attempt = 0; attempt < 10; attempt++) {
+      const candidate = String(randomInt(10_000_000, 100_000_000));
+      const existing = await this.store.findUserByCustomerId(candidate);
+      if (!existing) return candidate;
+    }
+    throw new Error('Unable to allocate unique customer ID');
   }
 
   private async issueSession(

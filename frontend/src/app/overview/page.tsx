@@ -22,6 +22,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { EXTENSIONS_CATALOG, formatMoneyMinor, type OrderDto } from '@zoiko/shared';
+import { Loader } from '@/components/ui/Loader';
 import { PortalShell, usePortal } from '@/features/portal/PortalShell';
 import {
   listManagedDomains,
@@ -458,14 +459,14 @@ function OverviewContent() {
         <section className="rounded-[12px] border border-[#e5e5e5] bg-white shadow-[0_1px_2px_rgba(0,0,0,0.03)] lg:col-span-2">
           <div className="flex items-center justify-between border-b border-[#eeeeee] px-5 py-3.5">
             <div className="flex items-center gap-2">
-              <Globe className="h-4 w-4 text-[#0a7c78]" strokeWidth={2} />
+              <Globe className="h-4 w-4 text-[#4d7c0f]" strokeWidth={2} />
               <h2 className="text-[15px] font-semibold text-[#171717]">
                 Your Domains ({domains.length})
               </h2>
             </div>
             <Link
               href="/domains"
-              className="inline-flex items-center gap-1 text-[12.5px] font-medium text-[#0a6662] hover:underline underline-offset-4"
+              className="inline-flex items-center gap-1 text-[12.5px] font-medium text-[#4d7c0f] hover:underline underline-offset-4"
             >
               <span>Manage All Domains</span>
               <ArrowRight className="h-3.5 w-3.5" strokeWidth={2} />
@@ -473,9 +474,7 @@ function OverviewContent() {
           </div>
 
           {loading ? (
-            <div className="px-5 py-10 text-center text-[13px] text-[#737373]">
-              Loading your domains...
-            </div>
+            <Loader />
           ) : domains.length === 0 ? (
             <div className="px-5 py-10 text-center">
               <p className="text-[13.5px] font-medium text-[#171717]">
@@ -513,7 +512,7 @@ function OverviewContent() {
                         <td className="px-5 py-3 font-medium text-[#171717]">
                           <Link
                             href={`/domains/${d.domainId}`}
-                            className="hover:text-[#0a6662] hover:underline underline-offset-4"
+                            className="hover:text-[#4d7c0f] hover:underline underline-offset-4"
                           >
                             {d.nameULabel || d.nameALabel}
                           </Link>
@@ -560,7 +559,7 @@ function OverviewContent() {
                         <td className="px-5 py-3 text-right">
                           <Link
                             href={`/domains/${d.domainId}`}
-                            className="inline-flex items-center gap-1 rounded-[6px] border border-[#e5e5e5] bg-white px-2.5 py-1 text-[12px] font-medium text-[#171717] transition-colors hover:border-[#0a7c78] hover:text-[#0a6662]"
+                            className="inline-flex items-center gap-1 rounded-[6px] border border-[#e5e5e5] bg-white px-2.5 py-1 text-[12px] font-medium text-[#171717] transition-colors hover:border-[#65a30d] hover:text-[#4d7c0f]"
                           >
                             <span>Manage</span>
                             <ChevronRight className="h-3 w-3" strokeWidth={2} />
@@ -737,12 +736,12 @@ function OverviewContent() {
         <section className="rounded-[12px] border border-[#e5e5e5] bg-white p-4 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
-              <Clock className="h-4 w-4 text-[#0a7c78]" strokeWidth={2} />
+              <Clock className="h-4 w-4 text-[#4d7c0f]" strokeWidth={2} />
               <h2 className="text-[15px] font-semibold text-[#171717]">Recent Activity</h2>
             </div>
             <Link
               href="/notifications"
-              className="inline-flex items-center gap-1 text-[12px] font-medium text-[#0a6662] hover:underline underline-offset-4"
+              className="inline-flex items-center gap-1 text-[12px] font-medium text-[#4d7c0f] hover:underline underline-offset-4"
             >
               <span>View All</span>
               <ArrowRight className="h-3 w-3" strokeWidth={2} />
@@ -759,11 +758,11 @@ function OverviewContent() {
                 <Link
                   key={item.id}
                   href={item.href}
-                  className="flex items-center justify-between gap-3 py-2.5 text-[12.5px] transition-colors hover:text-[#0a6662]"
+                  className="flex items-center justify-between gap-3 py-2.5 text-[12.5px] transition-colors hover:text-[#4d7c0f]"
                 >
                   <span className="flex min-w-0 items-center gap-2">
                     {item.kind === 'order' ? (
-                      <Receipt className="h-3.5 w-3.5 shrink-0 text-[#0a7c78]" strokeWidth={1.75} />
+                      <Receipt className="h-3.5 w-3.5 shrink-0 text-[#4d7c0f]" strokeWidth={1.75} />
                     ) : (
                       <Bell className="h-3.5 w-3.5 shrink-0 text-[#525252]" strokeWidth={1.75} />
                     )}
@@ -781,7 +780,7 @@ function OverviewContent() {
         {/* Account & Billing */}
         <section className="rounded-[12px] border border-[#e5e5e5] bg-white p-4 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
           <div className="flex items-center gap-2">
-            <CreditCard className="h-4 w-4 text-[#0a7c78]" strokeWidth={2} />
+            <CreditCard className="h-4 w-4 text-[#4d7c0f]" strokeWidth={2} />
             <h2 className="text-[15px] font-semibold text-[#171717]">
               Account &amp; Billing
             </h2>
@@ -790,7 +789,7 @@ function OverviewContent() {
           <div className="mt-3 divide-y divide-[#f4f4f5] text-[12.5px]">
             <Link
               href="/renewals"
-              className="flex items-center justify-between py-2.5 transition-colors hover:text-[#0a6662]"
+              className="flex items-center justify-between py-2.5 transition-colors hover:text-[#4d7c0f]"
             >
               <span className="flex items-center gap-2 text-[#525252]">
                 <Calendar className="h-3.5 w-3.5 text-[#737373]" strokeWidth={1.75} />
@@ -806,7 +805,7 @@ function OverviewContent() {
 
             <Link
               href="/billing/orders"
-              className="flex items-center justify-between py-2.5 transition-colors hover:text-[#0a6662]"
+              className="flex items-center justify-between py-2.5 transition-colors hover:text-[#4d7c0f]"
             >
               <span className="flex items-center gap-2 text-[#525252]">
                 <Receipt className="h-3.5 w-3.5 text-[#737373]" strokeWidth={1.75} />
@@ -824,7 +823,7 @@ function OverviewContent() {
 
             <Link
               href="/account"
-              className="flex items-center justify-between py-2.5 transition-colors hover:text-[#0a6662]"
+              className="flex items-center justify-between py-2.5 transition-colors hover:text-[#4d7c0f]"
             >
               <span className="flex items-center gap-2 text-[#525252]">
                 <ShieldCheck className="h-3.5 w-3.5 text-[#737373]" strokeWidth={1.75} />
@@ -835,7 +834,7 @@ function OverviewContent() {
                 <span
                   className={`rounded-full px-2 py-0.5 font-[family-name:var(--font-mono)] text-[10.5px] ${
                     user.twoFactorEnabled
-                      ? 'bg-[#e8f5f0] text-[#0a6662]'
+                      ? 'bg-[#ecfccb] text-[#4d7c0f]'
                       : 'bg-[#fef3e2] text-[#9a5b13]'
                   }`}
                 >

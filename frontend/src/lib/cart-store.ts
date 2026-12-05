@@ -11,6 +11,7 @@ export interface DomainCartItem {
 }
 
 const STORAGE_KEY = 'zoiko_domain_cart_v1';
+const AUTORENEW_DEFAULT_MIGRATED_KEY = 'zoiko_domain_cart_autorenew_default_v1';
 const CART_EVENT = 'zoiko:cart-updated';
 
 function readStorage(): DomainCartItem[] {
@@ -19,7 +20,15 @@ function readStorage(): DomainCartItem[] {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
+    if (!Array.isArray(parsed)) return [];
+    const items = parsed as DomainCartItem[];
+    if (!window.localStorage.getItem(AUTORENEW_DEFAULT_MIGRATED_KEY)) {
+      const migrated = items.map((item) => ({ ...item, autoRenew: true }));
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(migrated));
+      window.localStorage.setItem(AUTORENEW_DEFAULT_MIGRATED_KEY, '1');
+      return migrated;
+    }
+    return items;
   } catch {
     return [];
   }

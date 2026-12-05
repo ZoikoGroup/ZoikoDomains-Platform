@@ -6,6 +6,7 @@ import { useParams, useRouter } from 'next/navigation';
 import { ArrowLeft, Check, ShieldCheck } from 'lucide-react';
 import { formatMoneyMinor, type QuoteDto } from '@zoiko/shared';
 import { Button } from '@/components/ui/Button';
+import { Loader } from '@/components/ui/Loader';
 import { StripePaymentBox } from '@/features/checkout/StripePaymentBox';
 import { PurchaseStepper } from '@/features/dashboard/PurchaseStepper';
 import { PortalShell, usePortal } from '@/features/portal/PortalShell';
@@ -148,7 +149,7 @@ function CheckoutContent() {
   }
 
   if (loading) {
-    return <p className="text-[14px] text-[#525252]">Loading quote summary</p>;
+    return <Loader />;
   }
 
   if (loadError || !quote) {
@@ -162,7 +163,7 @@ function CheckoutContent() {
         </div>
         <Link
           href="/domains/search"
-          className="inline-flex items-center gap-1.5 text-[13px] font-medium text-[#0a6662] hover:underline"
+          className="inline-flex items-center gap-1.5 text-[13px] font-medium text-[#4d7c0f] hover:underline"
         >
           <ArrowLeft className="h-4 w-4" strokeWidth={1.75} />
           Back to domain search
@@ -208,7 +209,7 @@ function CheckoutContent() {
         <section className="rounded-[12px] border border-[#e5e5e5] bg-white p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
           <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#eeeeee] pb-4">
             <div>
-              <span className="inline-flex rounded-full bg-[#e8f5f0] px-2.5 py-0.5 font-[family-name:var(--font-mono)] text-[11px] font-medium text-[#0a6662]">
+              <span className="inline-flex rounded-full bg-[#ecfccb] px-2.5 py-0.5 font-[family-name:var(--font-mono)] text-[11px] font-medium text-[#4d7c0f]">
                 {quote.operation}
               </span>
               <h2 className="mt-2 font-[family-name:var(--font-mono)] text-[20px] font-semibold text-[#171717]">
@@ -232,7 +233,7 @@ function CheckoutContent() {
           <div className="mt-4 grid grid-cols-1 gap-4 text-[13px] sm:grid-cols-2">
             <div className="rounded-[8px] border border-[#eeeeee] bg-[#fafafa] p-3.5">
               <div className="flex items-center gap-2 font-medium text-[#171717]">
-                <ShieldCheck className="h-4 w-4 text-[#0a7c78]" strokeWidth={1.75} />
+                <ShieldCheck className="h-4 w-4 text-[#4d7c0f]" strokeWidth={1.75} />
                 Included with CORE ($0)
               </div>
               <p className="mt-1 text-[12.5px] leading-[18px] text-[#525252]">
@@ -259,7 +260,7 @@ function CheckoutContent() {
                   }}
                   className="peer sr-only"
                 />
-                <span className="flex h-4 w-4 items-center justify-center rounded-[4px] border border-[#d4d4d4] bg-white peer-checked:border-[#0a7c78] peer-checked:bg-[#0a7c78]">
+                <span className="flex h-4 w-4 items-center justify-center rounded-[4px] border border-[#d4d4d4] bg-white peer-checked:border-[#65a30d] peer-checked:bg-[#65a30d]">
                   {acceptedTerms && <Check className="h-3 w-3 text-white" strokeWidth={2.25} />}
                 </span>
               </span>
@@ -280,7 +281,7 @@ function CheckoutContent() {
                   onChange={(e) => setAutoRenew(e.target.checked)}
                   className="peer sr-only"
                 />
-                <span className="flex h-4 w-4 items-center justify-center rounded-[4px] border border-[#d4d4d4] bg-white peer-checked:border-[#0a7c78] peer-checked:bg-[#0a7c78]">
+                <span className="flex h-4 w-4 items-center justify-center rounded-[4px] border border-[#d4d4d4] bg-white peer-checked:border-[#65a30d] peer-checked:bg-[#65a30d]">
                   {autoRenew && <Check className="h-3 w-3 text-white" strokeWidth={2.25} />}
                 </span>
               </span>

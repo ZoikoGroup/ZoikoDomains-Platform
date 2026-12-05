@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { ArrowRight } from 'lucide-react';
 import { formatMoneyMinor, type OrderDto } from '@zoiko/shared';
 import { PortalShell } from '@/features/portal/PortalShell';
+import { Loader } from '@/components/ui/Loader';
 import { listOrders } from '@/lib/domain-api';
 
 function OrdersContent() {
@@ -42,7 +43,7 @@ function OrdersContent() {
         </div>
         <Link
           href="/domains/search"
-          className="inline-flex h-9 items-center rounded-[6px] bg-[#0a7c78] px-3.5 text-[13px] font-medium text-white hover:bg-[#086662]"
+          className="inline-flex h-9 items-center rounded-[6px] bg-[#D8EC36] px-4 text-[13px] font-semibold text-[#181a15] transition-colors hover:bg-[#cbe028]"
         >
           New domain order
         </Link>
@@ -59,13 +60,13 @@ function OrdersContent() {
 
       <section className="rounded-[12px] border border-[#e5e5e5] bg-white p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
         {loading ? (
-          <p className="py-8 text-center text-[13.5px] text-[#737373]">Loading orders</p>
+          <Loader />
         ) : orders.length === 0 ? (
           <div className="py-10 text-center">
             <p className="text-[14px] text-[#525252]">No domain orders placed yet.</p>
             <Link
               href="/domains/search"
-              className="mt-2 inline-block text-[13px] font-medium text-[#0a6662] underline underline-offset-4"
+              className="mt-2 inline-block text-[13px] font-medium text-[#4d7c0f] underline underline-offset-4"
             >
               Search extensions to create a quote
             </Link>
@@ -97,7 +98,7 @@ function OrdersContent() {
                       <span
                         className={`inline-flex rounded-full px-2.5 py-0.5 text-[11.5px] font-medium ${
                           order.paymentState === 'CAPTURED'
-                            ? 'bg-[#e8f5f0] text-[#0a6662]'
+                            ? 'bg-[#ecfccb] text-[#4d7c0f]'
                             : order.paymentState === 'VOIDED' || order.paymentState === 'FAILED'
                               ? 'bg-[#fef3f2] text-[#dc2626]'
                               : 'bg-[#fef3e2] text-[#9a5b13]'
@@ -116,7 +117,7 @@ function OrdersContent() {
                       <span
                         className={`inline-flex rounded-full px-2.5 py-0.5 text-[11.5px] font-medium ${
                           order.fulfillmentState === 'CONFIRMED'
-                            ? 'bg-[#e8f5f0] text-[#0a6662]'
+                            ? 'bg-[#ecfccb] text-[#4d7c0f]'
                             : order.fulfillmentState === 'FAILED'
                               ? 'bg-[#fef3f2] text-[#dc2626]'
                               : 'bg-[#fef3e2] text-[#9a5b13]'
@@ -138,7 +139,7 @@ function OrdersContent() {
                     <td className="py-3 text-right">
                       <Link
                         href={`/billing/orders/${order.orderId}`}
-                        className="inline-flex items-center gap-1 text-[13px] font-medium text-[#0a6662] hover:underline"
+                        className="inline-flex items-center gap-1 text-[13px] font-medium text-[#4d7c0f] hover:underline"
                       >
                         View
                         <ArrowRight className="h-3.5 w-3.5" strokeWidth={2} />

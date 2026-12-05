@@ -43,7 +43,7 @@ function StatusContent() {
             <span
               className={`flex h-10 w-10 items-center justify-center rounded-[10px] ${
                 status === 'ok'
-                  ? 'bg-[#e8f5f0] text-[#0a7c78]'
+                  ? 'bg-[#ecfccb] text-[#4d7c0f]'
                   : status === 'down'
                     ? 'bg-[#fef2f2] text-[#dc2626]'
                     : 'bg-[#f4f4f5] text-[#525252]'
@@ -73,7 +73,7 @@ function StatusContent() {
           <span
             className={`rounded-full px-3 py-1 font-[family-name:var(--font-mono)] text-[11.5px] font-medium ${
               status === 'ok'
-                ? 'bg-[#e8f5f0] text-[#0a6662]'
+                ? 'bg-[#ecfccb] text-[#4d7c0f]'
                 : status === 'down'
                   ? 'bg-[#fef2f2] text-[#dc2626]'
                   : 'bg-[#f4f4f5] text-[#525252]'

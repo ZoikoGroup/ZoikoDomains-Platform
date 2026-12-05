@@ -10,6 +10,7 @@ import {
 } from '@zoiko/shared';
 import { Lock, ShieldCheck } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
+import { Loader } from '@/components/ui/Loader';
 import { Input } from '@/components/ui/Input';
 import { PortalShell, usePortal } from '@/features/portal/PortalShell';
 import { listManagedDomains, type ManagedDomainDto } from '@/lib/domain-api';
@@ -192,7 +193,7 @@ function DnsSecurityInner() {
             onClick={() => setTab(t.id)}
             className={`cursor-pointer rounded-[6px] px-3 py-1.5 text-[13px] font-medium transition-colors ${
               tab === t.id
-                ? 'bg-[#0a7c78] text-white'
+                ? 'bg-[#D8EC36] font-semibold text-[#181a15]'
                 : 'bg-white text-[#525252] hover:bg-[#f4f4f5] hover:text-[#171717]'
             }`}
           >
@@ -202,7 +203,7 @@ function DnsSecurityInner() {
       </div>
 
       {loading || !bundle || !domain ? (
-        <p className="text-[14px] text-[#525252]">Loading DNS workspace...</p>
+        <Loader />
       ) : (
         <>
           {tab === 'dns' && (
@@ -586,7 +587,7 @@ function DnsSecurityInner() {
                         <p className="font-semibold">{c.productName} · {c.commonName}</p>
                         <p className="text-[12.5px] text-[#525252]">Validation: {c.validationMethod}</p>
                       </div>
-                      <span className="rounded-full bg-[#ecfdf5] px-2.5 py-0.5 text-[12px] font-medium text-[#047857]">{c.status}</span>
+                      <span className="rounded-full bg-[#ecfccb] px-2.5 py-0.5 text-[12px] font-medium text-[#4d7c0f]">{c.status}</span>
                     </li>
                   ))}
                   {bundle.sslCerts.length === 0 && <li className="py-4 text-[#737373]">No SSL certificates issued yet.</li>}
@@ -659,7 +660,7 @@ function DnsSecurityInner() {
                       <tr key={log.logId}>
                         <td className="py-2.5 pr-3 text-[#525252]">{new Date(log.createdAt).toLocaleString()}</td>
                         <td className="py-2.5 pr-3">
-                          <span className="inline-flex items-center gap-1 rounded-full bg-[#e6f5f4] px-2 py-0.5 text-[11.5px] font-medium text-[#0a7c78]">
+                          <span className="inline-flex items-center gap-1 rounded-full bg-[#ecfccb] px-2 py-0.5 text-[11.5px] font-medium text-[#4d7c0f]">
                             <ShieldCheck className="h-3 w-3" />
                             {log.category}
                           </span>

@@ -20,6 +20,7 @@ import type {
 } from '@zoiko/shared';
 import type { RegistrarAdapter } from '../registrar/types.js';
 import type { DomainRecord, Store } from '../store/types.js';
+import type { EmailService } from './email-service.js';
 import { ProblemError } from './errors.js';
 
 export const ZOIKO_DEFAULT_NAMESERVERS = ['ns1.zoikodomains.com', 'ns2.zoikodomains.com'];
@@ -53,6 +54,7 @@ export class DomainDnsService {
   constructor(
     private readonly store: Store,
     private readonly registrar: RegistrarAdapter,
+    private readonly emailService?: EmailService,
   ) {}
 
   private async requireDomain(tenantId: string, domainId: string): Promise<DomainRecord> {
@@ -243,6 +245,21 @@ export class DomainDnsService {
       });
     }
 
+    if (patch.registrarLock === false) {
+      void this.emailService
+        ?.sendSecurityAlertEmail({
+          userId: actor.userId,
+          to: actor.email,
+          name: actor.displayName,
+          domainName: updated.nameALabel,
+          actionTitle: 'Domain Lock Disabled',
+          summary: `Registrar transfer lock was disabled for ${updated.nameALabel}.`,
+          domainId,
+          eventKey: 'security.domain_unlocked',
+        })
+        .catch(() => undefined);
+    }
+
     return updated;
   }
 
@@ -277,6 +294,18 @@ export class DomainDnsService {
       summary: `Updated nameservers to ${nextNs.join(', ')}`,
       detail: { mode: input.mode, previous: domain.nameservers ?? [], next: nextNs },
     });
+
+    void this.emailService
+      ?.sendDnsOrSslNoticeEmail({
+        userId: actor.userId,
+        to: actor.email,
+        name: actor.displayName,
+        domainName: updated.nameALabel,
+        summary: `Nameservers updated for ${updated.nameALabel}.`,
+        domainId,
+        eventKey: 'dns.zone_changed',
+      })
+      .catch(() => undefined);
 
     return updated;
   }
@@ -328,6 +357,19 @@ export class DomainDnsService {
         applyToAllRoles: input.applyToAllRoles,
       },
     });
+
+    void this.emailService
+      ?.sendSecurityAlertEmail({
+        userId: actor.userId,
+        to: actor.email,
+        name: actor.displayName,
+        domainName: updated.nameALabel,
+        actionTitle: 'Domain Ownership Contact Updated',
+        summary: `Registrant or administrative contact details were updated for ${updated.nameALabel}.`,
+        domainId,
+        eventKey: 'security.ownership_changed',
+      })
+      .catch(() => undefined);
 
     return updated;
   }
@@ -509,6 +551,18 @@ export class DomainDnsService {
       detail: { recordCount: replaced.length },
     });
 
+    void this.emailService
+      ?.sendDnsOrSslNoticeEmail({
+        userId: actor.userId,
+        to: actor.email,
+        name: actor.displayName,
+        domainName: domain.nameALabel,
+        summary,
+        domainId,
+        eventKey: 'dns.zone_changed',
+      })
+      .catch(() => undefined);
+
     return replaced;
   }
 
@@ -550,6 +604,18 @@ export class DomainDnsService {
       summary,
       detail: { sourceHistoryId: historyId, recordCount: restored.length },
     });
+
+    void this.emailService
+      ?.sendDnsOrSslNoticeEmail({
+        userId: actor.userId,
+        to: actor.email,
+        name: actor.displayName,
+        domainName: domain.nameALabel,
+        summary,
+        domainId,
+        eventKey: 'dns.zone_changed',
+      })
+      .catch(() => undefined);
 
     return restored;
   }
@@ -726,6 +792,18 @@ export class DomainDnsService {
       detail: { sslId: cert.sslId, commonName, productCode: input.productCode, status },
     });
 
+    void this.emailService
+      ?.sendDnsOrSslNoticeEmail({
+        userId: actor.userId,
+        to: actor.email,
+        name: actor.displayName,
+        domainName: domain.nameALabel,
+        summary: `Provisioned ${productName} for ${commonName}.`,
+        domainId,
+        eventKey: 'ssl.provisioned',
+      })
+      .catch(() => undefined);
+
     return cert;
   }
 
@@ -757,6 +835,18 @@ export class DomainDnsService {
       summary: `Viewed EPP authorization code for ${domain.nameALabel}`,
       detail: {},
     });
+    void this.emailService
+      ?.sendSecurityAlertEmail({
+        userId: actor.userId,
+        to: actor.email,
+        name: actor.displayName,
+        domainName: domain.nameALabel,
+        actionTitle: 'EPP Authorization Code Viewed',
+        summary: `The EPP authorization (transfer) code for ${domain.nameALabel} was accessed.`,
+        domainId,
+        eventKey: 'security.auth_code_viewed',
+      })
+      .catch(() => undefined);
     return authCode;
   }
 
@@ -824,6 +914,18 @@ export class DomainDnsService {
       });
     }
 
+    void this.emailService
+      ?.sendSecurityAlertEmail({
+        userId: actor.userId,
+        to: actor.email,
+        name: actor.displayName,
+        domainName: clean,
+        actionTitle: 'Inbound Domain Transfer Initiated',
+        summary: `An inbound transfer for ${clean} has been initiated (reference: ${externalRef}).`,
+        eventKey: 'domain.transfer_initiated',
+      })
+      .catch(() => undefined);
+
     return { domainName: clean, status: 'INITIATED', externalRef };
   }
 
@@ -856,6 +958,18 @@ export class DomainDnsService {
       summary: `Deleted domain ${domain.nameALabel} (moved to redemption/deleted state)`,
       detail: {},
     });
+    void this.emailService
+      ?.sendSecurityAlertEmail({
+        userId: actor.userId,
+        to: actor.email,
+        name: actor.displayName,
+        domainName: updated.nameALabel,
+        actionTitle: 'Domain Deletion Requested',
+        summary: `${updated.nameALabel} was marked for deletion / cancellation.`,
+        domainId,
+        eventKey: 'domain.deleted_restored',
+      })
+      .catch(() => undefined);
     return updated;
   }
 
@@ -888,6 +1002,18 @@ export class DomainDnsService {
       summary: `Restored domain ${domain.nameALabel} to ACTIVE`,
       detail: { expiresAt },
     });
+    void this.emailService
+      ?.sendSecurityAlertEmail({
+        userId: actor.userId,
+        to: actor.email,
+        name: actor.displayName,
+        domainName: updated.nameALabel,
+        actionTitle: 'Domain Restored',
+        summary: `${updated.nameALabel} was restored to active status.`,
+        domainId,
+        eventKey: 'domain.deleted_restored',
+      })
+      .catch(() => undefined);
     return updated;
   }
 }

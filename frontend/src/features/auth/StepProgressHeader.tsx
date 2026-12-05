@@ -68,7 +68,7 @@ export function StepProgressHeader({
             className="relative h-1 overflow-hidden rounded-[2px] bg-[#e5e5e5]"
           >
             <div
-              className={`h-full w-full origin-left rounded-[2px] bg-[#0a7c78] transition-transform duration-[380ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
+              className={`h-full w-full origin-left rounded-[2px] bg-[#65a30d] transition-transform duration-[380ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
                 n <= step ? 'scale-x-100' : 'scale-x-0'
               }`}
             />

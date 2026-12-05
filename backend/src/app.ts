@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import {
   BatchCheckoutRequestSchema,
+  ChangePasswordSchema,
   CreateChildNameserverSchema,
   CreateDnsRecordSchema,
   CreateOrderRequestSchema,
@@ -19,7 +20,9 @@ import {
   UpdateDnsRecordSchema,
   UpdateDnssecSchema,
   UpdateDomainContactsSchema,
+  UpdateEmailPreferencesSchema,
   UpdateNameserversSchema,
+  UpdateProfileSchema,
   UpdateTldPricingRuleSchema,
   type AuthUser,
 } from '@zoiko/shared';
@@ -166,7 +169,36 @@ export function buildApp(
       : false,
   });
 
+  const rateBuckets = new Map<string, { count: number; resetAt: number }>();
+
+  function getRateRule(url: string): { bucket: string; limit: number; windowMs: number } | null {
+    const path = url.split('?')[0] ?? url;
+    if (!path.startsWith('/v1/')) return null;
+    if (
+      path === '/v1/auth/login' ||
+      path === '/v1/auth/admin/login' ||
+      path === '/v1/auth/signup' ||
+      path === '/v1/auth/verify-otp' ||
+      path.startsWith('/v1/auth/password/')
+    ) {
+      return { bucket: `auth:${path}`, limit: 20, windowMs: 60_000 };
+    }
+    if (path === '/v1/domains/availability') {
+      return { bucket: 'availability', limit: 120, windowMs: 60_000 };
+    }
+    return { bucket: 'api', limit: 300, windowMs: 60_000 };
+  }
+
   app.addHook('onRequest', async (req, reply) => {
+    reply.header('X-Content-Type-Options', 'nosniff');
+    reply.header('X-Frame-Options', 'DENY');
+    reply.header('Referrer-Policy', 'strict-origin-when-cross-origin');
+    reply.header('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    reply.header('X-XSS-Protection', '0');
+    if (isProd) {
+      reply.header('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
+
     const origin = req.headers.origin;
     if (origin) {
       reply.header('Access-Control-Allow-Origin', origin);
@@ -179,6 +211,32 @@ export function buildApp(
     reply.header('Access-Control-Allow-Headers', 'Content-Type, Idempotency-Key');
     if (req.method === 'OPTIONS') {
       return reply.code(204).send();
+    }
+
+    const rule = getRateRule(req.url);
+    if (rule) {
+      const now = Date.now();
+      if (rateBuckets.size > 5000) {
+        for (const [k, v] of rateBuckets.entries()) {
+          if (v.resetAt <= now) rateBuckets.delete(k);
+        }
+      }
+      const key = `${req.ip}:${rule.bucket}`;
+      const existing = rateBuckets.get(key);
+      if (!existing || existing.resetAt <= now) {
+        rateBuckets.set(key, { count: 1, resetAt: now + rule.windowMs });
+      } else {
+        existing.count += 1;
+        if (existing.count > rule.limit) {
+          const retryAfter = Math.max(1, Math.ceil((existing.resetAt - now) / 1000));
+          reply.header('Retry-After', String(retryAfter));
+          throw new ProblemError(
+            429,
+            'RATE_LIMIT_EXCEEDED',
+            'Too many requests. Please wait a moment and try again.',
+          );
+        }
+      }
     }
   });
 
@@ -320,6 +378,39 @@ export function buildApp(
       return { authenticated: false, user: null };
     }
     return { authenticated: true, user };
+  });
+
+  app.patch('/v1/auth/profile', async (req) => {
+    const user = await requireSession(req);
+    const parsed = UpdateProfileSchema.parse(req.body);
+    const updated = await authService.updateProfile(user.userId, parsed);
+    return { user: updated };
+  });
+
+  app.post('/v1/auth/password/change', async (req) => {
+    const user = await requireSession(req);
+    const parsed = ChangePasswordSchema.parse(req.body);
+    await authService.changePassword(user.userId, parsed, readCookie(req, SESSION_COOKIE));
+    return { ok: true };
+  });
+
+  app.get('/v1/account/email-preferences', async (req) => {
+    const user = await requireSession(req);
+    if (!adminStore) {
+      throw new ProblemError(503, 'STORE_UNAVAILABLE', 'Email preferences store is unavailable');
+    }
+    const preferences = await adminStore.getEmailPreferences(user.userId);
+    return { preferences };
+  });
+
+  app.put('/v1/account/email-preferences', async (req) => {
+    const user = await requireSession(req);
+    if (!adminStore) {
+      throw new ProblemError(503, 'STORE_UNAVAILABLE', 'Email preferences store is unavailable');
+    }
+    const body = UpdateEmailPreferencesSchema.parse(req.body);
+    const preferences = await adminStore.upsertEmailPreferences(user.userId, body);
+    return { preferences };
   });
 
   app.post('/v1/auth/password-reset/request', async (req) => {

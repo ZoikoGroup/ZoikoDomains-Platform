@@ -1,6 +1,7 @@
 import Stripe from 'stripe';
 import type { AuthUser } from '@zoiko/shared';
 import type { Store } from '../store/types.js';
+import type { EmailService } from './email-service.js';
 import { ProblemError } from './errors.js';
 
 export interface StripeIntentSnapshot {
@@ -123,7 +124,7 @@ export class PaymentService {
   constructor(
     private readonly store: Store,
     private readonly gateway: StripeGateway | null,
-    private readonly opts: { publishableKey?: string; webhookSecret?: string } = {},
+    private readonly opts: { publishableKey?: string; webhookSecret?: string; emailService?: EmailService } = {},
   ) {}
 
   isConfigured(): boolean {
@@ -297,6 +298,22 @@ export class PaymentService {
           await this.store.updateOrder(order.tenantId, order.orderId, { paymentState: 'VOIDED' });
         } else if (event.type === 'payment_intent.payment_failed' && order.paymentState === 'AUTHORIZED') {
           await this.store.updateOrder(order.tenantId, order.orderId, { paymentState: 'FAILED' });
+          if (this.opts.emailService) {
+            try {
+              const owner = await this.store.findOwnerEmailByTenant(order.tenantId);
+              if (owner) {
+                await this.opts.emailService.sendPaymentVoidedEmail({
+                  userId: owner.userId,
+                  to: owner.email,
+                  name: owner.displayName,
+                  domainName: order.domainName,
+                  reason: 'Payment authorization failed at the card issuer.',
+                });
+              }
+            } catch {
+              // Non-blocking
+            }
+          }
         } else if (event.type === 'charge.dispute.created') {
           await this.store.createNotification({
             tenantId: order.tenantId,
