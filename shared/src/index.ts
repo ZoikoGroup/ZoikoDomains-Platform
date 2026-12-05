@@ -697,6 +697,7 @@ export interface AuthUser {
   onboardingCompleted: boolean;
   twoFactorEnabled: boolean;
   twoFactorMethod?: 'authenticator' | 'sms';
+  role?: 'customer' | 'admin';
   isFirstLogin?: boolean;
   authProvider: 'zoiko-id-stub' | 'zoiko-id-oidc' | 'google' | 'github';
 }
@@ -725,6 +726,8 @@ export interface QuoteDto {
   unitPriceMinor: number;
   renewalMinor: number;
   totalMinor: number;
+  wholesaleUnitMinor?: number | null;
+  commissionBps?: number | null;
   currency: string;
   premium: boolean;
   sponsorId: string;
@@ -743,12 +746,15 @@ export interface OrderDto {
   domainName: string;
   years: number;
   totalMinor: number;
+  wholesaleTotalMinor?: number | null;
+  commissionBps?: number | null;
   currency: string;
   autoRenew: boolean;
   paymentState: OrderPaymentState;
   fulfillmentState: OrderFulfillmentState;
   operationId: string | null;
   domainId: string | null;
+  stripePaymentIntentId?: string | null;
   consentVersion: string;
   acceptedAt: string;
   createdAt: string;
@@ -781,9 +787,268 @@ export const CreateOrderRequestSchema = z.object({
     error: 'Accept the registration agreement and renewal terms to continue',
   }),
   autoRenew: z.boolean().default(false),
+  paymentIntentId: z.string().min(1).optional(),
 });
 
 export type CreateOrderRequest = z.infer<typeof CreateOrderRequestSchema>;
+
+export const CreatePaymentIntentRequestSchema = z.object({
+  quoteIds: z.array(z.string().uuid('Invalid quote identifier')).min(1).max(20),
+  savePaymentMethod: z.boolean().default(false),
+});
+
+export type CreatePaymentIntentRequest = z.infer<typeof CreatePaymentIntentRequestSchema>;
+
+export const BatchCheckoutRequestSchema = z.object({
+  items: z
+    .array(
+      z.object({
+        quoteId: z.string().uuid('Invalid quote identifier'),
+        autoRenew: z.boolean().default(false),
+      }),
+    )
+    .min(1)
+    .max(20),
+  acceptedTerms: z.literal(true, {
+    error: 'Accept the registration agreement and non-refundable terms to continue',
+  }),
+  paymentIntentId: z.string().min(1).optional(),
+});
+
+export type PricingRoundingMode = 'EXACT' | 'CEIL_99';
+
+export interface TldPricingRuleDto {
+  tld: string;
+  commissionBps: number;
+  minMarginMinor: number;
+  roundingMode: PricingRoundingMode;
+  active: boolean;
+  updatedAt: string;
+}
+
+export const UpdateTldPricingRuleSchema = z.object({
+  commissionBps: z.number().int().min(0, 'Commission cannot be negative').max(50000, 'Max 500%'),
+  minMarginMinor: z.number().int().min(0).max(1_000_000).default(0),
+  roundingMode: z.enum(['EXACT', 'CEIL_99']).default('EXACT'),
+  active: z.boolean().default(true),
+});
+
+export type UpdateTldPricingRuleInput = z.infer<typeof UpdateTldPricingRuleSchema>;
+
+export interface AdminAuditLogDto {
+  auditId: string;
+  actorUserId: string;
+  actorEmail: string;
+  action: string;
+  target: string;
+  detail: Record<string, unknown>;
+  createdAt: string;
+}
+
+export const DNS_RECORD_TYPES = ['A', 'AAAA', 'CNAME', 'MX', 'TXT', 'SRV', 'CAA', 'NS'] as const;
+export type DnsRecordType = (typeof DNS_RECORD_TYPES)[number];
+
+export interface DnsRecordDto {
+  recordId: string;
+  domainId: string;
+  type: DnsRecordType;
+  name: string;
+  value: string;
+  ttl: number;
+  priority: number | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+const hostnameRegex = /^(?=.{1,253}$)(?:@|\*|(?:\*\.)?[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?(?:\.[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?)*)$/i;
+const fqdnRegex = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i;
+
+export const CreateDnsRecordSchema = z.object({
+  type: z.enum(DNS_RECORD_TYPES),
+  name: z.string().trim().min(1, 'Host name is required').max(253).regex(hostnameRegex, 'Invalid DNS host name'),
+  value: z.string().trim().min(1, 'Record value is required').max(2000),
+  ttl: z.coerce.number().int().min(60, 'Minimum TTL is 60s').max(86400, 'Maximum TTL is 86400s').default(3600),
+  priority: z.coerce.number().int().min(0).max(65535).nullable().optional(),
+});
+export type CreateDnsRecordInput = z.infer<typeof CreateDnsRecordSchema>;
+
+export const UpdateDnsRecordSchema = CreateDnsRecordSchema.partial().refine(
+  (d) => Object.keys(d).length > 0,
+  'Provide at least one field to update',
+);
+export type UpdateDnsRecordInput = z.infer<typeof UpdateDnsRecordSchema>;
+
+export const UpdateNameserversSchema = z.object({
+  mode: z.enum(['ZOIKO_DEFAULT', 'CUSTOM']).default('CUSTOM'),
+  nameservers: z
+    .array(z.string().trim().toLowerCase().regex(fqdnRegex, 'Enter a valid nameserver hostname (e.g. ns1.example.com)'))
+    .min(2, 'At least 2 nameservers are required')
+    .max(6, 'Maximum 6 nameservers allowed')
+    .optional(),
+});
+export type UpdateNameserversInput = z.infer<typeof UpdateNameserversSchema>;
+
+export const DomainContactSchema = z.object({
+  firstName: z.string().trim().min(1).max(80),
+  lastName: z.string().trim().min(1).max(80),
+  email: z.string().trim().email().max(150),
+  phone: z.string().trim().min(6).max(32),
+  organization: z.string().trim().max(120).optional().default(''),
+  addressLine1: z.string().trim().min(2).max(160),
+  city: z.string().trim().min(1).max(100),
+  stateRegion: z.string().trim().max(100).optional().default(''),
+  postalCode: z.string().trim().min(2).max(24),
+  country: z.string().trim().length(2, 'Use 2-letter ISO country code').transform((c) => c.toUpperCase()),
+});
+export type DomainContactDto = z.infer<typeof DomainContactSchema>;
+
+export interface DomainContactsDto {
+  registrant?: DomainContactDto;
+  admin?: DomainContactDto;
+  tech?: DomainContactDto;
+  billing?: DomainContactDto;
+}
+
+export const UpdateDomainContactsSchema = z.object({
+  registrant: DomainContactSchema,
+  applyToAllRoles: z.boolean().default(true),
+  admin: DomainContactSchema.optional(),
+  tech: DomainContactSchema.optional(),
+  billing: DomainContactSchema.optional(),
+});
+export type UpdateDomainContactsInput = z.infer<typeof UpdateDomainContactsSchema>;
+
+export const DnssecDsRecordSchema = z.object({
+  keyTag: z.coerce.number().int().min(1).max(65535),
+  algorithm: z.coerce.number().int().min(1).max(255),
+  digestType: z.coerce.number().int().min(1).max(255),
+  digest: z.string().trim().regex(/^[0-9a-fA-F]{32,128}$/, 'Digest must be hex (32-128 chars)'),
+});
+export type DnssecDsRecordDto = z.infer<typeof DnssecDsRecordSchema>;
+
+export const UpdateDnssecSchema = z.object({
+  enabled: z.boolean(),
+  dsRecords: z.array(DnssecDsRecordSchema).max(8).optional(),
+});
+export type UpdateDnssecInput = z.infer<typeof UpdateDnssecSchema>;
+
+export interface ChildNameserverDto {
+  childNsId: string;
+  domainId: string;
+  hostname: string;
+  ipAddresses: string[];
+  createdAt: string;
+}
+
+const ipRegex = /^(?:(?:\d{1,3}\.){3}\d{1,3}|[0-9a-fA-F:]{2,39})$/;
+export const CreateChildNameserverSchema = z.object({
+  prefix: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .min(1, 'Prefix required (e.g. ns1)')
+    .max(63)
+    .regex(/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/, 'Invalid host prefix'),
+  ipAddresses: z
+    .array(z.string().trim().regex(ipRegex, 'Enter valid IPv4 or IPv6 address'))
+    .min(1, 'At least one IP address is required')
+    .max(6),
+});
+export type CreateChildNameserverInput = z.infer<typeof CreateChildNameserverSchema>;
+
+export interface DomainRedirectDto {
+  redirectId: string;
+  domainId: string;
+  sourceHost: string;
+  targetUrl: string;
+  redirectType: 301 | 302;
+  forwardPath: boolean;
+  createdAt: string;
+}
+
+export const CreateRedirectSchema = z.object({
+  sourceHost: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .min(1)
+    .max(120)
+    .regex(/^(?:@|[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9-]+)*)$/, 'Use @ or a valid subdomain'),
+  targetUrl: z
+    .string()
+    .trim()
+    .url('Enter a valid URL starting with https:// or http://')
+    .refine((u) => /^https?:\/\//i.test(u), 'Only http:// and https:// URLs are allowed'),
+  redirectType: z.coerce.number().int().refine((v) => v === 301 || v === 302, 'Use 301 or 302').default(301),
+  forwardPath: z.boolean().default(true),
+});
+export type CreateRedirectInput = z.infer<typeof CreateRedirectSchema>;
+
+export interface DomainSslCertDto {
+  sslId: string;
+  domainId: string;
+  commonName: string;
+  productName: string;
+  status: 'PENDING_VALIDATION' | 'ACTIVE' | 'EXPIRED' | 'REVOKED';
+  validationMethod: string;
+  issuedAt: string | null;
+  expiresAt: string | null;
+  createdAt: string;
+}
+
+export const OrderSslSchema = z.object({
+  productCode: z.enum(['ZOIKO_DV_SINGLE', 'ZOIKO_DV_WILDCARD']).default('ZOIKO_DV_SINGLE'),
+  validationMethod: z.enum(['DNS', 'HTTP']).default('DNS'),
+});
+export type OrderSslInput = z.infer<typeof OrderSslSchema>;
+
+export interface DnsHistoryEntryDto {
+  historyId: string;
+  domainId: string;
+  actorEmail: string;
+  changeType: string;
+  summary: string;
+  snapshot: DnsRecordDto[];
+  createdAt: string;
+}
+
+export type DomainActivityCategory =
+  | 'NAMESERVERS'
+  | 'OWNERSHIP'
+  | 'PRIVACY'
+  | 'LOCK'
+  | 'DNS_RECORDS'
+  | 'CHILD_NS'
+  | 'REDIRECTS'
+  | 'DNSSEC'
+  | 'SUBDOMAINS'
+  | 'SSL'
+  | 'DNS_RESET'
+  | 'AUTO_RENEW'
+  | 'AUTH_CODE'
+  | 'TRANSFER'
+  | 'LIFECYCLE';
+
+export const TransferDomainSchema = z.object({
+  domainName: z.string().trim().min(3, 'Enter a valid domain name').max(253),
+  authCode: z.string().trim().min(4, 'EPP / Authorization code is required').max(128),
+  years: z.coerce.number().int().min(1).max(10).default(1),
+  autoRenew: z.boolean().default(true),
+});
+export type TransferDomainInput = z.infer<typeof TransferDomainSchema>;
+
+export interface DomainActivityLogDto {
+  logId: string;
+  domainId: string;
+  actorEmail: string;
+  category: DomainActivityCategory;
+  action: string;
+  summary: string;
+  detail: Record<string, unknown>;
+  createdAt: string;
+}
+
+export type BatchCheckoutRequest = z.infer<typeof BatchCheckoutRequestSchema>;
 
 export type ExtensionCategory =
   | 'Business & commerce'

@@ -1,16 +1,22 @@
 'use client';
 
-import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { ArrowLeft, Check, CheckCircle2, Lock, ShieldCheck } from 'lucide-react';
 import { findTldPolicy, formatMoneyMinor, type OrderDto, type QuoteDto } from '@zoiko/shared';
 import { Button } from '@/components/ui/Button';
+import { StripePaymentBox } from '@/features/checkout/StripePaymentBox';
 import { PurchaseStepper } from '@/features/dashboard/PurchaseStepper';
 import { RequirementsBadge } from '@/features/dashboard/RequirementsBadge';
 import { PortalShell, usePortal } from '@/features/portal/PortalShell';
 import { clearCartDomains, getCartItems } from '@/lib/cart-store';
-import { createOrderFromQuote, getQuote } from '@/lib/domain-api';
+import {
+  checkoutBatch,
+  createPaymentIntent,
+  getPaymentConfig,
+  getQuote,
+} from '@/lib/domain-api';
 
 function MultiCheckoutInner() {
   const router = useRouter();
@@ -37,7 +43,21 @@ function MultiCheckoutInner() {
   const [completedOrders, setCompletedOrders] = useState<OrderDto[]>([]);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
-  const idempotencyKeysRef = useRef<Map<string, string>>(new Map());
+  const [paymentConfig, setPaymentConfig] = useState<{
+    configured: boolean;
+    publishableKey: string | null;
+  }>({ configured: false, publishableKey: null });
+  const [clientSecret, setClientSecret] = useState<string | null>(null);
+  const [intentLoading, setIntentLoading] = useState(false);
+  const [intentError, setIntentError] = useState<string | null>(null);
+
+  const checkoutKeyRef = useRef(
+    `chk-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+  );
+  const confirmStripeRef = useRef<(() => Promise<string>) | null>(null);
+  const bindStripeConfirm = useCallback((fn: (() => Promise<string>) | null) => {
+    confirmStripeRef.current = fn;
+  }, []);
 
   useEffect(() => {
     if (quoteIds.length === 0) {
@@ -76,6 +96,42 @@ function MultiCheckoutInner() {
     };
   }, [quoteIds]);
 
+  const anyAutoRenew = useMemo(
+    () => Object.values(autoRenewByQuote).some(Boolean),
+    [autoRenewByQuote],
+  );
+
+  useEffect(() => {
+    if (quotes.length === 0) return;
+    let active = true;
+    setIntentLoading(true);
+    setIntentError(null);
+
+    void getPaymentConfig()
+      .then(async (cfg) => {
+        if (!active) return;
+        setPaymentConfig(cfg);
+        if (!cfg.configured) return;
+        const intent = await createPaymentIntent({
+          quoteIds: quotes.map((q) => q.quoteId),
+          savePaymentMethod: anyAutoRenew,
+        });
+        if (!active) return;
+        setClientSecret(intent.clientSecret);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setIntentError(err instanceof Error ? err.message : 'Unable to prepare payment form');
+      })
+      .finally(() => {
+        if (active) setIntentLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [quotes, anyAutoRenew]);
+
   useEffect(() => {
     const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(timer);
@@ -109,24 +165,26 @@ function MultiCheckoutInner() {
     }
 
     setSubmitting(true);
-    const created: OrderDto[] = [];
     try {
-      for (const q of quotes) {
-        let key = idempotencyKeysRef.current.get(q.quoteId);
-        if (!key) {
-          key = `ord-${q.quoteId.slice(0, 8)}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-          idempotencyKeysRef.current.set(q.quoteId, key);
+      let paymentIntentId: string | undefined;
+      if (paymentConfig.configured) {
+        if (!confirmStripeRef.current) {
+          throw new Error('Payment form is still loading. Please try again in a moment.');
         }
-        const { order } = await createOrderFromQuote(
-          {
-            quoteId: q.quoteId,
-            acceptedTerms: true,
-            autoRenew: Boolean(autoRenewByQuote[q.quoteId]),
-          },
-          key,
-        );
-        created.push(order);
+        paymentIntentId = await confirmStripeRef.current();
       }
+
+      const { orders: created } = await checkoutBatch(
+        {
+          items: quotes.map((q) => ({
+            quoteId: q.quoteId,
+            autoRenew: Boolean(autoRenewByQuote[q.quoteId]),
+          })),
+          acceptedTerms: true,
+          paymentIntentId,
+        },
+        checkoutKeyRef.current,
+      );
 
       clearCartDomains(quotes.map((q) => q.domainName));
       await refreshNotifications();
@@ -137,10 +195,6 @@ function MultiCheckoutInner() {
       }
       setCompletedOrders(created);
     } catch (err) {
-      if (created.length > 0) {
-        clearCartDomains(created.map((o) => o.domainName));
-        await refreshNotifications();
-      }
       setSubmitError(err instanceof Error ? err.message : 'Unable to complete checkout');
     } finally {
       setSubmitting(false);
@@ -366,6 +420,15 @@ function MultiCheckoutInner() {
               </div>
             </div>
           </section>
+
+          <StripePaymentBox
+            configured={paymentConfig.configured}
+            publishableKey={paymentConfig.publishableKey}
+            clientSecret={clientSecret}
+            loading={intentLoading}
+            error={intentError}
+            onBindConfirm={bindStripeConfirm}
+          />
 
           <section className="rounded-[12px] border border-[#e5e5e5] bg-white p-5 shadow-[0_1px_3px_rgba(0,0,0,0.04)]">
             <label className="flex cursor-pointer items-start gap-2.5 select-none">

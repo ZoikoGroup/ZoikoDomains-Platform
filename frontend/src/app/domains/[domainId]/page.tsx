@@ -1,217 +1,555 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
-import { ArrowLeft, RotateCw, Shield } from 'lucide-react';
+import type { DomainContactDto } from '@zoiko/shared';
+import { ArrowLeft, ExternalLink, Lock, Shield, ShieldCheck, Unlock } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
+import { Input } from '@/components/ui/Input';
 import { PortalShell, usePortal } from '@/features/portal/PortalShell';
+import { createQuote, updateDomainSettings } from '@/lib/domain-api';
 import {
-  createQuote,
-  getManagedDomain,
-  updateDomainSettings,
-  type ManagedDomainDto,
-} from '@/lib/domain-api';
+  deleteManagedDomain,
+  getDomainAuthCode,
+  getDomainManagementBundle,
+  restoreManagedDomain,
+  updateDomainContacts,
+  type DomainManagementBundleDto,
+} from '@/lib/domain-dns-api';
+
+const EMPTY_CONTACT: DomainContactDto = {
+  firstName: '',
+  lastName: '',
+  email: '',
+  phone: '',
+  organization: '',
+  addressLine1: '',
+  city: '',
+  stateRegion: '',
+  postalCode: '',
+  country: 'US',
+};
+
+function ExpiryRing({ expiresAt }: { expiresAt: string | null }) {
+  const target = expiresAt ? new Date(expiresAt) : null;
+  const now = new Date();
+  const daysLeft = target ? Math.max(0, Math.ceil((target.getTime() - now.getTime()) / (1000 * 60 * 60 * 24))) : 365;
+  const progress = Math.min(1, Math.max(0.08, daysLeft / 365));
+  const radius = 32;
+  const circumference = 2 * Math.PI * radius;
+  const dashOffset = circumference * (1 - progress);
+
+  return (
+    <div className="relative flex h-20 w-20 shrink-0 items-center justify-center">
+      <svg className="h-20 w-20 -rotate-90" viewBox="0 0 80 80">
+        <circle cx="40" cy="40" r={radius} fill="none" stroke="#e5e7eb" strokeWidth="6" />
+        <circle
+          cx="40"
+          cy="40"
+          r={radius}
+          fill="none"
+          stroke="#0a7c78"
+          strokeWidth="6"
+          strokeLinecap="round"
+          strokeDasharray={circumference}
+          strokeDashoffset={dashOffset}
+        />
+      </svg>
+      <svg
+        className="absolute h-8 w-8 text-[#0a7c78]"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+      >
+        <circle cx="12" cy="12" r="10" />
+        <line x1="2" y1="12" x2="22" y2="12" />
+        <line x1="12" y1="2" x2="12" y2="22" />
+        <path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20" />
+        <path d="M3.6 7.5h16.8" />
+        <path d="M3.6 16.5h16.8" />
+      </svg>
+    </div>
+  );
+}
+
+function ToggleSwitch({
+  checked,
+  disabled,
+  onChange,
+  label,
+}: {
+  checked: boolean;
+  disabled?: boolean;
+  onChange: () => void;
+  label: string;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      disabled={disabled}
+      onClick={onChange}
+      className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+        checked ? 'bg-[#0a7c78]' : 'bg-[#d4d4d4]'
+      }`}
+    >
+      <span
+        className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
+          checked ? 'translate-x-6' : 'translate-x-1'
+        }`}
+      />
+    </button>
+  );
+}
 
 function DomainDetailContent() {
   const params = useParams<{ domainId: string }>();
   const router = useRouter();
-  const { refreshNotifications } = usePortal();
+  const { refreshNotifications, notify } = usePortal();
 
-  const [domain, setDomain] = useState<ManagedDomainDto | null>(null);
+  const [bundle, setBundle] = useState<DomainManagementBundleDto | null>(null);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [savingKey, setSavingKey] = useState<string | null>(null);
-  const [renewing, setRenewing] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [authCode, setAuthCode] = useState<string | null>(null);
+  const [editingOwnership, setEditingOwnership] = useState(false);
+  const [contact, setContact] = useState<DomainContactDto>(EMPTY_CONTACT);
 
-  useEffect(() => {
-    let active = true;
+  const loadBundle = useCallback(async () => {
     setLoading(true);
-    setError(null);
-    void getManagedDomain(params.domainId)
-      .then((d) => {
-        if (active) setDomain(d);
-      })
-      .catch((err) => {
-        if (active) setError(err instanceof Error ? err.message : 'Unable to load domain');
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => {
-      active = false;
-    };
+    setLoadError(null);
+    try {
+      const data = await getDomainManagementBundle(params.domainId);
+      setBundle(data);
+      if (data.domain.contacts?.registrant) {
+        setContact(data.domain.contacts.registrant);
+      }
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Unable to load domain details');
+    } finally {
+      setLoading(false);
+    }
   }, [params.domainId]);
 
-  async function toggleSetting(
-    field: 'autoRenew' | 'registrarLock' | 'dnssecEnabled' | 'privacyEnabled',
-  ) {
-    if (!domain) return;
-    setSavingKey(field);
-    setError(null);
+  useEffect(() => {
+    void loadBundle();
+  }, [loadBundle]);
+
+  async function runAction(key: string, fn: () => Promise<void>, successMessage: string) {
+    setBusy(key);
     try {
-      const updated = await updateDomainSettings(domain.domainId, {
-        [field]: !domain[field],
-      });
-      setDomain(updated);
+      await fn();
+      notify({ type: 'success', message: successMessage });
+      await loadBundle();
       await refreshNotifications();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to update setting');
+      notify({ type: 'error', message: err instanceof Error ? err.message : 'Action failed' });
     } finally {
-      setSavingKey(null);
+      setBusy(null);
     }
   }
 
   async function handleRenewNow() {
-    if (!domain) return;
-    setRenewing(true);
-    setError(null);
+    if (!bundle) return;
+    setBusy('renew');
     try {
       const quote = await createQuote({
-        domainName: domain.nameALabel,
+        domainName: bundle.domain.nameALabel,
         operation: 'RENEW',
         years: 1,
       });
       router.push(`/checkout/${quote.quoteId}`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to prepare renewal quote');
+      notify({ type: 'error', message: err instanceof Error ? err.message : 'Unable to prepare renewal quote' });
     } finally {
-      setRenewing(false);
+      setBusy(null);
     }
   }
 
-  if (loading) {
-    return <p className="text-[14px] text-[#525252]">Loading domain details</p>;
+  if (loading && !bundle) {
+    return <p className="text-[14px] text-[#525252]">Loading domain overview...</p>;
   }
 
-  if (!domain) {
+  if (!bundle) {
     return (
       <div className="space-y-4">
-        <div
-          role="alert"
-          className="rounded-[10px] border border-[#dc2626]/25 bg-[#dc2626]/[0.05] px-4 py-3 text-[13px] text-[#dc2626]"
-        >
-          {error ?? 'Domain not found'}
+        <div className="rounded-[10px] border border-[#fecaca] bg-[#fef2f2] px-4 py-3 text-[13.5px] text-[#b91c1c]">
+          {loadError ?? 'Domain not found'}
         </div>
-        <Link href="/domains" className="text-[13px] font-medium text-[#0a6662] hover:underline">
-          Back to My domains
+        <Link href="/domains" className="inline-flex items-center gap-1.5 text-[13.5px] font-medium text-[#0a7c78]">
+          <ArrowLeft className="h-4 w-4" />
+          Back to My Domains
         </Link>
       </div>
     );
   }
 
-  const controls: Array<{
-    key: 'autoRenew' | 'registrarLock' | 'dnssecEnabled' | 'privacyEnabled';
-    label: string;
-    description: string;
-    enabled: boolean;
-  }> = [
-    {
-      key: 'registrarLock',
-      label: 'Registrar transfer lock',
-      description: 'Prevents unauthorized outbound domain transfers without explicit unlock.',
-      enabled: domain.registrarLock,
-    },
-    {
-      key: 'autoRenew',
-      label: 'Auto-renewal',
-      description: 'Automatically schedule renewal before registration expiration.',
-      enabled: domain.autoRenew,
-    },
-    {
-      key: 'dnssecEnabled',
-      label: 'DNSSEC protection',
-      description: 'Included cryptographic DNS authentication via authoritative providers.',
-      enabled: domain.dnssecEnabled,
-    },
-    {
-      key: 'privacyEnabled',
-      label: 'Registration data redaction',
-      description: 'Included privacy/redaction where permitted by registry policy.',
-      enabled: domain.privacyEnabled,
-    },
-  ];
+  const { domain, contactVerificationStatus } = bundle;
+  const registrant = domain.contacts?.registrant;
+  const formattedExpiry = domain.expiresAt ? new Date(domain.expiresAt).toISOString().slice(0, 10) : '—';
+  const daysLeft = domain.expiresAt
+    ? Math.max(0, Math.ceil((new Date(domain.expiresAt).getTime() - Date.now()) / (1000 * 60 * 60 * 24)))
+    : null;
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#e5e5e5] pb-4">
-        <div>
-          <Link
-            href="/domains"
-            className="inline-flex items-center gap-1 text-[12.5px] font-medium text-[#525252] hover:text-[#171717]"
+      <div>
+        <Link
+          href="/domains"
+          className="inline-flex items-center gap-1.5 text-[13px] font-medium text-[#525252] hover:text-[#171717]"
+        >
+          <ArrowLeft className="h-3.5 w-3.5" />
+          My Domains
+        </Link>
+
+        <div className="mt-2 flex flex-wrap items-center gap-2.5">
+          <h1 className="text-[24px] font-semibold tracking-[-0.02em] text-[#171717]">
+            {domain.nameULabel}
+          </h1>
+          <a
+            href={`https://${domain.nameALabel}`}
+            target="_blank"
+            rel="noreferrer"
+            aria-label={`Open ${domain.nameULabel}`}
+            className="text-[#737373] hover:text-[#171717]"
           >
-            <ArrowLeft className="h-3.5 w-3.5" strokeWidth={1.75} />
-            Back to My domains
-          </Link>
-          <div className="mt-1.5 flex items-center gap-3">
-            <h1 className="font-[family-name:var(--font-mono)] text-[22px] font-semibold text-[#171717]">
-              {domain.nameULabel}
-            </h1>
-            <span className="rounded-full bg-[#e8f5f0] px-2.5 py-0.5 text-[12px] font-medium text-[#0a6662]">
-              {domain.lifecycleState}
-            </span>
-          </div>
-          <p className="mt-0.5 text-[13px] text-[#525252]">
-            Expires:{' '}
-            <span className="font-[family-name:var(--font-mono)] text-[#171717]">
-              {domain.expiresAt ? new Date(domain.expiresAt).toLocaleDateString() : '—'}
-            </span>
-          </p>
+            <ExternalLink className="h-4 w-4" />
+          </a>
         </div>
 
-        <Button
-          type="button"
-          variant="primary"
-          loading={renewing}
-          loadingText="Preparing renewal"
-          onClick={() => void handleRenewNow()}
-          className="h-10 gap-2 px-4 text-[13.5px]"
-        >
-          <RotateCw className="h-4 w-4" strokeWidth={1.75} />
-          Renew 1 year
-        </Button>
+        <div className="mt-2 flex items-center gap-2">
+          <span
+            className={`rounded-full px-2.5 py-0.5 text-[12px] font-medium ${
+              domain.lifecycleState === 'DELETED'
+                ? 'bg-[#fef2f2] text-[#b91c1c]'
+                : 'bg-[#ecfdf5] text-[#047857]'
+            }`}
+          >
+            {domain.lifecycleState}
+          </span>
+          <span
+            title={domain.registrarLock ? 'Domain Locked' : 'Domain Unlocked'}
+            className={`inline-flex h-6 w-6 items-center justify-center rounded-full ${
+              domain.registrarLock ? 'bg-[#ecfdf5] text-[#047857]' : 'bg-[#fef3c7] text-[#b45309]'
+            }`}
+          >
+            {domain.registrarLock ? <Lock className="h-3.5 w-3.5" /> : <Unlock className="h-3.5 w-3.5" />}
+          </span>
+        </div>
       </div>
 
-      {error && (
-        <div
-          role="alert"
-          className="rounded-[10px] border border-[#dc2626]/25 bg-[#dc2626]/[0.05] px-4 py-3 text-[13px] text-[#dc2626]"
-        >
-          {error}
-        </div>
-      )}
-
-      <section className="rounded-[12px] border border-[#e5e5e5] bg-white p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
-        <div className="flex items-center gap-2 border-b border-[#eeeeee] pb-3.5">
-          <Shield className="h-4 w-4 text-[#0a7c78]" strokeWidth={1.75} />
-          <h2 className="text-[16px] font-semibold text-[#171717]">
-            Security &amp; lifecycle controls
-          </h2>
-        </div>
-
-        <div className="mt-4 divide-y divide-[#f4f4f5]">
-          {controls.map((c) => (
-            <div
-              key={c.key}
-              className="flex flex-wrap items-center justify-between gap-4 py-4 first:pt-1 last:pb-1"
-            >
+      <div className="grid gap-6 lg:grid-cols-[340px_1fr]">
+        {/* Left column: Expiration ring + Auto-renewal + Lifecycle */}
+        <div className="space-y-4">
+          <div className="rounded-[12px] border border-[#e5e5e5] bg-white p-6 space-y-5 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+            <div className="flex items-center gap-4">
+              <ExpiryRing expiresAt={domain.expiresAt} />
               <div>
-                <div className="text-[14px] font-medium text-[#171717]">{c.label}</div>
-                <p className="mt-0.5 text-[12.5px] text-[#525252]">{c.description}</p>
+                <p className="text-[12.5px] font-medium text-[#737373]">Expiration date</p>
+                <p className="mt-0.5 text-[22px] font-semibold tracking-[-0.01em] text-[#171717]">
+                  {formattedExpiry}
+                </p>
+                {daysLeft !== null && (
+                  <p className="text-[12px] text-[#525252]">{daysLeft} days remaining</p>
+                )}
+                <button
+                  type="button"
+                  disabled={busy === 'renew'}
+                  onClick={() => void handleRenewNow()}
+                  className="mt-1 cursor-pointer text-[13.5px] font-medium text-[#0a7c78] hover:underline disabled:opacity-50"
+                >
+                  {busy === 'renew' ? 'Preparing quote...' : 'Renew'}
+                </button>
               </div>
-              <Button
-                type="button"
-                variant={c.enabled ? 'primary' : 'secondary'}
-                loading={savingKey === c.key}
-                onClick={() => void toggleSetting(c.key)}
-                className="h-9 min-w-[96px] px-3.5 text-[12.5px]"
-              >
-                {c.enabled ? 'Enabled' : 'Disabled'}
-              </Button>
             </div>
-          ))}
+
+            <div className="flex items-center justify-between border-t border-[#eeeeee] pt-4">
+              <span className="text-[14px] font-medium text-[#171717]">Auto-renewal</span>
+              <ToggleSwitch
+                checked={domain.autoRenew}
+                disabled={busy === 'autoRenew'}
+                label="Toggle auto-renewal"
+                onChange={() =>
+                  void runAction(
+                    'autoRenew',
+                    async () => {
+                      await updateDomainSettings(domain.domainId, { autoRenew: !domain.autoRenew });
+                    },
+                    `Auto-renewal ${!domain.autoRenew ? 'enabled' : 'disabled'}.`,
+                  )
+                }
+              />
+            </div>
+
+            <div className="border-t border-[#eeeeee] pt-4 space-y-2.5">
+              <Link
+                href={`/dns-security?domainId=${domain.domainId}`}
+                className="flex w-full items-center justify-center gap-2 rounded-[8px] bg-[#0a7c78] px-4 py-2.5 text-[13.5px] font-medium text-white hover:bg-[#086662]"
+              >
+                <Shield className="h-4 w-4" />
+                Manage DNS &amp; Security
+              </Link>
+              <Link
+                href={`/dns-security?domainId=${domain.domainId}&tab=logs`}
+                className="flex w-full items-center justify-center rounded-[8px] border border-[#e5e5e5] bg-white px-4 py-2 text-[13px] font-medium text-[#171717] hover:bg-[#f4f4f5]"
+              >
+                View Activity Logs ({bundle.activityLogs.length})
+              </Link>
+            </div>
+          </div>
+
+          <div className="rounded-[12px] border border-[#e5e5e5] bg-white p-5 space-y-2.5 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+            <h2 className="text-[14.5px] font-semibold text-[#171717]">Domain Lifecycle</h2>
+            <p className="text-[12.5px] text-[#525252]">
+              {domain.lifecycleState === 'DELETED'
+                ? 'This domain is deleted/in redemption and can be restored.'
+                : 'Disable Domain Lock before deleting this domain.'}
+            </p>
+            {domain.lifecycleState === 'DELETED' ? (
+              <Button
+                fullWidth
+                loading={busy === 'restore-domain'}
+                loadingText="Restoring"
+                onClick={() =>
+                  void runAction(
+                    'restore-domain',
+                    async () => {
+                      await restoreManagedDomain(domain.domainId);
+                    },
+                    'Domain restored to ACTIVE.',
+                  )
+                }
+              >
+                Restore Domain
+              </Button>
+            ) : (
+              <Button
+                variant="secondary"
+                fullWidth
+                disabled={domain.registrarLock}
+                loading={busy === 'delete-domain'}
+                loadingText="Deleting"
+                onClick={() =>
+                  void runAction(
+                    'delete-domain',
+                    async () => {
+                      await deleteManagedDomain(domain.domainId);
+                    },
+                    'Domain marked deleted.',
+                  )
+                }
+              >
+                {domain.registrarLock ? 'Unlock Domain to Delete' : 'Delete Domain'}
+              </Button>
+            )}
+          </div>
         </div>
-      </section>
+
+        {/* Right column: DNS/Nameservers, Ownership & Privacy, Transfer & Auth Code */}
+        <div className="rounded-[12px] border border-[#e5e5e5] bg-white p-6 space-y-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+          {/* Nameservers summary */}
+          <div>
+            <div className="flex items-center justify-between">
+              <h2 className="text-[15.5px] font-semibold text-[#171717]">DNS / Nameservers</h2>
+              <Link
+                href={`/dns-security?domainId=${domain.domainId}&tab=nameservers`}
+                className="text-[13.5px] font-medium text-[#0a7c78] hover:underline"
+              >
+                Edit
+              </Link>
+            </div>
+            <ul className="mt-2 space-y-1 text-[13.5px] text-[#525252]">
+              {(domain.nameservers ?? ['ns1.zoikodomains.com', 'ns2.zoikodomains.com']).map((ns) => (
+                <li key={ns}>{ns}</li>
+              ))}
+            </ul>
+          </div>
+
+          {/* Ownership + Privacy + DNSSEC */}
+          <div className="border-t border-[#eeeeee] pt-5 space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <h2 className="text-[15.5px] font-semibold text-[#171717]">Domain Ownership</h2>
+                {contactVerificationStatus && (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-[#ecfdf5] px-2 py-0.5 text-[11.5px] font-medium text-[#047857]">
+                    <ShieldCheck className="h-3 w-3" />
+                    {contactVerificationStatus === 'ACT' ? 'Verified' : contactVerificationStatus}
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingOwnership((prev) => !prev)}
+                className="cursor-pointer text-[13.5px] font-medium text-[#0a7c78] hover:underline"
+              >
+                {editingOwnership ? 'Close' : 'Edit'}
+              </button>
+            </div>
+
+            {!editingOwnership ? (
+              registrant ? (
+                <div className="space-y-1 text-[13.5px] text-[#525252]">
+                  <p>Email: {registrant.email}</p>
+                  <p>First name: {registrant.firstName}</p>
+                  <p>Last name: {registrant.lastName}</p>
+                  <p>Phone number: {registrant.phone}</p>
+                </div>
+              ) : (
+                <p className="text-[13.5px] text-[#737373]">
+                  Default workspace registrant profile active. Click Edit to customize ownership details.
+                </p>
+              )
+            ) : (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void runAction(
+                    'save-contacts',
+                    async () => {
+                      await updateDomainContacts(domain.domainId, { registrant: contact, applyToAllRoles: true });
+                      setEditingOwnership(false);
+                    },
+                    'Domain ownership contacts updated.',
+                  );
+                }}
+                className="grid gap-3 rounded-[8px] border border-[#e5e5e5] bg-[#fafafa] p-4 sm:grid-cols-2"
+              >
+                <Input label="First Name" value={contact.firstName} onChange={(e) => setContact({ ...contact, firstName: e.target.value })} required />
+                <Input label="Last Name" value={contact.lastName} onChange={(e) => setContact({ ...contact, lastName: e.target.value })} required />
+                <Input label="Email" type="email" value={contact.email} onChange={(e) => setContact({ ...contact, email: e.target.value })} required />
+                <Input label="Phone" value={contact.phone} onChange={(e) => setContact({ ...contact, phone: e.target.value })} required />
+                <Input label="Address Line 1" value={contact.addressLine1} onChange={(e) => setContact({ ...contact, addressLine1: e.target.value })} required />
+                <Input label="City" value={contact.city} onChange={(e) => setContact({ ...contact, city: e.target.value })} required />
+                <Input label="Postal Code" value={contact.postalCode} onChange={(e) => setContact({ ...contact, postalCode: e.target.value })} required />
+                <Input label="Country (2-letter)" maxLength={2} value={contact.country} onChange={(e) => setContact({ ...contact, country: e.target.value.toUpperCase() })} required />
+                <div className="sm:col-span-2">
+                  <Button type="submit" loading={busy === 'save-contacts'} loadingText="Saving">
+                    Save Ownership Contact
+                  </Button>
+                </div>
+              </form>
+            )}
+
+            <div className="flex items-center justify-between pt-2">
+              <span className="text-[14px] text-[#171717]">Privacy protection</span>
+              <ToggleSwitch
+                checked={domain.privacyEnabled}
+                disabled={busy === 'privacyEnabled'}
+                label="Toggle WHOIS privacy protection"
+                onChange={() =>
+                  void runAction(
+                    'privacyEnabled',
+                    async () => {
+                      await updateDomainSettings(domain.domainId, { privacyEnabled: !domain.privacyEnabled });
+                    },
+                    `Privacy protection ${!domain.privacyEnabled ? 'enabled' : 'disabled'}.`,
+                  )
+                }
+              />
+            </div>
+
+            <div className="flex items-center justify-between">
+              <span className="text-[14px] text-[#171717]">DNSSEC protection</span>
+              <div className="flex items-center gap-3">
+                <span
+                  className={`rounded-full px-2.5 py-0.5 text-[12px] font-medium ${
+                    domain.dnssecEnabled ? 'bg-[#ecfdf5] text-[#047857]' : 'bg-[#fef3c7] text-[#b45309]'
+                  }`}
+                >
+                  {domain.dnssecEnabled ? 'Enabled' : 'Not enabled'}
+                </span>
+                <Link
+                  href={`/dns-security?domainId=${domain.domainId}&tab=dnssec`}
+                  className="text-[13.5px] font-medium text-[#0a7c78] hover:underline"
+                >
+                  Configure
+                </Link>
+              </div>
+            </div>
+          </div>
+
+          {/* Transfer & Authorization code */}
+          <div className="border-t border-[#eeeeee] pt-5 space-y-3">
+            <div className="flex items-center justify-between">
+              <h2 className="text-[15.5px] font-semibold text-[#171717]">Transfer</h2>
+              <Link href="/transfers" className="text-[13.5px] font-medium text-[#0a7c78] hover:underline">
+                Transfer Center
+              </Link>
+            </div>
+
+            <div className="flex items-center justify-between">
+              <span className="text-[14px] text-[#171717]">Domain lock</span>
+              <ToggleSwitch
+                checked={domain.registrarLock}
+                disabled={busy === 'registrarLock'}
+                label="Toggle domain lock"
+                onChange={() =>
+                  void runAction(
+                    'registrarLock',
+                    async () => {
+                      await updateDomainSettings(domain.domainId, { registrarLock: !domain.registrarLock });
+                    },
+                    `Domain lock ${!domain.registrarLock ? 'enabled' : 'disabled'}.`,
+                  )
+                }
+              />
+            </div>
+
+            <div className="pt-1">
+              <p className="text-[13.5px] text-[#525252]">Authorization code</p>
+              {authCode ? (
+                <div className="mt-2 flex items-center justify-between gap-2 rounded-[8px] border border-[#d4d4d4] bg-[#fafafa] px-3 py-2">
+                  <code className="text-[13.5px] font-semibold text-[#171717]">{authCode}</code>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      variant="secondary"
+                      onClick={() => setAuthCode(null)}
+                    >
+                      Hide
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      onClick={() => {
+                        void navigator.clipboard?.writeText(authCode);
+                        setAuthCode(null);
+                        notify({ type: 'success', message: 'Authorization code copied to clipboard and hidden.' });
+                      }}
+                    >
+                      Copy
+                    </Button>
+                  </div>
+                </div>
+              ) : (
+                <div className="mt-2">
+                  <Button
+                    variant="secondary"
+                    loading={busy === 'auth-code'}
+                    loadingText="Getting code"
+                    onClick={() =>
+                      void runAction(
+                        'auth-code',
+                        async () => {
+                          setAuthCode(await getDomainAuthCode(domain.domainId));
+                        },
+                        'Authorization code retrieved.',
+                      )
+                    }
+                  >
+                    Get code
+                  </Button>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
     </div>
   );
 }

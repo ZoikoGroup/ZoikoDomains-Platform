@@ -1,0 +1,331 @@
+import { describe, expect, it } from 'vitest';
+import { buildApp } from '../src/app.js';
+import { FakeRegistrarAdapter } from '../src/registrar/fake.js';
+import { AuthService } from '../src/services/auth-service.js';
+import { DomainDnsService } from '../src/services/domain-dns-service.js';
+import { DomainService } from '../src/services/domain-service.js';
+import { MemoryStore } from '../src/store/memory.js';
+
+async function registerUserAndDomain(
+  app: ReturnType<typeof buildApp>,
+  email: string,
+  domainName: string,
+): Promise<{ cookie: string; domainId: string }> {
+  const signup = await app.inject({
+    method: 'POST',
+    url: '/v1/auth/signup',
+    payload: {
+      account: { firstName: 'Jane', lastName: 'Doe', email, password: 'StrongPassword1!' },
+      profile: {
+        accountType: 'business',
+        companyName: email.split('@')[0],
+        country: 'US',
+        phoneCountryCode: 'US',
+        phoneDialCode: '+1',
+        phoneNumber: '4155551234',
+        addressLine1: '100 Market St',
+        city: 'San Francisco',
+        stateRegion: 'CA',
+        postalCode: '94105',
+        acceptedTerms: true,
+      },
+    },
+  });
+  const { devPreviewCode } = signup.json() as { devPreviewCode: string };
+  const verify = await app.inject({
+    method: 'POST',
+    url: '/v1/auth/signup/verify-otp',
+    payload: { email, code: devPreviewCode },
+  });
+  const setCookie = verify.headers['set-cookie'];
+  const cookie = (Array.isArray(setCookie) ? setCookie[0]! : String(setCookie)).split(';')[0]!;
+  await app.inject({
+    method: 'POST',
+    url: '/v1/auth/signup/complete',
+    headers: { cookie },
+    payload: { twoFactorEnabled: false },
+  });
+
+  const quoteRes = await app.inject({
+    method: 'POST',
+    url: '/v1/quotes',
+    headers: { cookie },
+    payload: { domainName, operation: 'REGISTER', years: 1 },
+  });
+  const quoteId = quoteRes.json().quote.quoteId as string;
+
+  const orderRes = await app.inject({
+    method: 'POST',
+    url: '/v1/orders',
+    headers: { cookie, 'idempotency-key': `idem-${domainName}` },
+    payload: { quoteId, acceptedTerms: true, autoRenew: true },
+  });
+  const domainId = orderRes.json().order.domainId as string;
+  return { cookie, domainId };
+}
+
+describe('White-labeled DNS, Domain Management & Immutable Activity Logs', () => {
+  it('supports all 12 domain/DNS capabilities, records immutable logs, and blocks IDOR/XSS', async () => {
+    const store = new MemoryStore();
+    await store.ensureAccount({
+      accountId: 'fake-a',
+      providerId: 'fake',
+      sponsorId: 'fake-sponsor-a',
+      mode: 'SYNTHETIC',
+      environment: 'TEST',
+    });
+    const registrar = new FakeRegistrarAdapter();
+    const auth = new AuthService(store, { exposeDevPreviewOtp: true });
+    const domainService = new DomainService(store, registrar);
+    const domainDnsService = new DomainDnsService(store, registrar);
+    const app = buildApp(domainService, auth, { domainDnsService, store, registrar });
+
+    const owner = await registerUserAndDomain(app, 'owner@zoiko.test', 'managedsite.com');
+    const attacker = await registerUserAndDomain(app, 'other@zoiko.test', 'othersite.com');
+
+    // 1. Nameservers
+    const nsRes = await app.inject({
+      method: 'PUT',
+      url: `/v1/domains/${owner.domainId}/nameservers`,
+      headers: { cookie: owner.cookie },
+      payload: { mode: 'CUSTOM', nameservers: ['ns1.custom.com', 'ns2.custom.com'] },
+    });
+    expect(nsRes.statusCode).toBe(200);
+    expect(nsRes.json().domain.nameservers).toEqual(['ns1.custom.com', 'ns2.custom.com']);
+
+    // 2. Ownership contacts
+    const contactRes = await app.inject({
+      method: 'PUT',
+      url: `/v1/domains/${owner.domainId}/contacts`,
+      headers: { cookie: owner.cookie },
+      payload: {
+        applyToAllRoles: true,
+        registrant: {
+          firstName: 'Jane',
+          lastName: 'Doe',
+          email: 'owner@zoiko.test',
+          phone: '+14155551234',
+          addressLine1: '100 Market St',
+          city: 'San Francisco',
+          postalCode: '94105',
+          country: 'US',
+        },
+      },
+    });
+    expect(contactRes.statusCode).toBe(200);
+    expect(contactRes.json().domain.contacts.registrant.firstName).toBe('Jane');
+
+    // 3. Domain Lock, Privacy & Auto-Renew
+    const settingsRes = await app.inject({
+      method: 'PATCH',
+      url: `/v1/domains/${owner.domainId}/settings`,
+      headers: { cookie: owner.cookie },
+      payload: { registrarLock: false, privacyEnabled: false },
+    });
+    expect(settingsRes.statusCode).toBe(200);
+    expect(settingsRes.json().domain.registrarLock).toBe(false);
+    expect(settingsRes.json().domain.privacyEnabled).toBe(false);
+
+    // 4. DNS Records + Subdomains + Update + Delete + Reset + History Restore
+    const addARes = await app.inject({
+      method: 'POST',
+      url: `/v1/domains/${owner.domainId}/dns/records`,
+      headers: { cookie: owner.cookie },
+      payload: { type: 'A', name: '@', value: '203.0.113.10', ttl: 3600 },
+    });
+    expect(addARes.statusCode).toBe(201);
+    const recId = addARes.json().record.recordId as string;
+
+    const addSubRes = await app.inject({
+      method: 'POST',
+      url: `/v1/domains/${owner.domainId}/dns/records?subdomain=true`,
+      headers: { cookie: owner.cookie },
+      payload: { type: 'CNAME', name: 'blog', value: 'managedsite.com', ttl: 3600 },
+    });
+    expect(addSubRes.statusCode).toBe(201);
+
+    const updRes = await app.inject({
+      method: 'PATCH',
+      url: `/v1/domains/${owner.domainId}/dns/records/${recId}`,
+      headers: { cookie: owner.cookie },
+      payload: { value: '203.0.113.20' },
+    });
+    expect(updRes.statusCode).toBe(200);
+    expect(updRes.json().record.value).toBe('203.0.113.20');
+
+    // Reset DNS Records
+    const resetRes = await app.inject({
+      method: 'POST',
+      url: `/v1/domains/${owner.domainId}/dns/reset`,
+      headers: { cookie: owner.cookie },
+    });
+    expect(resetRes.statusCode).toBe(200);
+    expect(resetRes.json().records.length).toBe(3);
+
+    // 5. Child Nameservers (Glue)
+    const cnsRes = await app.inject({
+      method: 'POST',
+      url: `/v1/domains/${owner.domainId}/child-nameservers`,
+      headers: { cookie: owner.cookie },
+      payload: { prefix: 'ns1', ipAddresses: ['198.51.100.5'] },
+    });
+    expect(cnsRes.statusCode).toBe(201);
+    expect(cnsRes.json().childNameserver.hostname).toBe('ns1.managedsite.com');
+
+    // 6. Redirects (rejects javascript: XSS, executes valid 301)
+    const xssRedir = await app.inject({
+      method: 'POST',
+      url: `/v1/domains/${owner.domainId}/redirects`,
+      headers: { cookie: owner.cookie },
+      payload: { sourceHost: '@', targetUrl: 'javascript:alert(1)', redirectType: 301 },
+    });
+    expect(xssRedir.statusCode).toBe(422);
+
+    const okRedir = await app.inject({
+      method: 'POST',
+      url: `/v1/domains/${owner.domainId}/redirects`,
+      headers: { cookie: owner.cookie },
+      payload: { sourceHost: '@', targetUrl: 'https://zoikogroup.com', redirectType: 301 },
+    });
+    expect(okRedir.statusCode).toBe(201);
+
+    const execRedir = await app.inject({ method: 'GET', url: '/r/managedsite.com' });
+    expect(execRedir.statusCode).toBe(301);
+    expect(execRedir.headers.location).toBe('https://zoikogroup.com');
+
+    // 7. DNSSEC DS Keys
+    const dnssecRes = await app.inject({
+      method: 'PUT',
+      url: `/v1/domains/${owner.domainId}/dnssec`,
+      headers: { cookie: owner.cookie },
+      payload: {
+        enabled: true,
+        dsRecords: [
+          {
+            keyTag: 12345,
+            algorithm: 13,
+            digestType: 2,
+            digest: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+          },
+        ],
+      },
+    });
+    expect(dnssecRes.statusCode).toBe(200);
+    expect(dnssecRes.json().domain.dnssecDsRecords.length).toBe(1);
+
+    // 8. SSL Provisioning
+    const sslRes = await app.inject({
+      method: 'POST',
+      url: `/v1/domains/${owner.domainId}/ssl`,
+      headers: { cookie: owner.cookie },
+      payload: { productCode: 'ZOIKO_DV_WILDCARD', validationMethod: 'DNS' },
+    });
+    expect(sslRes.statusCode).toBe(201);
+    expect(sslRes.json().sslCert.commonName).toBe('*.managedsite.com');
+
+    // 9. Management bundle + DNS History Restore + Immutable Activity Logs
+    const bundleRes = await app.inject({
+      method: 'GET',
+      url: `/v1/domains/${owner.domainId}/management`,
+      headers: { cookie: owner.cookie },
+    });
+    expect(bundleRes.statusCode).toBe(200);
+    const bundle = bundleRes.json();
+    expect(bundle.dnsHistory.length).toBeGreaterThanOrEqual(4);
+    expect(bundle.activityLogs.length).toBeGreaterThanOrEqual(9);
+
+    // Restore an earlier DNS snapshot
+    const olderHistoryId = bundle.dnsHistory[1].historyId as string;
+    const restoreRes = await app.inject({
+      method: 'POST',
+      url: `/v1/domains/${owner.domainId}/dns/history/${olderHistoryId}/restore`,
+      headers: { cookie: owner.cookie },
+    });
+    expect(restoreRes.statusCode).toBe(200);
+
+    // Activity logs cannot be deleted (no DELETE endpoint)
+    const delLogRes = await app.inject({
+      method: 'DELETE',
+      url: `/v1/domains/${owner.domainId}/logs`,
+      headers: { cookie: owner.cookie },
+    });
+    expect(delLogRes.statusCode).toBe(404);
+
+    // Cross-tenant IDOR blocked
+    const idorBundle = await app.inject({
+      method: 'GET',
+      url: `/v1/domains/${owner.domainId}/management`,
+      headers: { cookie: attacker.cookie },
+    });
+    expect(idorBundle.statusCode).toBe(404);
+
+    const idorLogs = await app.inject({
+      method: 'GET',
+      url: `/v1/domains/${owner.domainId}/logs`,
+      headers: { cookie: attacker.cookie },
+    });
+    expect(idorLogs.statusCode).toBe(404);
+
+    // 10. EPP Auth Code + Inbound Transfer + Delete (requires unlock) + Restore
+    const authCodeRes = await app.inject({
+      method: 'GET',
+      url: `/v1/domains/${owner.domainId}/auth-code`,
+      headers: { cookie: owner.cookie },
+    });
+    expect(authCodeRes.statusCode).toBe(200);
+    expect(authCodeRes.json().authCode).toContain('ZK-');
+
+    const transferRes = await app.inject({
+      method: 'POST',
+      url: '/v1/domains/transfers',
+      headers: { cookie: owner.cookie },
+      payload: { domainName: 'transferredin.com', authCode: 'EPP-123456', years: 1, autoRenew: true },
+    });
+    expect(transferRes.statusCode).toBe(201);
+    expect(transferRes.json().transfer.domainName).toBe('transferredin.com');
+
+    // Delete works because domain was unlocked in step 3; re-lock first to test lock guard
+    await app.inject({
+      method: 'PATCH',
+      url: `/v1/domains/${owner.domainId}/settings`,
+      headers: { cookie: owner.cookie },
+      payload: { registrarLock: true },
+    });
+    const lockedDel = await app.inject({
+      method: 'POST',
+      url: `/v1/domains/${owner.domainId}/delete`,
+      headers: { cookie: owner.cookie },
+    });
+    expect(lockedDel.statusCode).toBe(409);
+
+    await app.inject({
+      method: 'PATCH',
+      url: `/v1/domains/${owner.domainId}/settings`,
+      headers: { cookie: owner.cookie },
+      payload: { registrarLock: false },
+    });
+    const okDel = await app.inject({
+      method: 'POST',
+      url: `/v1/domains/${owner.domainId}/delete`,
+      headers: { cookie: owner.cookie },
+    });
+    expect(okDel.statusCode).toBe(200);
+    expect(okDel.json().domain.lifecycleState).toBe('DELETED');
+
+    const restoreDomRes = await app.inject({
+      method: 'POST',
+      url: `/v1/domains/${owner.domainId}/restore`,
+      headers: { cookie: owner.cookie },
+    });
+    expect(restoreDomRes.statusCode).toBe(200);
+    expect(restoreDomRes.json().domain.lifecycleState).toBe('ACTIVE');
+
+    // IDOR on auth-code
+    const idorAuthCode = await app.inject({
+      method: 'GET',
+      url: `/v1/domains/${owner.domainId}/auth-code`,
+      headers: { cookie: attacker.cookie },
+    });
+    expect(idorAuthCode.statusCode).toBe(404);
+  });
+});

@@ -1,3 +1,4 @@
+import type { DnssecDsRecordDto, DomainContactDto, DomainContactsDto } from '@zoiko/shared';
 import type { Money } from '../domain/money.js';
 
 /**
@@ -17,6 +18,54 @@ export interface RegistrarAdapter {
   /** Authoritative read used for reconciliation. Returns null when the account does not hold the name. */
   getDomain(name: string): Promise<RegistrarDomain | null>;
   listDomains(): Promise<RegistrarDomain[]>;
+  getResellerStats?(): Promise<ResellerStats>;
+  updateDomainUpstream?(
+    name: string,
+    patch: {
+      locked?: boolean;
+      autorenew?: boolean;
+      privacyEnabled?: boolean;
+      dnssecEnabled?: boolean;
+      nameservers?: string[];
+      dsRecords?: DnssecDsRecordDto[];
+    },
+  ): Promise<void>;
+  updateDomainContacts?(name: string, contacts: DomainContactsDto): Promise<void>;
+  syncDnsZone?(
+    name: string,
+    records: Array<{ type: string; name: string; value: string; ttl: number; priority?: number | null }>,
+  ): Promise<void>;
+  upsertChildNameserver?(hostname: string, ipAddresses: string[]): Promise<void>;
+  deleteChildNameserver?(hostname: string): Promise<void>;
+  orderSslCertificate?(input: {
+    commonName: string;
+    productCode: 'ZOIKO_DV_SINGLE' | 'ZOIKO_DV_WILDCARD';
+  }): Promise<{ externalRef: string; status: 'PENDING_VALIDATION' | 'ACTIVE' }>;
+  getDomainFullState?(name: string): Promise<{
+    locked: boolean;
+    autorenew: boolean;
+    privacyEnabled: boolean;
+    dnssecEnabled: boolean;
+    nameservers: string[];
+    contactVerificationStatus?: string;
+    records: Array<{ type: string; name: string; value: string; ttl: number; priority: number | null }>;
+  } | null>;
+  getAuthCode?(name: string): Promise<string | null>;
+  transferDomain?(input: {
+    domainName: string;
+    authCode: string;
+    years: number;
+    autoRenew: boolean;
+  }): Promise<RegisterResult>;
+  deleteDomain?(name: string): Promise<void>;
+  restoreDomain?(name: string): Promise<{ expiresAt?: string }>;
+}
+
+export interface ResellerStats {
+  connected: boolean;
+  totalDomains: number;
+  activeDomains: number;
+  totalCustomers: number;
 }
 
 export interface AvailabilityResult {
@@ -34,6 +83,7 @@ export interface RegisterRequest {
   years: number;
   /** Price the customer accepted. The adapter must send it so the registrar rejects a changed price. */
   expectedPrice: Money;
+  autoRenew?: boolean;
 }
 
 export interface RegisterResult {

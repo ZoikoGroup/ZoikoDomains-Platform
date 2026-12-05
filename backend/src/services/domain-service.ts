@@ -12,6 +12,8 @@ import { InvalidDomainNameError, normalizeDomainName, type NormalizedName } from
 import { RegistrarError, type AvailabilityResult, type RegistrarAdapter } from '../registrar/types.js';
 import { OpenOperationConflict, type DomainRecord, type Operation, type Store } from '../store/types.js';
 import { ProblemError } from './errors.js';
+import type { PaymentService } from './payment-service.js';
+import { calculateRetailMinor, type PricingService } from './pricing-service.js';
 
 export interface RegisterInput {
   tenantId: string;
@@ -39,6 +41,18 @@ export interface CreateOrderInput {
   quoteId: string;
   acceptedTerms: boolean;
   autoRenew: boolean;
+  paymentIntentId?: string;
+  paymentMethodId?: string | null;
+  deferPaymentSettlement?: boolean;
+}
+
+export interface BatchCheckoutInput {
+  tenantId: string;
+  userId: string;
+  idempotencyKey: string;
+  items: Array<{ quoteId: string; autoRenew: boolean }>;
+  acceptedTerms: boolean;
+  paymentIntentId?: string;
 }
 
 const RECONCILABLE: Operation['state'][] = ['SUBMITTING', 'UNKNOWN_OUTCOME'];
@@ -54,6 +68,8 @@ export class DomainService {
   constructor(
     private readonly store: Store,
     private readonly registrar: RegistrarAdapter,
+    private readonly paymentService?: PaymentService,
+    private readonly pricingService?: PricingService,
   ) {}
 
   listCatalog() {
@@ -65,9 +81,12 @@ export class DomainService {
 
   async checkAvailability(names: string[]): Promise<Array<AvailabilityResult & { displayName: string }>> {
     const normalized = names.map((n) => this.normalize(n));
-    const results = await this.callRegistrar(() =>
+    const rawResults = await this.callRegistrar(() =>
       this.registrar.checkAvailability(normalized.map((n) => n.aLabel)),
     );
+    const results = this.pricingService
+      ? await this.pricingService.applyMarkupToAvailability(rawResults)
+      : rawResults;
     return results.map((r) => ({
       ...r,
       displayName: normalized.find((n) => n.aLabel === r.domainName)?.uLabel ?? r.domainName,
@@ -96,14 +115,17 @@ export class DomainService {
         throw new ProblemError(404, 'DOMAIN_NOT_FOUND', `${name.uLabel} is not in this workspace`);
       }
       const [avail] = await this.callRegistrar(() => this.registrar.checkAvailability([name.aLabel]));
-      const unitPriceMinor =
+      const wholesaleUnitMinor =
         avail?.renewalPrice?.amountMinor ??
         avail?.purchasePrice?.amountMinor ??
         policy?.renewalMinor;
       const currency = avail?.renewalPrice?.currency ?? avail?.purchasePrice?.currency ?? 'USD';
-      if (unitPriceMinor === undefined) {
+      if (wholesaleUnitMinor === undefined) {
         throw new ProblemError(422, 'PRICE_UNAVAILABLE', `No active renewal price for ${name.uLabel}`);
       }
+      const rule = this.pricingService ? await this.pricingService.resolveRuleForDomain(name.aLabel) : null;
+      const unitPriceMinor = rule ? calculateRetailMinor(wholesaleUnitMinor, rule) : wholesaleUnitMinor;
+      const commissionBps = rule ? rule.commissionBps : null;
       const totalMinor = unitPriceMinor * input.years;
       const expiresAt = new Date(Date.now() + STANDARD_QUOTE_TTL_MS).toISOString();
       const quoteHash = hashRequest({
@@ -126,6 +148,8 @@ export class DomainService {
         unitPriceMinor,
         renewalMinor: unitPriceMinor,
         totalMinor,
+        wholesaleUnitMinor: this.pricingService ? wholesaleUnitMinor : null,
+        commissionBps,
         currency,
         premium: Boolean(avail?.premium),
         sponsorId: owned.sponsorId ?? this.registrar.sponsorId,
@@ -138,12 +162,16 @@ export class DomainService {
     if (!quote?.available) {
       throw new ProblemError(409, 'NOT_AVAILABLE', `${name.uLabel} is not available for registration`);
     }
-    const unitPriceMinor = quote.purchasePrice?.amountMinor;
+    const wholesaleUnitMinor = quote.purchasePrice?.amountMinor;
     const currency = quote.purchasePrice?.currency ?? 'USD';
-    if (unitPriceMinor === undefined) {
+    if (wholesaleUnitMinor === undefined) {
       throw new ProblemError(422, 'PRICE_UNAVAILABLE', `Pricing is unavailable for ${name.uLabel}`);
     }
-    const renewalMinor = quote.renewalPrice?.amountMinor ?? policy?.renewalMinor ?? unitPriceMinor;
+    const wholesaleRenewalMinor = quote.renewalPrice?.amountMinor ?? policy?.renewalMinor ?? wholesaleUnitMinor;
+    const rule = this.pricingService ? await this.pricingService.resolveRuleForDomain(name.aLabel) : null;
+    const unitPriceMinor = rule ? calculateRetailMinor(wholesaleUnitMinor, rule) : wholesaleUnitMinor;
+    const renewalMinor = rule ? calculateRetailMinor(wholesaleRenewalMinor, rule) : wholesaleRenewalMinor;
+    const commissionBps = rule ? rule.commissionBps : null;
     const totalMinor = unitPriceMinor * input.years;
     const ttlMs = quote.premium ? PREMIUM_QUOTE_TTL_MS : STANDARD_QUOTE_TTL_MS;
     const expiresAt = new Date(Date.now() + ttlMs).toISOString();
@@ -167,6 +195,8 @@ export class DomainService {
       unitPriceMinor,
       renewalMinor,
       totalMinor,
+      wholesaleUnitMinor: this.pricingService ? wholesaleUnitMinor : null,
+      commissionBps,
       currency,
       premium: quote.premium,
       sponsorId: this.registrar.sponsorId,
@@ -209,10 +239,27 @@ export class DomainService {
       throw new ProblemError(409, 'QUOTE_EXPIRED', 'Quote expired. Create a fresh quote to confirm current pricing.');
     }
 
+    let verifiedMethodId = input.paymentMethodId ?? null;
+    if (!input.deferPaymentSettlement && this.paymentService?.isConfigured()) {
+      const verified = await this.paymentService.verifyAuthorizedIntent({
+        paymentIntentId: input.paymentIntentId,
+        tenantId: input.tenantId,
+        requiredQuoteIds: [quote.quoteId],
+        expectedTotalMinor: quote.totalMinor,
+        expectedCurrency: quote.currency,
+      });
+      verifiedMethodId = verified?.paymentMethodId ?? null;
+    }
+
     const consumed = await this.store.consumeQuote(input.tenantId, quote.quoteId);
     if (!consumed) {
       throw new ProblemError(409, 'QUOTE_EXPIRED', 'Quote could not be claimed; request a new quote.');
     }
+
+    const wholesaleTotalMinor =
+      quote.wholesaleUnitMinor !== null && quote.wholesaleUnitMinor !== undefined
+        ? quote.wholesaleUnitMinor * quote.years
+        : null;
 
     const { order } = await this.store.createOrder({
       tenantId: input.tenantId,
@@ -222,13 +269,18 @@ export class DomainService {
       domainName: quote.domainName,
       years: quote.years,
       totalMinor: quote.totalMinor,
+      wholesaleTotalMinor,
+      commissionBps: quote.commissionBps ?? null,
       currency: quote.currency,
       autoRenew: input.autoRenew,
       paymentState: 'AUTHORIZED',
       fulfillmentState: 'PENDING',
+      stripePaymentIntentId: input.paymentIntentId ?? null,
+      stripePaymentMethodId: verifiedMethodId,
       consentVersion: CONSENT_VERSION,
     });
 
+    const registrarExpectedMinor = wholesaleTotalMinor ?? quote.totalMinor;
     const opKey = `order:${order.orderId}`;
     let operation: Operation;
     try {
@@ -243,7 +295,7 @@ export class DomainService {
             domainId: domain.domainId,
             idempotencyKey: opKey,
             years: quote.years,
-            expectedPriceMinor: quote.totalMinor,
+            expectedPriceMinor: registrarExpectedMinor,
             currency: quote.currency,
           })
         ).operation;
@@ -254,13 +306,16 @@ export class DomainService {
             idempotencyKey: opKey,
             domainName: quote.domainName,
             years: quote.years,
-            expectedPriceMinor: quote.totalMinor,
+            expectedPriceMinor: registrarExpectedMinor,
             currency: quote.currency,
             autoRenew: input.autoRenew,
           })
         ).operation;
       }
     } catch (err) {
+      if (!input.deferPaymentSettlement && input.paymentIntentId && this.paymentService?.isConfigured()) {
+        await this.paymentService.cancelIntent(input.paymentIntentId);
+      }
       await this.store.updateOrder(input.tenantId, order.orderId, {
         paymentState: 'VOIDED',
         fulfillmentState: 'FAILED',
@@ -268,7 +323,17 @@ export class DomainService {
       throw err;
     }
 
-    const mapped = mapOperationToOrderStates(operation.state);
+    let mapped = mapOperationToOrderStates(operation.state);
+    if (!input.deferPaymentSettlement && input.paymentIntentId && this.paymentService?.isConfigured()) {
+      if (operation.state === 'CONFIRMED') {
+        await this.paymentService.captureIntent(input.paymentIntentId, quote.totalMinor);
+        mapped = { paymentState: 'CAPTURED', fulfillmentState: 'CONFIRMED' };
+      } else if (operation.state === 'REJECTED') {
+        await this.paymentService.cancelIntent(input.paymentIntentId);
+        mapped = { paymentState: 'VOIDED', fulfillmentState: 'FAILED' };
+      }
+    }
+
     const updatedOrder =
       (await this.store.updateOrder(input.tenantId, order.orderId, {
         paymentState: mapped.paymentState,
@@ -279,6 +344,119 @@ export class DomainService {
 
     await this.recordOrderNotification(input.tenantId, updatedOrder, operation);
     return { order: updatedOrder, operation, replayed: false };
+  }
+
+  async checkoutBatch(input: BatchCheckoutInput): Promise<{
+    orders: OrderDto[];
+    operations: Operation[];
+  }> {
+    if (!input.acceptedTerms) {
+      throw new ProblemError(422, 'CONSENT_REQUIRED', 'Accept registration terms before placing an order');
+    }
+
+    const quotes = await Promise.all(
+      input.items.map(async (item) => {
+        const q = await this.store.getQuote(input.tenantId, item.quoteId);
+        if (!q) throw new ProblemError(404, 'QUOTE_NOT_FOUND', 'One or more quotes were not found');
+        if (q.consumedAt) {
+          throw new ProblemError(409, 'QUOTE_CONSUMED', `${q.displayName} quote has already been submitted`);
+        }
+        if (new Date(q.expiresAt).getTime() <= Date.now()) {
+          throw new ProblemError(409, 'QUOTE_EXPIRED', `Price hold expired for ${q.displayName}. Request a fresh quote.`);
+        }
+        return { quote: q, autoRenew: item.autoRenew };
+      }),
+    );
+
+    const totalMinor = quotes.reduce((sum, x) => sum + x.quote.totalMinor, 0);
+    const currency = quotes[0]!.quote.currency;
+    if (quotes.some((x) => x.quote.currency !== currency)) {
+      throw new ProblemError(422, 'MIXED_CURRENCY_CHECKOUT', 'Items in one checkout must share the same currency');
+    }
+
+    let verifiedMethodId: string | null = null;
+    if (this.paymentService?.isConfigured()) {
+      const verified = await this.paymentService.verifyAuthorizedIntent({
+        paymentIntentId: input.paymentIntentId,
+        tenantId: input.tenantId,
+        requiredQuoteIds: quotes.map((x) => x.quote.quoteId),
+        expectedTotalMinor: totalMinor,
+        expectedCurrency: currency,
+      });
+      verifiedMethodId = verified?.paymentMethodId ?? null;
+    }
+
+    const orders: OrderDto[] = [];
+    const operations: Operation[] = [];
+
+    for (let i = 0; i < quotes.length; i++) {
+      const { quote, autoRenew } = quotes[i]!;
+      const itemKey = `${input.idempotencyKey}:${i}`;
+      try {
+        const res = await this.createOrderFromQuote({
+          tenantId: input.tenantId,
+          userId: input.userId,
+          idempotencyKey: itemKey,
+          quoteId: quote.quoteId,
+          acceptedTerms: true,
+          autoRenew,
+          paymentIntentId: input.paymentIntentId,
+          paymentMethodId: verifiedMethodId,
+          deferPaymentSettlement: true,
+        });
+        orders.push(res.order);
+        operations.push(res.operation);
+      } catch (err) {
+        const persisted = await this.store.findOrderByKey(input.tenantId, itemKey);
+        if (persisted) {
+          orders.push(persisted);
+        } else {
+          // If quote was claimed before register threw, no order row exists; cancel hold only if nothing else confirmed.
+          if (quotes.length === 1) {
+            if (this.paymentService?.isConfigured() && input.paymentIntentId) {
+              await this.paymentService.cancelIntent(input.paymentIntentId);
+            }
+            throw err;
+          }
+        }
+      }
+    }
+
+    const confirmedIds = new Set(
+      operations.filter((op) => op.state === 'CONFIRMED').map((op) => op.operationId),
+    );
+    const hasPendingUnknown = operations.some(
+      (op) => op.state === 'UNKNOWN_OUTCOME' || op.state === 'SUBMITTING' || op.state === 'REVIEW_REQUIRED',
+    );
+    const confirmedTotal = orders
+      .filter((o) => o.operationId && confirmedIds.has(o.operationId))
+      .reduce((sum, o) => sum + o.totalMinor, 0);
+
+    if (this.paymentService?.isConfigured() && input.paymentIntentId && !hasPendingUnknown) {
+      if (confirmedTotal > 0) {
+        await this.paymentService.captureIntent(input.paymentIntentId, confirmedTotal);
+      } else {
+        await this.paymentService.cancelIntent(input.paymentIntentId);
+      }
+
+      for (let i = 0; i < orders.length; i++) {
+        const ord = orders[i]!;
+        const isConfirmed = Boolean(ord.operationId && confirmedIds.has(ord.operationId));
+        const nextPaymentState: OrderPaymentState = isConfirmed ? 'CAPTURED' : 'VOIDED';
+        if (ord.paymentState !== nextPaymentState) {
+          const updated = await this.store.updateOrder(input.tenantId, ord.orderId, {
+            paymentState: nextPaymentState,
+          });
+          if (updated) orders[i] = updated;
+        }
+      }
+    }
+
+    if (orders.length === 0) {
+      throw new ProblemError(409, 'NOT_AVAILABLE', 'None of the selected domains could be registered');
+    }
+
+    return { orders, operations };
   }
 
   async listOrders(tenantId: string): Promise<OrderDto[]> {
@@ -350,6 +528,7 @@ export class DomainService {
         domainName: name.aLabel,
         years: input.years,
         expectedPrice: { amountMinor: input.expectedPriceMinor, currency: input.currency },
+        autoRenew: input.autoRenew,
       });
       const confirmed = await this.store.confirmRegistration(
         {
@@ -508,7 +687,16 @@ export class DomainService {
 
     const linkedOrder = await this.store.findOrderByOperation(tenantId, resolved.operationId);
     if (linkedOrder) {
-      const mapped = mapOperationToOrderStates(resolved.state);
+      let mapped = mapOperationToOrderStates(resolved.state);
+      if (linkedOrder.stripePaymentIntentId && this.paymentService?.isConfigured()) {
+        if (resolved.state === 'CONFIRMED') {
+          await this.paymentService.captureIntent(linkedOrder.stripePaymentIntentId, linkedOrder.totalMinor);
+          mapped = { paymentState: 'CAPTURED', fulfillmentState: 'CONFIRMED' };
+        } else if (resolved.state === 'REJECTED') {
+          await this.paymentService.cancelIntent(linkedOrder.stripePaymentIntentId);
+          mapped = { paymentState: 'VOIDED', fulfillmentState: 'FAILED' };
+        }
+      }
       const updatedOrder = await this.store.updateOrder(tenantId, linkedOrder.orderId, {
         paymentState: mapped.paymentState,
         fulfillmentState: mapped.fulfillmentState,
@@ -597,8 +785,8 @@ export class DomainService {
             : `Domain registered: ${op.nameALabel}`,
         detail:
           op.action === 'renew'
-            ? `Renewal confirmed for ${op.years} ${op.years === 1 ? 'year' : 'years'}.`
-            : `Registration confirmed with sponsoring registrar ${this.registrar.sponsorId}.`,
+            ? `Renewal confirmed for ${op.years} ${op.years === 1 ? 'year' : 'years'}. All sales are final and non-refundable.`
+            : `Registration confirmed. All domain purchases are final and non-refundable.`,
         targetRoute: op.domainId ? `/domains/${op.domainId}` : `/billing/orders/${order.orderId}`,
         actionRequired: false,
       });
@@ -616,7 +804,7 @@ export class DomainService {
         tenantId,
         category: 'billing',
         title: `Order not completed: ${op.nameALabel}`,
-        detail: op.reason ?? 'The registrar did not complete this request; payment authorization was voided.',
+        detail: op.reason ?? 'This domain could not be registered, so your card was not charged.',
         targetRoute: `/billing/orders/${order.orderId}`,
         actionRequired: true,
       });

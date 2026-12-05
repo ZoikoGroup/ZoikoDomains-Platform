@@ -3,7 +3,10 @@ import { config } from './config.js';
 import { pool } from './db/pool.js';
 import { createRegistrar } from './registrar/index.js';
 import { AuthService } from './services/auth-service.js';
+import { DomainDnsService } from './services/domain-dns-service.js';
 import { DomainService } from './services/domain-service.js';
+import { PaymentService, RealStripeGateway } from './services/payment-service.js';
+import { PricingService } from './services/pricing-service.js';
 import { PostgresStore } from './store/postgres.js';
 
 async function main(): Promise<void> {
@@ -18,14 +21,29 @@ async function main(): Promise<void> {
     environment: config.REGISTRAR_ADAPTER === 'fake' ? 'TEST' : 'SANDBOX',
   });
 
+  const stripeGateway = config.STRIPE_SECRET_KEY
+    ? new RealStripeGateway(config.STRIPE_SECRET_KEY)
+    : null;
+  const paymentService = new PaymentService(store, stripeGateway, {
+    publishableKey: config.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY,
+    webhookSecret: config.STRIPE_WEBHOOK_SECRET,
+  });
+
   const authService = new AuthService(store, {
     exposeDevPreviewOtp: config.NODE_ENV !== 'production',
   });
-  const domainService = new DomainService(store, registrar);
+  const pricingService = new PricingService(store);
+  const domainDnsService = new DomainDnsService(store, registrar);
+  const domainService = new DomainService(store, registrar, paymentService, pricingService);
 
   const app = buildApp(domainService, authService, {
     logger: true,
     isProduction: config.NODE_ENV === 'production',
+    paymentService,
+    pricingService,
+    domainDnsService,
+    store,
+    registrar,
   });
   await app.listen({ port: config.PORT, host: config.HOST });
 
