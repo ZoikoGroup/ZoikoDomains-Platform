@@ -1,14 +1,20 @@
 'use client';
 
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import { ArrowLeft, Check, ShieldCheck } from 'lucide-react';
 import { formatMoneyMinor, type QuoteDto } from '@zoiko/shared';
 import { Button } from '@/components/ui/Button';
+import { StripePaymentBox } from '@/features/checkout/StripePaymentBox';
 import { PurchaseStepper } from '@/features/dashboard/PurchaseStepper';
 import { PortalShell, usePortal } from '@/features/portal/PortalShell';
-import { createOrderFromQuote, getQuote } from '@/lib/domain-api';
+import {
+  createOrderFromQuote,
+  createPaymentIntent,
+  getPaymentConfig,
+  getQuote,
+} from '@/lib/domain-api';
 
 function CheckoutContent() {
   const router = useRouter();
@@ -21,13 +27,25 @@ function CheckoutContent() {
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const [acceptedTerms, setAcceptedTerms] = useState(false);
-  const [autoRenew, setAutoRenew] = useState(false); // Unselected by default per Doc 02/03
+  const [autoRenew, setAutoRenew] = useState(true);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [paymentConfig, setPaymentConfig] = useState<{
+    configured: boolean;
+    publishableKey: string | null;
+  }>({ configured: false, publishableKey: null });
+  const [clientSecret, setClientSecret] = useState<string | null>(null);
+  const [intentLoading, setIntentLoading] = useState(false);
+  const [intentError, setIntentError] = useState<string | null>(null);
+
   const idempotencyKeyRef = useRef(
     `ord-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
   );
+  const confirmStripeRef = useRef<(() => Promise<string>) | null>(null);
+  const bindStripeConfirm = useCallback((fn: (() => Promise<string>) | null) => {
+    confirmStripeRef.current = fn;
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -49,6 +67,35 @@ function CheckoutContent() {
       active = false;
     };
   }, [quoteId]);
+
+  useEffect(() => {
+    if (!quote) return;
+    let active = true;
+    setIntentLoading(true);
+    setIntentError(null);
+    void getPaymentConfig()
+      .then(async (cfg) => {
+        if (!active) return;
+        setPaymentConfig(cfg);
+        if (!cfg.configured) return;
+        const intent = await createPaymentIntent({
+          quoteIds: [quote.quoteId],
+          savePaymentMethod: autoRenew,
+        });
+        if (!active) return;
+        setClientSecret(intent.clientSecret);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setIntentError(err instanceof Error ? err.message : 'Unable to prepare payment form');
+      })
+      .finally(() => {
+        if (active) setIntentLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [quote, autoRenew]);
 
   useEffect(() => {
     const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
@@ -74,11 +121,20 @@ function CheckoutContent() {
 
     setSubmitting(true);
     try {
+      let paymentIntentId: string | undefined;
+      if (paymentConfig.configured) {
+        if (!confirmStripeRef.current) {
+          throw new Error('Payment form is still loading. Please try again in a moment.');
+        }
+        paymentIntentId = await confirmStripeRef.current();
+      }
+
       const { order } = await createOrderFromQuote(
         {
           quoteId: quote.quoteId,
           acceptedTerms: true,
           autoRenew,
+          paymentIntentId,
         },
         idempotencyKeyRef.current,
       );
@@ -242,6 +298,17 @@ function CheckoutContent() {
               {submitError}
             </div>
           )}
+
+          <div className="mt-5">
+            <StripePaymentBox
+              configured={paymentConfig.configured}
+              publishableKey={paymentConfig.publishableKey}
+              clientSecret={clientSecret}
+              loading={intentLoading}
+              error={intentError}
+              onBindConfirm={bindStripeConfirm}
+            />
+          </div>
 
           <div className="mt-5 flex flex-wrap items-center justify-end gap-3">
             <Link

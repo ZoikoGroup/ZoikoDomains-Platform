@@ -1,5 +1,7 @@
 import type {
+  BatchCheckoutRequest,
   CreateOrderRequest,
+  CreatePaymentIntentRequest,
   CreateQuoteRequest,
   DomainExtension,
   NotificationDto,
@@ -122,6 +124,52 @@ export async function getQuote(quoteId: string): Promise<QuoteDto> {
     'Quote not found',
   );
   return data.quote;
+}
+
+export async function getPaymentConfig(): Promise<{
+  configured: boolean;
+  publishableKey: string | null;
+}> {
+  return apiFetch<{ configured: boolean; publishableKey: string | null }>(
+    '/payments/config',
+    {},
+    'Unable to load payment configuration',
+  );
+}
+
+export async function createPaymentIntent(input: CreatePaymentIntentRequest): Promise<{
+  paymentIntentId: string;
+  clientSecret: string;
+  amountMinor: number;
+  currency: string;
+}> {
+  return apiFetch(
+    '/payments/intent',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    },
+    'Unable to initialize card payment',
+  );
+}
+
+export async function checkoutBatch(
+  input: BatchCheckoutRequest,
+  idempotencyKey = `chk-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+): Promise<{ orders: OrderDto[]; operations: OperationDto[] }> {
+  return apiFetch<{ orders: OrderDto[]; operations: OperationDto[] }>(
+    '/orders/checkout',
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Idempotency-Key': idempotencyKey,
+      },
+      body: JSON.stringify(input),
+    },
+    'Unable to complete checkout',
+  );
 }
 
 export async function createOrderFromQuote(

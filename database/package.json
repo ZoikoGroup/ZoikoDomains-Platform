@@ -6,6 +6,7 @@
   "type": "module",
   "scripts": {
     "migrate": "tsx scripts/migrate.ts",
+    "promote-admin": "tsx scripts/promote-admin.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {

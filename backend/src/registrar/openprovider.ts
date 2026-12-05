@@ -1,5 +1,10 @@
 import { resolveNs, resolveSoa } from 'node:dns/promises';
-import { findTldPolicy } from '@zoiko/shared';
+import {
+  findTldPolicy,
+  type DnssecDsRecordDto,
+  type DomainContactDto,
+  type DomainContactsDto,
+} from '@zoiko/shared';
 import { fromMinorUnits, toMinorUnits } from '../domain/money.js';
 import {
   RegistrarError,
@@ -8,6 +13,7 @@ import {
   type RegisterResult,
   type RegistrarAdapter,
   type RegistrarDomain,
+  type ResellerStats,
 } from './types.js';
 
 export interface OpenproviderOptions {
@@ -219,6 +225,7 @@ export class OpenproviderAdapter implements RegistrarAdapter {
       tech_handle: handle,
       billing_handle: handle,
       ns_group: this.nsGroup,
+      autorenew: req.autoRenew === false ? 'off' : 'on',
     };
     if (avail.premium) {
       payload.accept_premium_fee = fromMinorUnits(avail.purchasePrice.amountMinor);
@@ -280,6 +287,293 @@ export class OpenproviderAdapter implements RegistrarAdapter {
       offset += limit;
     }
     return out;
+  }
+
+  async getResellerStats(): Promise<ResellerStats> {
+    const data = await this.call<{
+      customer?: { total?: number };
+      domain?: { total?: number; by_status?: Record<string, number> };
+    }>('GET', '/resellers/statistics');
+    return {
+      connected: true,
+      totalDomains: Number(data.domain?.total ?? 0),
+      activeDomains: Number(data.domain?.by_status?.ACT ?? 0),
+      totalCustomers: Number(data.customer?.total ?? 0),
+    };
+  }
+
+  async updateDomainUpstream(
+    name: string,
+    patch: {
+      locked?: boolean;
+      autorenew?: boolean;
+      privacyEnabled?: boolean;
+      dnssecEnabled?: boolean;
+      nameservers?: string[];
+      dsRecords?: DnssecDsRecordDto[];
+    },
+  ): Promise<void> {
+    const existing = await this.findRawDomain(name);
+    if (!existing?.id) return;
+    const body: Record<string, unknown> = {};
+    if (patch.locked !== undefined) body.is_locked = patch.locked;
+    if (patch.autorenew !== undefined) body.autorenew = patch.autorenew ? 'on' : 'off';
+    if (patch.privacyEnabled !== undefined) body.is_private_whois_enabled = patch.privacyEnabled;
+    if (patch.dnssecEnabled !== undefined) body.is_dnssec_enabled = patch.dnssecEnabled;
+    if (patch.nameservers && patch.nameservers.length >= 2) {
+      body.name_servers = patch.nameservers.map((ns) => ({ name: ns }));
+    }
+    if (patch.dsRecords && patch.dsRecords.length > 0) {
+      body.dnssec_keys = patch.dsRecords.map((k) => ({
+        key_tag: k.keyTag,
+        alg: k.algorithm,
+        digest_type: k.digestType,
+        digest: k.digest,
+      }));
+    }
+    if (Object.keys(body).length === 0) return;
+    await this.call('PUT', `/domains/${existing.id}`, body);
+  }
+
+  async updateDomainContacts(name: string, contacts: DomainContactsDto): Promise<void> {
+    const existing = await this.findRawDomain(name);
+    if (!existing?.id || !contacts.registrant) return;
+    const ownerHandle = await this.createCustomerHandle(contacts.registrant);
+    const adminHandle = contacts.admin ? await this.createCustomerHandle(contacts.admin) : ownerHandle;
+    const techHandle = contacts.tech ? await this.createCustomerHandle(contacts.tech) : ownerHandle;
+    const billingHandle = contacts.billing ? await this.createCustomerHandle(contacts.billing) : ownerHandle;
+    await this.call('PUT', `/domains/${existing.id}`, {
+      owner_handle: ownerHandle,
+      admin_handle: adminHandle,
+      tech_handle: techHandle,
+      billing_handle: billingHandle,
+    });
+  }
+
+  async syncDnsZone(
+    name: string,
+    records: Array<{ type: string; name: string; value: string; ttl: number; priority?: number | null }>,
+  ): Promise<void> {
+    const clean = name.trim().toLowerCase().replace(/\.$/, '');
+    const mappedRecords = records.map((r) => ({
+      type: r.type,
+      name: r.name === '@' ? '' : r.name,
+      value: r.value,
+      ttl: r.ttl,
+      ...(r.priority != null ? { prio: r.priority } : {}),
+    }));
+    try {
+      await this.call('PUT', `/dns/zones/${encodeURIComponent(clean)}`, {
+        name: clean,
+        type: 'master',
+        records: {
+          replace: mappedRecords,
+        },
+      });
+    } catch (err) {
+      if (err instanceof RegistrarError && err.status === 404) {
+        await this.call('POST', '/dns/zones', {
+          domain: splitDomain(clean),
+          type: 'master',
+          records: mappedRecords,
+        });
+        return;
+      }
+      throw err;
+    }
+  }
+
+  async upsertChildNameserver(hostname: string, ipAddresses: string[]): Promise<void> {
+    const clean = hostname.trim().toLowerCase().replace(/\.$/, '');
+    const ip6 = ipAddresses.find((ip) => ip.includes(':'));
+    try {
+      await this.call('POST', '/dns/nameservers', {
+        name: clean,
+        ip: ipAddresses[0],
+        ...(ip6 ? { ip6 } : {}),
+      });
+    } catch (err) {
+      if (err instanceof RegistrarError && err.message.toLowerCase().includes('already exists')) {
+        await this.call('PUT', `/dns/nameservers/${encodeURIComponent(clean)}`, {
+          name: clean,
+          ip: ipAddresses[0],
+          ...(ip6 ? { ip6 } : {}),
+        });
+        return;
+      }
+      throw err;
+    }
+  }
+
+  async deleteChildNameserver(hostname: string): Promise<void> {
+    const clean = hostname.trim().toLowerCase().replace(/\.$/, '');
+    try {
+      await this.call('DELETE', `/dns/nameservers/${encodeURIComponent(clean)}`);
+    } catch (err) {
+      if (err instanceof RegistrarError && err.status === 404) return;
+      throw err;
+    }
+  }
+
+  async orderSslCertificate(input: {
+    commonName: string;
+    productCode: 'ZOIKO_DV_SINGLE' | 'ZOIKO_DV_WILDCARD';
+  }): Promise<{ externalRef: string; status: 'PENDING_VALIDATION' | 'ACTIVE' }> {
+    // Map Zoiko white-label SKUs to Openprovider EssentialSSL (31) / EssentialSSL Wildcard (32)
+    const productId = input.productCode === 'ZOIKO_DV_WILDCARD' ? 32 : 31;
+    const data = await this.call<{ id?: number }>('POST', '/ssl/orders', {
+      product_id: productId,
+      period: 1,
+      domain_name: input.commonName,
+      autorenew: 'off',
+    });
+    return {
+      externalRef: data.id != null ? `ssl:${data.id}` : `ssl:${input.commonName}`,
+      status: 'PENDING_VALIDATION',
+    };
+  }
+
+  async getDomainFullState(name: string): Promise<{
+    locked: boolean;
+    autorenew: boolean;
+    privacyEnabled: boolean;
+    dnssecEnabled: boolean;
+    nameservers: string[];
+    contactVerificationStatus?: string;
+    records: Array<{ type: string; name: string; value: string; ttl: number; priority: number | null }>;
+  } | null> {
+    const clean = name.trim().toLowerCase().replace(/\.$/, '');
+    const raw = (await this.findRawDomain(clean)) as
+      | (OpDomain & {
+          is_locked?: boolean;
+          autorenew?: string;
+          is_private_whois_enabled?: boolean;
+          is_dnssec_enabled?: boolean;
+          owner_handle?: string;
+          name_servers?: Array<{ name?: string }>;
+        })
+      | null;
+    if (!raw) return null;
+
+    let contactVerificationStatus: string | undefined;
+    if (raw.owner_handle) {
+      try {
+        const cust = await this.call<{ email_verification_status?: string }>(
+          'GET',
+          `/customers/${encodeURIComponent(raw.owner_handle)}`,
+        );
+        contactVerificationStatus = cust.email_verification_status;
+      } catch {
+        // Optional read
+      }
+    }
+
+    const nameservers = (raw.name_servers ?? [])
+      .map((ns) => ns.name?.trim().toLowerCase())
+      .filter((n): n is string => Boolean(n));
+
+    let records: Array<{ type: string; name: string; value: string; ttl: number; priority: number | null }> = [];
+    try {
+      const zone = await this.call<{
+        records?: Array<{ type?: string; name?: string; value?: string; ttl?: number; prio?: number }>;
+      }>('GET', `/dns/zones/${encodeURIComponent(clean)}?with_records=true`);
+      records = (zone.records ?? [])
+        .filter((r) => r.type && r.type !== 'SOA' && !(r.type === 'NS' && (r.name === clean || !r.name)))
+        .map((r) => {
+          const recName = (r.name ?? '').toLowerCase();
+          const shortName =
+            recName === clean || recName === ''
+              ? '@'
+              : recName.endsWith(`.${clean}`)
+                ? recName.slice(0, -(clean.length + 1))
+                : recName;
+          return {
+            type: String(r.type).toUpperCase(),
+            name: shortName,
+            value: String(r.value ?? ''),
+            ttl: Number(r.ttl ?? 3600),
+            priority: r.prio != null ? Number(r.prio) : null,
+          };
+        });
+    } catch {
+      // Zone may not exist yet for newly registered domains
+    }
+
+    return {
+      locked: Boolean(raw.is_locked),
+      autorenew: raw.autorenew !== 'off',
+      privacyEnabled: Boolean(raw.is_private_whois_enabled),
+      dnssecEnabled: Boolean(raw.is_dnssec_enabled),
+      nameservers,
+      contactVerificationStatus,
+      records,
+    };
+  }
+
+  async getAuthCode(name: string): Promise<string | null> {
+    const raw = (await this.findRawDomain(name)) as (OpDomain & { auth_code?: string }) | null;
+    return raw?.auth_code ?? null;
+  }
+
+  async transferDomain(input: {
+    domainName: string;
+    authCode: string;
+    years: number;
+    autoRenew: boolean;
+  }): Promise<RegisterResult> {
+    const handle = await this.resolveDefaultHandle();
+    const data = await this.call<OpDomain>('POST', '/domains/transfer', {
+      domain: splitDomain(input.domainName),
+      auth_code: input.authCode,
+      period: input.years,
+      owner_handle: handle,
+      admin_handle: handle,
+      tech_handle: handle,
+      billing_handle: handle,
+      ns_group: this.nsGroup,
+      autorenew: input.autoRenew ? 'on' : 'off',
+    });
+    return {
+      domainName: input.domainName,
+      externalRef: data.id != null ? `op-transfer:${data.id}` : `transfer:${input.domainName}`,
+      expiresAt: normalizeOpDate(data.expiration_date),
+    };
+  }
+
+  async deleteDomain(name: string): Promise<void> {
+    const existing = await this.findRawDomain(name);
+    if (!existing?.id) return;
+    await this.call('DELETE', `/domains/${existing.id}`);
+  }
+
+  async restoreDomain(name: string): Promise<{ expiresAt?: string }> {
+    const existing = await this.findRawDomain(name);
+    if (!existing?.id) {
+      throw new RegistrarError('REJECTED', 'Domain not found for restore', 404);
+    }
+    const data = await this.call<OpDomain>('POST', `/domains/${existing.id}/restore`);
+    return { expiresAt: normalizeOpDate(data.expiration_date) };
+  }
+
+  private async createCustomerHandle(c: DomainContactDto): Promise<string> {
+    const data = await this.call<{ handle?: string }>('POST', '/customers', {
+      name: { first_name: c.firstName, last_name: c.lastName },
+      company_name: c.organization || undefined,
+      email: c.email,
+      phone: { country_code: '+1', area_code: '000', subscriber_number: c.phone.replace(/\D/g, '').slice(-9) || '5550100' },
+      address: {
+        street: c.addressLine1,
+        number: '1',
+        city: c.city,
+        state: c.stateRegion || undefined,
+        zipcode: c.postalCode,
+        country: c.country,
+      },
+    });
+    if (!data.handle) {
+      throw new RegistrarError('REJECTED', 'Unable to save domain contact profile', 422);
+    }
+    return data.handle;
   }
 
   private async findRawDomain(domainName: string): Promise<OpDomain | null> {

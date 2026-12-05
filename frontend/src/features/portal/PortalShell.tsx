@@ -13,10 +13,12 @@ import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import {
   Activity,
+  AlertCircle,
   ArrowLeftRight,
   ArrowRight,
   Bell,
   CheckCheck,
+  CheckCircle2,
   ChevronDown,
   ChevronsLeft,
   ChevronsRight,
@@ -49,12 +51,19 @@ import {
   markNotificationRead,
 } from '@/lib/domain-api';
 
+export interface ToastMessage {
+  id: string;
+  type: 'success' | 'error' | 'info';
+  message: string;
+}
+
 interface PortalContextValue {
   user: AuthUser;
   notifications: NotificationDto[];
   unreadCount: number;
   refreshNotifications: () => Promise<void>;
   refreshUser: () => Promise<void>;
+  notify: (toast: Omit<ToastMessage, 'id'>) => void;
 }
 
 const PortalContext = createContext<PortalContextValue | null>(null);
@@ -96,6 +105,39 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [openHeaderMenu, setOpenHeaderMenu] = useState<HeaderMenu>(null);
   const [globalSearch, setGlobalSearch] = useState('');
+  const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const toastTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+
+  const dismissToast = useCallback((id: string) => {
+    const timer = toastTimersRef.current.get(id);
+    if (timer) {
+      clearTimeout(timer);
+      toastTimersRef.current.delete(id);
+    }
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const notify = useCallback(
+    (toast: Omit<ToastMessage, 'id'>) => {
+      const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      setToasts((prev) => [...prev.slice(-4), { id, ...toast }]);
+      const duration = toast.type === 'error' ? 6000 : 4000;
+      const timer = setTimeout(() => {
+        toastTimersRef.current.delete(id);
+        setToasts((prev) => prev.filter((t) => t.id !== id));
+      }, duration);
+      toastTimersRef.current.set(id, timer);
+    },
+    [],
+  );
+
+  useEffect(() => {
+    const timers = toastTimersRef.current;
+    return () => {
+      for (const t of timers.values()) clearTimeout(t);
+      timers.clear();
+    };
+  }, []);
   const headerMenuRef = useRef<HTMLDivElement>(null);
   const globalSearchRef = useRef<HTMLInputElement>(null);
 
@@ -118,7 +160,7 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
     void authAdapter.getSession().then((session) => {
       if (!active) return;
       if (!session || !session.emailVerified) {
-        router.replace('/login');
+        router.replace(pathname.startsWith('/admin') ? '/admin/signin' : '/login');
         return;
       }
       if (!session.onboardingCompleted) {
@@ -243,7 +285,7 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
 
   async function handleSignOut() {
     await authAdapter.signOut();
-    router.push('/login');
+    router.push(pathname.startsWith('/admin') ? '/admin/signin' : '/login');
   }
 
   async function handleMarkAllRead() {
@@ -359,6 +401,21 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
         },
       ],
     },
+    ...(user.role === 'admin'
+      ? [
+          {
+            title: 'ADMINISTRATION',
+            items: [
+              {
+                href: '/admin',
+                label: 'Admin Console',
+                icon: <ShieldCheck className="h-[17px] w-[17px]" strokeWidth={1.75} />,
+                matchPrefix: true,
+              },
+            ],
+          },
+        ]
+      : []),
   ];
 
   function isNavActive(href: string, matchPrefix = false) {
@@ -542,6 +599,7 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
         unreadCount,
         refreshNotifications,
         refreshUser,
+        notify,
       }}
     >
       <div className="flex min-h-screen bg-[#f4f5f4] text-[#171717]">
@@ -995,6 +1053,45 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
             <div className="w-full">{children}</div>
           </main>
         </div>
+
+        {/* Floating toast stack */}
+        {toasts.length > 0 && (
+          <div
+            aria-live="polite"
+            className="fixed bottom-5 right-5 z-50 flex w-full max-w-[360px] flex-col gap-2.5 px-4 sm:px-0"
+          >
+            {toasts.map((t) => (
+              <div
+                key={t.id}
+                role={t.type === 'error' ? 'alert' : 'status'}
+                className={`flex items-start gap-3 rounded-[10px] border bg-white px-4 py-3 shadow-[0_10px_25px_rgba(0,0,0,0.08)] ${
+                  t.type === 'error'
+                    ? 'border-[#fecaca] text-[#991b1b]'
+                    : t.type === 'success'
+                      ? 'border-[#a7f3d0] text-[#065f46]'
+                      : 'border-[#e5e5e5] text-[#171717]'
+                }`}
+              >
+                {t.type === 'error' ? (
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#dc2626]" />
+                ) : (
+                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[#0a7c78]" />
+                )}
+                <p className="flex-1 text-[13.5px] font-medium leading-[19px] text-[#171717]">
+                  {t.message}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => dismissToast(t.id)}
+                  aria-label="Dismiss notification"
+                  className="cursor-pointer rounded-[4px] p-0.5 text-[#737373] transition-colors hover:bg-[#f4f4f5] hover:text-[#171717]"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
     </PortalContext.Provider>
   );

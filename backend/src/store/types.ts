@@ -1,10 +1,23 @@
 import type {
+  AdminAuditLogDto,
   AuthUser,
+  ChildNameserverDto,
+  DnsHistoryEntryDto,
+  DnsRecordDto,
+  DnsRecordType,
+  DnssecDsRecordDto,
+  DomainActivityCategory,
+  DomainActivityLogDto,
+  DomainContactsDto,
+  DomainRedirectDto,
+  DomainSslCertDto,
   NotificationDto,
   OrderDto,
   OrderFulfillmentState,
   OrderPaymentState,
+  PricingRoundingMode,
   QuoteDto,
+  TldPricingRuleDto,
 } from '@zoiko/shared';
 
 export type OperationState =
@@ -68,6 +81,9 @@ export interface DomainRecord {
   registrarLock: boolean;
   dnssecEnabled: boolean;
   privacyEnabled: boolean;
+  nameservers?: string[];
+  contacts?: DomainContactsDto;
+  dnssecDsRecords?: DnssecDsRecordDto[];
 }
 
 export interface ConfirmRegistration {
@@ -100,6 +116,8 @@ export interface RegistrarAccountRecord {
 
 export interface StoredUser extends AuthUser {
   passwordHash: string;
+  role: 'customer' | 'admin';
+  stripeCustomerId?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -124,6 +142,7 @@ export interface CreateUserInput {
   onboardingCompleted?: boolean;
   twoFactorEnabled?: boolean;
   twoFactorMethod?: 'authenticator' | 'sms';
+  role?: 'customer' | 'admin';
 }
 
 export interface UpdateUserPatch {
@@ -145,6 +164,8 @@ export interface UpdateUserPatch {
   onboardingCompleted?: boolean;
   twoFactorEnabled?: boolean;
   twoFactorMethod?: 'authenticator' | 'sms' | null;
+  role?: 'customer' | 'admin';
+  stripeCustomerId?: string | null;
 }
 
 export interface StoredOtpChallenge {
@@ -169,6 +190,8 @@ export interface NewQuoteInput {
   unitPriceMinor: number;
   renewalMinor: number;
   totalMinor: number;
+  wholesaleUnitMinor?: number | null;
+  commissionBps?: number | null;
   currency: string;
   premium: boolean;
   sponsorId: string;
@@ -184,11 +207,15 @@ export interface NewOrderInput {
   domainName: string;
   years: number;
   totalMinor: number;
+  wholesaleTotalMinor?: number | null;
+  commissionBps?: number | null;
   currency: string;
   autoRenew: boolean;
   paymentState: OrderPaymentState;
   fulfillmentState: OrderFulfillmentState;
   consentVersion: string;
+  stripePaymentIntentId?: string | null;
+  stripePaymentMethodId?: string | null;
 }
 
 export interface NewNotificationInput {
@@ -226,8 +253,95 @@ export interface Store {
       registrarLock?: boolean;
       dnssecEnabled?: boolean;
       privacyEnabled?: boolean;
+      nameservers?: string[];
+      contacts?: DomainContactsDto;
+      dnssecDsRecords?: DnssecDsRecordDto[];
+      lifecycleState?: string;
+      expiresAt?: string | null;
     },
   ): Promise<DomainRecord | null>;
+
+  // DNS records, child NS, redirects, SSL, history & immutable activity logs
+  listDnsRecords(tenantId: string, domainId: string): Promise<DnsRecordDto[]>;
+  createDnsRecord(input: {
+    tenantId: string;
+    domainId: string;
+    type: DnsRecordType;
+    name: string;
+    value: string;
+    ttl: number;
+    priority: number | null;
+  }): Promise<DnsRecordDto>;
+  updateDnsRecord(
+    tenantId: string,
+    domainId: string,
+    recordId: string,
+    patch: Partial<{ type: DnsRecordType; name: string; value: string; ttl: number; priority: number | null }>,
+  ): Promise<DnsRecordDto | null>;
+  deleteDnsRecord(tenantId: string, domainId: string, recordId: string): Promise<boolean>;
+  replaceDnsRecords(
+    tenantId: string,
+    domainId: string,
+    records: Array<{ type: DnsRecordType; name: string; value: string; ttl: number; priority: number | null }>,
+  ): Promise<DnsRecordDto[]>;
+
+  listChildNameservers(tenantId: string, domainId: string): Promise<ChildNameserverDto[]>;
+  upsertChildNameserver(input: {
+    tenantId: string;
+    domainId: string;
+    hostname: string;
+    ipAddresses: string[];
+  }): Promise<ChildNameserverDto>;
+  deleteChildNameserver(tenantId: string, domainId: string, childNsId: string): Promise<ChildNameserverDto | null>;
+
+  listRedirects(tenantId: string, domainId: string): Promise<DomainRedirectDto[]>;
+  findRedirectForHost(domainALabel: string, sourceHost: string): Promise<DomainRedirectDto | null>;
+  upsertRedirect(input: {
+    tenantId: string;
+    domainId: string;
+    sourceHost: string;
+    targetUrl: string;
+    redirectType: 301 | 302;
+    forwardPath: boolean;
+  }): Promise<DomainRedirectDto>;
+  deleteRedirect(tenantId: string, domainId: string, redirectId: string): Promise<boolean>;
+
+  listSslCerts(tenantId: string, domainId: string): Promise<DomainSslCertDto[]>;
+  createSslCert(input: {
+    tenantId: string;
+    domainId: string;
+    commonName: string;
+    productName: string;
+    status: DomainSslCertDto['status'];
+    validationMethod: string;
+    externalRef?: string | null;
+    issuedAt?: string | null;
+    expiresAt?: string | null;
+  }): Promise<DomainSslCertDto>;
+
+  createDnsHistory(input: {
+    tenantId: string;
+    domainId: string;
+    actorUserId: string;
+    actorEmail: string;
+    changeType: string;
+    summary: string;
+    snapshot: DnsRecordDto[];
+  }): Promise<DnsHistoryEntryDto>;
+  listDnsHistory(tenantId: string, domainId: string, limit?: number): Promise<DnsHistoryEntryDto[]>;
+  getDnsHistoryEntry(tenantId: string, domainId: string, historyId: string): Promise<DnsHistoryEntryDto | null>;
+
+  createDomainActivityLog(input: {
+    tenantId: string;
+    domainId: string;
+    actorUserId: string;
+    actorEmail: string;
+    category: DomainActivityCategory;
+    action: string;
+    summary: string;
+    detail?: Record<string, unknown>;
+  }): Promise<DomainActivityLogDto>;
+  listDomainActivityLogs(tenantId: string, domainId: string, limit?: number): Promise<DomainActivityLogDto[]>;
 
   // Auth, sessions & OTP
   findUserByEmail(email: string): Promise<StoredUser | null>;
@@ -268,11 +382,38 @@ export interface Store {
       fulfillmentState?: OrderFulfillmentState;
       operationId?: string | null;
       domainId?: string | null;
+      stripePaymentIntentId?: string | null;
+      stripePaymentMethodId?: string | null;
     },
   ): Promise<OrderDto | null>;
   listOrders(tenantId: string): Promise<OrderDto[]>;
   getOrder(tenantId: string, orderId: string): Promise<OrderDto | null>;
   findOrderByOperation(tenantId: string, operationId: string): Promise<OrderDto | null>;
+  findOrdersByPaymentIntent(paymentIntentId: string): Promise<OrderDto[]>;
+  recordStripeWebhookEvent(eventId: string, eventType: string): Promise<boolean>;
+
+  // Admin: pricing, oversight & audit log
+  listPricingRules(): Promise<TldPricingRuleDto[]>;
+  upsertPricingRule(input: {
+    tld: string;
+    commissionBps: number;
+    minMarginMinor: number;
+    roundingMode: PricingRoundingMode;
+    active: boolean;
+    updatedBy: string;
+  }): Promise<TldPricingRuleDto>;
+  listAllOrders(limit?: number): Promise<OrderDto[]>;
+  listAllDomains(limit?: number): Promise<DomainRecord[]>;
+  listAllCustomers(limit?: number): Promise<AuthUser[]>;
+  getOperationById(operationId: string): Promise<Operation | null>;
+  createAuditLog(input: {
+    actorUserId: string;
+    actorEmail: string;
+    action: string;
+    target: string;
+    detail: Record<string, unknown>;
+  }): Promise<AdminAuditLogDto>;
+  listAuditLogs(limit?: number): Promise<AdminAuditLogDto[]>;
 
   // Notifications
   createNotification(input: NewNotificationInput): Promise<NotificationDto>;

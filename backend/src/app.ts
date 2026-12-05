@@ -1,21 +1,38 @@
 import { readFileSync } from 'node:fs';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import {
+  BatchCheckoutRequestSchema,
+  CreateChildNameserverSchema,
+  CreateDnsRecordSchema,
   CreateOrderRequestSchema,
+  CreatePaymentIntentRequestSchema,
   CreateQuoteRequestSchema,
+  CreateRedirectSchema,
   ForgotPasswordEmailSchema,
   LoginRequestSchema,
+  OrderSslSchema,
   OtpVerificationSchema,
   ResetPasswordSchema,
   SignupAccountSchema,
   SignupProfileSchema,
+  TransferDomainSchema,
+  UpdateDnsRecordSchema,
+  UpdateDnssecSchema,
+  UpdateDomainContactsSchema,
+  UpdateNameserversSchema,
   UpdateProfileSchema,
+  UpdateTldPricingRuleSchema,
   type AuthUser,
 } from '@zoiko/shared';
 import { z } from 'zod';
+import type { RegistrarAdapter } from './registrar/types.js';
 import { ProblemError } from './services/errors.js';
 import type { AuthService } from './services/auth-service.js';
+import type { DomainDnsService } from './services/domain-dns-service.js';
 import type { DomainService } from './services/domain-service.js';
+import type { PaymentService } from './services/payment-service.js';
+import type { PricingService } from './services/pricing-service.js';
+import type { Store } from './store/types.js';
 
 const SESSION_COOKIE = 'zoiko_session';
 
@@ -62,6 +79,15 @@ const domainSettingsBody = z.object({
   dnssecEnabled: z.boolean().optional(),
   privacyEnabled: z.boolean().optional(),
 });
+
+const tldParamSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(64)
+  .refine((v) => v === '*' || /^\.?[a-z0-9-]+(\.[a-z0-9-]+)*$/i.test(v), 'Invalid TLD format');
+
+const uuidParamSchema = z.string().uuid('Invalid identifier');
 
 function readCookie(req: FastifyRequest, name: string): string | undefined {
   const header = req.headers.cookie;
@@ -112,9 +138,22 @@ function requireIdempotencyKey(req: FastifyRequest): string {
 export function buildApp(
   service: DomainService,
   authService: AuthService,
-  opts: { logger?: boolean; isProduction?: boolean } = {},
+  opts: {
+    logger?: boolean;
+    isProduction?: boolean;
+    paymentService?: PaymentService;
+    pricingService?: PricingService;
+    domainDnsService?: DomainDnsService;
+    store?: Store;
+    registrar?: RegistrarAdapter;
+  } = {},
 ): FastifyInstance {
   const isProd = opts.isProduction ?? process.env.NODE_ENV === 'production';
+  const paymentService = opts.paymentService;
+  const pricingService = opts.pricingService;
+  const domainDnsService = opts.domainDnsService;
+  const adminStore = opts.store;
+  const registrar = opts.registrar;
 
   const app = Fastify({
     logger: opts.logger
@@ -192,6 +231,21 @@ export function buildApp(
     }
     if (requireCompletedOnboarding && !user.onboardingCompleted) {
       throw new ProblemError(403, 'ONBOARDING_INCOMPLETE', 'Complete account onboarding before continuing');
+    }
+    return user;
+  }
+
+  async function requireAdmin(req: FastifyRequest): Promise<AuthUser> {
+    const user = await requireSession(req);
+    if (user.role !== 'admin') {
+      throw new ProblemError(403, 'ADMIN_REQUIRED', 'Administrator access is required');
+    }
+    if (!user.twoFactorEnabled) {
+      throw new ProblemError(
+        403,
+        'ADMIN_2FA_REQUIRED',
+        'Two-factor authentication must be enabled for administrator access',
+      );
     }
     return user;
   }
@@ -325,6 +379,43 @@ export function buildApp(
     return { quote };
   });
 
+  // --- Stripe Payments & Webhook ---
+  app.get('/v1/payments/config', async () =>
+    paymentService?.getPublicConfig() ?? { configured: false, publishableKey: null },
+  );
+
+  app.post('/v1/payments/intent', async (req, reply) => {
+    const user = await requireSession(req);
+    if (!paymentService) {
+      throw new ProblemError(503, 'PAYMENTS_NOT_CONFIGURED', 'Stripe payments are not configured');
+    }
+    const body = CreatePaymentIntentRequestSchema.parse(req.body);
+    const intent = await paymentService.createAuthorizedIntent({
+      user,
+      quoteIds: body.quoteIds,
+      savePaymentMethod: body.savePaymentMethod,
+    });
+    return reply.status(201).send(intent);
+  });
+
+  app.register(async (webhookScope) => {
+    webhookScope.addContentTypeParser('application/json', { parseAs: 'buffer' }, (_req, body, done) => {
+      done(null, body);
+    });
+
+    webhookScope.post('/v1/webhooks/stripe', async (req) => {
+      if (!paymentService) {
+        throw new ProblemError(503, 'PAYMENTS_NOT_CONFIGURED', 'Stripe payments are not configured');
+      }
+      const sig = req.headers['stripe-signature'];
+      if (typeof sig !== 'string' || !sig) {
+        throw new ProblemError(400, 'MISSING_SIGNATURE', 'Missing Stripe-Signature header');
+      }
+      const rawBody = Buffer.isBuffer(req.body) ? req.body : Buffer.from(String(req.body ?? ''), 'utf8');
+      return paymentService.handleWebhook(rawBody, sig);
+    });
+  });
+
   app.post('/v1/orders', async (req, reply) => {
     const user = await requireSession(req);
     const key = requireIdempotencyKey(req);
@@ -336,12 +427,32 @@ export function buildApp(
       quoteId: body.quoteId,
       acceptedTerms: body.acceptedTerms,
       autoRenew: body.autoRenew,
+      paymentIntentId: body.paymentIntentId,
     });
     const status = !replayed && order.fulfillmentState === 'CONFIRMED' ? 201 : 200;
     return reply
       .status(status)
       .header('Location', `/v1/orders/${order.orderId}`)
       .send({ order, operation: publicOp(operation), replayed });
+  });
+
+  app.post('/v1/orders/checkout', async (req, reply) => {
+    const user = await requireSession(req);
+    const key = requireIdempotencyKey(req);
+    const body = BatchCheckoutRequestSchema.parse(req.body);
+    const { orders, operations } = await service.checkoutBatch({
+      tenantId: user.tenantId,
+      userId: user.userId,
+      idempotencyKey: key,
+      items: body.items,
+      acceptedTerms: body.acceptedTerms,
+      paymentIntentId: body.paymentIntentId,
+    });
+    const anyConfirmed = orders.some((o) => o.fulfillmentState === 'CONFIRMED');
+    return reply.status(anyConfirmed ? 201 : 200).send({
+      orders,
+      operations: operations.map(publicOp),
+    });
   });
 
   app.get('/v1/orders', async (req) => {
@@ -388,9 +499,209 @@ export function buildApp(
 
   app.patch<{ Params: { id: string } }>('/v1/domains/:id/settings', async (req) => {
     const user = await requireSession(req);
+    const domainId = uuidParamSchema.parse(req.params.id);
     const patch = domainSettingsBody.parse(req.body);
-    const domain = await service.updateDomainSettings(user.tenantId, req.params.id, patch);
+    const domain = domainDnsService
+      ? await domainDnsService.updateSettingsWithLog(user, domainId, patch)
+      : await service.updateDomainSettings(user.tenantId, domainId, patch);
     return { domain };
+  });
+
+  app.get<{ Params: { id: string } }>('/v1/domains/:id/management', async (req) => {
+    const user = await requireSession(req);
+    if (!domainDnsService) throw new ProblemError(503, 'DNS_UNAVAILABLE', 'DNS management not configured');
+    const domainId = uuidParamSchema.parse(req.params.id);
+    return domainDnsService.getManagementBundle(user.tenantId, domainId);
+  });
+
+  app.put<{ Params: { id: string } }>('/v1/domains/:id/nameservers', async (req) => {
+    const user = await requireSession(req);
+    if (!domainDnsService) throw new ProblemError(503, 'DNS_UNAVAILABLE', 'DNS management not configured');
+    const domainId = uuidParamSchema.parse(req.params.id);
+    const body = UpdateNameserversSchema.parse(req.body);
+    const domain = await domainDnsService.updateNameservers(user, domainId, body);
+    return { domain };
+  });
+
+  app.put<{ Params: { id: string } }>('/v1/domains/:id/contacts', async (req) => {
+    const user = await requireSession(req);
+    if (!domainDnsService) throw new ProblemError(503, 'DNS_UNAVAILABLE', 'DNS management not configured');
+    const domainId = uuidParamSchema.parse(req.params.id);
+    const body = UpdateDomainContactsSchema.parse(req.body);
+    const domain = await domainDnsService.updateContacts(user, domainId, body);
+    return { domain };
+  });
+
+  app.put<{ Params: { id: string } }>('/v1/domains/:id/dnssec', async (req) => {
+    const user = await requireSession(req);
+    if (!domainDnsService) throw new ProblemError(503, 'DNS_UNAVAILABLE', 'DNS management not configured');
+    const domainId = uuidParamSchema.parse(req.params.id);
+    const body = UpdateDnssecSchema.parse(req.body);
+    const domain = await domainDnsService.updateDnssec(user, domainId, body);
+    return { domain };
+  });
+
+  app.post<{ Params: { id: string }; Querystring: { subdomain?: string } }>(
+    '/v1/domains/:id/dns/records',
+    async (req, reply) => {
+      const user = await requireSession(req);
+      if (!domainDnsService) throw new ProblemError(503, 'DNS_UNAVAILABLE', 'DNS management not configured');
+      const domainId = uuidParamSchema.parse(req.params.id);
+      const body = CreateDnsRecordSchema.parse(req.body);
+      const isSubdomain = req.query.subdomain === '1' || req.query.subdomain === 'true';
+      const record = await domainDnsService.createDnsRecord(user, domainId, body, isSubdomain);
+      return reply.status(201).send({ record });
+    },
+  );
+
+  app.patch<{ Params: { id: string; recordId: string } }>(
+    '/v1/domains/:id/dns/records/:recordId',
+    async (req) => {
+      const user = await requireSession(req);
+      if (!domainDnsService) throw new ProblemError(503, 'DNS_UNAVAILABLE', 'DNS management not configured');
+      const domainId = uuidParamSchema.parse(req.params.id);
+      const recordId = uuidParamSchema.parse(req.params.recordId);
+      const body = UpdateDnsRecordSchema.parse(req.body);
+      const record = await domainDnsService.updateDnsRecord(user, domainId, recordId, body);
+      return { record };
+    },
+  );
+
+  app.delete<{ Params: { id: string; recordId: string } }>(
+    '/v1/domains/:id/dns/records/:recordId',
+    async (req) => {
+      const user = await requireSession(req);
+      if (!domainDnsService) throw new ProblemError(503, 'DNS_UNAVAILABLE', 'DNS management not configured');
+      const domainId = uuidParamSchema.parse(req.params.id);
+      const recordId = uuidParamSchema.parse(req.params.recordId);
+      await domainDnsService.deleteDnsRecord(user, domainId, recordId);
+      return { ok: true };
+    },
+  );
+
+  app.post<{ Params: { id: string } }>('/v1/domains/:id/dns/reset', async (req) => {
+    const user = await requireSession(req);
+    if (!domainDnsService) throw new ProblemError(503, 'DNS_UNAVAILABLE', 'DNS management not configured');
+    const domainId = uuidParamSchema.parse(req.params.id);
+    const records = await domainDnsService.resetDnsRecords(user, domainId);
+    return { records };
+  });
+
+  app.post<{ Params: { id: string; historyId: string } }>(
+    '/v1/domains/:id/dns/history/:historyId/restore',
+    async (req) => {
+      const user = await requireSession(req);
+      if (!domainDnsService) throw new ProblemError(503, 'DNS_UNAVAILABLE', 'DNS management not configured');
+      const domainId = uuidParamSchema.parse(req.params.id);
+      const historyId = uuidParamSchema.parse(req.params.historyId);
+      const records = await domainDnsService.restoreDnsSnapshot(user, domainId, historyId);
+      return { records };
+    },
+  );
+
+  app.post<{ Params: { id: string } }>('/v1/domains/:id/child-nameservers', async (req, reply) => {
+    const user = await requireSession(req);
+    if (!domainDnsService) throw new ProblemError(503, 'DNS_UNAVAILABLE', 'DNS management not configured');
+    const domainId = uuidParamSchema.parse(req.params.id);
+    const body = CreateChildNameserverSchema.parse(req.body);
+    const childNameserver = await domainDnsService.upsertChildNameserver(user, domainId, body);
+    return reply.status(201).send({ childNameserver });
+  });
+
+  app.delete<{ Params: { id: string; childNsId: string } }>(
+    '/v1/domains/:id/child-nameservers/:childNsId',
+    async (req) => {
+      const user = await requireSession(req);
+      if (!domainDnsService) throw new ProblemError(503, 'DNS_UNAVAILABLE', 'DNS management not configured');
+      const domainId = uuidParamSchema.parse(req.params.id);
+      const childNsId = uuidParamSchema.parse(req.params.childNsId);
+      await domainDnsService.deleteChildNameserver(user, domainId, childNsId);
+      return { ok: true };
+    },
+  );
+
+  app.post<{ Params: { id: string } }>('/v1/domains/:id/redirects', async (req, reply) => {
+    const user = await requireSession(req);
+    if (!domainDnsService) throw new ProblemError(503, 'DNS_UNAVAILABLE', 'DNS management not configured');
+    const domainId = uuidParamSchema.parse(req.params.id);
+    const body = CreateRedirectSchema.parse(req.body);
+    const redirect = await domainDnsService.upsertRedirect(user, domainId, body);
+    return reply.status(201).send({ redirect });
+  });
+
+  app.delete<{ Params: { id: string; redirectId: string } }>(
+    '/v1/domains/:id/redirects/:redirectId',
+    async (req) => {
+      const user = await requireSession(req);
+      if (!domainDnsService) throw new ProblemError(503, 'DNS_UNAVAILABLE', 'DNS management not configured');
+      const domainId = uuidParamSchema.parse(req.params.id);
+      const redirectId = uuidParamSchema.parse(req.params.redirectId);
+      await domainDnsService.deleteRedirect(user, domainId, redirectId);
+      return { ok: true };
+    },
+  );
+
+  app.post<{ Params: { id: string } }>('/v1/domains/:id/ssl', async (req, reply) => {
+    const user = await requireSession(req);
+    if (!domainDnsService) throw new ProblemError(503, 'DNS_UNAVAILABLE', 'DNS management not configured');
+    const domainId = uuidParamSchema.parse(req.params.id);
+    const body = OrderSslSchema.parse(req.body);
+    const sslCert = await domainDnsService.orderSsl(user, domainId, body);
+    return reply.status(201).send({ sslCert });
+  });
+
+  app.get<{ Params: { id: string } }>('/v1/domains/:id/logs', async (req) => {
+    const user = await requireSession(req);
+    if (!domainDnsService) throw new ProblemError(503, 'DNS_UNAVAILABLE', 'DNS management not configured');
+    const domainId = uuidParamSchema.parse(req.params.id);
+    const logs = await domainDnsService.listActivityLogs(user.tenantId, domainId);
+    return { logs };
+  });
+
+  app.get<{ Params: { id: string } }>('/v1/domains/:id/auth-code', async (req) => {
+    const user = await requireSession(req);
+    if (!domainDnsService) throw new ProblemError(503, 'DNS_UNAVAILABLE', 'DNS management not configured');
+    const domainId = uuidParamSchema.parse(req.params.id);
+    const authCode = await domainDnsService.getAuthCode(user, domainId);
+    return { authCode };
+  });
+
+  app.post('/v1/domains/transfers', async (req, reply) => {
+    const user = await requireSession(req);
+    if (!domainDnsService) throw new ProblemError(503, 'DNS_UNAVAILABLE', 'DNS management not configured');
+    const body = TransferDomainSchema.parse(req.body);
+    const transfer = await domainDnsService.transferDomainIn(user, body);
+    return reply.status(201).send({ transfer });
+  });
+
+  app.post<{ Params: { id: string } }>('/v1/domains/:id/delete', async (req) => {
+    const user = await requireSession(req);
+    if (!domainDnsService) throw new ProblemError(503, 'DNS_UNAVAILABLE', 'DNS management not configured');
+    const domainId = uuidParamSchema.parse(req.params.id);
+    const domain = await domainDnsService.deleteDomain(user, domainId);
+    return { domain };
+  });
+
+  app.post<{ Params: { id: string } }>('/v1/domains/:id/restore', async (req) => {
+    const user = await requireSession(req);
+    if (!domainDnsService) throw new ProblemError(503, 'DNS_UNAVAILABLE', 'DNS management not configured');
+    const domainId = uuidParamSchema.parse(req.params.id);
+    const domain = await domainDnsService.restoreDomain(user, domainId);
+    return { domain };
+  });
+
+  // Public HTTP redirect execution endpoint for Zoiko URL forwarding
+  app.get<{ Params: { domain: string }; Querystring: { host?: string } }>('/r/:domain', async (req, reply) => {
+    if (!adminStore) {
+      return reply.status(404).send({ error: 'Redirect not found' });
+    }
+    const cleanDomain = req.params.domain.trim().toLowerCase();
+    const host = (req.query.host ?? '@').trim().toLowerCase();
+    const rule = await adminStore.findRedirectForHost(cleanDomain, host);
+    if (!rule) {
+      return reply.status(404).send({ error: 'No redirect configured for this host' });
+    }
+    return reply.redirect(rule.targetUrl, rule.redirectType);
   });
 
   app.get('/v1/operations', async (req) => {
@@ -425,6 +736,153 @@ export function buildApp(
     const user = await requireSession(req);
     await service.markAllNotificationsRead(user.tenantId);
     return { ok: true };
+  });
+
+  // --- Admin Endpoints (strict role === 'admin' + 2FA required) ---
+  app.post('/v1/admin/auth/login', async (req, reply) => {
+    const parsed = LoginRequestSchema.parse(req.body);
+    const { user, rawToken, maxAgeSec } = await authService.loginAdmin(parsed);
+    setSessionCookie(reply, rawToken, maxAgeSec, isProd);
+    return { user };
+  });
+
+  app.get('/v1/admin/overview', async (req) => {
+    await requireAdmin(req);
+    if (!adminStore) {
+      throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
+    }
+    const [orders, domains, customers, resellerStats] = await Promise.all([
+      adminStore.listAllOrders(500),
+      adminStore.listAllDomains(500),
+      adminStore.listAllCustomers(500),
+      registrar?.getResellerStats
+        ? registrar.getResellerStats().catch(() => ({
+            connected: false,
+            totalDomains: 0,
+            activeDomains: 0,
+            totalCustomers: 0,
+          }))
+        : Promise.resolve({
+            connected: false,
+            totalDomains: 0,
+            activeDomains: 0,
+            totalCustomers: 0,
+          }),
+    ]);
+
+    const capturedOrders = orders.filter((o) => o.paymentState === 'CAPTURED');
+    const capturedRevenueMinor = capturedOrders.reduce((sum, o) => sum + o.totalMinor, 0);
+    const totalWholesaleMinor = capturedOrders.reduce(
+      (sum, o) => sum + (o.wholesaleTotalMinor ?? o.totalMinor),
+      0,
+    );
+
+    return {
+      resellerStats,
+      summary: {
+        totalCustomers: customers.length,
+        totalDomains: domains.length,
+        totalOrders: orders.length,
+        capturedRevenueMinor,
+        totalWholesaleMinor,
+        totalMarginMinor: capturedRevenueMinor - totalWholesaleMinor,
+      },
+    };
+  });
+
+  app.get('/v1/admin/pricing', async (req) => {
+    await requireAdmin(req);
+    if (!pricingService) {
+      throw new ProblemError(503, 'PRICING_UNAVAILABLE', 'Pricing service is not configured');
+    }
+    return { rules: await pricingService.listRules() };
+  });
+
+  app.patch<{ Params: { tld: string } }>('/v1/admin/pricing/:tld', async (req) => {
+    const admin = await requireAdmin(req);
+    if (!pricingService || !adminStore) {
+      throw new ProblemError(503, 'PRICING_UNAVAILABLE', 'Pricing service is not configured');
+    }
+    const tld = tldParamSchema.parse(decodeURIComponent(req.params.tld));
+    const body = UpdateTldPricingRuleSchema.parse(req.body);
+    const rule = await pricingService.upsertRule({
+      tld,
+      commissionBps: body.commissionBps,
+      minMarginMinor: body.minMarginMinor,
+      roundingMode: body.roundingMode,
+      active: body.active,
+      updatedBy: admin.userId,
+    });
+    await adminStore.createAuditLog({
+      actorUserId: admin.userId,
+      actorEmail: admin.email,
+      action: 'PRICING_RULE_UPDATED',
+      target: rule.tld,
+      detail: {
+        commissionBps: rule.commissionBps,
+        minMarginMinor: rule.minMarginMinor,
+        roundingMode: rule.roundingMode,
+        active: rule.active,
+      },
+    });
+    return { rule };
+  });
+
+  app.get('/v1/admin/orders', async (req) => {
+    await requireAdmin(req);
+    if (!adminStore) {
+      throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
+    }
+    return { orders: await adminStore.listAllOrders(100) };
+  });
+
+  app.get('/v1/admin/customers', async (req) => {
+    await requireAdmin(req);
+    if (!adminStore) {
+      throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
+    }
+    return { customers: await adminStore.listAllCustomers(100) };
+  });
+
+  app.get('/v1/admin/domains', async (req) => {
+    await requireAdmin(req);
+    if (!adminStore) {
+      throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
+    }
+    return { domains: await adminStore.listAllDomains(100) };
+  });
+
+  app.post<{ Params: { id: string } }>('/v1/admin/operations/:id/reconcile', async (req) => {
+    const admin = await requireAdmin(req);
+    if (!adminStore) {
+      throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
+    }
+    const operationId = uuidParamSchema.parse(req.params.id);
+    const op = await adminStore.getOperationById(operationId);
+    if (!op) {
+      throw new ProblemError(404, 'OPERATION_NOT_FOUND', 'Operation not found');
+    }
+    const reconciled = await service.reconcile(op.tenantId, op.operationId);
+    await adminStore.createAuditLog({
+      actorUserId: admin.userId,
+      actorEmail: admin.email,
+      action: 'OPERATION_RECONCILED',
+      target: op.operationId,
+      detail: {
+        domainName: op.nameALabel,
+        previousState: op.state,
+        newState: reconciled.state,
+      },
+    });
+    return publicOp(reconciled);
+  });
+
+  app.get('/v1/admin/audit-logs', async (req) => {
+    await requireAdmin(req);
+    if (!adminStore) {
+      throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
+    }
+    return { logs: await adminStore.listAuditLogs(100) };
   });
 
   // Operator debug endpoint (development/test only).

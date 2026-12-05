@@ -1,0 +1,124 @@
+import type {
+  AdminAuditLogDto,
+  AuthUser,
+  OrderDto,
+  PricingRoundingMode,
+  TldPricingRuleDto,
+} from '@zoiko/shared';
+import type { ManagedDomainDto, OperationDto } from './domain-api';
+
+export interface AdminOverviewDto {
+  resellerStats: {
+    connected: boolean;
+    totalDomains: number;
+    activeDomains: number;
+    totalCustomers: number;
+  };
+  summary: {
+    totalCustomers: number;
+    totalDomains: number;
+    totalOrders: number;
+    capturedRevenueMinor: number;
+    totalWholesaleMinor: number;
+    totalMarginMinor: number;
+  };
+}
+
+const API_BASE = process.env.NEXT_PUBLIC_API_URL
+  ? `${process.env.NEXT_PUBLIC_API_URL.replace(/\/$/, '')}/v1`
+  : '/api/v1';
+
+async function adminFetch<T>(path: string, init: RequestInit = {}, fallback = 'Admin request failed'): Promise<T> {
+  const res = await fetch(`${API_BASE}${path}`, {
+    ...init,
+    credentials: 'include',
+    cache: 'no-store',
+  });
+  if (!res.ok) {
+    let message = fallback;
+    try {
+      const body = (await res.json()) as { detail?: string; message?: string };
+      message = body.detail ?? body.message ?? fallback;
+    } catch {
+      // keep fallback
+    }
+    throw new Error(message);
+  }
+  return (await res.json()) as T;
+}
+
+export async function adminSignIn(
+  email: string,
+  password: string,
+  rememberMe = false,
+): Promise<AuthUser> {
+  const data = await adminFetch<{ user: AuthUser }>(
+    '/admin/auth/login',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, password, rememberMe }),
+    },
+    'Invalid administrator credentials',
+  );
+  return data.user;
+}
+
+export async function fetchAdminOverview(): Promise<AdminOverviewDto> {
+  return adminFetch<AdminOverviewDto>('/admin/overview', {}, 'Unable to load admin overview');
+}
+
+export async function fetchAdminPricingRules(): Promise<TldPricingRuleDto[]> {
+  const data = await adminFetch<{ rules: TldPricingRuleDto[] }>('/admin/pricing', {}, 'Unable to load pricing rules');
+  return data.rules;
+}
+
+export async function updateAdminPricingRule(
+  tld: string,
+  input: {
+    commissionBps: number;
+    minMarginMinor: number;
+    roundingMode: PricingRoundingMode;
+    active: boolean;
+  },
+): Promise<TldPricingRuleDto> {
+  const encodedTld = encodeURIComponent(tld);
+  const data = await adminFetch<{ rule: TldPricingRuleDto }>(
+    `/admin/pricing/${encodedTld}`,
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    },
+    'Unable to update pricing rule',
+  );
+  return data.rule;
+}
+
+export async function fetchAdminOrders(): Promise<OrderDto[]> {
+  const data = await adminFetch<{ orders: OrderDto[] }>('/admin/orders', {}, 'Unable to load orders');
+  return data.orders;
+}
+
+export async function fetchAdminCustomers(): Promise<AuthUser[]> {
+  const data = await adminFetch<{ customers: AuthUser[] }>('/admin/customers', {}, 'Unable to load customers');
+  return data.customers;
+}
+
+export async function fetchAdminDomains(): Promise<ManagedDomainDto[]> {
+  const data = await adminFetch<{ domains: ManagedDomainDto[] }>('/admin/domains', {}, 'Unable to load domains');
+  return data.domains;
+}
+
+export async function reconcileAdminOperation(operationId: string): Promise<OperationDto> {
+  return adminFetch<OperationDto>(
+    `/admin/operations/${encodeURIComponent(operationId)}/reconcile`,
+    { method: 'POST' },
+    'Unable to reconcile operation',
+  );
+}
+
+export async function fetchAdminAuditLogs(): Promise<AdminAuditLogDto[]> {
+  const data = await adminFetch<{ logs: AdminAuditLogDto[] }>('/admin/audit-logs', {}, 'Unable to load audit logs');
+  return data.logs;
+}

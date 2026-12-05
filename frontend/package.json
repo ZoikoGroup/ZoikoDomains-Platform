@@ -10,6 +10,8 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@stripe/react-stripe-js": "^8.0.0",
+    "@stripe/stripe-js": "^10.5.0",
     "@zoiko/shared": "*",
     "country-state-city": "^3.2.1",
     "lucide-react": "^0.511.0",

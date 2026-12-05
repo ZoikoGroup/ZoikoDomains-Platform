@@ -21,7 +21,7 @@ import {
   UserCheck,
   Zap,
 } from 'lucide-react';
-import { formatMoneyMinor, type OrderDto } from '@zoiko/shared';
+import { EXTENSIONS_CATALOG, formatMoneyMinor, type OrderDto } from '@zoiko/shared';
 import { PortalShell, usePortal } from '@/features/portal/PortalShell';
 import {
   listManagedDomains,
@@ -75,7 +75,7 @@ function isExpired(expiresAt: string | null): boolean {
 }
 
 function OverviewContent() {
-  const { user, notifications } = usePortal();
+  const { user, notifications, refreshNotifications, notify } = usePortal();
   const [domains, setDomains] = useState<ManagedDomainDto[]>([]);
   const [orders, setOrders] = useState<OrderDto[]>([]);
   const [operations, setOperations] = useState<OperationDto[]>([]);
@@ -118,8 +118,16 @@ function OverviewContent() {
       setDomains((prev) =>
         prev.map((d) => (d.domainId === updated.domainId ? updated : d)),
       );
+      notify({
+        type: 'success',
+        message: `Auto-renewal ${updated.autoRenew ? 'enabled' : 'disabled'} for ${updated.nameULabel}.`,
+      });
+      await refreshNotifications();
     } catch (err) {
-      setLoadError(err instanceof Error ? err.message : 'Unable to update auto-renew');
+      notify({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Unable to update auto-renew',
+      });
     } finally {
       setTogglingId(null);
     }
@@ -249,7 +257,7 @@ function OverviewContent() {
             <div>
               <div className="text-[13.5px] font-semibold">Search &amp; Register Domains</div>
               <div className="text-[12px] text-[#c8cdc2]">
-                Check live availability across 31 extensions
+                Check live availability across {EXTENSIONS_CATALOG.length} extensions
               </div>
             </div>
           </div>

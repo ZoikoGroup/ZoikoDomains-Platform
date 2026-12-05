@@ -1,10 +1,24 @@
 import type pg from 'pg';
 import type {
+  AdminAuditLogDto,
+  AuthUser,
+  ChildNameserverDto,
+  DnsHistoryEntryDto,
+  DnsRecordDto,
+  DnsRecordType,
+  DnssecDsRecordDto,
+  DomainActivityCategory,
+  DomainActivityLogDto,
+  DomainContactsDto,
+  DomainRedirectDto,
+  DomainSslCertDto,
   NotificationDto,
   OrderDto,
   OrderFulfillmentState,
   OrderPaymentState,
+  PricingRoundingMode,
   QuoteDto,
+  TldPricingRuleDto,
 } from '@zoiko/shared';
 import {
   OpenOperationConflict,
@@ -31,15 +45,15 @@ const OP_COLUMNS = `operation_id, tenant_id, idempotency_key, request_hash, acti
 
 const USER_COLUMNS = `user_id, tenant_id, customer_id, email, password_hash, display_name, first_name, last_name,
   account_type, company_name, country, phone, address_line1, city, state_region, postal_code,
-  email_verified, onboarding_completed, two_factor_enabled, two_factor_method, created_at, updated_at`;
+  email_verified, onboarding_completed, two_factor_enabled, two_factor_method, role, stripe_customer_id, created_at, updated_at`;
 
 const QUOTE_COLUMNS = `quote_id, tenant_id, user_id, domain_alabel, domain_ulabel, tld, operation, years,
-  unit_price_minor, renewal_minor, total_minor, currency, premium, sponsor_id, quote_hash, expires_at,
+  unit_price_minor, renewal_minor, total_minor, wholesale_unit_minor, commission_bps, currency, premium, sponsor_id, quote_hash, expires_at,
   consumed_at, created_at`;
 
 const ORDER_COLUMNS = `order_id, tenant_id, user_id, quote_id, idempotency_key, payment_state, fulfillment_state,
-  operation_id, domain_id, domain_alabel, years, total_minor, currency, auto_renew, consent_version,
-  accepted_at, created_at, updated_at`;
+  operation_id, domain_id, domain_alabel, years, total_minor, wholesale_total_minor, commission_bps, currency, auto_renew,
+  stripe_payment_intent_id, stripe_payment_method_id, consent_version, accepted_at, created_at, updated_at`;
 
 const NOTIFICATION_COLUMNS = `notification_id, tenant_id, category, title, detail, target_route,
   action_required, read_at, created_at`;
@@ -193,6 +207,7 @@ export class PostgresStore implements Store {
     const r = await this.pool.query(
       `SELECT d.domain_id, d.tenant_id, d.name_alabel, d.name_ulabel, d.lifecycle_state, d.expires_at,
               d.auto_renew, d.registrar_lock, d.dnssec_enabled, d.privacy_enabled,
+              d.nameservers, d.contacts, d.dnssec_ds_records,
               h.sponsor_id, h.account_id, cs.epoch
        FROM domains d
        LEFT JOIN current_sponsorship cs ON cs.domain_id = d.domain_id
@@ -207,6 +222,7 @@ export class PostgresStore implements Store {
     const r = await this.pool.query(
       `SELECT d.domain_id, d.tenant_id, d.name_alabel, d.name_ulabel, d.lifecycle_state, d.expires_at,
               d.auto_renew, d.registrar_lock, d.dnssec_enabled, d.privacy_enabled,
+              d.nameservers, d.contacts, d.dnssec_ds_records,
               h.sponsor_id, h.account_id, cs.epoch
        FROM domains d
        LEFT JOIN current_sponsorship cs ON cs.domain_id = d.domain_id
@@ -225,6 +241,11 @@ export class PostgresStore implements Store {
       registrarLock?: boolean;
       dnssecEnabled?: boolean;
       privacyEnabled?: boolean;
+      nameservers?: string[];
+      contacts?: DomainContactsDto;
+      dnssecDsRecords?: DnssecDsRecordDto[];
+      lifecycleState?: string;
+      expiresAt?: string | null;
     },
   ): Promise<DomainRecord | null> {
     const r = await this.pool.query(
@@ -233,6 +254,11 @@ export class PostgresStore implements Store {
            registrar_lock = COALESCE($4, registrar_lock),
            dnssec_enabled = COALESCE($5, dnssec_enabled),
            privacy_enabled = COALESCE($6, privacy_enabled),
+           nameservers = COALESCE($7::jsonb, nameservers),
+           contacts = COALESCE($8::jsonb, contacts),
+           dnssec_ds_records = COALESCE($9::jsonb, dnssec_ds_records),
+           lifecycle_state = COALESCE($10, lifecycle_state),
+           expires_at = COALESCE($11, expires_at),
            updated_at = now()
        WHERE tenant_id = $1 AND domain_id = $2
        RETURNING domain_id`,
@@ -243,10 +269,345 @@ export class PostgresStore implements Store {
         patch.registrarLock ?? null,
         patch.dnssecEnabled ?? null,
         patch.privacyEnabled ?? null,
+        patch.nameservers ? JSON.stringify(patch.nameservers) : null,
+        patch.contacts ? JSON.stringify(patch.contacts) : null,
+        patch.dnssecDsRecords ? JSON.stringify(patch.dnssecDsRecords) : null,
+        patch.lifecycleState ?? null,
+        patch.expiresAt ?? null,
       ],
     );
     if (!r.rows[0]) return null;
     return this.getDomain(tenantId, domainId);
+  }
+
+  async listDnsRecords(tenantId: string, domainId: string): Promise<DnsRecordDto[]> {
+    const r = await this.pool.query(
+      `SELECT record_id, domain_id, record_type, name, value, ttl, priority, created_at, updated_at
+       FROM dns_records
+       WHERE tenant_id = $1 AND domain_id = $2
+       ORDER BY record_type ASC, name ASC, created_at ASC`,
+      [tenantId, domainId],
+    );
+    return r.rows.map(mapDnsRecord);
+  }
+
+  async createDnsRecord(input: {
+    tenantId: string;
+    domainId: string;
+    type: DnsRecordType;
+    name: string;
+    value: string;
+    ttl: number;
+    priority: number | null;
+  }): Promise<DnsRecordDto> {
+    const r = await this.pool.query(
+      `INSERT INTO dns_records (tenant_id, domain_id, record_type, name, value, ttl, priority)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       RETURNING record_id, domain_id, record_type, name, value, ttl, priority, created_at, updated_at`,
+      [input.tenantId, input.domainId, input.type, input.name, input.value, input.ttl, input.priority],
+    );
+    return mapDnsRecord(r.rows[0]!);
+  }
+
+  async updateDnsRecord(
+    tenantId: string,
+    domainId: string,
+    recordId: string,
+    patch: Partial<{ type: DnsRecordType; name: string; value: string; ttl: number; priority: number | null }>,
+  ): Promise<DnsRecordDto | null> {
+    const r = await this.pool.query(
+      `UPDATE dns_records
+       SET record_type = COALESCE($4, record_type),
+           name = COALESCE($5, name),
+           value = COALESCE($6, value),
+           ttl = COALESCE($7, ttl),
+           priority = CASE WHEN $8::boolean THEN $9 ELSE priority END,
+           updated_at = now()
+       WHERE tenant_id = $1 AND domain_id = $2 AND record_id = $3
+       RETURNING record_id, domain_id, record_type, name, value, ttl, priority, created_at, updated_at`,
+      [
+        tenantId,
+        domainId,
+        recordId,
+        patch.type ?? null,
+        patch.name ?? null,
+        patch.value ?? null,
+        patch.ttl ?? null,
+        patch.priority !== undefined,
+        patch.priority ?? null,
+      ],
+    );
+    return r.rows[0] ? mapDnsRecord(r.rows[0]) : null;
+  }
+
+  async deleteDnsRecord(tenantId: string, domainId: string, recordId: string): Promise<boolean> {
+    const r = await this.pool.query(
+      `DELETE FROM dns_records WHERE tenant_id = $1 AND domain_id = $2 AND record_id = $3`,
+      [tenantId, domainId, recordId],
+    );
+    return (r.rowCount ?? 0) > 0;
+  }
+
+  async replaceDnsRecords(
+    tenantId: string,
+    domainId: string,
+    records: Array<{ type: DnsRecordType; name: string; value: string; ttl: number; priority: number | null }>,
+  ): Promise<DnsRecordDto[]> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(`DELETE FROM dns_records WHERE tenant_id = $1 AND domain_id = $2`, [
+        tenantId,
+        domainId,
+      ]);
+      const inserted: DnsRecordDto[] = [];
+      for (const rec of records) {
+        const r = await client.query(
+          `INSERT INTO dns_records (tenant_id, domain_id, record_type, name, value, ttl, priority)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)
+           RETURNING record_id, domain_id, record_type, name, value, ttl, priority, created_at, updated_at`,
+          [tenantId, domainId, rec.type, rec.name, rec.value, rec.ttl, rec.priority],
+        );
+        inserted.push(mapDnsRecord(r.rows[0]!));
+      }
+      await client.query('COMMIT');
+      return inserted;
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  async listChildNameservers(tenantId: string, domainId: string): Promise<ChildNameserverDto[]> {
+    const r = await this.pool.query(
+      `SELECT child_ns_id, domain_id, hostname, ip_addresses, created_at
+       FROM child_nameservers
+       WHERE tenant_id = $1 AND domain_id = $2
+       ORDER BY hostname ASC`,
+      [tenantId, domainId],
+    );
+    return r.rows.map(mapChildNs);
+  }
+
+  async upsertChildNameserver(input: {
+    tenantId: string;
+    domainId: string;
+    hostname: string;
+    ipAddresses: string[];
+  }): Promise<ChildNameserverDto> {
+    const r = await this.pool.query(
+      `INSERT INTO child_nameservers (tenant_id, domain_id, hostname, ip_addresses)
+       VALUES ($1, $2, $3, $4::jsonb)
+       ON CONFLICT (domain_id, hostname) DO UPDATE SET ip_addresses = EXCLUDED.ip_addresses
+       RETURNING child_ns_id, domain_id, hostname, ip_addresses, created_at`,
+      [input.tenantId, input.domainId, input.hostname, JSON.stringify(input.ipAddresses)],
+    );
+    return mapChildNs(r.rows[0]!);
+  }
+
+  async deleteChildNameserver(
+    tenantId: string,
+    domainId: string,
+    childNsId: string,
+  ): Promise<ChildNameserverDto | null> {
+    const r = await this.pool.query(
+      `DELETE FROM child_nameservers
+       WHERE tenant_id = $1 AND domain_id = $2 AND child_ns_id = $3
+       RETURNING child_ns_id, domain_id, hostname, ip_addresses, created_at`,
+      [tenantId, domainId, childNsId],
+    );
+    return r.rows[0] ? mapChildNs(r.rows[0]) : null;
+  }
+
+  async listRedirects(tenantId: string, domainId: string): Promise<DomainRedirectDto[]> {
+    const r = await this.pool.query(
+      `SELECT redirect_id, domain_id, source_host, target_url, redirect_type, forward_path, created_at
+       FROM domain_redirects
+       WHERE tenant_id = $1 AND domain_id = $2
+       ORDER BY source_host ASC`,
+      [tenantId, domainId],
+    );
+    return r.rows.map(mapRedirect);
+  }
+
+  async findRedirectForHost(domainALabel: string, sourceHost: string): Promise<DomainRedirectDto | null> {
+    const r = await this.pool.query(
+      `SELECT dr.redirect_id, dr.domain_id, dr.source_host, dr.target_url, dr.redirect_type, dr.forward_path, dr.created_at
+       FROM domain_redirects dr
+       JOIN domains d ON d.domain_id = dr.domain_id
+       WHERE d.name_alabel = $1 AND dr.source_host = $2
+       LIMIT 1`,
+      [domainALabel.toLowerCase(), sourceHost.toLowerCase()],
+    );
+    return r.rows[0] ? mapRedirect(r.rows[0]) : null;
+  }
+
+  async upsertRedirect(input: {
+    tenantId: string;
+    domainId: string;
+    sourceHost: string;
+    targetUrl: string;
+    redirectType: 301 | 302;
+    forwardPath: boolean;
+  }): Promise<DomainRedirectDto> {
+    const r = await this.pool.query(
+      `INSERT INTO domain_redirects (tenant_id, domain_id, source_host, target_url, redirect_type, forward_path)
+       VALUES ($1, $2, $3, $4, $5, $6)
+       ON CONFLICT (domain_id, source_host) DO UPDATE SET
+         target_url = EXCLUDED.target_url,
+         redirect_type = EXCLUDED.redirect_type,
+         forward_path = EXCLUDED.forward_path
+       RETURNING redirect_id, domain_id, source_host, target_url, redirect_type, forward_path, created_at`,
+      [input.tenantId, input.domainId, input.sourceHost, input.targetUrl, input.redirectType, input.forwardPath],
+    );
+    return mapRedirect(r.rows[0]!);
+  }
+
+  async deleteRedirect(tenantId: string, domainId: string, redirectId: string): Promise<boolean> {
+    const r = await this.pool.query(
+      `DELETE FROM domain_redirects WHERE tenant_id = $1 AND domain_id = $2 AND redirect_id = $3`,
+      [tenantId, domainId, redirectId],
+    );
+    return (r.rowCount ?? 0) > 0;
+  }
+
+  async listSslCerts(tenantId: string, domainId: string): Promise<DomainSslCertDto[]> {
+    const r = await this.pool.query(
+      `SELECT ssl_id, domain_id, common_name, product_name, status, validation_method, issued_at, expires_at, created_at
+       FROM domain_ssl_certs
+       WHERE tenant_id = $1 AND domain_id = $2
+       ORDER BY created_at DESC`,
+      [tenantId, domainId],
+    );
+    return r.rows.map(mapSslCert);
+  }
+
+  async createSslCert(input: {
+    tenantId: string;
+    domainId: string;
+    commonName: string;
+    productName: string;
+    status: DomainSslCertDto['status'];
+    validationMethod: string;
+    externalRef?: string | null;
+    issuedAt?: string | null;
+    expiresAt?: string | null;
+  }): Promise<DomainSslCertDto> {
+    const r = await this.pool.query(
+      `INSERT INTO domain_ssl_certs (tenant_id, domain_id, common_name, product_name, status, validation_method, external_ref, issued_at, expires_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+       RETURNING ssl_id, domain_id, common_name, product_name, status, validation_method, issued_at, expires_at, created_at`,
+      [
+        input.tenantId,
+        input.domainId,
+        input.commonName,
+        input.productName,
+        input.status,
+        input.validationMethod,
+        input.externalRef ?? null,
+        input.issuedAt ?? null,
+        input.expiresAt ?? null,
+      ],
+    );
+    return mapSslCert(r.rows[0]!);
+  }
+
+  async createDnsHistory(input: {
+    tenantId: string;
+    domainId: string;
+    actorUserId: string;
+    actorEmail: string;
+    changeType: string;
+    summary: string;
+    snapshot: DnsRecordDto[];
+  }): Promise<DnsHistoryEntryDto> {
+    const r = await this.pool.query(
+      `INSERT INTO dns_history (tenant_id, domain_id, actor_user_id, actor_email, change_type, summary, snapshot)
+       VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)
+       RETURNING history_id, domain_id, actor_email, change_type, summary, snapshot, created_at`,
+      [
+        input.tenantId,
+        input.domainId,
+        input.actorUserId,
+        input.actorEmail,
+        input.changeType,
+        input.summary,
+        JSON.stringify(input.snapshot),
+      ],
+    );
+    return mapDnsHistory(r.rows[0]!);
+  }
+
+  async listDnsHistory(tenantId: string, domainId: string, limit = 50): Promise<DnsHistoryEntryDto[]> {
+    const r = await this.pool.query(
+      `SELECT history_id, domain_id, actor_email, change_type, summary, snapshot, created_at
+       FROM dns_history
+       WHERE tenant_id = $1 AND domain_id = $2
+       ORDER BY created_at DESC
+       LIMIT $3`,
+      [tenantId, domainId, limit],
+    );
+    return r.rows.map(mapDnsHistory);
+  }
+
+  async getDnsHistoryEntry(
+    tenantId: string,
+    domainId: string,
+    historyId: string,
+  ): Promise<DnsHistoryEntryDto | null> {
+    const r = await this.pool.query(
+      `SELECT history_id, domain_id, actor_email, change_type, summary, snapshot, created_at
+       FROM dns_history
+       WHERE tenant_id = $1 AND domain_id = $2 AND history_id = $3`,
+      [tenantId, domainId, historyId],
+    );
+    return r.rows[0] ? mapDnsHistory(r.rows[0]) : null;
+  }
+
+  async createDomainActivityLog(input: {
+    tenantId: string;
+    domainId: string;
+    actorUserId: string;
+    actorEmail: string;
+    category: DomainActivityCategory;
+    action: string;
+    summary: string;
+    detail?: Record<string, unknown>;
+  }): Promise<DomainActivityLogDto> {
+    const r = await this.pool.query(
+      `INSERT INTO domain_activity_logs (tenant_id, domain_id, actor_user_id, actor_email, category, action, summary, detail)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb)
+       RETURNING log_id, domain_id, actor_email, category, action, summary, detail, created_at`,
+      [
+        input.tenantId,
+        input.domainId,
+        input.actorUserId,
+        input.actorEmail,
+        input.category,
+        input.action,
+        input.summary,
+        JSON.stringify(input.detail ?? {}),
+      ],
+    );
+    return mapDomainActivityLog(r.rows[0]!);
+  }
+
+  async listDomainActivityLogs(
+    tenantId: string,
+    domainId: string,
+    limit = 100,
+  ): Promise<DomainActivityLogDto[]> {
+    const r = await this.pool.query(
+      `SELECT log_id, domain_id, actor_email, category, action, summary, detail, created_at
+       FROM domain_activity_logs
+       WHERE tenant_id = $1 AND domain_id = $2
+       ORDER BY created_at DESC
+       LIMIT $3`,
+      [tenantId, domainId, limit],
+    );
+    return r.rows.map(mapDomainActivityLog);
   }
 
   async findUserByEmail(email: string): Promise<StoredUser | null> {
@@ -322,6 +683,8 @@ export class PostgresStore implements Store {
          onboarding_completed = $17,
          two_factor_enabled = $18,
          two_factor_method = $19,
+         role = $20,
+         stripe_customer_id = $21,
          updated_at = now()
        WHERE user_id = $1
        RETURNING ${USER_COLUMNS}`,
@@ -345,6 +708,8 @@ export class PostgresStore implements Store {
         patch.onboardingCompleted ?? current.onboardingCompleted,
         patch.twoFactorEnabled ?? current.twoFactorEnabled,
         patch.twoFactorMethod === null ? null : (patch.twoFactorMethod ?? current.twoFactorMethod ?? null),
+        patch.role ?? current.role,
+        patch.stripeCustomerId === null ? null : (patch.stripeCustomerId ?? current.stripeCustomerId ?? null),
       ],
     );
     return mapUser(r.rows[0]!);
@@ -448,8 +813,8 @@ export class PostgresStore implements Store {
     const r = await this.pool.query(
       `INSERT INTO quotes (
          tenant_id, user_id, domain_alabel, domain_ulabel, tld, operation, years,
-         unit_price_minor, renewal_minor, total_minor, currency, premium, sponsor_id, quote_hash, expires_at
-       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+         unit_price_minor, renewal_minor, total_minor, wholesale_unit_minor, commission_bps, currency, premium, sponsor_id, quote_hash, expires_at
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
        RETURNING ${QUOTE_COLUMNS}`,
       [
         input.tenantId,
@@ -462,6 +827,8 @@ export class PostgresStore implements Store {
         input.unitPriceMinor,
         input.renewalMinor,
         input.totalMinor,
+        input.wholesaleUnitMinor ?? null,
+        input.commissionBps ?? null,
         input.currency,
         input.premium,
         input.sponsorId,
@@ -502,8 +869,9 @@ export class PostgresStore implements Store {
     const r = await this.pool.query(
       `INSERT INTO orders (
          tenant_id, user_id, quote_id, idempotency_key, payment_state, fulfillment_state,
-         domain_alabel, years, total_minor, currency, auto_renew, consent_version
-       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+         domain_alabel, years, total_minor, wholesale_total_minor, commission_bps, currency, auto_renew,
+         stripe_payment_intent_id, stripe_payment_method_id, consent_version
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
        ON CONFLICT (tenant_id, idempotency_key) DO NOTHING
        RETURNING ${ORDER_COLUMNS}`,
       [
@@ -516,8 +884,12 @@ export class PostgresStore implements Store {
         input.domainName,
         input.years,
         input.totalMinor,
+        input.wholesaleTotalMinor ?? null,
+        input.commissionBps ?? null,
         input.currency,
         input.autoRenew,
+        input.stripePaymentIntentId ?? null,
+        input.stripePaymentMethodId ?? null,
         input.consentVersion,
       ],
     );
@@ -535,6 +907,8 @@ export class PostgresStore implements Store {
       fulfillmentState?: OrderFulfillmentState;
       operationId?: string | null;
       domainId?: string | null;
+      stripePaymentIntentId?: string | null;
+      stripePaymentMethodId?: string | null;
     },
   ): Promise<OrderDto | null> {
     const r = await this.pool.query(
@@ -543,6 +917,8 @@ export class PostgresStore implements Store {
          fulfillment_state = COALESCE($4, fulfillment_state),
          operation_id = COALESCE($5, operation_id),
          domain_id = COALESCE($6, domain_id),
+         stripe_payment_intent_id = COALESCE($7, stripe_payment_intent_id),
+         stripe_payment_method_id = COALESCE($8, stripe_payment_method_id),
          updated_at = now()
        WHERE tenant_id = $1 AND order_id = $2
        RETURNING ${ORDER_COLUMNS}`,
@@ -553,6 +929,8 @@ export class PostgresStore implements Store {
         patch.fulfillmentState ?? null,
         patch.operationId ?? null,
         patch.domainId ?? null,
+        patch.stripePaymentIntentId ?? null,
+        patch.stripePaymentMethodId ?? null,
       ],
     );
     return r.rows[0] ? mapOrder(r.rows[0]) : null;
@@ -580,6 +958,22 @@ export class PostgresStore implements Store {
       [tenantId, operationId],
     );
     return r.rows[0] ? mapOrder(r.rows[0]) : null;
+  }
+
+  async findOrdersByPaymentIntent(paymentIntentId: string): Promise<OrderDto[]> {
+    const r = await this.pool.query(
+      `SELECT ${ORDER_COLUMNS} FROM orders WHERE stripe_payment_intent_id = $1 ORDER BY created_at DESC`,
+      [paymentIntentId],
+    );
+    return r.rows.map(mapOrder);
+  }
+
+  async recordStripeWebhookEvent(eventId: string, eventType: string): Promise<boolean> {
+    const r = await this.pool.query(
+      `INSERT INTO stripe_webhook_events (event_id, event_type) VALUES ($1, $2) ON CONFLICT (event_id) DO NOTHING RETURNING event_id`,
+      [eventId, eventType],
+    );
+    return (r.rowCount ?? 0) > 0;
   }
 
   async createNotification(input: NewNotificationInput): Promise<NotificationDto> {
@@ -623,6 +1017,108 @@ export class PostgresStore implements Store {
       [tenantId],
     );
   }
+
+  async listPricingRules(): Promise<TldPricingRuleDto[]> {
+    const r = await this.pool.query(
+      `SELECT tld, commission_bps, min_margin_minor, rounding_mode, active, updated_by, updated_at
+       FROM tld_pricing_rules
+       ORDER BY (tld = '*') DESC, tld ASC`,
+    );
+    return r.rows.map(mapPricingRule);
+  }
+
+  async upsertPricingRule(input: {
+    tld: string;
+    commissionBps: number;
+    minMarginMinor: number;
+    roundingMode: PricingRoundingMode;
+    active: boolean;
+    updatedBy: string;
+  }): Promise<TldPricingRuleDto> {
+    const tld = input.tld === '*' ? '*' : `.${input.tld.trim().toLowerCase().replace(/^\.+/, '')}`;
+    const r = await this.pool.query(
+      `INSERT INTO tld_pricing_rules (tld, commission_bps, min_margin_minor, rounding_mode, active, updated_by, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, now())
+       ON CONFLICT (tld) DO UPDATE SET
+         commission_bps = EXCLUDED.commission_bps,
+         min_margin_minor = EXCLUDED.min_margin_minor,
+         rounding_mode = EXCLUDED.rounding_mode,
+         active = EXCLUDED.active,
+         updated_by = EXCLUDED.updated_by,
+         updated_at = now()
+       RETURNING tld, commission_bps, min_margin_minor, rounding_mode, active, updated_by, updated_at`,
+      [tld, input.commissionBps, input.minMarginMinor, input.roundingMode, input.active, input.updatedBy],
+    );
+    return mapPricingRule(r.rows[0]!);
+  }
+
+  async listAllOrders(limit = 100): Promise<OrderDto[]> {
+    const r = await this.pool.query(
+      `SELECT ${ORDER_COLUMNS} FROM orders ORDER BY created_at DESC LIMIT $1`,
+      [limit],
+    );
+    return r.rows.map(mapOrder);
+  }
+
+  async listAllDomains(limit = 100): Promise<DomainRecord[]> {
+    const r = await this.pool.query(
+      `SELECT d.domain_id, d.tenant_id, d.name_alabel, d.name_ulabel, d.lifecycle_state, d.expires_at,
+              d.auto_renew, d.registrar_lock, d.dnssec_enabled, d.privacy_enabled,
+              d.nameservers, d.contacts, d.dnssec_ds_records,
+              h.sponsor_id, h.account_id, cs.epoch
+       FROM domains d
+       LEFT JOIN current_sponsorship cs ON cs.domain_id = d.domain_id
+       LEFT JOIN sponsorship_history h ON h.domain_id = cs.domain_id AND h.epoch = cs.epoch
+       ORDER BY d.created_at DESC
+       LIMIT $1`,
+      [limit],
+    );
+    return r.rows.map(mapDomain);
+  }
+
+  async listAllCustomers(limit = 100): Promise<AuthUser[]> {
+    const r = await this.pool.query(
+      `SELECT ${USER_COLUMNS} FROM users ORDER BY created_at DESC LIMIT $1`,
+      [limit],
+    );
+    return r.rows.map((row) => {
+      const u = mapUser(row);
+      const { passwordHash: _pw, stripeCustomerId: _sc, createdAt: _c, updatedAt: _u, ...rest } = u;
+      return rest;
+    });
+  }
+
+  async getOperationById(operationId: string): Promise<Operation | null> {
+    const r = await this.pool.query(`SELECT ${OP_COLUMNS} FROM operations WHERE operation_id = $1`, [operationId]);
+    return r.rows[0] ? mapOp(r.rows[0]) : null;
+  }
+
+  async createAuditLog(input: {
+    actorUserId: string;
+    actorEmail: string;
+    action: string;
+    target: string;
+    detail: Record<string, unknown>;
+  }): Promise<AdminAuditLogDto> {
+    const r = await this.pool.query(
+      `INSERT INTO admin_audit_logs (actor_user_id, actor_email, action, target, detail)
+       VALUES ($1, $2, $3, $4, $5::jsonb)
+       RETURNING audit_id, actor_user_id, actor_email, action, target, detail, created_at`,
+      [input.actorUserId, input.actorEmail, input.action, input.target, JSON.stringify(input.detail)],
+    );
+    return mapAuditLog(r.rows[0]!);
+  }
+
+  async listAuditLogs(limit = 100): Promise<AdminAuditLogDto[]> {
+    const r = await this.pool.query(
+      `SELECT audit_id, actor_user_id, actor_email, action, target, detail, created_at
+       FROM admin_audit_logs
+       ORDER BY created_at DESC
+       LIMIT $1`,
+      [limit],
+    );
+    return r.rows.map(mapAuditLog);
+  }
 }
 
 function mapOp(row: Record<string, unknown>): Operation {
@@ -662,6 +1158,86 @@ function mapDomain(row: Record<string, unknown>): DomainRecord {
     registrarLock: Boolean(row.registrar_lock),
     dnssecEnabled: Boolean(row.dnssec_enabled),
     privacyEnabled: Boolean(row.privacy_enabled),
+    nameservers: Array.isArray(row.nameservers)
+      ? (row.nameservers as string[])
+      : ['ns1.zoikodomains.com', 'ns2.zoikodomains.com'],
+    contacts: (row.contacts as DomainContactsDto | null) ?? {},
+    dnssecDsRecords: Array.isArray(row.dnssec_ds_records) ? (row.dnssec_ds_records as DnssecDsRecordDto[]) : [],
+  };
+}
+
+function mapDnsRecord(row: Record<string, unknown>): DnsRecordDto {
+  return {
+    recordId: String(row.record_id),
+    domainId: String(row.domain_id),
+    type: row.record_type as DnsRecordType,
+    name: String(row.name),
+    value: String(row.value),
+    ttl: Number(row.ttl),
+    priority: row.priority != null ? Number(row.priority) : null,
+    createdAt: new Date(row.created_at as string).toISOString(),
+    updatedAt: new Date(row.updated_at as string).toISOString(),
+  };
+}
+
+function mapChildNs(row: Record<string, unknown>): ChildNameserverDto {
+  return {
+    childNsId: String(row.child_ns_id),
+    domainId: String(row.domain_id),
+    hostname: String(row.hostname),
+    ipAddresses: Array.isArray(row.ip_addresses) ? (row.ip_addresses as string[]) : [],
+    createdAt: new Date(row.created_at as string).toISOString(),
+  };
+}
+
+function mapRedirect(row: Record<string, unknown>): DomainRedirectDto {
+  return {
+    redirectId: String(row.redirect_id),
+    domainId: String(row.domain_id),
+    sourceHost: String(row.source_host),
+    targetUrl: String(row.target_url),
+    redirectType: (Number(row.redirect_type) === 302 ? 302 : 301) as 301 | 302,
+    forwardPath: Boolean(row.forward_path),
+    createdAt: new Date(row.created_at as string).toISOString(),
+  };
+}
+
+function mapSslCert(row: Record<string, unknown>): DomainSslCertDto {
+  return {
+    sslId: String(row.ssl_id),
+    domainId: String(row.domain_id),
+    commonName: String(row.common_name),
+    productName: String(row.product_name),
+    status: row.status as DomainSslCertDto['status'],
+    validationMethod: String(row.validation_method),
+    issuedAt: row.issued_at ? new Date(row.issued_at as string).toISOString() : null,
+    expiresAt: row.expires_at ? new Date(row.expires_at as string).toISOString() : null,
+    createdAt: new Date(row.created_at as string).toISOString(),
+  };
+}
+
+function mapDnsHistory(row: Record<string, unknown>): DnsHistoryEntryDto {
+  return {
+    historyId: String(row.history_id),
+    domainId: String(row.domain_id),
+    actorEmail: String(row.actor_email),
+    changeType: String(row.change_type),
+    summary: String(row.summary),
+    snapshot: Array.isArray(row.snapshot) ? (row.snapshot as DnsRecordDto[]) : [],
+    createdAt: new Date(row.created_at as string).toISOString(),
+  };
+}
+
+function mapDomainActivityLog(row: Record<string, unknown>): DomainActivityLogDto {
+  return {
+    logId: String(row.log_id),
+    domainId: String(row.domain_id),
+    actorEmail: String(row.actor_email),
+    category: row.category as DomainActivityCategory,
+    action: String(row.action),
+    summary: String(row.summary),
+    detail: (row.detail as Record<string, unknown>) ?? {},
+    createdAt: new Date(row.created_at as string).toISOString(),
   };
 }
 
@@ -687,6 +1263,8 @@ function mapUser(row: Record<string, unknown>): StoredUser {
     onboardingCompleted: Boolean(row.onboarding_completed),
     twoFactorEnabled: Boolean(row.two_factor_enabled),
     twoFactorMethod: (row.two_factor_method as 'authenticator' | 'sms' | null) ?? undefined,
+    role: ((row.role as string | undefined) === 'admin' ? 'admin' : 'customer'),
+    stripeCustomerId: (row.stripe_customer_id as string | null) ?? null,
     isFirstLogin: false,
     authProvider: 'zoiko-id-oidc',
     createdAt: new Date(row.created_at as string).toISOString(),
@@ -706,6 +1284,8 @@ function mapQuote(row: Record<string, unknown>): QuoteDto {
     unitPriceMinor: Number(row.unit_price_minor),
     renewalMinor: Number(row.renewal_minor),
     totalMinor: Number(row.total_minor),
+    wholesaleUnitMinor: row.wholesale_unit_minor !== null && row.wholesale_unit_minor !== undefined ? Number(row.wholesale_unit_minor) : null,
+    commissionBps: row.commission_bps !== null && row.commission_bps !== undefined ? Number(row.commission_bps) : null,
     currency: String(row.currency),
     premium: Boolean(row.premium),
     sponsorId: String(row.sponsor_id),
@@ -723,12 +1303,15 @@ function mapOrder(row: Record<string, unknown>): OrderDto {
     domainName: String(row.domain_alabel),
     years: Number(row.years),
     totalMinor: Number(row.total_minor),
+    wholesaleTotalMinor: row.wholesale_total_minor !== null && row.wholesale_total_minor !== undefined ? Number(row.wholesale_total_minor) : null,
+    commissionBps: row.commission_bps !== null && row.commission_bps !== undefined ? Number(row.commission_bps) : null,
     currency: String(row.currency),
     autoRenew: Boolean(row.auto_renew),
     paymentState: row.payment_state as OrderPaymentState,
     fulfillmentState: row.fulfillment_state as OrderFulfillmentState,
     operationId: (row.operation_id as string | null) ?? null,
     domainId: (row.domain_id as string | null) ?? null,
+    stripePaymentIntentId: (row.stripe_payment_intent_id as string | null) ?? null,
     consentVersion: String(row.consent_version),
     acceptedAt: new Date(row.accepted_at as string).toISOString(),
     createdAt: new Date(row.created_at as string).toISOString(),
@@ -746,6 +1329,29 @@ function mapNotification(row: Record<string, unknown>): NotificationDto {
     targetRoute: String(row.target_route),
     actionRequired: Boolean(row.action_required),
     readAt: row.read_at ? new Date(row.read_at as string).toISOString() : null,
+    createdAt: new Date(row.created_at as string).toISOString(),
+  };
+}
+
+function mapPricingRule(row: Record<string, unknown>): TldPricingRuleDto {
+  return {
+    tld: String(row.tld),
+    commissionBps: Number(row.commission_bps),
+    minMarginMinor: Number(row.min_margin_minor),
+    roundingMode: (row.rounding_mode as PricingRoundingMode) ?? 'EXACT',
+    active: Boolean(row.active),
+    updatedAt: new Date(row.updated_at as string).toISOString(),
+  };
+}
+
+function mapAuditLog(row: Record<string, unknown>): AdminAuditLogDto {
+  return {
+    auditId: String(row.audit_id),
+    actorUserId: String(row.actor_user_id),
+    actorEmail: String(row.actor_email),
+    action: String(row.action),
+    target: String(row.target),
+    detail: (row.detail as Record<string, unknown>) ?? {},
     createdAt: new Date(row.created_at as string).toISOString(),
   };
 }

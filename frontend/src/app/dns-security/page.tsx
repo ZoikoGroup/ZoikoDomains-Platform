@@ -1,171 +1,683 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
-import Link from 'next/link';
-import { ChevronRight, Globe, Lock, ShieldCheck, UserCheck } from 'lucide-react';
-import { PortalShell } from '@/features/portal/PortalShell';
+import React, { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'next/navigation';
 import {
-  listManagedDomains,
-  updateDomainSettings,
-  type ManagedDomainDto,
-} from '@/lib/domain-api';
+  DNS_RECORD_TYPES,
+  type DnsRecordDto,
+  type DnsRecordType,
+  type DomainActivityCategory,
+} from '@zoiko/shared';
+import { Lock, ShieldCheck } from 'lucide-react';
+import { Button } from '@/components/ui/Button';
+import { Input } from '@/components/ui/Input';
+import { PortalShell, usePortal } from '@/features/portal/PortalShell';
+import { listManagedDomains, type ManagedDomainDto } from '@/lib/domain-api';
+import {
+  createDnsRecord,
+  deleteChildNameserver,
+  deleteDnsRecord,
+  deleteDomainRedirect,
+  getDomainManagementBundle,
+  orderDomainSsl,
+  resetDnsRecords,
+  restoreDnsHistory,
+  updateDomainDnssec,
+  updateDomainNameservers,
+  upsertChildNameserver,
+  upsertDomainRedirect,
+  type DomainManagementBundleDto,
+} from '@/lib/domain-dns-api';
 
-function DnsSecurityContent() {
+type DnsTab = 'dns' | 'nameservers' | 'subdomains' | 'child_ns' | 'redirects' | 'dnssec' | 'ssl' | 'history' | 'logs';
+
+function DnsSecurityInner() {
+  const searchParams = useSearchParams();
+  const { refreshNotifications, notify } = usePortal();
+
   const [domains, setDomains] = useState<ManagedDomainDto[]>([]);
+  const [selectedDomainId, setSelectedDomainId] = useState<string>('');
+  const [tab, setTab] = useState<DnsTab>('dns');
+  const [bundle, setBundle] = useState<DomainManagementBundleDto | null>(null);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [busyId, setBusyId] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+
+  // Forms
+  const [nsMode, setNsMode] = useState<'ZOIKO_DEFAULT' | 'CUSTOM'>('ZOIKO_DEFAULT');
+  const [nsText, setNsText] = useState('ns1.zoikodomains.com\nns2.zoikodomains.com');
+  const [recType, setRecType] = useState<DnsRecordType>('A');
+  const [recName, setRecName] = useState('@');
+  const [recValue, setRecValue] = useState('');
+  const [recTtl, setRecTtl] = useState('3600');
+  const [recPriority, setRecPriority] = useState('');
+  const [subName, setSubName] = useState('');
+  const [subType, setSubType] = useState<'A' | 'CNAME'>('A');
+  const [subValue, setSubValue] = useState('');
+  const [childPrefix, setChildPrefix] = useState('ns1');
+  const [childIps, setChildIps] = useState('');
+  const [redirSource, setRedirSource] = useState('@');
+  const [redirTarget, setRedirTarget] = useState('');
+  const [redirType, setRedirType] = useState<301 | 302>(301);
+  const [redirForwardPath, setRedirForwardPath] = useState(true);
+  const [dsKeyTag, setDsKeyTag] = useState('');
+  const [dsAlg, setDsAlg] = useState('13');
+  const [dsDigestType, setDsDigestType] = useState('2');
+  const [dsDigest, setDsDigest] = useState('');
+  const [sslProduct, setSslProduct] = useState<'ZOIKO_DV_SINGLE' | 'ZOIKO_DV_WILDCARD'>('ZOIKO_DV_SINGLE');
+  const [sslMethod, setSslMethod] = useState<'DNS' | 'HTTP'>('DNS');
+  const [logCategory, setLogCategory] = useState<DomainActivityCategory | 'ALL'>('ALL');
 
   useEffect(() => {
-    let active = true;
-    listManagedDomains()
+    const requestedTab = searchParams.get('tab') as DnsTab | null;
+    if (requestedTab && ['dns', 'nameservers', 'subdomains', 'child_ns', 'redirects', 'dnssec', 'ssl', 'history', 'logs'].includes(requestedTab)) {
+      setTab(requestedTab);
+    }
+  }, [searchParams]);
+
+  useEffect(() => {
+    void listManagedDomains()
       .then((rows) => {
-        if (active) setDomains(rows);
+        setDomains(rows);
+        const paramDomain = searchParams.get('domainId');
+        const initial =
+          (paramDomain && rows.some((d) => d.domainId === paramDomain) ? paramDomain : rows[0]?.domainId) ?? '';
+        setSelectedDomainId(initial);
+        if (!initial) setLoading(false);
       })
       .catch((err) => {
-        if (active) setError(err instanceof Error ? err.message : 'Unable to load domains');
-      })
-      .finally(() => {
-        if (active) setLoading(false);
+        notify({ type: 'error', message: err instanceof Error ? err.message : 'Unable to load domains' });
+        setLoading(false);
       });
-    return () => {
-      active = false;
-    };
-  }, []);
+  }, [searchParams, notify]);
 
-  async function toggleSetting(
-    domain: ManagedDomainDto,
-    field: 'registrarLock' | 'dnssecEnabled' | 'privacyEnabled',
-  ) {
-    setBusyId(`${domain.domainId}-${field}`);
-    setError(null);
+  const loadBundle = useCallback(async (domainId: string) => {
+    if (!domainId) return;
+    setLoading(true);
     try {
-      const updated = await updateDomainSettings(domain.domainId, {
-        [field]: !domain[field],
-      });
-      setDomains((prev) =>
-        prev.map((d) => (d.domainId === updated.domainId ? updated : d)),
-      );
+      const data = await getDomainManagementBundle(domainId);
+      setBundle(data);
+      const ns = data.domain.nameservers ?? ['ns1.zoikodomains.com', 'ns2.zoikodomains.com'];
+      const isDefault = ns.length === 2 && ns[0] === 'ns1.zoikodomains.com' && ns[1] === 'ns2.zoikodomains.com';
+      setNsMode(isDefault ? 'ZOIKO_DEFAULT' : 'CUSTOM');
+      setNsText(ns.join('\n'));
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to update setting');
+      notify({ type: 'error', message: err instanceof Error ? err.message : 'Unable to load DNS configuration' });
     } finally {
-      setBusyId(null);
+      setLoading(false);
+    }
+  }, [notify]);
+
+  useEffect(() => {
+    if (selectedDomainId) {
+      void loadBundle(selectedDomainId);
+    }
+  }, [selectedDomainId, loadBundle]);
+
+  const subdomainRecords = useMemo(
+    () => (bundle?.records ?? []).filter((r) => r.name !== '@' && r.name !== 'www'),
+    [bundle?.records],
+  );
+
+  const filteredLogs = useMemo(() => {
+    const logs = bundle?.activityLogs ?? [];
+    if (logCategory === 'ALL') return logs;
+    return logs.filter((l) => l.category === logCategory);
+  }, [bundle?.activityLogs, logCategory]);
+
+  async function runAction(key: string, fn: () => Promise<void>, successMessage: string) {
+    setBusy(key);
+    try {
+      await fn();
+      notify({ type: 'success', message: successMessage });
+      if (selectedDomainId) await loadBundle(selectedDomainId);
+      await refreshNotifications();
+    } catch (err) {
+      notify({ type: 'error', message: err instanceof Error ? err.message : 'Action failed' });
+    } finally {
+      setBusy(null);
     }
   }
 
+  if (domains.length === 0 && !loading) {
+    return (
+      <div className="rounded-[12px] border border-[#e5e5e5] bg-white p-8 text-center">
+        <h1 className="text-[20px] font-semibold text-[#171717]">DNS &amp; Security</h1>
+        <p className="mt-2 text-[14px] text-[#525252]">Register a domain first to manage DNS records, nameservers, SSL, and logs.</p>
+      </div>
+    );
+  }
+
+  const tabs: Array<{ id: DnsTab; label: string }> = [
+    { id: 'dns', label: `DNS Records (${bundle?.records.length ?? 0})` },
+    { id: 'nameservers', label: 'Nameservers' },
+    { id: 'subdomains', label: `Subdomains (${subdomainRecords.length})` },
+    { id: 'child_ns', label: 'Child NS' },
+    { id: 'redirects', label: 'Redirects' },
+    { id: 'dnssec', label: 'DNSSEC' },
+    { id: 'ssl', label: 'SSL' },
+    { id: 'history', label: 'DNS History' },
+    { id: 'logs', label: `Activity Logs (${bundle?.activityLogs.length ?? 0})` },
+  ];
+
+  const domain = bundle?.domain;
+
   return (
     <div className="space-y-5">
-      <div>
-        <h1 className="text-[24px] font-semibold tracking-[-0.02em] text-[#171717]">
-          DNS &amp; Security
-        </h1>
-        <p className="mt-1 text-[13.5px] text-[#525252]">
-          Manage registrar transfer lock, WHOIS privacy, and DNSSEC for your registered domains.
-        </p>
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="text-[24px] font-semibold tracking-[-0.02em] text-[#171717]">DNS &amp; Security</h1>
+          <p className="mt-1 text-[13.5px] text-[#525252]">
+            Manage nameservers, DNS zones, subdomains, child NS, redirects, DNSSEC, SSL, history, and immutable activity logs.
+          </p>
+        </div>
+
+        <select
+          value={selectedDomainId}
+          onChange={(e) => setSelectedDomainId(e.target.value)}
+          className="h-10 rounded-[8px] border border-[#d4d4d4] bg-white px-3 text-[14px] font-medium text-[#171717]"
+        >
+          {domains.map((d) => (
+            <option key={d.domainId} value={d.domainId}>
+              {d.nameULabel || d.nameALabel}
+            </option>
+          ))}
+        </select>
       </div>
 
-      {error && (
-        <div
-          role="alert"
-          className="rounded-[10px] border border-[#dc2626]/25 bg-[#dc2626]/[0.05] px-4 py-3 text-[13px] text-[#dc2626]"
-        >
-          {error}
-        </div>
-      )}
+      <div className="flex flex-wrap gap-1.5 border-b border-[#e5e5e5] pb-2.5">
+        {tabs.map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            onClick={() => setTab(t.id)}
+            className={`cursor-pointer rounded-[6px] px-3 py-1.5 text-[13px] font-medium transition-colors ${
+              tab === t.id
+                ? 'bg-[#0a7c78] text-white'
+                : 'bg-white text-[#525252] hover:bg-[#f4f4f5] hover:text-[#171717]'
+            }`}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
 
-      <div className="rounded-[12px] border border-[#e5e5e5] bg-white shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
-        {loading ? (
-          <div className="px-5 py-10 text-center text-[13px] text-[#737373]">
-            Loading domains...
-          </div>
-        ) : domains.length === 0 ? (
-          <div className="px-5 py-10 text-center">
-            <p className="text-[13.5px] font-medium text-[#171717]">No domains to configure yet.</p>
-            <Link
-              href="/domains/search"
-              className="mt-3 inline-flex items-center gap-1.5 rounded-[8px] bg-[#D8EC36] px-4 py-2 text-[13px] font-semibold text-[#181a15] hover:bg-[#086763]"
-            >
-              Find a Domain
-            </Link>
-          </div>
-        ) : (
-          <div className="divide-y divide-[#f4f4f5]">
-            {domains.map((d) => (
-              <div
-                key={d.domainId}
-                className="flex flex-col justify-between gap-4 px-5 py-4 sm:flex-row sm:items-center"
-              >
-                <div className="flex items-center gap-3">
-                  <span className="flex h-9 w-9 items-center justify-center rounded-[8px] bg-[#ecfccb] text-[#4d7c0f]">
-                    <Globe className="h-4 w-4" strokeWidth={1.75} />
-                  </span>
-                  <div>
-                    <Link
-                      href={`/domains/${d.domainId}`}
-                      className="text-[14px] font-semibold text-[#171717] hover:text-[#4d7c0f] hover:underline"
-                    >
-                      {d.nameULabel || d.nameALabel}
-                    </Link>
-                    <div className="text-[12px] text-[#737373]">{d.lifecycleState}</div>
-                  </div>
+      {loading || !bundle || !domain ? (
+        <p className="text-[14px] text-[#525252]">Loading DNS workspace...</p>
+      ) : (
+        <>
+          {tab === 'dns' && (
+            <div className="space-y-5">
+              <div className="rounded-[10px] border border-[#e5e5e5] bg-white p-5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <h2 className="text-[16px] font-semibold text-[#171717]">DNS Zone Records ({domain.nameULabel})</h2>
+                  <Button
+                    variant="secondary"
+                    loading={busy === 'reset-dns'}
+                    loadingText="Resetting"
+                    onClick={() =>
+                      void runAction('reset-dns', async () => { await resetDnsRecords(domain.domainId); }, 'DNS zone reset to Zoiko default records.')
+                    }
+                  >
+                    Reset DNS Records
+                  </Button>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={busyId === `${d.domainId}-registrarLock`}
-                    onClick={() => void toggleSetting(d, 'registrarLock')}
-                    className={`inline-flex items-center gap-1.5 rounded-[8px] border px-3 py-1.5 text-[12px] font-medium cursor-pointer ${
-                      d.registrarLock
-                        ? 'border-[#65a30d]/30 bg-[#ecfccb] text-[#4d7c0f]'
-                        : 'border-[#e5e5e5] bg-[#fafafa] text-[#525252]'
-                    }`}
-                  >
-                    <Lock className="h-3.5 w-3.5" strokeWidth={1.75} />
-                    <span>Lock: {d.registrarLock ? 'On' : 'Off'}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={busyId === `${d.domainId}-privacyEnabled`}
-                    onClick={() => void toggleSetting(d, 'privacyEnabled')}
-                    className={`inline-flex items-center gap-1.5 rounded-[8px] border px-3 py-1.5 text-[12px] font-medium cursor-pointer ${
-                      d.privacyEnabled
-                        ? 'border-[#65a30d]/30 bg-[#ecfccb] text-[#4d7c0f]'
-                        : 'border-[#e5e5e5] bg-[#fafafa] text-[#525252]'
-                    }`}
-                  >
-                    <UserCheck className="h-3.5 w-3.5" strokeWidth={1.75} />
-                    <span>Privacy: {d.privacyEnabled ? 'On' : 'Off'}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={busyId === `${d.domainId}-dnssecEnabled`}
-                    onClick={() => void toggleSetting(d, 'dnssecEnabled')}
-                    className={`inline-flex items-center gap-1.5 rounded-[8px] border px-3 py-1.5 text-[12px] font-medium cursor-pointer ${
-                      d.dnssecEnabled
-                        ? 'border-[#65a30d]/30 bg-[#ecfccb] text-[#4d7c0f]'
-                        : 'border-[#e5e5e5] bg-[#fafafa] text-[#525252]'
-                    }`}
-                  >
-                    <ShieldCheck className="h-3.5 w-3.5" strokeWidth={1.75} />
-                    <span>DNSSEC: {d.dnssecEnabled ? 'On' : 'Off'}</span>
-                  </button>
-
-                  <Link
-                    href={`/domains/${d.domainId}`}
-                    className="inline-flex items-center gap-1 rounded-[8px] border border-[#e5e5e5] bg-white px-3 py-1.5 text-[12px] font-medium text-[#171717] hover:border-[#65a30d] hover:text-[#4d7c0f]"
-                  >
-                    <span>Manage</span>
-                    <ChevronRight className="h-3.5 w-3.5" strokeWidth={2} />
-                  </Link>
+                <div className="mt-4 overflow-x-auto">
+                  <table className="w-full min-w-[680px] text-left text-[13.5px]">
+                    <thead>
+                      <tr className="border-b border-[#e5e5e5] text-[12px] uppercase text-[#737373]">
+                        <th className="py-2 pr-3">Type</th>
+                        <th className="py-2 pr-3">Host</th>
+                        <th className="py-2 pr-3">Value</th>
+                        <th className="py-2 pr-3">TTL</th>
+                        <th className="py-2 pr-3">Priority</th>
+                        <th className="py-2 text-right">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#f0f0f0]">
+                      {bundle.records.map((r: DnsRecordDto) => (
+                        <tr key={r.recordId}>
+                          <td className="py-2.5 pr-3 font-semibold">{r.type}</td>
+                          <td className="py-2.5 pr-3">{r.name}</td>
+                          <td className="py-2.5 pr-3 break-all text-[#525252]">{r.value}</td>
+                          <td className="py-2.5 pr-3">{r.ttl}s</td>
+                          <td className="py-2.5 pr-3">{r.priority ?? '—'}</td>
+                          <td className="py-2.5 text-right">
+                            <Button
+                              variant="secondary"
+                              loading={busy === `del-${r.recordId}`}
+                              onClick={() =>
+                                void runAction(`del-${r.recordId}`, () => deleteDnsRecord(domain.domainId, r.recordId), `Deleted ${r.type} record.`)
+                              }
+                            >
+                              Delete
+                            </Button>
+                          </td>
+                        </tr>
+                      ))}
+                      {bundle.records.length === 0 && (
+                        <tr>
+                          <td colSpan={6} className="py-6 text-center text-[#737373]">
+                            No DNS records yet. Add one below or click Reset DNS Records.
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
                 </div>
               </div>
-            ))}
-          </div>
-        )}
-      </div>
+
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void runAction(
+                    'add-dns',
+                    async () => {
+                      await createDnsRecord(domain.domainId, {
+                        type: recType,
+                        name: recName,
+                        value: recValue,
+                        ttl: Number(recTtl) || 3600,
+                        priority: recPriority ? Number(recPriority) : null,
+                      });
+                      setRecValue('');
+                      setRecPriority('');
+                    },
+                    'DNS record added.',
+                  );
+                }}
+                className="rounded-[10px] border border-[#e5e5e5] bg-white p-5"
+              >
+                <h3 className="text-[15px] font-semibold text-[#171717]">Add DNS Record</h3>
+                <div className="mt-4 grid gap-4 sm:grid-cols-5">
+                  <div>
+                    <label className="mb-1 block text-[13px] font-medium text-[#171717]">Type</label>
+                    <select
+                      value={recType}
+                      onChange={(e) => setRecType(e.target.value as DnsRecordType)}
+                      className="h-10 w-full rounded-[6px] border border-[#d4d4d4] bg-white px-3 text-[14px]"
+                    >
+                      {DNS_RECORD_TYPES.map((t) => (
+                        <option key={t} value={t}>{t}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <Input label="Host (@ or sub)" value={recName} onChange={(e) => setRecName(e.target.value)} required />
+                  <Input label="Value" value={recValue} onChange={(e) => setRecValue(e.target.value)} required />
+                  <Input label="TTL (s)" type="number" min="60" max="86400" value={recTtl} onChange={(e) => setRecTtl(e.target.value)} />
+                  <Input label="Priority" type="number" min="0" max="65535" value={recPriority} onChange={(e) => setRecPriority(e.target.value)} />
+                </div>
+                <div className="mt-4">
+                  <Button type="submit" loading={busy === 'add-dns'}>Add Record</Button>
+                </div>
+              </form>
+            </div>
+          )}
+
+          {tab === 'nameservers' && (
+            <div className="rounded-[10px] border border-[#e5e5e5] bg-white p-5 space-y-4">
+              <h2 className="text-[16px] font-semibold text-[#171717]">DNS Nameservers</h2>
+              <div className="flex flex-wrap gap-4">
+                <label className="flex cursor-pointer items-center gap-2 text-[14px]">
+                  <input
+                    type="radio"
+                    checked={nsMode === 'ZOIKO_DEFAULT'}
+                    onChange={() => {
+                      setNsMode('ZOIKO_DEFAULT');
+                      setNsText('ns1.zoikodomains.com\nns2.zoikodomains.com');
+                    }}
+                  />
+                  Zoiko Default Nameservers
+                </label>
+                <label className="flex cursor-pointer items-center gap-2 text-[14px]">
+                  <input type="radio" checked={nsMode === 'CUSTOM'} onChange={() => setNsMode('CUSTOM')} />
+                  Custom Nameservers
+                </label>
+              </div>
+              {nsMode === 'CUSTOM' && (
+                <textarea
+                  rows={4}
+                  value={nsText}
+                  onChange={(e) => setNsText(e.target.value)}
+                  className="w-full rounded-[6px] border border-[#d4d4d4] p-3 text-[13.5px]"
+                />
+              )}
+              <Button
+                loading={busy === 'ns'}
+                onClick={() =>
+                  void runAction(
+                    'ns',
+                    async () => {
+                      const list = nsText.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+                      await updateDomainNameservers(domain.domainId, { mode: nsMode, ...(nsMode === 'CUSTOM' ? { nameservers: list } : {}) });
+                    },
+                    'Nameservers updated.',
+                  )
+                }
+              >
+                Save Nameservers
+              </Button>
+            </div>
+          )}
+
+          {tab === 'subdomains' && (
+            <div className="space-y-5">
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void runAction(
+                    'add-sub',
+                    async () => {
+                      await createDnsRecord(domain.domainId, { type: subType, name: subName, value: subValue, ttl: 3600 }, true);
+                      setSubName('');
+                      setSubValue('');
+                    },
+                    `Subdomain ${subName}.${domain.nameALabel} created.`,
+                  );
+                }}
+                className="rounded-[10px] border border-[#e5e5e5] bg-white p-5 space-y-4"
+              >
+                <h2 className="text-[16px] font-semibold text-[#171717]">Create Subdomain</h2>
+                <div className="grid gap-4 sm:grid-cols-3">
+                  <Input label={`Prefix (.${domain.nameALabel})`} placeholder="blog" value={subName} onChange={(e) => setSubName(e.target.value)} required />
+                  <div>
+                    <label className="mb-1 block text-[13px] font-medium text-[#171717]">Type</label>
+                    <select value={subType} onChange={(e) => setSubType(e.target.value as 'A' | 'CNAME')} className="h-10 w-full rounded-[6px] border border-[#d4d4d4] bg-white px-3 text-[14px]">
+                      <option value="A">IP Address (A)</option>
+                      <option value="CNAME">Hostname (CNAME)</option>
+                    </select>
+                  </div>
+                  <Input label="Target" value={subValue} onChange={(e) => setSubValue(e.target.value)} required />
+                </div>
+                <Button type="submit" loading={busy === 'add-sub'}>Create Subdomain</Button>
+              </form>
+
+              <div className="rounded-[10px] border border-[#e5e5e5] bg-white p-5">
+                <ul className="divide-y divide-[#f0f0f0] text-[13.5px]">
+                  {subdomainRecords.map((r) => (
+                    <li key={r.recordId} className="flex items-center justify-between py-2.5">
+                      <div>
+                        <span className="font-semibold">{r.name}.{domain.nameALabel}</span>
+                        <span className="ml-2 text-[#525252]">({r.type} → {r.value})</span>
+                      </div>
+                      <Button variant="secondary" loading={busy === `del-${r.recordId}`} onClick={() => void runAction(`del-${r.recordId}`, () => deleteDnsRecord(domain.domainId, r.recordId), 'Subdomain removed.')}>
+                        Remove
+                      </Button>
+                    </li>
+                  ))}
+                  {subdomainRecords.length === 0 && <li className="py-4 text-[#737373]">No subdomains configured yet.</li>}
+                </ul>
+              </div>
+            </div>
+          )}
+
+          {tab === 'child_ns' && (
+            <div className="space-y-5">
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void runAction(
+                    'add-cns',
+                    async () => {
+                      const ips = childIps.split(',').map((s) => s.trim()).filter(Boolean);
+                      await upsertChildNameserver(domain.domainId, { prefix: childPrefix, ipAddresses: ips });
+                      setChildIps('');
+                    },
+                    'Child nameserver saved.',
+                  );
+                }}
+                className="rounded-[10px] border border-[#e5e5e5] bg-white p-5 space-y-4"
+              >
+                <h2 className="text-[16px] font-semibold text-[#171717]">Child Nameservers (Glue Records)</h2>
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <Input label={`Prefix (.${domain.nameALabel})`} value={childPrefix} onChange={(e) => setChildPrefix(e.target.value)} required />
+                  <Input label="IP Addresses (comma-separated)" placeholder="1.1.1.1" value={childIps} onChange={(e) => setChildIps(e.target.value)} required />
+                </div>
+                <Button type="submit" loading={busy === 'add-cns'}>Save Child Nameserver</Button>
+              </form>
+
+              <div className="rounded-[10px] border border-[#e5e5e5] bg-white p-5">
+                <ul className="divide-y divide-[#f0f0f0] text-[13.5px]">
+                  {bundle.childNameservers.map((c) => (
+                    <li key={c.childNsId} className="flex items-center justify-between py-2.5">
+                      <div>
+                        <p className="font-semibold">{c.hostname}</p>
+                        <p className="text-[12.5px] text-[#525252]">{c.ipAddresses.join(', ')}</p>
+                      </div>
+                      <Button variant="secondary" loading={busy === `del-cns-${c.childNsId}`} onClick={() => void runAction(`del-cns-${c.childNsId}`, () => deleteChildNameserver(domain.domainId, c.childNsId), 'Child nameserver removed.')}>
+                        Delete
+                      </Button>
+                    </li>
+                  ))}
+                  {bundle.childNameservers.length === 0 && <li className="py-4 text-[#737373]">No child nameservers configured.</li>}
+                </ul>
+              </div>
+            </div>
+          )}
+
+          {tab === 'redirects' && (
+            <div className="space-y-5">
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void runAction(
+                    'add-redir',
+                    async () => {
+                      await upsertDomainRedirect(domain.domainId, { sourceHost: redirSource, targetUrl: redirTarget, redirectType: redirType, forwardPath: redirForwardPath });
+                      setRedirTarget('');
+                    },
+                    'Redirect rule saved.',
+                  );
+                }}
+                className="rounded-[10px] border border-[#e5e5e5] bg-white p-5 space-y-4"
+              >
+                <h2 className="text-[16px] font-semibold text-[#171717]">URL Redirects</h2>
+                <div className="grid gap-4 sm:grid-cols-3">
+                  <Input label="Source Host (@ or sub)" value={redirSource} onChange={(e) => setRedirSource(e.target.value)} required />
+                  <Input label="Destination URL" placeholder="https://example.com" value={redirTarget} onChange={(e) => setRedirTarget(e.target.value)} required />
+                  <div>
+                    <label className="mb-1 block text-[13px] font-medium text-[#171717]">Type</label>
+                    <select value={redirType} onChange={(e) => setRedirType(Number(e.target.value) as 301 | 302)} className="h-10 w-full rounded-[6px] border border-[#d4d4d4] bg-white px-3 text-[14px]">
+                      <option value={301}>301 Permanent</option>
+                      <option value={302}>302 Temporary</option>
+                    </select>
+                  </div>
+                </div>
+                <label className="flex items-center gap-2 text-[13px] text-[#525252]">
+                  <input type="checkbox" checked={redirForwardPath} onChange={(e) => setRedirForwardPath(e.target.checked)} />
+                  Forward URL path
+                </label>
+                <Button type="submit" loading={busy === 'add-redir'}>Save Redirect</Button>
+              </form>
+
+              <div className="rounded-[10px] border border-[#e5e5e5] bg-white p-5">
+                <ul className="divide-y divide-[#f0f0f0] text-[13.5px]">
+                  {bundle.redirects.map((r) => (
+                    <li key={r.redirectId} className="flex items-center justify-between py-2.5">
+                      <div>
+                        <p className="font-semibold">{r.sourceHost === '@' ? domain.nameALabel : `${r.sourceHost}.${domain.nameALabel}`} → {r.targetUrl}</p>
+                        <p className="text-[12.5px] text-[#525252]">HTTP {r.redirectType}</p>
+                      </div>
+                      <Button variant="secondary" loading={busy === `del-redir-${r.redirectId}`} onClick={() => void runAction(`del-redir-${r.redirectId}`, () => deleteDomainRedirect(domain.domainId, r.redirectId), 'Redirect removed.')}>
+                        Delete
+                      </Button>
+                    </li>
+                  ))}
+                  {bundle.redirects.length === 0 && <li className="py-4 text-[#737373]">No redirect rules configured.</li>}
+                </ul>
+              </div>
+            </div>
+          )}
+
+          {tab === 'dnssec' && (
+            <div className="rounded-[10px] border border-[#e5e5e5] bg-white p-5 space-y-4">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h2 className="text-[16px] font-semibold text-[#171717]">DNSSEC &amp; DS Keys</h2>
+                  <p className="text-[13px] text-[#525252]">Status: {domain.dnssecEnabled ? 'Enabled' : 'Disabled'}</p>
+                </div>
+                <Button
+                  variant="secondary"
+                  loading={busy === 'dnssec-toggle'}
+                  onClick={() => void runAction('dnssec-toggle', async () => { await updateDomainDnssec(domain.domainId, { enabled: !domain.dnssecEnabled }); }, `DNSSEC ${!domain.dnssecEnabled ? 'enabled' : 'disabled'}.`)}
+                >
+                  {domain.dnssecEnabled ? 'Disable DNSSEC' : 'Enable DNSSEC'}
+                </Button>
+              </div>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void runAction(
+                    'add-ds',
+                    async () => {
+                      const next = [...(domain.dnssecDsRecords ?? []), { keyTag: Number(dsKeyTag), algorithm: Number(dsAlg), digestType: Number(dsDigestType), digest: dsDigest.trim() }];
+                      await updateDomainDnssec(domain.domainId, { enabled: true, dsRecords: next });
+                      setDsKeyTag('');
+                      setDsDigest('');
+                    },
+                    'DNSSEC DS record added.',
+                  );
+                }}
+                className="grid gap-3 border-t border-[#eeeeee] pt-4 sm:grid-cols-4"
+              >
+                <Input label="Key Tag" type="number" min="1" max="65535" value={dsKeyTag} onChange={(e) => setDsKeyTag(e.target.value)} required />
+                <Input label="Algorithm" type="number" min="1" max="255" value={dsAlg} onChange={(e) => setDsAlg(e.target.value)} required />
+                <Input label="Digest Type" type="number" min="1" max="255" value={dsDigestType} onChange={(e) => setDsDigestType(e.target.value)} required />
+                <Input label="Digest (Hex)" value={dsDigest} onChange={(e) => setDsDigest(e.target.value)} required />
+                <div className="sm:col-span-4"><Button type="submit" loading={busy === 'add-ds'}>Add DS Key</Button></div>
+              </form>
+            </div>
+          )}
+
+          {tab === 'ssl' && (
+            <div className="space-y-5">
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void runAction('order-ssl', async () => { await orderDomainSsl(domain.domainId, { productCode: sslProduct, validationMethod: sslMethod }); }, 'Zoiko SSL certificate provisioned.');
+                }}
+                className="rounded-[10px] border border-[#e5e5e5] bg-white p-5 space-y-4"
+              >
+                <h2 className="text-[16px] font-semibold text-[#171717]">Zoiko SSL Certificates</h2>
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-[13px] font-medium text-[#171717]">Certificate Type</label>
+                    <select value={sslProduct} onChange={(e) => setSslProduct(e.target.value as 'ZOIKO_DV_SINGLE' | 'ZOIKO_DV_WILDCARD')} className="h-10 w-full rounded-[6px] border border-[#d4d4d4] bg-white px-3 text-[14px]">
+                      <option value="ZOIKO_DV_SINGLE">Zoiko Essential DV SSL ({domain.nameALabel})</option>
+                      <option value="ZOIKO_DV_WILDCARD">Zoiko Wildcard DV SSL (*.{domain.nameALabel})</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[13px] font-medium text-[#171717]">Validation Method</label>
+                    <select value={sslMethod} onChange={(e) => setSslMethod(e.target.value as 'DNS' | 'HTTP')} className="h-10 w-full rounded-[6px] border border-[#d4d4d4] bg-white px-3 text-[14px]">
+                      <option value="DNS">Automatic DNS Validation</option>
+                      <option value="HTTP">HTTP File Validation</option>
+                    </select>
+                  </div>
+                </div>
+                <Button type="submit" loading={busy === 'order-ssl'}>Provision SSL Certificate</Button>
+              </form>
+
+              <div className="rounded-[10px] border border-[#e5e5e5] bg-white p-5">
+                <ul className="divide-y divide-[#f0f0f0] text-[13.5px]">
+                  {bundle.sslCerts.map((c) => (
+                    <li key={c.sslId} className="flex items-center justify-between py-2.5">
+                      <div>
+                        <p className="font-semibold">{c.productName} · {c.commonName}</p>
+                        <p className="text-[12.5px] text-[#525252]">Validation: {c.validationMethod}</p>
+                      </div>
+                      <span className="rounded-full bg-[#ecfdf5] px-2.5 py-0.5 text-[12px] font-medium text-[#047857]">{c.status}</span>
+                    </li>
+                  ))}
+                  {bundle.sslCerts.length === 0 && <li className="py-4 text-[#737373]">No SSL certificates issued yet.</li>}
+                </ul>
+              </div>
+            </div>
+          )}
+
+          {tab === 'history' && (
+            <div className="rounded-[10px] border border-[#e5e5e5] bg-white p-5">
+              <h2 className="text-[16px] font-semibold text-[#171717]">DNS Change History &amp; Snapshots</h2>
+              <ul className="mt-3 divide-y divide-[#f0f0f0] text-[13.5px]">
+                {bundle.dnsHistory.map((h) => (
+                  <li key={h.historyId} className="flex flex-wrap items-center justify-between gap-3 py-3">
+                    <div>
+                      <p className="font-medium text-[#171717]">{h.summary}</p>
+                      <p className="text-[12.5px] text-[#525252]">{new Date(h.createdAt).toLocaleString()} · {h.actorEmail} · {h.snapshot.length} records</p>
+                    </div>
+                    <Button variant="secondary" loading={busy === `restore-${h.historyId}`} onClick={() => void runAction(`restore-${h.historyId}`, async () => { await restoreDnsHistory(domain.domainId, h.historyId); }, 'DNS zone restored.')}>
+                      Restore Snapshot
+                    </Button>
+                  </li>
+                ))}
+                {bundle.dnsHistory.length === 0 && <li className="py-4 text-[#737373]">No DNS changes recorded yet.</li>}
+              </ul>
+            </div>
+          )}
+
+          {tab === 'logs' && (
+            <div className="rounded-[10px] border border-[#e5e5e5] bg-white p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <div className="inline-flex items-center gap-1.5 rounded-full bg-[#f4f4f5] px-2.5 py-0.5 text-[11.5px] font-medium text-[#525252]">
+                    <Lock className="h-3 w-3" />
+                    Immutable Append-Only Log (Cannot be edited or deleted)
+                  </div>
+                  <h2 className="mt-1 text-[16px] font-semibold text-[#171717]">Domain Activity Logs</h2>
+                </div>
+                <select value={logCategory} onChange={(e) => setLogCategory(e.target.value as DomainActivityCategory | 'ALL')} className="h-9 rounded-[6px] border border-[#d4d4d4] bg-white px-3 text-[13px]">
+                  <option value="ALL">All Categories</option>
+                  <option value="NAMESERVERS">Nameservers</option>
+                  <option value="DNS_RECORDS">DNS Records</option>
+                  <option value="SUBDOMAINS">Subdomains</option>
+                  <option value="CHILD_NS">Child Nameservers</option>
+                  <option value="REDIRECTS">Redirects</option>
+                  <option value="DNSSEC">DNSSEC</option>
+                  <option value="OWNERSHIP">Ownership</option>
+                  <option value="PRIVACY">Privacy</option>
+                  <option value="LOCK">Domain Lock</option>
+                  <option value="SSL">SSL</option>
+                  <option value="DNS_RESET">DNS Reset</option>
+                  <option value="AUTO_RENEW">Auto-Renew</option>
+                  <option value="AUTH_CODE">Auth Code</option>
+                  <option value="TRANSFER">Transfers</option>
+                  <option value="LIFECYCLE">Delete / Restore</option>
+                </select>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[680px] text-left text-[13.5px]">
+                  <thead>
+                    <tr className="border-b border-[#e5e5e5] text-[12px] uppercase text-[#737373]">
+                      <th className="py-2 pr-3">Timestamp</th>
+                      <th className="py-2 pr-3">Category</th>
+                      <th className="py-2 pr-3">User</th>
+                      <th className="py-2">Action Summary</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#f0f0f0]">
+                    {filteredLogs.map((log) => (
+                      <tr key={log.logId}>
+                        <td className="py-2.5 pr-3 text-[#525252]">{new Date(log.createdAt).toLocaleString()}</td>
+                        <td className="py-2.5 pr-3">
+                          <span className="inline-flex items-center gap-1 rounded-full bg-[#e6f5f4] px-2 py-0.5 text-[11.5px] font-medium text-[#0a7c78]">
+                            <ShieldCheck className="h-3 w-3" />
+                            {log.category}
+                          </span>
+                        </td>
+                        <td className="py-2.5 pr-3 text-[#525252]">{log.actorEmail}</td>
+                        <td className="py-2.5 font-medium text-[#171717]">{log.summary}</td>
+                      </tr>
+                    ))}
+                    {filteredLogs.length === 0 && (
+                      <tr><td colSpan={4} className="py-6 text-center text-[#737373]">No activity recorded yet.</td></tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </>
+      )}
     </div>
   );
 }
@@ -173,7 +685,9 @@ function DnsSecurityContent() {
 export default function DnsSecurityPage() {
   return (
     <PortalShell>
-      <DnsSecurityContent />
+      <Suspense fallback={<p className="text-[14px] text-[#525252]">Loading DNS workspace...</p>}>
+        <DnsSecurityInner />
+      </Suspense>
     </PortalShell>
   );
 }
