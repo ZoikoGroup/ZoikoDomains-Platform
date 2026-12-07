@@ -191,7 +191,7 @@ function CheckoutContent() {
             Review &amp; checkout
           </h1>
           <p className="mt-0.5 text-[13px] text-[#525252]">
-            Review your order and complete your purchase. All domain registrations and renewals are final and non-refundable.
+            Review your order and complete your purchase. All domain registrations and renewals are final — no cancellations or refunds, even for spelling or typing mistakes.
           </p>
         </div>
 
@@ -269,7 +269,7 @@ function CheckoutContent() {
                 <span className="font-semibold">
                   {formatMoneyMinor(quote.totalMinor, quote.currency)}
                 </span>{' '}
-                is final and non-refundable once completed.
+                is final with no cancellations or refunds once completed (even for spelling or typing mistakes). Please verify the exact domain spelling above.
               </span>
             </label>
 

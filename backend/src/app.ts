@@ -10,6 +10,8 @@ import {
   CreateQuoteRequestSchema,
   CreateRedirectSchema,
   CreateSupportTicketSchema,
+  DisableTotpSchema,
+  EnableTotpSchema,
   ForgotPasswordEmailSchema,
   LoginRequestSchema,
   OrderSslSchema,
@@ -25,6 +27,7 @@ import {
   UpdateNameserversSchema,
   UpdateProfileSchema,
   UpdateTldPricingRuleSchema,
+  VerifyTwoFactorLoginSchema,
   type AuthUser,
 } from '@zoiko/shared';
 import { z } from 'zod';
@@ -188,10 +191,12 @@ export function buildApp(
     if (!path.startsWith('/v1/')) return null;
     if (
       path === '/v1/auth/login' ||
-      path === '/v1/auth/admin/login' ||
+      path === '/v1/auth/login/verify-2fa' ||
+      path === '/v1/admin/auth/login' ||
+      path === '/v1/admin/auth/login/verify-2fa' ||
       path === '/v1/auth/signup' ||
-      path === '/v1/auth/verify-otp' ||
-      path.startsWith('/v1/auth/password/')
+      path === '/v1/auth/signup/verify-otp' ||
+      path.startsWith('/v1/auth/password')
     ) {
       return { bucket: `auth:${path}`, limit: 20, windowMs: 60_000 };
     }
@@ -326,6 +331,7 @@ export function buildApp(
   );
 
   app.get('/health', async () => ({ status: 'ok' }));
+  app.get('/v1/health', async () => ({ status: 'ok' }));
 
   app.get('/api', async () => ({
     service: 'Zoiko Domains API',
@@ -379,11 +385,31 @@ export function buildApp(
 
   app.post('/v1/auth/login', async (req, reply) => {
     const parsed = LoginRequestSchema.parse(req.body);
-    const { user, rawToken, maxAgeSec } = await authService.login(parsed, {
+    const result = await authService.login(parsed, {
       userAgent: req.headers['user-agent'],
       ipAddress: req.ip,
       location: extractRequestLocation(req),
     });
+    if ('requiresTwoFactor' in result && result.requiresTwoFactor) {
+      return { requiresTwoFactor: true, challengeToken: result.challengeToken };
+    }
+    setSessionCookie(reply, result.rawToken, result.maxAgeSec, isProd);
+    return { user: result.user };
+  });
+
+  app.post('/v1/auth/login/verify-2fa', async (req, reply) => {
+    const parsed = VerifyTwoFactorLoginSchema.parse(req.body);
+    const { user, rawToken, maxAgeSec } = await authService.verifyTwoFactorLogin(
+      {
+        ...parsed,
+        scope: 'customer',
+      },
+      {
+        userAgent: req.headers['user-agent'],
+        ipAddress: req.ip,
+        location: extractRequestLocation(req),
+      },
+    );
     setSessionCookie(reply, rawToken, maxAgeSec, isProd);
     return { user };
   });
@@ -479,6 +505,25 @@ export function buildApp(
       actionRequired: false,
     });
     return reply.status(201).send({ ticket });
+  });
+
+  app.post('/v1/account/2fa/totp/setup', async (req) => {
+    const user = await requireSession(req);
+    return authService.setupTotp(user.userId);
+  });
+
+  app.post('/v1/account/2fa/totp/enable', async (req) => {
+    const user = await requireSession(req);
+    const body = EnableTotpSchema.parse(req.body);
+    const updated = await authService.enableTotp(user.userId, body);
+    return { user: updated };
+  });
+
+  app.post('/v1/account/2fa/totp/disable', async (req) => {
+    const user = await requireSession(req);
+    const body = DisableTotpSchema.parse(req.body);
+    const updated = await authService.disableTotp(user.userId, body);
+    return { user: updated };
   });
 
   app.post('/v1/auth/password-reset/request', async (req) => {
@@ -614,10 +659,11 @@ export function buildApp(
   app.get<{ Params: { id: string } }>('/v1/orders/:id', async (req) => {
     const user = await requireSession(req);
     const order = await service.getOrder(user.tenantId, req.params.id);
-    const operation = order.operationId
-      ? publicOp(await service.getOperation(user.tenantId, order.operationId))
-      : null;
-    return { order, operation };
+    const [operation, stripeReceipt] = await Promise.all([
+      order.operationId ? service.getOperation(user.tenantId, order.operationId).then(publicOp) : null,
+      paymentService ? paymentService.getOrderReceipt(order.stripePaymentIntentId) : null,
+    ]);
+    return { order, operation, stripeReceipt };
   });
 
   // --- Authenticated Domains, Settings & Operations ---
@@ -892,11 +938,31 @@ export function buildApp(
   // --- Admin Endpoints (strict role === 'admin' + 2FA required) ---
   app.post('/v1/admin/auth/login', async (req, reply) => {
     const parsed = LoginRequestSchema.parse(req.body);
-    const { user, rawToken, maxAgeSec } = await authService.loginAdmin(parsed, {
+    const result = await authService.loginAdmin(parsed, {
       userAgent: req.headers['user-agent'],
       ipAddress: req.ip,
       location: extractRequestLocation(req),
     });
+    if ('requiresTwoFactor' in result && result.requiresTwoFactor) {
+      return { requiresTwoFactor: true, challengeToken: result.challengeToken };
+    }
+    setSessionCookie(reply, result.rawToken, result.maxAgeSec, isProd);
+    return { user: result.user };
+  });
+
+  app.post('/v1/admin/auth/login/verify-2fa', async (req, reply) => {
+    const parsed = VerifyTwoFactorLoginSchema.parse(req.body);
+    const { user, rawToken, maxAgeSec } = await authService.verifyTwoFactorLogin(
+      {
+        ...parsed,
+        scope: 'admin',
+      },
+      {
+        userAgent: req.headers['user-agent'],
+        ipAddress: req.ip,
+        location: extractRequestLocation(req),
+      },
+    );
     setSessionCookie(reply, rawToken, maxAgeSec, isProd);
     return { user };
   });

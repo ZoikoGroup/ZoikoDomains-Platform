@@ -197,10 +197,19 @@ export async function listOrders(): Promise<OrderDto[]> {
   return data.orders;
 }
 
+export interface StripeReceiptDto {
+  receiptNumber: string | null;
+  receiptUrl: string | null;
+  chargeId: string | null;
+  paymentIntentId: string;
+  cardBrand: string | null;
+  cardLast4: string | null;
+}
+
 export async function getOrder(
   orderId: string,
-): Promise<{ order: OrderDto; operation: OperationDto | null }> {
-  return apiFetch<{ order: OrderDto; operation: OperationDto | null }>(
+): Promise<{ order: OrderDto; operation: OperationDto | null; stripeReceipt?: StripeReceiptDto | null }> {
+  return apiFetch<{ order: OrderDto; operation: OperationDto | null; stripeReceipt?: StripeReceiptDto | null }>(
     `/orders/${encodeURIComponent(orderId)}`,
     {},
     'Order not found',

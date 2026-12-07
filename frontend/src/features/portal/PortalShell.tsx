@@ -525,7 +525,7 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
             </Link>
           </div>
 
-          <div className="flex-1 space-y-4 overflow-y-auto px-3 pt-3">
+          <div className="scrollbar-none flex-1 space-y-4 overflow-x-hidden overflow-y-auto px-3 pt-3">
             <Link
               href="/domains/search"
               aria-label="Find a Domain"

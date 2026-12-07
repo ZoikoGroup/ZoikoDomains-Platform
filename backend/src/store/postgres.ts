@@ -40,6 +40,7 @@ import {
   type RegistrarAccountRecord,
   type Store,
   type StoredOtpChallenge,
+  type StoredTwoFactorChallenge,
   type StoredUser,
   type UpdateUserPatch,
 } from './types.js';
@@ -49,7 +50,7 @@ const OP_COLUMNS = `operation_id, tenant_id, idempotency_key, request_hash, acti
 
 const USER_COLUMNS = `user_id, tenant_id, customer_id, email, password_hash, display_name, first_name, last_name,
   account_type, company_name, country, phone, address_line1, city, state_region, postal_code,
-  email_verified, onboarding_completed, two_factor_enabled, two_factor_method, role, stripe_customer_id, created_at, updated_at`;
+  email_verified, onboarding_completed, two_factor_enabled, two_factor_method, totp_secret, role, stripe_customer_id, created_at, updated_at`;
 
 const QUOTE_COLUMNS = `quote_id, tenant_id, user_id, domain_alabel, domain_ulabel, tld, operation, years,
   unit_price_minor, renewal_minor, total_minor, wholesale_unit_minor, commission_bps, currency, premium, sponsor_id, quote_hash, expires_at,
@@ -689,6 +690,7 @@ export class PostgresStore implements Store {
          two_factor_method = $19,
          role = $20,
          stripe_customer_id = $21,
+         totp_secret = $22,
          updated_at = now()
        WHERE user_id = $1
        RETURNING ${USER_COLUMNS}`,
@@ -714,6 +716,7 @@ export class PostgresStore implements Store {
         patch.twoFactorMethod === null ? null : (patch.twoFactorMethod ?? current.twoFactorMethod ?? null),
         patch.role ?? current.role,
         patch.stripeCustomerId === null ? null : (patch.stripeCustomerId ?? current.stripeCustomerId ?? null),
+        patch.totpSecret === null ? null : (patch.totpSecret ?? current.totpSecret ?? null),
       ],
     );
     return mapUser(r.rows[0]!);
@@ -869,6 +872,56 @@ export class PostgresStore implements Store {
   async consumeOtpChallenge(challengeId: string): Promise<void> {
     await this.pool.query(
       `UPDATE otp_challenges SET consumed_at = now() WHERE challenge_id = $1 AND consumed_at IS NULL`,
+      [challengeId],
+    );
+  }
+
+  async createTwoFactorChallenge(input: {
+    userId: string;
+    tokenHash: string;
+    rememberMe: boolean;
+    expiresAt: string;
+  }): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO two_factor_challenges (user_id, token_hash, remember_me, expires_at)
+       VALUES ($1, $2, $3, $4)`,
+      [input.userId, input.tokenHash, input.rememberMe, input.expiresAt],
+    );
+  }
+
+  async findTwoFactorChallengeByTokenHash(tokenHash: string): Promise<StoredTwoFactorChallenge | null> {
+    const r = await this.pool.query(
+      `SELECT challenge_id, user_id, token_hash, remember_me, attempts, expires_at, consumed_at, created_at
+       FROM two_factor_challenges
+       WHERE token_hash = $1
+       LIMIT 1`,
+      [tokenHash],
+    );
+    const row = r.rows[0];
+    if (!row) return null;
+    return {
+      challengeId: String(row.challenge_id),
+      userId: String(row.user_id),
+      tokenHash: String(row.token_hash),
+      rememberMe: Boolean(row.remember_me),
+      attempts: Number(row.attempts),
+      expiresAt: new Date(row.expires_at as string).toISOString(),
+      consumedAt: row.consumed_at ? new Date(row.consumed_at as string).toISOString() : null,
+      createdAt: new Date(row.created_at as string).toISOString(),
+    };
+  }
+
+  async incrementTwoFactorAttempts(challengeId: string): Promise<number> {
+    const r = await this.pool.query<{ attempts: number }>(
+      `UPDATE two_factor_challenges SET attempts = attempts + 1 WHERE challenge_id = $1 RETURNING attempts`,
+      [challengeId],
+    );
+    return Number(r.rows[0]?.attempts ?? 0);
+  }
+
+  async consumeTwoFactorChallenge(challengeId: string): Promise<void> {
+    await this.pool.query(
+      `UPDATE two_factor_challenges SET consumed_at = now() WHERE challenge_id = $1 AND consumed_at IS NULL`,
       [challengeId],
     );
   }
@@ -1147,8 +1200,15 @@ export class PostgresStore implements Store {
     );
     return r.rows.map((row) => {
       const u = mapUser(row);
-      const { passwordHash: _pw, stripeCustomerId: _sc, createdAt: _c, updatedAt: _u, ...rest } = u;
-      return rest;
+      const {
+        passwordHash: _pw,
+        stripeCustomerId: _sc,
+        totpSecret,
+        createdAt: _c,
+        updatedAt: _u,
+        ...rest
+      } = u;
+      return { ...rest, totpConfigured: Boolean(totpSecret) };
     });
   }
 
@@ -1476,6 +1536,7 @@ function mapUser(row: Record<string, unknown>): StoredUser {
     onboardingCompleted: Boolean(row.onboarding_completed),
     twoFactorEnabled: Boolean(row.two_factor_enabled),
     twoFactorMethod: (row.two_factor_method as 'authenticator' | 'sms' | null) ?? undefined,
+    totpSecret: (row.totp_secret as string | null) ?? null,
     role: ((row.role as string | undefined) === 'admin' ? 'admin' : 'customer'),
     stripeCustomerId: (row.stripe_customer_id as string | null) ?? null,
     isFirstLogin: false,

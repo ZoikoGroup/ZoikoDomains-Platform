@@ -19,6 +19,15 @@ export interface StripeWebhookEvent {
   paymentIntentId?: string;
 }
 
+export interface StripeReceiptInfo {
+  receiptNumber: string | null;
+  receiptUrl: string | null;
+  chargeId: string | null;
+  paymentIntentId: string;
+  cardBrand: string | null;
+  cardLast4: string | null;
+}
+
 export interface StripeGateway {
   createCustomer(input: { email: string; name: string; tenantId: string }): Promise<string>;
   createPaymentIntent(input: {
@@ -31,6 +40,7 @@ export interface StripeGateway {
   retrievePaymentIntent(id: string): Promise<StripeIntentSnapshot>;
   capturePaymentIntent(id: string, amountToCaptureMinor?: number): Promise<StripeIntentSnapshot>;
   cancelPaymentIntent(id: string): Promise<StripeIntentSnapshot>;
+  retrieveReceipt?(paymentIntentId: string): Promise<StripeReceiptInfo | null>;
   constructWebhookEvent(rawBody: Buffer, signature: string, secret: string): StripeWebhookEvent;
 }
 
@@ -88,6 +98,35 @@ export class RealStripeGateway implements StripeGateway {
   async cancelPaymentIntent(id: string): Promise<StripeIntentSnapshot> {
     const pi = await this.client.paymentIntents.cancel(id);
     return toSnapshot(pi);
+  }
+
+  async retrieveReceipt(paymentIntentId: string): Promise<StripeReceiptInfo | null> {
+    const pi = await this.client.paymentIntents.retrieve(paymentIntentId, {
+      expand: ['latest_charge'],
+    });
+    const charge =
+      pi.latest_charge && typeof pi.latest_charge === 'object'
+        ? (pi.latest_charge as Stripe.Charge)
+        : null;
+    if (!charge) {
+      return {
+        receiptNumber: null,
+        receiptUrl: null,
+        chargeId: null,
+        paymentIntentId: pi.id,
+        cardBrand: null,
+        cardLast4: null,
+      };
+    }
+    const card = charge.payment_method_details?.card;
+    return {
+      receiptNumber: charge.receipt_number ?? null,
+      receiptUrl: charge.receipt_url ?? null,
+      chargeId: charge.id,
+      paymentIntentId: pi.id,
+      cardBrand: card?.brand ?? null,
+      cardLast4: card?.last4 ?? null,
+    };
   }
 
   constructWebhookEvent(rawBody: Buffer, signature: string, secret: string): StripeWebhookEvent {
@@ -269,6 +308,15 @@ export class PaymentService {
       await this.gateway.cancelPaymentIntent(paymentIntentId);
     } catch {
       // Ignore if already canceled/released upstream
+    }
+  }
+
+  async getOrderReceipt(paymentIntentId?: string | null): Promise<StripeReceiptInfo | null> {
+    if (!this.gateway?.retrieveReceipt || !paymentIntentId) return null;
+    try {
+      return await this.gateway.retrieveReceipt(paymentIntentId);
+    } catch {
+      return null;
     }
   }
 
