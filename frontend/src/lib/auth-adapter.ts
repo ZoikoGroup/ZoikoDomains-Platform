@@ -8,6 +8,7 @@ import {
   SignupProfileSchema,
   UpdateEmailPreferencesSchema,
   UpdateProfileSchema,
+  type AuthSessionDeviceDto,
   type AuthSessionResponse,
   type AuthUser,
   type ChangePasswordInput,
@@ -222,6 +223,29 @@ class ApiAuthAdapter {
         // Use fallback
       }
       throw new Error(message);
+    }
+  }
+
+  async listSessions(): Promise<AuthSessionDeviceDto[]> {
+    const res = await fetch(`${API_BASE}/auth/sessions`, {
+      method: 'GET',
+      credentials: 'include',
+      cache: 'no-store',
+    });
+    if (!res.ok) {
+      throw new Error('Unable to load active sessions');
+    }
+    const data = (await res.json()) as { sessions: AuthSessionDeviceDto[] };
+    return data.sessions;
+  }
+
+  async revokeSession(sessionId: string): Promise<void> {
+    const res = await fetch(`${API_BASE}/auth/sessions/${encodeURIComponent(sessionId)}`, {
+      method: 'DELETE',
+      credentials: 'include',
+    });
+    if (!res.ok) {
+      throw new Error('Unable to sign out session');
     }
   }
 

@@ -8,6 +8,7 @@ import {
   SignupAccountSchema,
   SignupProfileSchema,
   UpdateProfileSchema,
+  type AuthSessionDeviceDto,
   type AuthUser,
   type ChangePasswordInput,
   type SignupAccountInput,
@@ -140,6 +141,7 @@ export class AuthService {
   async verifySignupOtp(
     emailInput: string,
     codeInput: string,
+    meta?: { userAgent?: string; ipAddress?: string; location?: string },
   ): Promise<{ user: AuthUser; rawToken: string; maxAgeSec: number }> {
     const { email } = ForgotPasswordEmailSchema.parse({ email: emailInput });
     const { code } = OtpVerificationSchema.parse({ code: codeInput });
@@ -161,7 +163,7 @@ export class AuthService {
       actionRequired: false,
     });
 
-    const session = await this.issueSession(updated.userId, false);
+    const session = await this.issueSession(updated.userId, false, meta);
     return { user: toPublicUser(updated), ...session };
   }
 
@@ -207,11 +209,14 @@ export class AuthService {
     return toPublicUser(updated);
   }
 
-  async login(input: {
-    email: string;
-    password: string;
-    rememberMe?: boolean;
-  }): Promise<{ user: AuthUser; rawToken: string; maxAgeSec: number }> {
+  async login(
+    input: {
+      email: string;
+      password: string;
+      rememberMe?: boolean;
+    },
+    meta?: { userAgent?: string; ipAddress?: string; location?: string },
+  ): Promise<{ user: AuthUser; rawToken: string; maxAgeSec: number }> {
     const parsed = LoginRequestSchema.parse(input);
     const email = parsed.email.trim().toLowerCase();
     const user = await this.store.findUserByEmail(email);
@@ -226,7 +231,17 @@ export class AuthService {
       throw new ProblemError(403, 'EMAIL_NOT_VERIFIED', 'Verify your email address before signing in');
     }
 
-    const session = await this.issueSession(user.userId, parsed.rememberMe);
+    const deviceName = parseDeviceName(meta?.userAgent);
+    const location = resolveLocationLabel(meta?.ipAddress, meta?.location);
+    const session = await this.issueSession(user.userId, parsed.rememberMe, meta);
+    await this.store.createNotification({
+      tenantId: user.tenantId,
+      category: 'security',
+      title: 'New device sign-in',
+      detail: `Signed in from ${deviceName} (${location}).`,
+      targetRoute: '/account?tab=security',
+      actionRequired: false,
+    });
     void this.emailService
       ?.sendAdminLoginAlertEmail({
         userId: user.userId,
@@ -238,11 +253,14 @@ export class AuthService {
     return { user: toPublicUser(user), ...session };
   }
 
-  async loginAdmin(input: {
-    email: string;
-    password: string;
-    rememberMe?: boolean;
-  }): Promise<{ user: AuthUser; rawToken: string; maxAgeSec: number }> {
+  async loginAdmin(
+    input: {
+      email: string;
+      password: string;
+      rememberMe?: boolean;
+    },
+    meta?: { userAgent?: string; ipAddress?: string; location?: string },
+  ): Promise<{ user: AuthUser; rawToken: string; maxAgeSec: number }> {
     const parsed = LoginRequestSchema.parse(input);
     const email = parsed.email.trim().toLowerCase();
     const user = await this.store.findUserByEmail(email);
@@ -260,7 +278,17 @@ export class AuthService {
       throw new ProblemError(403, 'ADMIN_2FA_REQUIRED', 'Two-factor authentication must be enabled for administrator access');
     }
 
-    const session = await this.issueSession(user.userId, parsed.rememberMe);
+    const deviceName = parseDeviceName(meta?.userAgent);
+    const location = resolveLocationLabel(meta?.ipAddress, meta?.location);
+    const session = await this.issueSession(user.userId, parsed.rememberMe, meta);
+    await this.store.createNotification({
+      tenantId: user.tenantId,
+      category: 'security',
+      title: 'New administrator sign-in',
+      detail: `Signed in from ${deviceName} (${location}).`,
+      targetRoute: '/account?tab=security',
+      actionRequired: false,
+    });
     void this.emailService
       ?.sendAdminLoginAlertEmail({
         userId: user.userId,
@@ -421,6 +449,30 @@ export class AuthService {
       .catch(() => undefined);
   }
 
+  async listUserSessions(
+    userId: string,
+    currentRawToken?: string,
+  ): Promise<AuthSessionDeviceDto[]> {
+    const rows = await this.store.listActiveUserSessions(userId);
+    const currentHash = currentRawToken ? hashToken(currentRawToken) : null;
+    return rows.map((row) => ({
+      sessionId: row.sessionId,
+      deviceName: row.deviceName ?? 'Web Browser',
+      ipAddress: row.ipAddress,
+      location: row.location ?? resolveLocationLabel(row.ipAddress ?? undefined),
+      createdAt: row.createdAt,
+      expiresAt: row.expiresAt,
+      current: currentHash === row.tokenHash,
+    }));
+  }
+
+  async revokeUserSession(userId: string, sessionId: string): Promise<void> {
+    const revoked = await this.store.revokeUserSessionById(userId, sessionId);
+    if (!revoked) {
+      throw new ProblemError(404, 'SESSION_NOT_FOUND', 'Session not found');
+    }
+  }
+
   private async generateUniqueCustomerId(): Promise<string> {
     for (let attempt = 0; attempt < 10; attempt++) {
       const candidate = String(randomInt(10_000_000, 100_000_000));
@@ -433,11 +485,17 @@ export class AuthService {
   private async issueSession(
     userId: string,
     rememberMe: boolean,
+    meta?: { userAgent?: string; ipAddress?: string; location?: string },
   ): Promise<{ rawToken: string; maxAgeSec: number }> {
     const rawToken = randomBytes(32).toString('hex');
     const maxAgeSec = rememberMe ? REMEMBER_SESSION_SEC : SHORT_SESSION_SEC;
     const expiresAt = new Date(Date.now() + maxAgeSec * 1000).toISOString();
-    await this.store.createSession(userId, hashToken(rawToken), expiresAt);
+    await this.store.createSession(userId, hashToken(rawToken), expiresAt, {
+      deviceName: parseDeviceName(meta?.userAgent),
+      userAgent: meta?.userAgent,
+      ipAddress: meta?.ipAddress,
+      location: resolveLocationLabel(meta?.ipAddress, meta?.location),
+    });
     return { rawToken, maxAgeSec };
   }
 
@@ -505,6 +563,43 @@ function verifyOtpHash(code: string, stored: string): boolean {
   const expected = Buffer.from(hex, 'hex');
   if (expected.length !== actual.length) return false;
   return timingSafeEqual(expected, actual);
+}
+
+function parseDeviceName(userAgent?: string): string {
+  if (!userAgent) return 'Web Browser';
+  const ua = userAgent;
+  let browser = 'Web Browser';
+  if (/Edg\//i.test(ua)) browser = 'Microsoft Edge';
+  else if (/Brave/i.test(ua)) browser = 'Brave';
+  else if (/OPR\//i.test(ua) || /Opera/i.test(ua)) browser = 'Opera';
+  else if (/Firefox\//i.test(ua)) browser = 'Firefox';
+  else if (/Chrome\//i.test(ua) && !/Chromium/i.test(ua)) browser = 'Chrome';
+  else if (/Safari\//i.test(ua) && !/Chrome/i.test(ua)) browser = 'Safari';
+
+  let os = '';
+  if (/iPhone/i.test(ua)) os = 'iPhone';
+  else if (/iPad/i.test(ua)) os = 'iPad';
+  else if (/Android/i.test(ua)) os = 'Android';
+  else if (/Windows NT/i.test(ua)) os = 'Windows';
+  else if (/Mac OS X|Macintosh/i.test(ua)) os = 'macOS';
+  else if (/Linux/i.test(ua)) os = 'Linux';
+
+  return os ? `${browser} on ${os}` : browser;
+}
+
+function resolveLocationLabel(ipAddress?: string, headerLocation?: string): string {
+  if (headerLocation && headerLocation.trim()) return headerLocation.trim();
+  const ip = (ipAddress ?? '').trim();
+  if (
+    ip === '127.0.0.1' ||
+    ip === '::1' ||
+    ip === '::ffff:127.0.0.1' ||
+    ip.startsWith('192.168.') ||
+    ip.startsWith('10.')
+  ) {
+    return 'Localhost (Development)';
+  }
+  return 'Unknown location';
 }
 
 function hashToken(rawToken: string): string {

@@ -1,37 +1,78 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, useEffect, useState } from 'react';
 import Link from 'next/link';
-import { ArrowLeftRight, ChevronRight, Lock, Unlock } from 'lucide-react';
+import { useRouter, useSearchParams } from 'next/navigation';
+import {
+  ArrowDownLeft,
+  ArrowLeftRight,
+  ArrowUpRight,
+  KeyRound,
+  Lock,
+  Unlock,
+} from 'lucide-react';
 import { Button } from '@/components/ui/Button';
-import { Loader } from '@/components/ui/Loader';
 import { Input } from '@/components/ui/Input';
+import { Loader } from '@/components/ui/Loader';
 import { PortalShell, usePortal } from '@/features/portal/PortalShell';
-import { listManagedDomains, type ManagedDomainDto } from '@/lib/domain-api';
-import { initiateDomainTransfer } from '@/lib/domain-dns-api';
+import {
+  listManagedDomains,
+  listOperations,
+  updateDomainSettings,
+  type ManagedDomainDto,
+  type OperationDto,
+} from '@/lib/domain-api';
+import { getDomainAuthCode, initiateDomainTransfer } from '@/lib/domain-dns-api';
+
+type TransferTab = 'inbound' | 'outbound' | 'status';
+
+function parseTransferTab(value: string | null): TransferTab {
+  if (value === 'outbound' || value === 'status') return value;
+  return 'inbound';
+}
 
 function TransfersContent() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const activeTab = parseTransferTab(searchParams.get('tab'));
+
   const { notify } = usePortal();
   const [domains, setDomains] = useState<ManagedDomainDto[]>([]);
+  const [operations, setOperations] = useState<OperationDto[]>([]);
   const [loading, setLoading] = useState(true);
   const [transferDomain, setTransferDomain] = useState('');
   const [authCode, setAuthCode] = useState('');
   const [transferring, setTransferring] = useState(false);
+  const [lockBusyId, setLockBusyId] = useState<string | null>(null);
+  const [authCodeBusyId, setAuthCodeBusyId] = useState<string | null>(null);
+  const [revealedCodes, setRevealedCodes] = useState<Record<string, string>>({});
 
-  async function loadDomains() {
+  async function loadData() {
     setLoading(true);
     try {
-      setDomains(await listManagedDomains());
+      const [domainRows, opRows] = await Promise.all([
+        listManagedDomains(),
+        listOperations(),
+      ]);
+      setDomains(domainRows);
+      setOperations(opRows);
     } catch (err) {
-      notify({ type: 'error', message: err instanceof Error ? err.message : 'Unable to load domains' });
+      notify({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Unable to load transfer data',
+      });
     } finally {
       setLoading(false);
     }
   }
 
   useEffect(() => {
-    void loadDomains();
+    void loadData();
   }, []);
+
+  function selectTab(tab: TransferTab) {
+    router.replace(tab === 'inbound' ? '/transfers' : `/transfers?tab=${tab}`, { scroll: false });
+  }
 
   async function handleTransferSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -46,105 +87,373 @@ function TransfersContent() {
       notify({ type: 'success', message: `Transfer initiated for ${res.domainName}.` });
       setTransferDomain('');
       setAuthCode('');
-      await loadDomains();
+      await loadData();
+      selectTab('status');
     } catch (err) {
-      notify({ type: 'error', message: err instanceof Error ? err.message : 'Unable to initiate transfer' });
+      notify({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Unable to initiate transfer',
+      });
     } finally {
       setTransferring(false);
     }
   }
 
+  async function handleToggleLock(domain: ManagedDomainDto) {
+    const nextLock = !domain.registrarLock;
+    setLockBusyId(domain.domainId);
+    try {
+      await updateDomainSettings(domain.domainId, { registrarLock: nextLock });
+      setDomains((prev) =>
+        prev.map((d) =>
+          d.domainId === domain.domainId ? { ...d, registrarLock: nextLock } : d,
+        ),
+      );
+      notify({
+        type: 'success',
+        message: `Domain lock ${nextLock ? 'enabled' : 'disabled'} for ${domain.nameULabel || domain.nameALabel}.`,
+      });
+    } catch (err) {
+      notify({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Unable to update domain lock',
+      });
+    } finally {
+      setLockBusyId(null);
+    }
+  }
+
+  async function handleFetchAuthCode(domain: ManagedDomainDto) {
+    setAuthCodeBusyId(domain.domainId);
+    try {
+      const code = await getDomainAuthCode(domain.domainId);
+      setRevealedCodes((prev) => ({ ...prev, [domain.domainId]: code }));
+      notify({
+        type: 'info',
+        message: `Authorization code retrieved for ${domain.nameULabel || domain.nameALabel}.`,
+      });
+    } catch (err) {
+      notify({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Unable to retrieve authorization code',
+      });
+    } finally {
+      setAuthCodeBusyId(null);
+    }
+  }
+
+  const transferOps = operations.filter(
+    (op) => String(op.action).toLowerCase() === 'transfer',
+  );
+
   return (
     <div className="space-y-5">
       <div>
-        <h1 className="text-[24px] font-semibold tracking-[-0.02em] text-[#171717]">
+        <h1 className="text-[20px] font-semibold tracking-[-0.015em] text-[#171717]">
           Transfers
         </h1>
-        <p className="mt-1 text-[13.5px] text-[#525252]">
-          Transfer domains into Zoiko Domains using an EPP authorization code, or manage outbound transfer locks and auth codes.
+        <p className="mt-0.5 text-[13px] text-[#525252]">
+          Transfer domains into Zoiko Domains, prepare domains for outbound transfer, and track transfer status.
         </p>
       </div>
 
-      <form onSubmit={handleTransferSubmit} className="rounded-[12px] border border-[#e5e5e5] bg-white p-5 space-y-4 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
-        <h2 className="text-[15px] font-semibold text-[#171717]">Transfer a Domain Into Zoiko</h2>
-        <div className="grid gap-4 sm:grid-cols-2">
-          <Input
-            label="Domain Name"
-            placeholder="example.com"
-            required
-            value={transferDomain}
-            onChange={(e) => setTransferDomain(e.target.value)}
-          />
-          <Input
-            label="EPP / Authorization Code"
-            placeholder="Enter auth code from current registrar"
-            required
-            value={authCode}
-            onChange={(e) => setAuthCode(e.target.value)}
-          />
-        </div>
-        <Button type="submit" loading={transferring} loadingText="Initiating transfer">
-          Initiate Inbound Transfer
-        </Button>
-      </form>
-
-      <div className="rounded-[12px] border border-[#e5e5e5] bg-white shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
-        <div className="flex items-center gap-2 border-b border-[#eeeeee] px-5 py-3.5">
-          <ArrowLeftRight className="h-4 w-4 text-[#4d7c0f]" strokeWidth={2} />
-          <h2 className="text-[15px] font-semibold text-[#171717]">
-            Domain Transfer Lock Status
-          </h2>
-        </div>
-
-        {loading ? (
-          <Loader />
-        ) : domains.length === 0 ? (
-          <div className="px-5 py-10 text-center">
-            <p className="text-[13.5px] font-medium text-[#171717]">No domains in your portfolio yet.</p>
-            <Link
-              href="/domains/search"
-              className="mt-3 inline-flex items-center gap-1.5 rounded-[8px] bg-[#D8EC36] px-4 py-2 text-[13px] font-semibold text-[#181a15] hover:bg-[#cbe028]"
-            >
-              Find a Domain
-            </Link>
-          </div>
-        ) : (
-          <div className="divide-y divide-[#f4f4f5]">
-            {domains.map((d) => (
-              <div
-                key={d.domainId}
-                className="flex items-center justify-between gap-4 px-5 py-3.5"
+      {/* Sub-navigation Tabs */}
+      <nav aria-label="Transfer sections" className="border-b border-[#e5e5e5]">
+        <div className="-mb-px flex flex-wrap gap-2">
+          {[
+            { id: 'inbound' as const, label: 'Transfer to Zoiko', icon: ArrowDownLeft },
+            { id: 'outbound' as const, label: 'Transfer from Zoiko', icon: ArrowUpRight },
+            { id: 'status' as const, label: 'Transfer Status', icon: ArrowLeftRight },
+          ].map((tab) => {
+            const Icon = tab.icon;
+            const isActive = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={isActive}
+                onClick={() => selectTab(tab.id)}
+                className={`inline-flex items-center gap-2 border-b-2 px-3 py-2.5 text-[13.5px] font-medium transition-colors cursor-pointer ${
+                  isActive
+                    ? 'border-[#181a15] text-[#171717]'
+                    : 'border-transparent text-[#737373] hover:border-[#d4d4d8] hover:text-[#171717]'
+                }`}
               >
-                <div>
-                  <div className="text-[14px] font-semibold text-[#171717]">
-                    {d.nameULabel || d.nameALabel}
-                  </div>
-                  <div className="mt-0.5 flex items-center gap-1.5 text-[12px] text-[#525252]">
-                    {d.registrarLock ? (
-                      <>
-                        <Lock className="h-3.5 w-3.5 text-[#4d7c0f]" strokeWidth={2} />
-                        <span>Transfer locked (protected)</span>
-                      </>
-                    ) : (
-                      <>
-                        <Unlock className="h-3.5 w-3.5 text-[#9a5b13]" strokeWidth={2} />
-                        <span>Unlocked (ready for outbound transfer)</span>
-                      </>
-                    )}
-                  </div>
-                </div>
+                <Icon
+                  className={`h-4 w-4 ${isActive ? 'text-[#4d7c0f]' : 'text-[#737373]'}`}
+                  strokeWidth={1.9}
+                />
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+
+      {activeTab === 'inbound' && (
+        <form
+          onSubmit={handleTransferSubmit}
+          className="rounded-[12px] border border-[#e5e5e5] bg-white p-6 space-y-4 shadow-[0_1px_2px_rgba(0,0,0,0.03)]"
+        >
+          <div className="border-b border-[#eeeeee] pb-3">
+            <h2 className="text-[16px] font-semibold text-[#171717]">Transfer a Domain Into Zoiko</h2>
+            <p className="mt-0.5 text-[12.5px] text-[#737373]">
+              Unlock the domain at your current registrar and enter its EPP authorization code below.
+            </p>
+          </div>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Input
+              label="Domain Name"
+              placeholder="example.com"
+              required
+              value={transferDomain}
+              onChange={(e) => setTransferDomain(e.target.value)}
+            />
+            <Input
+              label="EPP / Authorization Code"
+              placeholder="Enter auth code from current registrar"
+              required
+              value={authCode}
+              onChange={(e) => setAuthCode(e.target.value)}
+            />
+          </div>
+          <Button type="submit" loading={transferring} loadingText="Initiating transfer">
+            Initiate Inbound Transfer
+          </Button>
+        </form>
+      )}
+
+      {activeTab === 'outbound' && (
+        <div className="space-y-5">
+          <div className="rounded-[12px] border border-[#e5e5e5] bg-[#fafafa] p-5 text-[13px] text-[#525252]">
+            <div className="font-semibold text-[#171717]">Before transferring a domain away from Zoiko</div>
+            <ol className="mt-2 list-decimal space-y-1 pl-5">
+              <li>Disable the registrar transfer lock on the domain below.</li>
+              <li>Retrieve and copy the EPP authorization code to provide to your receiving registrar.</li>
+              <li>Ensure your registrant email is verified to approve any transfer confirmation notice.</li>
+            </ol>
+          </div>
+
+          <section className="rounded-[12px] border border-[#e5e5e5] bg-white shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+            <div className="flex items-center gap-2 border-b border-[#eeeeee] px-5 py-3.5">
+              <KeyRound className="h-4 w-4 text-[#4d7c0f]" strokeWidth={2} />
+              <h2 className="text-[15px] font-semibold text-[#171717]">
+                Outbound Transfer Controls ({domains.length})
+              </h2>
+            </div>
+
+            {loading ? (
+              <Loader />
+            ) : domains.length === 0 ? (
+              <div className="px-5 py-10 text-center">
+                <p className="text-[13.5px] font-medium text-[#171717]">No domains in your portfolio yet.</p>
                 <Link
-                  href={`/domains/${d.domainId}`}
-                  className="inline-flex items-center gap-1 rounded-[8px] border border-[#e5e5e5] bg-white px-3 py-1.5 text-[12px] font-medium text-[#171717] hover:border-[#65a30d] hover:text-[#4d7c0f]"
+                  href="/domains/search"
+                  className="mt-3 inline-flex items-center gap-1.5 rounded-[8px] bg-[#D8EC36] px-4 py-2 text-[13px] font-semibold text-[#181a15] hover:bg-[#cbe028]"
                 >
-                  <span>Manage Lock</span>
-                  <ChevronRight className="h-3.5 w-3.5" strokeWidth={2} />
+                  Find a Domain
                 </Link>
               </div>
-            ))}
-          </div>
-        )}
-      </div>
+            ) : (
+              <div className="divide-y divide-[#f4f4f5]">
+                {domains.map((d) => {
+                  const code = revealedCodes[d.domainId];
+                  return (
+                    <div key={d.domainId} className="space-y-3 px-5 py-4">
+                      <div className="flex flex-wrap items-center justify-between gap-4">
+                        <div>
+                          <div className="font-[family-name:var(--font-mono)] text-[14px] font-semibold text-[#171717]">
+                            {d.nameULabel || d.nameALabel}
+                          </div>
+                          <div className="mt-0.5 flex items-center gap-1.5 text-[12px] text-[#525252]">
+                            {d.registrarLock ? (
+                              <>
+                                <Lock className="h-3.5 w-3.5 text-[#4d7c0f]" strokeWidth={2} />
+                                <span>Transfer locked (protected)</span>
+                              </>
+                            ) : (
+                              <>
+                                <Unlock className="h-3.5 w-3.5 text-[#9a5b13]" strokeWidth={2} />
+                                <span>Unlocked (ready for outbound transfer)</span>
+                              </>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            loading={lockBusyId === d.domainId}
+                            loadingText="Updating"
+                            onClick={() => void handleToggleLock(d)}
+                            className="h-8 px-3 text-[12px]"
+                          >
+                            {d.registrarLock ? 'Unlock Domain' : 'Lock Domain'}
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="primary"
+                            loading={authCodeBusyId === d.domainId}
+                            loadingText="Fetching"
+                            onClick={() => void handleFetchAuthCode(d)}
+                            className="h-8 px-3 text-[12px]"
+                          >
+                            Get Auth Code
+                          </Button>
+                        </div>
+                      </div>
+
+                      {code && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-[#e5e5e5] bg-[#fafafa] px-3.5 py-2">
+                          <span className="text-[12.5px] text-[#525252]">
+                            EPP Auth Code:{' '}
+                            <code className="font-[family-name:var(--font-mono)] font-semibold text-[#171717]">
+                              {code}
+                            </code>
+                          </span>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void navigator.clipboard?.writeText(code);
+                                notify({ type: 'success', message: 'Authorization code copied.' });
+                              }}
+                              className="text-[12px] font-medium text-[#4d7c0f] hover:underline cursor-pointer"
+                            >
+                              Copy
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setRevealedCodes((prev) => {
+                                  const next = { ...prev };
+                                  delete next[d.domainId];
+                                  return next;
+                                })
+                              }
+                              className="text-[12px] font-medium text-[#737373] hover:text-[#171717] cursor-pointer"
+                            >
+                              Hide
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+
+      {activeTab === 'status' && (
+        <div className="space-y-5">
+          <section className="rounded-[12px] border border-[#e5e5e5] bg-white p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+            <h2 className="border-b border-[#eeeeee] pb-3 text-[15px] font-semibold text-[#171717]">
+              Inbound Transfer Requests
+            </h2>
+            {loading ? (
+              <Loader />
+            ) : transferOps.length === 0 ? (
+              <p className="py-8 text-center text-[13.5px] text-[#737373]">
+                No domain transfer requests submitted yet.
+              </p>
+            ) : (
+              <div className="mt-4 overflow-x-auto">
+                <table className="w-full border-collapse text-left text-[13px]">
+                  <thead>
+                    <tr className="border-b border-[#eeeeee] text-[11px] font-semibold uppercase tracking-[0.06em] text-[#6b7280]">
+                      <th className="py-2.5 pr-4">Domain</th>
+                      <th className="py-2.5 pr-4">State</th>
+                      <th className="py-2.5 pr-4">Detail</th>
+                      <th className="py-2.5 text-right">Date</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {transferOps.map((op) => (
+                      <tr key={op.id} className="border-b border-[#f4f4f5] last:border-0">
+                        <td className="py-3 pr-4 font-[family-name:var(--font-mono)] font-medium text-[#171717]">
+                          {op.domainName}
+                        </td>
+                        <td className="py-3 pr-4">
+                          <span
+                            className={`inline-flex rounded-full px-2.5 py-0.5 text-[12px] font-medium ${
+                              op.state === 'CONFIRMED'
+                                ? 'bg-[#ecfccb] text-[#4d7c0f]'
+                                : op.state === 'REJECTED'
+                                  ? 'bg-[#fef3f2] text-[#dc2626]'
+                                  : 'bg-[#fef3e2] text-[#9a5b13]'
+                            }`}
+                          >
+                            {op.state}
+                          </span>
+                        </td>
+                        <td className="py-3 pr-4 text-[#525252]">{op.reason ?? 'In progress'}</td>
+                        <td className="py-3 text-right font-[family-name:var(--font-mono)] text-[12px] text-[#737373]">
+                          {new Date(op.createdAt).toLocaleDateString()}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+
+          <section className="rounded-[12px] border border-[#e5e5e5] bg-white shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+            <div className="flex items-center gap-2 border-b border-[#eeeeee] px-5 py-3.5">
+              <ArrowLeftRight className="h-4 w-4 text-[#4d7c0f]" strokeWidth={2} />
+              <h2 className="text-[15px] font-semibold text-[#171717]">
+                Domain Transfer Lock Status
+              </h2>
+            </div>
+            {loading ? (
+              <Loader />
+            ) : domains.length === 0 ? (
+              <div className="px-5 py-8 text-center text-[13.5px] text-[#737373]">
+                No domains in your portfolio yet.
+              </div>
+            ) : (
+              <div className="divide-y divide-[#f4f4f5]">
+                {domains.map((d) => (
+                  <div
+                    key={d.domainId}
+                    className="flex items-center justify-between gap-4 px-5 py-3.5"
+                  >
+                    <div>
+                      <div className="font-[family-name:var(--font-mono)] text-[14px] font-semibold text-[#171717]">
+                        {d.nameULabel || d.nameALabel}
+                      </div>
+                      <div className="mt-0.5 flex items-center gap-1.5 text-[12px] text-[#525252]">
+                        {d.registrarLock ? (
+                          <>
+                            <Lock className="h-3.5 w-3.5 text-[#4d7c0f]" strokeWidth={2} />
+                            <span>Transfer locked (protected)</span>
+                          </>
+                        ) : (
+                          <>
+                            <Unlock className="h-3.5 w-3.5 text-[#9a5b13]" strokeWidth={2} />
+                            <span>Unlocked (ready for outbound transfer)</span>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                    <Link
+                      href={`/domains/${d.domainId}`}
+                      className="text-[12.5px] font-medium text-[#4d7c0f] hover:underline"
+                    >
+                      Manage Domain
+                    </Link>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        </div>
+      )}
     </div>
   );
 }
@@ -152,7 +461,9 @@ function TransfersContent() {
 export default function TransfersPage() {
   return (
     <PortalShell>
-      <TransfersContent />
+      <Suspense fallback={<Loader />}>
+        <TransfersContent />
+      </Suspense>
     </PortalShell>
   );
 }

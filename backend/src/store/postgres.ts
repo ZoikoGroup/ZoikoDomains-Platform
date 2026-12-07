@@ -3,6 +3,7 @@ import type {
   AdminAuditLogDto,
   AuthUser,
   ChildNameserverDto,
+  CreateSupportTicketInput,
   DnsHistoryEntryDto,
   DnsRecordDto,
   DnsRecordType,
@@ -19,6 +20,7 @@ import type {
   OrderPaymentState,
   PricingRoundingMode,
   QuoteDto,
+  SupportTicketDto,
   TldPricingRuleDto,
   UpdateEmailPreferencesInput,
 } from '@zoiko/shared';
@@ -721,11 +723,11 @@ export class PostgresStore implements Store {
     userId: string,
     tokenHash: string,
     expiresAt: string,
-    meta?: { deviceName?: string; userAgent?: string; ipAddress?: string },
+    meta?: { deviceName?: string; userAgent?: string; ipAddress?: string; location?: string },
   ): Promise<void> {
     await this.pool.query(
-      `INSERT INTO auth_sessions (user_id, token_hash, expires_at, device_name, user_agent, ip_address)
-       VALUES ($1, $2, $3, $4, $5, $6)`,
+      `INSERT INTO auth_sessions (user_id, token_hash, expires_at, device_name, user_agent, ip_address, location)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
       [
         userId,
         tokenHash,
@@ -733,6 +735,7 @@ export class PostgresStore implements Store {
         meta?.deviceName ?? null,
         meta?.userAgent ?? null,
         meta?.ipAddress ?? null,
+        meta?.location ?? null,
       ],
     );
   }
@@ -764,12 +767,13 @@ export class PostgresStore implements Store {
       tokenHash: string;
       deviceName: string | null;
       ipAddress: string | null;
+      location: string | null;
       createdAt: string;
       expiresAt: string;
     }>
   > {
     const r = await this.pool.query(
-      `SELECT session_id, token_hash, device_name, ip_address, created_at, expires_at
+      `SELECT session_id, token_hash, device_name, ip_address, location, created_at, expires_at
        FROM auth_sessions
        WHERE user_id = $1 AND revoked_at IS NULL AND expires_at > now()
        ORDER BY created_at DESC`,
@@ -780,6 +784,7 @@ export class PostgresStore implements Store {
       tokenHash: String(row.token_hash),
       deviceName: row.device_name ? String(row.device_name) : null,
       ipAddress: row.ip_address ? String(row.ip_address) : null,
+      location: row.location ? String(row.location) : null,
       createdAt: new Date(row.created_at as string).toISOString(),
       expiresAt: new Date(row.expires_at as string).toISOString(),
     }));
@@ -1272,6 +1277,60 @@ export class PostgresStore implements Store {
       email: String(row.email),
       displayName: String(row.display_name),
     };
+  }
+
+  async createSupportTicket(
+    tenantId: string,
+    userId: string,
+    input: CreateSupportTicketInput,
+  ): Promise<SupportTicketDto> {
+    const code = Math.random().toString(36).slice(2, 8).toUpperCase();
+    const reference = `ZD-SUP-${code}`;
+    const r = await this.pool.query(
+      `INSERT INTO support_tickets (tenant_id, user_id, reference, category, domain_name, subject, message)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       RETURNING ticket_id, reference, category, domain_name, subject, message, status, created_at`,
+      [
+        tenantId,
+        userId,
+        reference,
+        input.category,
+        input.domainName?.trim() || null,
+        input.subject.trim(),
+        input.message.trim(),
+      ],
+    );
+    const row = r.rows[0] as Record<string, unknown>;
+    return {
+      ticketId: String(row.ticket_id),
+      reference: String(row.reference),
+      category: String(row.category),
+      domainName: row.domain_name ? String(row.domain_name) : null,
+      subject: String(row.subject),
+      message: String(row.message),
+      status: (row.status as SupportTicketDto['status']) ?? 'OPEN',
+      createdAt: new Date(row.created_at as string).toISOString(),
+    };
+  }
+
+  async listSupportTickets(userId: string): Promise<SupportTicketDto[]> {
+    const r = await this.pool.query(
+      `SELECT ticket_id, reference, category, domain_name, subject, message, status, created_at
+       FROM support_tickets
+       WHERE user_id = $1
+       ORDER BY created_at DESC`,
+      [userId],
+    );
+    return r.rows.map((row: Record<string, unknown>) => ({
+      ticketId: String(row.ticket_id),
+      reference: String(row.reference),
+      category: String(row.category),
+      domainName: row.domain_name ? String(row.domain_name) : null,
+      subject: String(row.subject),
+      message: String(row.message),
+      status: (row.status as SupportTicketDto['status']) ?? 'OPEN',
+      createdAt: new Date(row.created_at as string).toISOString(),
+    }));
   }
 }
 

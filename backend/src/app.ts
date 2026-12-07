@@ -9,6 +9,7 @@ import {
   CreatePaymentIntentRequestSchema,
   CreateQuoteRequestSchema,
   CreateRedirectSchema,
+  CreateSupportTicketSchema,
   ForgotPasswordEmailSchema,
   LoginRequestSchema,
   OrderSslSchema,
@@ -90,6 +91,17 @@ const tldParamSchema = z
   .refine((v) => v === '*' || /^\.?[a-z0-9-]+(\.[a-z0-9-]+)*$/i.test(v), 'Invalid TLD format');
 
 const uuidParamSchema = z.string().uuid('Invalid identifier');
+
+function extractRequestLocation(req: FastifyRequest): string | undefined {
+  const city = (req.headers['x-vercel-ip-city'] ?? req.headers['x-geo-city']) as string | undefined;
+  const country = (
+    req.headers['cf-ipcountry'] ??
+    req.headers['x-vercel-ip-country'] ??
+    req.headers['x-geo-country']
+  ) as string | undefined;
+  const parts = [city, country].map((v) => v?.trim()).filter(Boolean);
+  return parts.length > 0 ? parts.join(', ') : undefined;
+}
 
 function readCookie(req: FastifyRequest, name: string): string | undefined {
   const header = req.headers.cookie;
@@ -207,7 +219,7 @@ export function buildApp(
     } else {
       reply.header('Access-Control-Allow-Origin', '*');
     }
-    reply.header('Access-Control-Allow-Methods', 'GET, POST, PATCH, OPTIONS');
+    reply.header('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
     reply.header('Access-Control-Allow-Headers', 'Content-Type, Idempotency-Key');
     if (req.method === 'OPTIONS') {
       return reply.code(204).send();
@@ -345,7 +357,15 @@ export function buildApp(
 
   app.post('/v1/auth/signup/verify-otp', async (req, reply) => {
     const parsed = verifyOtpBody.parse(req.body);
-    const { user, rawToken, maxAgeSec } = await authService.verifySignupOtp(parsed.email, parsed.code);
+    const { user, rawToken, maxAgeSec } = await authService.verifySignupOtp(
+      parsed.email,
+      parsed.code,
+      {
+        userAgent: req.headers['user-agent'],
+        ipAddress: req.ip,
+        location: extractRequestLocation(req),
+      },
+    );
     setSessionCookie(reply, rawToken, maxAgeSec, isProd);
     return { user };
   });
@@ -359,7 +379,11 @@ export function buildApp(
 
   app.post('/v1/auth/login', async (req, reply) => {
     const parsed = LoginRequestSchema.parse(req.body);
-    const { user, rawToken, maxAgeSec } = await authService.login(parsed);
+    const { user, rawToken, maxAgeSec } = await authService.login(parsed, {
+      userAgent: req.headers['user-agent'],
+      ipAddress: req.ip,
+      location: extractRequestLocation(req),
+    });
     setSessionCookie(reply, rawToken, maxAgeSec, isProd);
     return { user };
   });
@@ -394,6 +418,23 @@ export function buildApp(
     return { ok: true };
   });
 
+  app.get('/v1/auth/sessions', async (req) => {
+    const user = await requireSession(req);
+    const sessions = await authService.listUserSessions(
+      user.userId,
+      readCookie(req, SESSION_COOKIE),
+    );
+    return { sessions };
+  });
+
+  app.delete('/v1/auth/sessions/:sessionId', async (req) => {
+    const user = await requireSession(req);
+    const { sessionId } = req.params as { sessionId: string };
+    const parsedId = uuidParamSchema.parse(sessionId);
+    await authService.revokeUserSession(user.userId, parsedId);
+    return { ok: true };
+  });
+
   app.get('/v1/account/email-preferences', async (req) => {
     const user = await requireSession(req);
     if (!adminStore) {
@@ -411,6 +452,33 @@ export function buildApp(
     const body = UpdateEmailPreferencesSchema.parse(req.body);
     const preferences = await adminStore.upsertEmailPreferences(user.userId, body);
     return { preferences };
+  });
+
+  app.get('/v1/support/tickets', async (req) => {
+    const user = await requireSession(req);
+    if (!adminStore) {
+      throw new ProblemError(503, 'STORE_UNAVAILABLE', 'Support store is unavailable');
+    }
+    const tickets = await adminStore.listSupportTickets(user.userId);
+    return { tickets };
+  });
+
+  app.post('/v1/support/tickets', async (req, reply) => {
+    const user = await requireSession(req);
+    if (!adminStore) {
+      throw new ProblemError(503, 'STORE_UNAVAILABLE', 'Support store is unavailable');
+    }
+    const parsed = CreateSupportTicketSchema.parse(req.body);
+    const ticket = await adminStore.createSupportTicket(user.tenantId, user.userId, parsed);
+    await adminStore.createNotification({
+      tenantId: user.tenantId,
+      category: 'account',
+      title: `Support request received (${ticket.reference})`,
+      detail: ticket.subject,
+      targetRoute: '/support?tab=requests',
+      actionRequired: false,
+    });
+    return reply.status(201).send({ ticket });
   });
 
   app.post('/v1/auth/password-reset/request', async (req) => {
@@ -824,7 +892,11 @@ export function buildApp(
   // --- Admin Endpoints (strict role === 'admin' + 2FA required) ---
   app.post('/v1/admin/auth/login', async (req, reply) => {
     const parsed = LoginRequestSchema.parse(req.body);
-    const { user, rawToken, maxAgeSec } = await authService.loginAdmin(parsed);
+    const { user, rawToken, maxAgeSec } = await authService.loginAdmin(parsed, {
+      userAgent: req.headers['user-agent'],
+      ipAddress: req.ip,
+      location: extractRequestLocation(req),
+    });
     setSessionCookie(reply, rawToken, maxAgeSec, isProd);
     return { user };
   });

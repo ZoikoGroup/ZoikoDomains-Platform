@@ -3,10 +3,12 @@ import type {
   CreateOrderRequest,
   CreatePaymentIntentRequest,
   CreateQuoteRequest,
+  CreateSupportTicketInput,
   DomainExtension,
   NotificationDto,
   OrderDto,
   QuoteDto,
+  SupportTicketDto,
 } from '@zoiko/shared';
 
 export interface MoneyDto {
@@ -285,4 +287,26 @@ export async function markAllNotificationsRead(): Promise<void> {
     { method: 'POST' },
     'Unable to mark notifications read',
   );
+}
+
+export async function listSupportTickets(): Promise<SupportTicketDto[]> {
+  const data = await apiFetch<{ tickets: SupportTicketDto[] }>(
+    '/support/tickets',
+    {},
+    'Unable to load support requests',
+  );
+  return data.tickets;
+}
+
+export async function createSupportTicket(input: CreateSupportTicketInput): Promise<SupportTicketDto> {
+  const data = await apiFetch<{ ticket: SupportTicketDto }>(
+    '/support/tickets',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    },
+    'Unable to submit support request',
+  );
+  return data.ticket;
 }

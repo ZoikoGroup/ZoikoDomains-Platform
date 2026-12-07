@@ -3,6 +3,7 @@ import type {
   AdminAuditLogDto,
   AuthUser,
   ChildNameserverDto,
+  CreateSupportTicketInput,
   DnsHistoryEntryDto,
   DnsRecordDto,
   DnsRecordType,
@@ -19,6 +20,7 @@ import type {
   OrderPaymentState,
   PricingRoundingMode,
   QuoteDto,
+  SupportTicketDto,
   TldPricingRuleDto,
   UpdateEmailPreferencesInput,
 } from '@zoiko/shared';
@@ -60,6 +62,7 @@ export class MemoryStore implements Store {
       deviceName: string | null;
       userAgent: string | null;
       ipAddress: string | null;
+      location: string | null;
       createdAt: string;
       expiresAt: string;
       revokedAt: string | null;
@@ -72,6 +75,7 @@ export class MemoryStore implements Store {
     OrderDto & { idempotencyKey: string; stripePaymentMethodId?: string | null }
   >();
   readonly notifications = new Map<string, NotificationDto>();
+  readonly supportTickets: Array<SupportTicketDto & { userId: string }> = [];
   readonly pricingRules = new Map<string, TldPricingRuleDto>();
   readonly auditLogs: AdminAuditLogDto[] = [];
   readonly emailPreferences = new Map<string, EmailPreferencesDto>();
@@ -637,7 +641,7 @@ export class MemoryStore implements Store {
     userId: string,
     tokenHash: string,
     expiresAt: string,
-    meta?: { deviceName?: string; userAgent?: string; ipAddress?: string },
+    meta?: { deviceName?: string; userAgent?: string; ipAddress?: string; location?: string },
   ): Promise<void> {
     const sessionId = randomUUID();
     this.sessions.set(tokenHash, {
@@ -647,6 +651,7 @@ export class MemoryStore implements Store {
       deviceName: meta?.deviceName ?? null,
       userAgent: meta?.userAgent ?? null,
       ipAddress: meta?.ipAddress ?? null,
+      location: meta?.location ?? null,
       createdAt: new Date().toISOString(),
       expiresAt,
       revokedAt: null,
@@ -669,6 +674,7 @@ export class MemoryStore implements Store {
       tokenHash: string;
       deviceName: string | null;
       ipAddress: string | null;
+      location: string | null;
       createdAt: string;
       expiresAt: string;
     }>
@@ -682,6 +688,7 @@ export class MemoryStore implements Store {
         tokenHash: s.tokenHash,
         deviceName: s.deviceName,
         ipAddress: s.ipAddress,
+        location: s.location,
         createdAt: s.createdAt,
         expiresAt: s.expiresAt,
       }));
@@ -1065,6 +1072,35 @@ export class MemoryStore implements Store {
       }
     }
     return null;
+  }
+
+  async createSupportTicket(
+    _tenantId: string,
+    userId: string,
+    input: CreateSupportTicketInput,
+  ): Promise<SupportTicketDto> {
+    const ticketId = randomUUID();
+    const reference = `ZD-SUP-${ticketId.slice(0, 6).toUpperCase()}`;
+    const ticket: SupportTicketDto & { userId: string } = {
+      ticketId,
+      userId,
+      reference,
+      category: input.category,
+      domainName: input.domainName?.trim() || null,
+      subject: input.subject.trim(),
+      message: input.message.trim(),
+      status: 'OPEN',
+      createdAt: new Date().toISOString(),
+    };
+    this.supportTickets.unshift(ticket);
+    const { userId: _ignored, ...dto } = ticket;
+    return dto;
+  }
+
+  async listSupportTickets(userId: string): Promise<SupportTicketDto[]> {
+    return this.supportTickets
+      .filter((t) => t.userId === userId)
+      .map(({ userId: _ignored, ...dto }) => ({ ...dto }));
   }
 
   private mustGet(operationId: string, expectedVersion: number): Operation {
