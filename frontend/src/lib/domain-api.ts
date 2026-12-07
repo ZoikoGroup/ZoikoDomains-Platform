@@ -3,10 +3,12 @@ import type {
   CreateOrderRequest,
   CreatePaymentIntentRequest,
   CreateQuoteRequest,
+  CreateSupportTicketInput,
   DomainExtension,
   NotificationDto,
   OrderDto,
   QuoteDto,
+  SupportTicketDto,
 } from '@zoiko/shared';
 
 export interface MoneyDto {
@@ -84,12 +86,18 @@ async function apiFetch<T>(path: string, init: RequestInit = {}, fallbackError =
   return (await res.json()) as T;
 }
 
+let cachedCatalog: { rows: CatalogExtensionDto[]; expiresAt: number } | null = null;
+
 export async function fetchCatalogTlds(): Promise<CatalogExtensionDto[]> {
+  if (cachedCatalog && cachedCatalog.expiresAt > Date.now()) {
+    return cachedCatalog.rows;
+  }
   const data = await apiFetch<{ extensions: CatalogExtensionDto[] }>(
     '/catalog/tlds',
     {},
     'Unable to load TLD catalog',
   );
+  cachedCatalog = { rows: data.extensions, expiresAt: Date.now() + 60_000 };
   return data.extensions;
 }
 
@@ -294,4 +302,26 @@ export async function markAllNotificationsRead(): Promise<void> {
     { method: 'POST' },
     'Unable to mark notifications read',
   );
+}
+
+export async function listSupportTickets(): Promise<SupportTicketDto[]> {
+  const data = await apiFetch<{ tickets: SupportTicketDto[] }>(
+    '/support/tickets',
+    {},
+    'Unable to load support requests',
+  );
+  return data.tickets;
+}
+
+export async function createSupportTicket(input: CreateSupportTicketInput): Promise<SupportTicketDto> {
+  const data = await apiFetch<{ ticket: SupportTicketDto }>(
+    '/support/tickets',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    },
+    'Unable to submit support request',
+  );
+  return data.ticket;
 }

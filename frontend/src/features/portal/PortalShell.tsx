@@ -42,6 +42,7 @@ import {
   X,
 } from 'lucide-react';
 import type { AuthUser, NotificationDto } from '@zoiko/shared';
+import { ThemeToggle } from '@/components/ThemeProvider';
 import { BrandMark } from '@/components/ui/BrandMark';
 import { Loader } from '@/components/ui/Loader';
 import { authAdapter } from '@/lib/auth-adapter';
@@ -79,6 +80,8 @@ type HeaderMenu = 'notifications' | 'ecosystem' | 'profile' | null;
 
 let cachedPortalUser: AuthUser | null = null;
 let cachedPortalNotifications: NotificationDto[] = [];
+let lastPortalSyncAt = 0;
+const PORTAL_SYNC_TTL_MS = 15_000;
 
 function isValidPortalUser(session: AuthUser | null): session is AuthUser {
   return Boolean(session && session.emailVerified && session.onboardingCompleted);
@@ -183,20 +186,29 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     let active = true;
+    const isFresh =
+      isValidPortalUser(cachedPortalUser) &&
+      Date.now() - lastPortalSyncAt < PORTAL_SYNC_TTL_MS;
+    if (isFresh) {
+      return;
+    }
     void authAdapter.getSession().then((session) => {
       if (!active) return;
       if (!session || !session.emailVerified) {
         cachedPortalUser = null;
         cachedPortalNotifications = [];
+        lastPortalSyncAt = 0;
         router.replace(pathname.startsWith('/admin') ? '/admin/signin' : '/login');
         return;
       }
       if (!session.onboardingCompleted) {
         cachedPortalUser = null;
+        lastPortalSyncAt = 0;
         router.replace('/onboarding');
         return;
       }
       cachedPortalUser = session;
+      lastPortalSyncAt = Date.now();
       setUser(session);
       setChecked(true);
       try {
@@ -314,6 +326,9 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
   }
 
   async function handleSignOut() {
+    cachedPortalUser = null;
+    cachedPortalNotifications = [];
+    lastPortalSyncAt = 0;
     await authAdapter.signOut();
     router.push(pathname.startsWith('/admin') ? '/admin/signin' : '/login');
   }
@@ -386,7 +401,9 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
           icon: <RotateCw className="h-[17px] w-[17px]" strokeWidth={1.75} />,
           children: [
             { href: '/renewals', label: 'Upcoming Renewals' },
+            { href: '/renewals?tab=expired', label: 'Expired Domains' },
             { href: '/renewals?tab=auto', label: 'Auto-Renewal' },
+            { href: '/renewals?tab=history', label: 'Renewal History' },
           ],
         },
         {
@@ -396,6 +413,7 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
           matchPrefix: true,
           children: [
             { href: '/transfers', label: 'Transfer to Zoiko' },
+            { href: '/transfers?tab=outbound', label: 'Transfer from Zoiko' },
             { href: '/transfers?tab=status', label: 'Transfer Status' },
           ],
         },
@@ -419,6 +437,8 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
           children: [
             { href: '/connections', label: 'Connect a Website' },
             { href: '/connections?tab=email', label: 'Connect Email' },
+            { href: '/connections?tab=domain-forwarding', label: 'Domain Forwarding' },
+            { href: '/connections?tab=email-forwarding', label: 'Email Forwarding' },
           ],
         },
       ],
@@ -433,6 +453,9 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
           matchPrefix: true,
           children: [
             { href: '/billing/orders', label: 'Orders & Invoices' },
+            { href: '/billing/orders?tab=payment-methods', label: 'Payment Methods' },
+            { href: '/billing/orders?tab=tax-details', label: 'Billing & Tax Details' },
+            { href: '/billing/orders?tab=refunds', label: 'Refunds & Credits' },
             { href: '/account', label: 'Account Settings' },
           ],
         },
@@ -448,7 +471,9 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
           matchPrefix: true,
           children: [
             { href: '/support', label: 'Help Center' },
-            { href: '/support#abuse', label: 'Report Abuse' },
+            { href: '/support?tab=contact', label: 'Contact Support' },
+            { href: '/support?tab=requests', label: 'My Support Requests' },
+            { href: '/support?tab=abuse', label: 'Report Abuse' },
           ],
         },
         {
@@ -931,6 +956,9 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
                   </div>
                 )}
               </div>
+
+              {/* Theme Switcher */}
+              <ThemeToggle />
 
               {/* Cart */}
               <Link

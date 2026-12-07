@@ -8,14 +8,17 @@ import {
   Lock,
   LogOut,
   Mail,
+  Monitor,
   Pencil,
   ShieldCheck,
+  Smartphone,
   User,
   X,
 } from 'lucide-react';
 import {
   ChangePasswordSchema,
   UpdateProfileSchema,
+  type AuthSessionDeviceDto,
   type AuthUser,
   type EmailPreferencesDto,
 } from '@zoiko/shared';
@@ -127,6 +130,9 @@ function AccountContent() {
   const [passwordFormError, setPasswordFormError] = useState<string | null>(null);
   const [passwordSaving, setPasswordSaving] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
+  const [sessions, setSessions] = useState<AuthSessionDeviceDto[]>([]);
+  const [sessionsLoading, setSessionsLoading] = useState(false);
+  const [revokingSessionId, setRevokingSessionId] = useState<string | null>(null);
 
   // Notification preferences state
   const [emailPrefs, setEmailPrefs] = useState<EmailPreferencesDto | null>(null);
@@ -154,6 +160,49 @@ function AccountContent() {
       active = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (activeTab !== 'security') return;
+    let active = true;
+    setSessionsLoading(true);
+    authAdapter
+      .listSessions()
+      .then((rows) => {
+        if (active) setSessions(rows);
+      })
+      .catch(() => {
+        // Keep UI responsive
+      })
+      .finally(() => {
+        if (active) setSessionsLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [activeTab]);
+
+  async function handleRevokeDeviceSession(session: AuthSessionDeviceDto) {
+    if (session.current) {
+      await handleSignOut();
+      return;
+    }
+    setRevokingSessionId(session.sessionId);
+    try {
+      await authAdapter.revokeSession(session.sessionId);
+      setSessions((prev) => prev.filter((s) => s.sessionId !== session.sessionId));
+      notify({
+        type: 'success',
+        message: `Signed out ${session.deviceName}.`,
+      });
+    } catch (err) {
+      notify({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Unable to sign out device.',
+      });
+    } finally {
+      setRevokingSessionId(null);
+    }
+  }
 
   function selectTab(tab: AccountTab) {
     if (tab !== 'profile') setEditing(false);
@@ -851,17 +900,22 @@ function AccountContent() {
             </form>
           </section>
 
-          {/* Session Management */}
+          {/* Active Devices & Sessions */}
           <section className="rounded-[12px] border border-[#e5e5e5] bg-white p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
-            <div className="flex flex-wrap items-center justify-between gap-4">
-              <div>
-                <h2 className="text-[15px] font-semibold text-[#171717]">Current Session</h2>
-                <p className="mt-0.5 text-[12.5px] text-[#737373]">
-                  Signed in as{' '}
-                  <span className="font-[family-name:var(--font-mono)] text-[#171717]">
-                    {user.email}
-                  </span>
-                </p>
+            <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#eeeeee] pb-4">
+              <div className="flex items-center gap-2.5">
+                <Monitor className="h-4 w-4 text-[#4d7c0f]" strokeWidth={2} />
+                <div>
+                  <h2 className="text-[16px] font-semibold text-[#171717]">
+                    Active Devices &amp; Sessions
+                  </h2>
+                  <p className="text-[12.5px] text-[#737373]">
+                    Devices currently signed in as{' '}
+                    <span className="font-[family-name:var(--font-mono)] text-[#171717]">
+                      {user.email}
+                    </span>
+                  </p>
+                </div>
               </div>
               <Button
                 type="button"
@@ -871,9 +925,70 @@ function AccountContent() {
                 onClick={() => void handleSignOut()}
               >
                 <LogOut className="h-3.5 w-3.5" strokeWidth={1.75} />
-                <span>Sign out</span>
+                <span>Sign out this device</span>
               </Button>
             </div>
+
+            {sessionsLoading ? (
+              <Loader size="sm" className="py-6" />
+            ) : sessions.length === 0 ? (
+              <p className="py-6 text-[13px] text-[#737373]">
+                No active device session details available yet. Sign in again to record device info.
+              </p>
+            ) : (
+              <div className="mt-3 divide-y divide-[#f4f4f5]">
+                {sessions.map((session) => {
+                  const isMobile = /iPhone|iPad|Android/i.test(session.deviceName);
+                  const DeviceIcon = isMobile ? Smartphone : Monitor;
+                  return (
+                    <div
+                      key={session.sessionId}
+                      className="flex flex-wrap items-center justify-between gap-4 py-3.5"
+                    >
+                      <div className="flex items-start gap-3">
+                        <span className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-[8px] bg-[#f4f4f5] text-[#181a15]">
+                          <DeviceIcon className="h-4 w-4" strokeWidth={1.85} />
+                        </span>
+                        <div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-[13.5px] font-semibold text-[#171717]">
+                              {session.deviceName}
+                            </span>
+                            {session.current && (
+                              <span className="rounded-full bg-[#ecfccb] px-2.5 py-0.5 font-[family-name:var(--font-mono)] text-[11px] font-medium text-[#4d7c0f]">
+                                Current device
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[12px] text-[#737373]">
+                            <span>
+                              Signed in: {new Date(session.createdAt).toLocaleString()}
+                            </span>
+                            {session.location && <span>Location: {session.location}</span>}
+                            {session.ipAddress && (
+                              <span className="font-[family-name:var(--font-mono)]">
+                                IP: {session.ipAddress}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        loading={revokingSessionId === session.sessionId}
+                        loadingText="Signing out"
+                        onClick={() => void handleRevokeDeviceSession(session)}
+                        className="h-8 px-3 text-[12px]"
+                      >
+                        {session.current ? 'Sign out' : 'Revoke'}
+                      </Button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </section>
         </div>
       )}

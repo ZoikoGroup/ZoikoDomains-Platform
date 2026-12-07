@@ -2,6 +2,7 @@ import type {
   AdminAuditLogDto,
   AuthUser,
   ChildNameserverDto,
+  CreateSupportTicketInput,
   DnsHistoryEntryDto,
   DnsRecordDto,
   DnsRecordType,
@@ -18,6 +19,7 @@ import type {
   OrderPaymentState,
   PricingRoundingMode,
   QuoteDto,
+  SupportTicketDto,
   TldPricingRuleDto,
   UpdateEmailPreferencesInput,
 } from '@zoiko/shared';
@@ -368,7 +370,7 @@ export interface Store {
     userId: string,
     tokenHash: string,
     expiresAt: string,
-    meta?: { deviceName?: string; userAgent?: string; ipAddress?: string },
+    meta?: { deviceName?: string; userAgent?: string; ipAddress?: string; location?: string },
   ): Promise<void>;
   findSessionByTokenHash(
     tokenHash: string,
@@ -379,6 +381,7 @@ export interface Store {
       tokenHash: string;
       deviceName: string | null;
       ipAddress: string | null;
+      location: string | null;
       createdAt: string;
       expiresAt: string;
     }>
@@ -474,4 +477,12 @@ export interface Store {
     errorMessage?: string | null;
   }): Promise<void>;
   findOwnerEmailByTenant(tenantId: string): Promise<{ userId: string; email: string; displayName: string } | null>;
+
+  // Support tickets
+  createSupportTicket(
+    tenantId: string,
+    userId: string,
+    input: CreateSupportTicketInput,
+  ): Promise<SupportTicketDto>;
+  listSupportTickets(userId: string): Promise<SupportTicketDto[]>;
 }

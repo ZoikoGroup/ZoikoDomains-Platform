@@ -799,9 +799,30 @@ export interface AuthSessionDeviceDto {
   sessionId: string;
   deviceName: string;
   ipAddress?: string | null;
+  location?: string | null;
   createdAt: string;
   expiresAt: string;
   current: boolean;
+}
+
+export const CreateSupportTicketSchema = z.object({
+  category: z.enum(['domains', 'billing', 'dns', 'transfers', 'security', 'abuse', 'other']),
+  domainName: z.string().trim().max(253).optional(),
+  subject: z.string().trim().min(4, 'Enter a short subject (4+ characters)').max(160),
+  message: z.string().trim().min(10, 'Describe your issue (10+ characters)').max(4000),
+});
+
+export type CreateSupportTicketInput = z.infer<typeof CreateSupportTicketSchema>;
+
+export interface SupportTicketDto {
+  ticketId: string;
+  reference: string;
+  category: string;
+  domainName?: string | null;
+  subject: string;
+  message: string;
+  status: 'OPEN' | 'IN_PROGRESS' | 'RESOLVED';
+  createdAt: string;
 }
 
 export interface EmailPreferencesDto {
