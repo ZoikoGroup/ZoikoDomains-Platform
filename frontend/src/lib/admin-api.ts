@@ -51,8 +51,14 @@ export async function adminSignIn(
   email: string,
   password: string,
   rememberMe = false,
-): Promise<AuthUser> {
-  const data = await adminFetch<{ user: AuthUser }>(
+): Promise<
+  | { requiresTwoFactor: true; challengeToken: string }
+  | { requiresTwoFactor?: false; user: AuthUser }
+> {
+  return adminFetch<
+    | { requiresTwoFactor: true; challengeToken: string }
+    | { requiresTwoFactor?: false; user: AuthUser }
+  >(
     '/admin/auth/login',
     {
       method: 'POST',
@@ -60,6 +66,21 @@ export async function adminSignIn(
       body: JSON.stringify({ email, password, rememberMe }),
     },
     'Invalid administrator credentials',
+  );
+}
+
+export async function verifyAdminTwoFactor(
+  challengeToken: string,
+  code: string,
+): Promise<AuthUser> {
+  const data = await adminFetch<{ user: AuthUser }>(
+    '/admin/auth/login/verify-2fa',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ challengeToken, code: code.trim() }),
+    },
+    'Invalid 6-digit authenticator code',
   );
   return data.user;
 }

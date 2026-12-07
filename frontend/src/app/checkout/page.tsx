@@ -6,6 +6,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { ArrowLeft, Check, CheckCircle2, Lock, ShieldCheck } from 'lucide-react';
 import { findTldPolicy, formatMoneyMinor, type OrderDto, type QuoteDto } from '@zoiko/shared';
 import { Button } from '@/components/ui/Button';
+import { Loader } from '@/components/ui/Loader';
 import { StripePaymentBox } from '@/features/checkout/StripePaymentBox';
 import { PurchaseStepper } from '@/features/dashboard/PurchaseStepper';
 import { RequirementsBadge } from '@/features/dashboard/RequirementsBadge';
@@ -31,7 +32,8 @@ function MultiCheckoutInner() {
     [rawQuotes],
   );
 
-  const { user, refreshNotifications } = usePortal();
+  const { user, refreshNotifications, notify } = usePortal();
+  const agreementRef = useRef<HTMLElement | null>(null);
   const [quotes, setQuotes] = useState<QuoteDto[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -160,7 +162,10 @@ function MultiCheckoutInner() {
     setSubmitError(null);
 
     if (!acceptedTerms) {
-      setSubmitError('Accept the registration terms and renewal disclosure before confirming.');
+      const msg = 'Please check the Registration Agreement box before confirming your order.';
+      setSubmitError(msg);
+      notify({ type: 'error', message: msg });
+      agreementRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
       return;
     }
 
@@ -205,7 +210,7 @@ function MultiCheckoutInner() {
     return (
       <div className="mx-auto max-w-[1040px] space-y-6">
         <PurchaseStepper currentStep={3} />
-        <p className="text-[14px] text-[#525252]">Loading checkout summary…</p>
+        <Loader />
       </div>
     );
   }
@@ -222,7 +227,7 @@ function MultiCheckoutInner() {
         </div>
         <Link
           href="/cart"
-          className="inline-flex items-center gap-1.5 text-[13px] font-medium text-[#0a6662] hover:underline"
+          className="inline-flex items-center gap-1.5 text-[13px] font-medium text-[#4d7c0f] hover:underline"
         >
           <ArrowLeft className="h-4 w-4" strokeWidth={1.75} />
           Back to View Cart
@@ -235,9 +240,9 @@ function MultiCheckoutInner() {
     return (
       <div className="mx-auto max-w-[820px] space-y-6">
         <PurchaseStepper currentStep={3} />
-        <section className="rounded-[12px] border border-[#0a7c78]/35 bg-[#f4fbf8] p-6">
+        <section className="rounded-[12px] border border-[#65a30d]/35 bg-[#f4fbf8] p-6">
           <div className="flex items-center gap-3">
-            <CheckCircle2 className="h-6 w-6 text-[#0a7c78]" />
+            <CheckCircle2 className="h-6 w-6 text-[#4d7c0f]" />
             <div>
               <h1 className="text-[20px] font-semibold text-[#171717]">
                 {completedOrders.length} domain orders submitted
@@ -262,7 +267,7 @@ function MultiCheckoutInner() {
                 </div>
                 <Link
                   href={`/billing/orders/${order.orderId}`}
-                  className="text-[13px] font-medium text-[#0a6662] underline underline-offset-4"
+                  className="text-[13px] font-medium text-[#4d7c0f] underline underline-offset-4"
                 >
                   View order
                 </Link>
@@ -273,7 +278,7 @@ function MultiCheckoutInner() {
           <div className="mt-5 flex flex-wrap gap-3">
             <Link
               href="/domains"
-              className="inline-flex h-10 items-center rounded-[8px] bg-[#0a7c78] px-5 text-[13.5px] font-medium text-white hover:bg-[#086965]"
+              className="inline-flex h-10 items-center rounded-[8px] bg-[#D8EC36] px-5 text-[13.5px] font-medium font-semibold text-[#181a15] hover:bg-[#086965]"
             >
               Go to My domains
             </Link>
@@ -310,7 +315,7 @@ function MultiCheckoutInner() {
             Checkout
           </h1>
           <p className="mt-0.5 text-[13.5px] text-[#525252]">
-            Review your order and complete your purchase. All domain registrations and renewals are final and non-refundable.
+            Review your order and complete your purchase. All domain registrations and renewals are final — no cancellations or refunds, even for spelling or typing mistakes.
           </p>
         </div>
 
@@ -346,9 +351,9 @@ function MultiCheckoutInner() {
                       <div className="flex items-start gap-4">
                         <div
                           aria-hidden="true"
-                          className="flex h-14 w-14 shrink-0 items-center justify-center rounded-[8px] bg-[#111111] text-[13px] font-bold tracking-[0.06em] text-white"
+                          className="flex h-14 w-14 shrink-0 items-center justify-center rounded-[8px] bg-[#111111] text-[24px] leading-none"
                         >
-                          WWW
+                          🌐
                         </div>
                         <div>
                           <div className="flex flex-wrap items-center gap-2">
@@ -375,7 +380,7 @@ function MultiCheckoutInner() {
                                 }
                                 className="peer sr-only"
                               />
-                              <span className="flex h-4 w-4 items-center justify-center rounded-[4px] border border-[#d4d4d4] bg-white peer-checked:border-[#0a7c78] peer-checked:bg-[#0a7c78]">
+                              <span className="flex h-4 w-4 items-center justify-center rounded-[4px] border border-[#d4d4d4] bg-white peer-checked:border-[#65a30d] peer-checked:bg-[#65a30d]">
                                 {autoRenewByQuote[quote.quoteId] && (
                                   <Check className="h-3 w-3 text-white" strokeWidth={2.25} />
                                 )}
@@ -389,7 +394,7 @@ function MultiCheckoutInner() {
                       </div>
 
                       <div className="text-right">
-                        <div className="font-[family-name:var(--font-mono)] text-[18px] font-semibold tabular-nums text-[#0a7c78]">
+                        <div className="font-[family-name:var(--font-mono)] text-[18px] font-semibold tabular-nums text-[#4d7c0f]">
                           {formatMoneyMinor(quote.totalMinor, quote.currency)}
                         </div>
                         <div className="text-[12px] text-[#737373]">
@@ -405,7 +410,7 @@ function MultiCheckoutInner() {
             <div className="grid grid-cols-1 gap-4 border-t border-[#eeeeee] bg-[#fafafa]/70 p-6 text-[13px] sm:grid-cols-2">
               <div>
                 <div className="flex items-center gap-2 font-semibold text-[#171717]">
-                  <ShieldCheck className="h-4 w-4 text-[#0a7c78]" strokeWidth={1.75} />
+                  <ShieldCheck className="h-4 w-4 text-[#4d7c0f]" strokeWidth={1.75} />
                   Included with CORE ($0)
                 </div>
                 <p className="mt-1 text-[12.5px] leading-[18px] text-[#525252]">
@@ -430,7 +435,14 @@ function MultiCheckoutInner() {
             onBindConfirm={bindStripeConfirm}
           />
 
-          <section className="rounded-[12px] border border-[#e5e5e5] bg-white p-5 shadow-[0_1px_3px_rgba(0,0,0,0.04)]">
+          <section
+            ref={agreementRef}
+            className={`rounded-[12px] border bg-white p-5 shadow-[0_1px_3px_rgba(0,0,0,0.04)] transition-colors ${
+              submitError && !acceptedTerms
+                ? 'border-[#dc2626] ring-2 ring-[#dc2626]/15'
+                : 'border-[#e5e5e5]'
+            }`}
+          >
             <label className="flex cursor-pointer items-start gap-2.5 select-none">
               <span className="relative mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center">
                 <input
@@ -442,13 +454,13 @@ function MultiCheckoutInner() {
                   }}
                   className="peer sr-only"
                 />
-                <span className="flex h-4 w-4 items-center justify-center rounded-[4px] border border-[#d4d4d4] bg-white peer-checked:border-[#0a7c78] peer-checked:bg-[#0a7c78]">
+                <span className="flex h-4 w-4 items-center justify-center rounded-[4px] border border-[#d4d4d4] bg-white peer-checked:border-[#65a30d] peer-checked:bg-[#65a30d]">
                   {acceptedTerms && <Check className="h-3 w-3 text-white" strokeWidth={2.25} />}
                 </span>
               </span>
               <span className="text-[13px] leading-[19px] text-[#171717]">
                 I accept the Registration Agreement and understand that today&apos;s charge of{' '}
-                <span className="font-semibold">{formattedTotal}</span> is final and non-refundable once the domain is registered.
+                <span className="font-semibold">{formattedTotal}</span> is final with no cancellations or refunds once registered (even for spelling or typing mistakes). Please verify each domain spelling above.
               </span>
             </label>
 
@@ -487,10 +499,19 @@ function MultiCheckoutInner() {
 
           <div className="mt-4 flex items-baseline justify-between gap-3 border-t border-[#e5e5e5] pt-4">
             <span className="text-[16px] font-semibold text-[#171717]">Total due today</span>
-            <span className="font-[family-name:var(--font-mono)] text-[22px] font-semibold tabular-nums text-[#0a7c78]">
+            <span className="font-[family-name:var(--font-mono)] text-[22px] font-semibold tabular-nums text-[#4d7c0f]">
               {formattedTotal}
             </span>
           </div>
+
+          {submitError && (
+            <div
+              role="alert"
+              className="mt-4 rounded-[8px] border border-[#dc2626]/25 bg-[#dc2626]/[0.06] px-3 py-2 text-[12.5px] font-medium text-[#dc2626]"
+            >
+              {submitError}
+            </div>
+          )}
 
           <Button
             type="submit"
@@ -498,7 +519,7 @@ function MultiCheckoutInner() {
             disabled={expired}
             loading={submitting}
             loadingText="Submitting order"
-            className="mt-5 h-12 w-full rounded-[8px] text-[14.5px] font-semibold"
+            className="mt-4 h-12 w-full rounded-[8px] text-[14.5px] font-semibold"
           >
             Confirm and pay {formattedTotal}
           </Button>
@@ -525,7 +546,7 @@ function MultiCheckoutInner() {
 export default function MultiCheckoutPage() {
   return (
     <PortalShell>
-      <Suspense fallback={<p className="text-[14px] text-[#525252]">Loading checkout…</p>}>
+      <Suspense fallback={<Loader />}>
         <MultiCheckoutInner />
       </Suspense>
     </PortalShell>

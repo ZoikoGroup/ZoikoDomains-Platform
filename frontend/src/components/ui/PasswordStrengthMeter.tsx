@@ -23,7 +23,7 @@ export function getPasswordAssessment(value: string) {
     return { score: 2, label: 'Fair', color: 'bg-[#d97706]', textColor: 'text-[#b45309]', hasLength, hasUpper, hasNumber, hasSpecial };
   }
   if (score === 3) {
-    return { score: 3, label: 'Good', color: 'bg-[#0a7c78]', textColor: 'text-[#0a6662]', hasLength, hasUpper, hasNumber, hasSpecial };
+    return { score: 3, label: 'Good', color: 'bg-[#65a30d]', textColor: 'text-[#4d7c0f]', hasLength, hasUpper, hasNumber, hasSpecial };
   }
   return { score: 4, label: 'Strong', color: 'bg-[#16a34a]', textColor: 'text-[#15803d]', hasLength, hasUpper, hasNumber, hasSpecial };
 }

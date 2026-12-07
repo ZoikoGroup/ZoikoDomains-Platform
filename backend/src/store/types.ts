@@ -11,6 +11,7 @@ import type {
   DomainContactsDto,
   DomainRedirectDto,
   DomainSslCertDto,
+  EmailPreferencesDto,
   NotificationDto,
   OrderDto,
   OrderFulfillmentState,
@@ -18,6 +19,7 @@ import type {
   PricingRoundingMode,
   QuoteDto,
   TldPricingRuleDto,
+  UpdateEmailPreferencesInput,
 } from '@zoiko/shared';
 
 export type OperationState =
@@ -118,12 +120,14 @@ export interface StoredUser extends AuthUser {
   passwordHash: string;
   role: 'customer' | 'admin';
   stripeCustomerId?: string | null;
+  totpSecret?: string | null;
   createdAt: string;
   updatedAt: string;
 }
 
 export interface CreateUserInput {
   tenantId: string;
+  customerId: string;
   email: string;
   passwordHash: string;
   displayName: string;
@@ -147,6 +151,7 @@ export interface CreateUserInput {
 export interface UpdateUserPatch {
   passwordHash?: string;
   tenantId?: string;
+  customerId?: string;
   displayName?: string;
   firstName?: string;
   lastName?: string;
@@ -164,6 +169,18 @@ export interface UpdateUserPatch {
   twoFactorMethod?: 'authenticator' | 'sms' | null;
   role?: 'customer' | 'admin';
   stripeCustomerId?: string | null;
+  totpSecret?: string | null;
+}
+
+export interface StoredTwoFactorChallenge {
+  challengeId: string;
+  userId: string;
+  tokenHash: string;
+  rememberMe: boolean;
+  attempts: number;
+  expiresAt: string;
+  consumedAt: string | null;
+  createdAt: string;
 }
 
 export interface StoredOtpChallenge {
@@ -344,14 +361,31 @@ export interface Store {
   // Auth, sessions & OTP
   findUserByEmail(email: string): Promise<StoredUser | null>;
   findUserById(userId: string): Promise<StoredUser | null>;
+  findUserByCustomerId(customerId: string): Promise<StoredUser | null>;
   createUser(input: CreateUserInput): Promise<StoredUser>;
   updateUser(userId: string, patch: UpdateUserPatch): Promise<StoredUser>;
-  createSession(userId: string, tokenHash: string, expiresAt: string): Promise<void>;
+  createSession(
+    userId: string,
+    tokenHash: string,
+    expiresAt: string,
+    meta?: { deviceName?: string; userAgent?: string; ipAddress?: string },
+  ): Promise<void>;
   findSessionByTokenHash(
     tokenHash: string,
   ): Promise<{ sessionId: string; user: StoredUser; expiresAt: string } | null>;
+  listActiveUserSessions(userId: string): Promise<
+    Array<{
+      sessionId: string;
+      tokenHash: string;
+      deviceName: string | null;
+      ipAddress: string | null;
+      createdAt: string;
+      expiresAt: string;
+    }>
+  >;
   revokeSessionByTokenHash(tokenHash: string): Promise<void>;
-  revokeAllUserSessions(userId: string): Promise<void>;
+  revokeUserSessionById(userId: string, sessionId: string): Promise<boolean>;
+  revokeAllUserSessions(userId: string, exceptTokenHash?: string): Promise<void>;
   createOtpChallenge(input: {
     email: string;
     purpose: 'signup_verify' | 'password_reset';
@@ -364,6 +398,15 @@ export interface Store {
   ): Promise<StoredOtpChallenge | null>;
   incrementOtpAttempts(challengeId: string): Promise<number>;
   consumeOtpChallenge(challengeId: string): Promise<void>;
+  createTwoFactorChallenge(input: {
+    userId: string;
+    tokenHash: string;
+    rememberMe: boolean;
+    expiresAt: string;
+  }): Promise<void>;
+  findTwoFactorChallengeByTokenHash(tokenHash: string): Promise<StoredTwoFactorChallenge | null>;
+  incrementTwoFactorAttempts(challengeId: string): Promise<number>;
+  consumeTwoFactorChallenge(challengeId: string): Promise<void>;
 
   // Quotes & orders
   createQuote(input: NewQuoteInput): Promise<QuoteDto>;
@@ -417,4 +460,18 @@ export interface Store {
   listNotifications(tenantId: string): Promise<NotificationDto[]>;
   markNotificationRead(tenantId: string, notificationId: string): Promise<NotificationDto | null>;
   markAllNotificationsRead(tenantId: string): Promise<void>;
+
+  // Email preferences & delivery logs
+  getEmailPreferences(userId: string): Promise<EmailPreferencesDto>;
+  upsertEmailPreferences(userId: string, input: UpdateEmailPreferencesInput): Promise<EmailPreferencesDto>;
+  recordEmailDelivery(input: {
+    userId?: string | null;
+    recipient: string;
+    eventKey: string;
+    subject: string;
+    status: 'SENT' | 'SKIPPED_OPT_OUT' | 'DEV_NOOP' | 'FAILED';
+    providerId?: string | null;
+    errorMessage?: string | null;
+  }): Promise<void>;
+  findOwnerEmailByTenant(tenantId: string): Promise<{ userId: string; email: string; displayName: string } | null>;
 }

@@ -2,6 +2,7 @@
 
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Check, ChevronDown, Search } from 'lucide-react';
+import { Loader } from '@/components/ui/Loader';
 
 export interface SelectOption {
   value: string;
@@ -204,7 +205,9 @@ export function SearchableSelect({
 
           <ul role="listbox" className="max-h-52 overflow-y-auto py-1">
             {loading ? (
-              <li className="px-3 py-2.5 text-[13px] text-[#737373]">Loading...</li>
+              <li className="py-2">
+                <Loader size="sm" />
+              </li>
             ) : visibleOptions.length === 0 ? (
               <li className="px-3 py-2.5 text-[13px] text-[#737373]">
                 {options.length === 0

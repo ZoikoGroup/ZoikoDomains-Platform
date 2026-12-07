@@ -1,6 +1,7 @@
 import Stripe from 'stripe';
 import type { AuthUser } from '@zoiko/shared';
 import type { Store } from '../store/types.js';
+import type { EmailService } from './email-service.js';
 import { ProblemError } from './errors.js';
 
 export interface StripeIntentSnapshot {
@@ -18,6 +19,15 @@ export interface StripeWebhookEvent {
   paymentIntentId?: string;
 }
 
+export interface StripeReceiptInfo {
+  receiptNumber: string | null;
+  receiptUrl: string | null;
+  chargeId: string | null;
+  paymentIntentId: string;
+  cardBrand: string | null;
+  cardLast4: string | null;
+}
+
 export interface StripeGateway {
   createCustomer(input: { email: string; name: string; tenantId: string }): Promise<string>;
   createPaymentIntent(input: {
@@ -30,6 +40,7 @@ export interface StripeGateway {
   retrievePaymentIntent(id: string): Promise<StripeIntentSnapshot>;
   capturePaymentIntent(id: string, amountToCaptureMinor?: number): Promise<StripeIntentSnapshot>;
   cancelPaymentIntent(id: string): Promise<StripeIntentSnapshot>;
+  retrieveReceipt?(paymentIntentId: string): Promise<StripeReceiptInfo | null>;
   constructWebhookEvent(rawBody: Buffer, signature: string, secret: string): StripeWebhookEvent;
 }
 
@@ -89,6 +100,35 @@ export class RealStripeGateway implements StripeGateway {
     return toSnapshot(pi);
   }
 
+  async retrieveReceipt(paymentIntentId: string): Promise<StripeReceiptInfo | null> {
+    const pi = await this.client.paymentIntents.retrieve(paymentIntentId, {
+      expand: ['latest_charge'],
+    });
+    const charge =
+      pi.latest_charge && typeof pi.latest_charge === 'object'
+        ? (pi.latest_charge as Stripe.Charge)
+        : null;
+    if (!charge) {
+      return {
+        receiptNumber: null,
+        receiptUrl: null,
+        chargeId: null,
+        paymentIntentId: pi.id,
+        cardBrand: null,
+        cardLast4: null,
+      };
+    }
+    const card = charge.payment_method_details?.card;
+    return {
+      receiptNumber: charge.receipt_number ?? null,
+      receiptUrl: charge.receipt_url ?? null,
+      chargeId: charge.id,
+      paymentIntentId: pi.id,
+      cardBrand: card?.brand ?? null,
+      cardLast4: card?.last4 ?? null,
+    };
+  }
+
   constructWebhookEvent(rawBody: Buffer, signature: string, secret: string): StripeWebhookEvent {
     const event = this.client.webhooks.constructEvent(rawBody, signature, secret);
     let paymentIntentId: string | undefined;
@@ -123,7 +163,7 @@ export class PaymentService {
   constructor(
     private readonly store: Store,
     private readonly gateway: StripeGateway | null,
-    private readonly opts: { publishableKey?: string; webhookSecret?: string } = {},
+    private readonly opts: { publishableKey?: string; webhookSecret?: string; emailService?: EmailService } = {},
   ) {}
 
   isConfigured(): boolean {
@@ -271,6 +311,15 @@ export class PaymentService {
     }
   }
 
+  async getOrderReceipt(paymentIntentId?: string | null): Promise<StripeReceiptInfo | null> {
+    if (!this.gateway?.retrieveReceipt || !paymentIntentId) return null;
+    try {
+      return await this.gateway.retrieveReceipt(paymentIntentId);
+    } catch {
+      return null;
+    }
+  }
+
   async handleWebhook(rawBody: Buffer, signature: string): Promise<{ received: boolean; duplicate?: boolean }> {
     if (!this.gateway || !this.opts.webhookSecret) {
       throw new ProblemError(503, 'WEBHOOK_NOT_CONFIGURED', 'Stripe webhook secret is not configured');
@@ -297,6 +346,22 @@ export class PaymentService {
           await this.store.updateOrder(order.tenantId, order.orderId, { paymentState: 'VOIDED' });
         } else if (event.type === 'payment_intent.payment_failed' && order.paymentState === 'AUTHORIZED') {
           await this.store.updateOrder(order.tenantId, order.orderId, { paymentState: 'FAILED' });
+          if (this.opts.emailService) {
+            try {
+              const owner = await this.store.findOwnerEmailByTenant(order.tenantId);
+              if (owner) {
+                await this.opts.emailService.sendPaymentVoidedEmail({
+                  userId: owner.userId,
+                  to: owner.email,
+                  name: owner.displayName,
+                  domainName: order.domainName,
+                  reason: 'Payment authorization failed at the card issuer.',
+                });
+              }
+            } catch {
+              // Non-blocking
+            }
+          }
         } else if (event.type === 'charge.dispute.created') {
           await this.store.createNotification({
             tenantId: order.tenantId,

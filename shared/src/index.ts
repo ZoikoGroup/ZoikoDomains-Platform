@@ -669,6 +669,75 @@ export const SignupProfileSchema = z
 
 export type SignupProfileInput = z.infer<typeof SignupProfileSchema>;
 
+export const UpdateProfileSchema = z
+  .object({
+    firstName: z.string().trim().min(1, 'Enter your first name').max(60),
+    lastName: z.string().trim().min(1, 'Enter your last name').max(60),
+    accountType: z.enum(['personal', 'business']),
+    companyName: z.string().trim().max(120).optional(),
+    country: z.string().trim().min(2, 'Select a country'),
+    phoneCountryCode: z.string().trim().min(2).optional(),
+    phoneDialCode: z.string().trim().min(1),
+    phoneNumber: z
+      .string()
+      .trim()
+      .min(1, 'Enter your phone number')
+      .regex(/^[0-9\s-]+$/, 'Use digits, spaces, or hyphens only'),
+    addressLine1: z.string().trim().min(3, 'Enter your street address').max(160),
+    city: z.string().trim().min(1, 'Select or enter your city').max(80),
+    stateRegion: z.string().trim().min(1, 'Select or enter state or region').max(80),
+    postalCode: z.string().trim().max(24),
+  })
+  .superRefine((val, ctx) => {
+    const localDigits = val.phoneNumber.replace(/\D/g, '');
+    const bounds = getPhoneDigitBounds(val.phoneCountryCode ?? val.country, val.phoneDialCode);
+    if (localDigits.length < bounds.min || localDigits.length > bounds.max) {
+      const msg =
+        bounds.min === bounds.max
+          ? `Enter a valid ${bounds.min}-digit phone number`
+          : `Enter a valid phone number (${bounds.min}–${bounds.max} digits)`;
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['phoneNumber'],
+        message: msg,
+      });
+    }
+    if (val.accountType === 'business' && (!val.companyName || val.companyName.length < 2)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['companyName'],
+        message: 'Enter your company or organization name',
+      });
+    }
+    const postalError = validatePostalCode(val.postalCode, val.country);
+    if (postalError) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['postalCode'],
+        message: postalError,
+      });
+    }
+  });
+
+export type UpdateProfileInput = z.infer<typeof UpdateProfileSchema>;
+
+export const ChangePasswordSchema = z
+  .object({
+    currentPassword: z.string().min(1, 'Enter your current password'),
+    newPassword: PasswordRuleSchema,
+    confirmPassword: z.string().min(1, 'Confirm your new password'),
+  })
+  .refine((val) => val.newPassword !== val.currentPassword, {
+    path: ['newPassword'],
+    message: 'New password must not match your current password',
+  })
+  .refine((val) => val.newPassword === val.confirmPassword, {
+    path: ['confirmPassword'],
+    message: 'Passwords do not match',
+  });
+
+export type ChangePasswordInput = z.infer<typeof ChangePasswordSchema>;
+
 export const OtpVerificationSchema = z.object({
   code: z
     .string()
@@ -681,6 +750,7 @@ export type OtpVerificationInput = z.infer<typeof OtpVerificationSchema>;
 export interface AuthUser {
   userId: string;
   tenantId: string;
+  customerId?: string;
   email: string;
   displayName: string;
   firstName?: string;
@@ -697,15 +767,57 @@ export interface AuthUser {
   onboardingCompleted: boolean;
   twoFactorEnabled: boolean;
   twoFactorMethod?: 'authenticator' | 'sms';
+  totpConfigured?: boolean;
   role?: 'customer' | 'admin';
   isFirstLogin?: boolean;
   authProvider: 'zoiko-id-stub' | 'zoiko-id-oidc' | 'google' | 'github';
 }
 
+export const VerifyTwoFactorLoginSchema = z.object({
+  challengeToken: z.string().min(16),
+  code: z.string().regex(/^\d{6}$/, 'Enter a 6-digit authenticator code'),
+});
+export type VerifyTwoFactorLoginInput = z.infer<typeof VerifyTwoFactorLoginSchema>;
+
+export const EnableTotpSchema = z.object({
+  secret: z.string().min(16).max(128),
+  code: z.string().regex(/^\d{6}$/, 'Enter a 6-digit authenticator code'),
+});
+export type EnableTotpInput = z.infer<typeof EnableTotpSchema>;
+
+export const DisableTotpSchema = z.object({
+  code: z.string().regex(/^\d{6}$/, 'Enter a 6-digit authenticator code'),
+});
+export type DisableTotpInput = z.infer<typeof DisableTotpSchema>;
+
 export interface AuthSessionResponse {
   authenticated: boolean;
   user: AuthUser | null;
 }
+
+export interface AuthSessionDeviceDto {
+  sessionId: string;
+  deviceName: string;
+  ipAddress?: string | null;
+  createdAt: string;
+  expiresAt: string;
+  current: boolean;
+}
+
+export interface EmailPreferencesDto {
+  mandatorySecurityAndBilling: true;
+  domainRegistrationOn: boolean;
+  dnsAndSslAlertsOn: boolean;
+  productUpdatesOn: boolean;
+  updatedAt: string;
+}
+
+export const UpdateEmailPreferencesSchema = z.object({
+  domainRegistrationOn: z.boolean(),
+  dnsAndSslAlertsOn: z.boolean(),
+  productUpdatesOn: z.boolean(),
+});
+export type UpdateEmailPreferencesInput = z.infer<typeof UpdateEmailPreferencesSchema>;
 
 export interface ProblemDetails {
   type: string;

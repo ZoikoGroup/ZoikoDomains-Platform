@@ -24,10 +24,32 @@ export function LoginForm() {
   const [showPassword, setShowPassword] = useState(false);
   const [errors, setErrors] = useState<FieldErrors>({});
   const [submitting, setSubmitting] = useState(false);
+  const [challengeToken, setChallengeToken] = useState<string | null>(null);
+  const [totpCode, setTotpCode] = useState('');
 
   async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     setErrors({});
+
+    if (challengeToken) {
+      const clean = totpCode.replace(/\D/g, '');
+      if (clean.length !== 6) {
+        setErrors({ form: 'Enter the 6-digit code from your authenticator app' });
+        return;
+      }
+      setSubmitting(true);
+      try {
+        const user = await authAdapter.verifyTwoFactorLogin(challengeToken, clean);
+        router.push(user.onboardingCompleted ? '/overview' : '/onboarding');
+      } catch (err) {
+        setErrors({
+          form: err instanceof Error ? err.message : 'Invalid authenticator code',
+        });
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
 
     const parsed = LoginRequestSchema.safeParse({ email, password, rememberMe });
     if (!parsed.success) {
@@ -43,7 +65,13 @@ export function LoginForm() {
 
     setSubmitting(true);
     try {
-      const user = await authAdapter.signInWithPassword(parsed.data);
+      const result = await authAdapter.signInWithPassword(parsed.data);
+      if ('requiresTwoFactor' in result && result.requiresTwoFactor) {
+        setChallengeToken(result.challengeToken);
+        setTotpCode('');
+        return;
+      }
+      const user = result.user;
       router.push(user.onboardingCompleted ? '/overview' : '/onboarding');
     } catch (err) {
       setErrors({
@@ -75,93 +103,133 @@ export function LoginForm() {
       )}
 
       <form onSubmit={handleSubmit} noValidate className="mt-4">
-        <div className="space-y-3.5">
-          <Input
-            label="Email"
-            type="email"
-            name="email"
-            autoComplete="email"
-            placeholder="name@company.com"
-            value={email}
-            onChange={(e) => {
-              setEmail(e.target.value);
-              if (errors.email || errors.form) {
-                setErrors((prev) => ({ ...prev, email: undefined, form: undefined }));
-              }
-            }}
-            error={errors.email}
-          />
-
-          <Input
-            label="Password"
-            labelRight={
-              <Link
-                href="/forgot-password"
-                className="text-[12.5px] font-medium leading-[16px] text-[#0a6662] transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:text-[#085350]"
-              >
-                Forgot password?
-              </Link>
-            }
-            type={showPassword ? 'text' : 'password'}
-            name="password"
-            autoComplete="current-password"
-            placeholder="Password"
-            value={password}
-            onChange={(e) => {
-              setPassword(e.target.value);
-              if (errors.password || errors.form) {
-                setErrors((prev) => ({ ...prev, password: undefined, form: undefined }));
-              }
-            }}
-            error={errors.password}
-            rightElement={
+        {challengeToken ? (
+          <div className="space-y-3.5">
+            <div className="rounded-[6px] border border-[#e5e5e5] bg-[#fafafa] px-3 py-2.5 text-[12.5px] text-[#525252]">
+              Two-factor authentication is enabled on <span className="font-medium text-[#171717]">{email}</span>.
+              Enter the 6-digit code from your authenticator app.
+            </div>
+            <Input
+              label="Authenticator Code"
+              type="text"
+              inputMode="numeric"
+              autoComplete="one-time-code"
+              maxLength={6}
+              placeholder="123456"
+              value={totpCode}
+              onChange={(e) => {
+                setTotpCode(e.target.value.replace(/\D/g, '').slice(0, 6));
+                if (errors.form) setErrors({});
+              }}
+            />
+            <div className="mt-4 flex flex-col gap-2">
+              <Button type="submit" variant="primary" fullWidth loading={submitting}>
+                Verify and sign in
+              </Button>
               <button
                 type="button"
-                onClick={() => setShowPassword((prev) => !prev)}
-                aria-label={showPassword ? 'Hide password' : 'Show password'}
-                className="flex h-7 w-7 items-center justify-center rounded-[4px] text-[#737373] transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:text-[#171717] focus-visible:outline-2 focus-visible:outline-[#171717] cursor-pointer"
+                onClick={() => {
+                  setChallengeToken(null);
+                  setTotpCode('');
+                  setErrors({});
+                }}
+                className="text-center text-[12.5px] font-medium text-[#525252] hover:text-[#171717] cursor-pointer"
               >
-                {showPassword ? (
-                  <EyeOff className="h-4 w-4" strokeWidth={1.5} />
-                ) : (
-                  <Eye className="h-4 w-4" strokeWidth={1.5} />
-                )}
+                Use a different account
               </button>
-            }
-          />
-        </div>
-
-        <div className="mt-3.5 flex items-center">
-          <label className="inline-flex cursor-pointer items-center gap-2 select-none">
-            <span className="relative flex h-4 w-4 items-center justify-center">
-              <input
-                type="checkbox"
-                checked={rememberMe}
-                onChange={(e) => setRememberMe(e.target.checked)}
-                className="peer sr-only"
+            </div>
+          </div>
+        ) : (
+          <>
+            <div className="space-y-3.5">
+              <Input
+                label="Email"
+                type="email"
+                name="email"
+                autoComplete="email"
+                placeholder="name@company.com"
+                value={email}
+                onChange={(e) => {
+                  setEmail(e.target.value);
+                  if (errors.email || errors.form) {
+                    setErrors((prev) => ({ ...prev, email: undefined, form: undefined }));
+                  }
+                }}
+                error={errors.email}
               />
-              <span className="flex h-4 w-4 items-center justify-center rounded-[4px] border border-[#d4d4d4] bg-white transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] peer-checked:border-[#0a7c78] peer-checked:bg-[#0a7c78] peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-[#0a7c78]">
-                {rememberMe && <Check className="h-3 w-3 text-white" strokeWidth={2} />}
-              </span>
-            </span>
-            <span className="text-[13px] leading-[20px] text-[#525252]">
-              Remember me
-            </span>
-          </label>
-        </div>
 
-        <div className="mt-4">
-          <Button type="submit" variant="primary" fullWidth loading={submitting}>
-            Sign in
-          </Button>
-        </div>
+              <Input
+                label="Password"
+                labelRight={
+                  <Link
+                    href="/forgot-password"
+                    className="text-[12.5px] font-medium leading-[16px] text-[#4d7c0f] transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:text-[#365314]"
+                  >
+                    Forgot password?
+                  </Link>
+                }
+                type={showPassword ? 'text' : 'password'}
+                name="password"
+                autoComplete="current-password"
+                placeholder="Password"
+                value={password}
+                onChange={(e) => {
+                  setPassword(e.target.value);
+                  if (errors.password || errors.form) {
+                    setErrors((prev) => ({ ...prev, password: undefined, form: undefined }));
+                  }
+                }}
+                error={errors.password}
+                rightElement={
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    className="flex h-7 w-7 items-center justify-center rounded-[4px] text-[#737373] transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:text-[#171717] focus-visible:outline-2 focus-visible:outline-[#171717] cursor-pointer"
+                  >
+                    {showPassword ? (
+                      <EyeOff className="h-4 w-4" strokeWidth={1.5} />
+                    ) : (
+                      <Eye className="h-4 w-4" strokeWidth={1.5} />
+                    )}
+                  </button>
+                }
+              />
+            </div>
+
+            <div className="mt-3.5 flex items-center">
+              <label className="inline-flex cursor-pointer items-center gap-2 select-none">
+                <span className="relative flex h-4 w-4 items-center justify-center">
+                  <input
+                    type="checkbox"
+                    checked={rememberMe}
+                    onChange={(e) => setRememberMe(e.target.checked)}
+                    className="peer sr-only"
+                  />
+                  <span className="flex h-4 w-4 items-center justify-center rounded-[4px] border border-[#d4d4d4] bg-white transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] peer-checked:border-[#65a30d] peer-checked:bg-[#65a30d] peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-[#65a30d]">
+                    {rememberMe && <Check className="h-3 w-3 text-white" strokeWidth={2} />}
+                  </span>
+                </span>
+                <span className="text-[13px] leading-[20px] text-[#525252]">
+                  Remember me
+                </span>
+              </label>
+            </div>
+
+            <div className="mt-4">
+              <Button type="submit" variant="primary" fullWidth loading={submitting}>
+                Sign in
+              </Button>
+            </div>
+          </>
+        )}
       </form>
 
       <p className="mt-5 text-center text-[13px] leading-[20px] text-[#525252]">
         Don&apos;t have an account?{' '}
         <Link
           href="/signup"
-          className="font-semibold text-[#0a6662] underline-offset-4 hover:underline"
+          className="font-semibold text-[#4d7c0f] underline-offset-4 hover:underline"
         >
           Sign up
         </Link>

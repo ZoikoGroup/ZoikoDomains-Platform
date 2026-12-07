@@ -20,6 +20,10 @@ const schema = z.object({
   STRIPE_SECRET_KEY: z.string().optional(),
   STRIPE_WEBHOOK_SECRET: z.string().optional(),
   NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: z.string().optional(),
+  RESEND_API_KEY: z.string().optional(),
+  EMAIL_FROM: z.string().default('Zoiko Domains <no-reply@zoikodomains.com>'),
+  EMAIL_REPLY_TO: z.string().email().default('support@zoikodomains.com'),
+  APP_PUBLIC_URL: z.string().url().default('http://localhost:3001'),
 });
 
 const parsed = schema.safeParse(process.env);

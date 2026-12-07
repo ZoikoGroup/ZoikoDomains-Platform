@@ -6,6 +6,7 @@ import { useParams, useRouter } from 'next/navigation';
 import type { DomainContactDto } from '@zoiko/shared';
 import { ArrowLeft, ExternalLink, Lock, Shield, ShieldCheck, Unlock } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
+import { Loader } from '@/components/ui/Loader';
 import { Input } from '@/components/ui/Input';
 import { PortalShell, usePortal } from '@/features/portal/PortalShell';
 import { createQuote, updateDomainSettings } from '@/lib/domain-api';
@@ -49,7 +50,7 @@ function ExpiryRing({ expiresAt }: { expiresAt: string | null }) {
           cy="40"
           r={radius}
           fill="none"
-          stroke="#0a7c78"
+          stroke="#65a30d"
           strokeWidth="6"
           strokeLinecap="round"
           strokeDasharray={circumference}
@@ -57,7 +58,7 @@ function ExpiryRing({ expiresAt }: { expiresAt: string | null }) {
         />
       </svg>
       <svg
-        className="absolute h-8 w-8 text-[#0a7c78]"
+        className="absolute h-8 w-8 text-[#4d7c0f]"
         viewBox="0 0 24 24"
         fill="none"
         stroke="currentColor"
@@ -97,7 +98,7 @@ function ToggleSwitch({
       disabled={disabled}
       onClick={onChange}
       className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
-        checked ? 'bg-[#0a7c78]' : 'bg-[#d4d4d4]'
+        checked ? 'bg-[#65a30d]' : 'bg-[#d4d4d4]'
       }`}
     >
       <span
@@ -174,7 +175,7 @@ function DomainDetailContent() {
   }
 
   if (loading && !bundle) {
-    return <p className="text-[14px] text-[#525252]">Loading domain overview...</p>;
+    return <Loader />;
   }
 
   if (!bundle) {
@@ -229,7 +230,7 @@ function DomainDetailContent() {
             className={`rounded-full px-2.5 py-0.5 text-[12px] font-medium ${
               domain.lifecycleState === 'DELETED'
                 ? 'bg-[#fef2f2] text-[#b91c1c]'
-                : 'bg-[#ecfdf5] text-[#047857]'
+                : 'bg-[#ecfccb] text-[#4d7c0f]'
             }`}
           >
             {domain.lifecycleState}
@@ -237,7 +238,7 @@ function DomainDetailContent() {
           <span
             title={domain.registrarLock ? 'Domain Locked' : 'Domain Unlocked'}
             className={`inline-flex h-6 w-6 items-center justify-center rounded-full ${
-              domain.registrarLock ? 'bg-[#ecfdf5] text-[#047857]' : 'bg-[#fef3c7] text-[#b45309]'
+              domain.registrarLock ? 'bg-[#ecfccb] text-[#4d7c0f]' : 'bg-[#fef3c7] text-[#b45309]'
             }`}
           >
             {domain.registrarLock ? <Lock className="h-3.5 w-3.5" /> : <Unlock className="h-3.5 w-3.5" />}
@@ -263,7 +264,7 @@ function DomainDetailContent() {
                   type="button"
                   disabled={busy === 'renew'}
                   onClick={() => void handleRenewNow()}
-                  className="mt-1 cursor-pointer text-[13.5px] font-medium text-[#0a7c78] hover:underline disabled:opacity-50"
+                  className="mt-1 cursor-pointer text-[13.5px] font-medium text-[#4d7c0f] hover:underline disabled:opacity-50"
                 >
                   {busy === 'renew' ? 'Preparing quote...' : 'Renew'}
                 </button>
@@ -291,7 +292,7 @@ function DomainDetailContent() {
             <div className="border-t border-[#eeeeee] pt-4 space-y-2.5">
               <Link
                 href={`/dns-security?domainId=${domain.domainId}`}
-                className="flex w-full items-center justify-center gap-2 rounded-[8px] bg-[#0a7c78] px-4 py-2.5 text-[13.5px] font-medium text-white hover:bg-[#086662]"
+                className="flex w-full items-center justify-center gap-2 rounded-[8px] bg-[#D8EC36] px-4 py-2.5 text-[13.5px] font-semibold text-[#181a15] hover:bg-[#cbe028]"
               >
                 <Shield className="h-4 w-4" />
                 Manage DNS &amp; Security
@@ -360,7 +361,7 @@ function DomainDetailContent() {
               <h2 className="text-[15.5px] font-semibold text-[#171717]">DNS / Nameservers</h2>
               <Link
                 href={`/dns-security?domainId=${domain.domainId}&tab=nameservers`}
-                className="text-[13.5px] font-medium text-[#0a7c78] hover:underline"
+                className="text-[13.5px] font-medium text-[#4d7c0f] hover:underline"
               >
                 Edit
               </Link>
@@ -378,7 +379,7 @@ function DomainDetailContent() {
               <div className="flex items-center gap-2">
                 <h2 className="text-[15.5px] font-semibold text-[#171717]">Domain Ownership</h2>
                 {contactVerificationStatus && (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-[#ecfdf5] px-2 py-0.5 text-[11.5px] font-medium text-[#047857]">
+                  <span className="inline-flex items-center gap-1 rounded-full bg-[#ecfccb] px-2 py-0.5 text-[11.5px] font-medium text-[#4d7c0f]">
                     <ShieldCheck className="h-3 w-3" />
                     {contactVerificationStatus === 'ACT' ? 'Verified' : contactVerificationStatus}
                   </span>
@@ -387,7 +388,7 @@ function DomainDetailContent() {
               <button
                 type="button"
                 onClick={() => setEditingOwnership((prev) => !prev)}
-                className="cursor-pointer text-[13.5px] font-medium text-[#0a7c78] hover:underline"
+                className="cursor-pointer text-[13.5px] font-medium text-[#4d7c0f] hover:underline"
               >
                 {editingOwnership ? 'Close' : 'Edit'}
               </button>
@@ -460,14 +461,14 @@ function DomainDetailContent() {
               <div className="flex items-center gap-3">
                 <span
                   className={`rounded-full px-2.5 py-0.5 text-[12px] font-medium ${
-                    domain.dnssecEnabled ? 'bg-[#ecfdf5] text-[#047857]' : 'bg-[#fef3c7] text-[#b45309]'
+                    domain.dnssecEnabled ? 'bg-[#ecfccb] text-[#4d7c0f]' : 'bg-[#fef3c7] text-[#b45309]'
                   }`}
                 >
                   {domain.dnssecEnabled ? 'Enabled' : 'Not enabled'}
                 </span>
                 <Link
                   href={`/dns-security?domainId=${domain.domainId}&tab=dnssec`}
-                  className="text-[13.5px] font-medium text-[#0a7c78] hover:underline"
+                  className="text-[13.5px] font-medium text-[#4d7c0f] hover:underline"
                 >
                   Configure
                 </Link>
@@ -479,7 +480,7 @@ function DomainDetailContent() {
           <div className="border-t border-[#eeeeee] pt-5 space-y-3">
             <div className="flex items-center justify-between">
               <h2 className="text-[15.5px] font-semibold text-[#171717]">Transfer</h2>
-              <Link href="/transfers" className="text-[13.5px] font-medium text-[#0a7c78] hover:underline">
+              <Link href="/transfers" className="text-[13.5px] font-medium text-[#4d7c0f] hover:underline">
                 Transfer Center
               </Link>
             </div>

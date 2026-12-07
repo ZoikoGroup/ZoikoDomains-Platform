@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { ArrowRight } from 'lucide-react';
+import { Loader } from '@/components/ui/Loader';
 import { PortalShell, usePortal } from '@/features/portal/PortalShell';
 import { listManagedDomains, type ManagedDomainDto } from '@/lib/domain-api';
 
@@ -50,7 +51,7 @@ function DomainsListContent() {
           </button>
           <Link
             href="/domains/search"
-            className="inline-flex h-9 items-center rounded-[6px] bg-[#0a7c78] px-3.5 text-[13px] font-medium text-white hover:bg-[#086662]"
+            className="inline-flex h-9 items-center rounded-[6px] bg-[#65a30d] px-3.5 text-[13px] font-medium text-white hover:bg-[#cbe028]"
           >
             Search domains
           </Link>
@@ -68,13 +69,13 @@ function DomainsListContent() {
 
       <section className="rounded-[12px] border border-[#e5e5e5] bg-white p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
         {loading ? (
-          <p className="py-8 text-center text-[13.5px] text-[#737373]">Loading domains</p>
+          <Loader />
         ) : domains.length === 0 ? (
           <div className="py-10 text-center">
             <p className="text-[14px] text-[#525252]">No domains registered yet.</p>
             <Link
               href="/domains/search"
-              className="mt-2 inline-block text-[13px] font-medium text-[#0a6662] underline underline-offset-4"
+              className="mt-2 inline-block text-[13px] font-medium text-[#4d7c0f] underline underline-offset-4"
             >
               Browse supported extensions and get a quote
             </Link>
@@ -99,7 +100,7 @@ function DomainsListContent() {
                       {d.nameULabel}
                     </td>
                     <td className="py-3 pr-4">
-                      <span className="inline-flex rounded-full bg-[#e8f5f0] px-2.5 py-0.5 text-[12px] font-medium text-[#0a6662]">
+                      <span className="inline-flex rounded-full bg-[#ecfccb] px-2.5 py-0.5 text-[12px] font-medium text-[#4d7c0f]">
                         {d.lifecycleState}
                       </span>
                     </td>
@@ -115,7 +116,7 @@ function DomainsListContent() {
                     <td className="py-3 text-right">
                       <Link
                         href={`/domains/${d.domainId}`}
-                        className="inline-flex items-center gap-1 text-[13px] font-medium text-[#0a6662] hover:underline"
+                        className="inline-flex items-center gap-1 text-[13px] font-medium text-[#4d7c0f] hover:underline"
                       >
                         Manage
                         <ArrowRight className="h-3.5 w-3.5" strokeWidth={2} />

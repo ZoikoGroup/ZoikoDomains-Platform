@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { findTldPolicy, formatMoneyMinor } from '@zoiko/shared';
 import { Button } from '@/components/ui/Button';
+import { Loader } from '@/components/ui/Loader';
 import { PurchaseStepper } from '@/features/dashboard/PurchaseStepper';
 import { RequirementsBadge } from '@/features/dashboard/RequirementsBadge';
 import { PortalShell } from '@/features/portal/PortalShell';
@@ -53,7 +54,7 @@ function ToggleSwitch({
       onClick={() => onChange(!checked)}
       className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors duration-150 cursor-pointer ${
         checked
-          ? 'border-[#0a7c78] bg-[#0a7c78]'
+          ? 'border-[#65a30d] bg-[#65a30d]'
           : 'border-[#d4d4d4] bg-[#e5e5e5]'
       }`}
     >
@@ -160,8 +161,8 @@ function CartContent() {
       )}
 
       {!mounted ? (
-        <div className="rounded-[12px] border border-[#e5e5e5] bg-white p-8 text-center text-[14px] text-[#525252]">
-          Loading cart…
+        <div className="rounded-[12px] border border-[#e5e5e5] bg-white p-8">
+          <Loader />
         </div>
       ) : items.length === 0 ? (
         <div className="rounded-[12px] border border-[#e5e5e5] bg-white p-10 text-center shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
@@ -174,7 +175,7 @@ function CartContent() {
           </p>
           <Link
             href="/domains/search"
-            className="mt-5 inline-flex h-10 items-center gap-2 rounded-[8px] bg-[#0a7c78] px-5 text-[13.5px] font-medium text-white hover:bg-[#086965]"
+            className="mt-5 inline-flex h-10 items-center gap-2 rounded-[8px] bg-[#D8EC36] px-5 text-[13.5px] font-medium font-semibold text-[#181a15] hover:bg-[#086965]"
           >
             <span>Select Domains</span>
             <ArrowRight className="h-4 w-4" strokeWidth={2} />
@@ -201,9 +202,9 @@ function CartContent() {
                       <div className="flex items-start gap-4">
                         <div
                           aria-hidden="true"
-                          className="flex h-16 w-16 shrink-0 items-center justify-center rounded-[8px] bg-[#111111] text-[14px] font-bold tracking-[0.06em] text-white"
+                          className="flex h-16 w-16 shrink-0 items-center justify-center rounded-[8px] bg-[#111111] text-[26px] leading-none"
                         >
-                          WWW
+                          🌐
                         </div>
                         <div>
                           <div className="flex flex-wrap items-center gap-2">
@@ -255,7 +256,7 @@ function CartContent() {
 
                       <div className="flex flex-col items-end justify-between gap-3">
                         <div className="text-right">
-                          <div className="font-[family-name:var(--font-mono)] text-[19px] font-semibold tabular-nums text-[#0a7c78]">
+                          <div className="font-[family-name:var(--font-mono)] text-[19px] font-semibold tabular-nums text-[#4d7c0f]">
                             {formatMoneyMinor(subtotal, item.currency)}
                           </div>
                           <div className="text-[12px] text-[#737373]">
@@ -278,7 +279,7 @@ function CartContent() {
                   <div className="divide-y divide-[#eeeeee] border-t border-[#eeeeee] bg-[#fafafa]/70">
                     <div className="flex items-start justify-between gap-4 px-6 py-4">
                       <div className="flex items-start gap-3">
-                        <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0 text-[#0a7c78]" strokeWidth={1.75} />
+                        <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0 text-[#4d7c0f]" strokeWidth={1.75} />
                         <div>
                           <div className="flex flex-wrap items-center gap-2">
                             <span className="text-[14px] font-semibold text-[#171717]">
@@ -294,7 +295,7 @@ function CartContent() {
                           </ul>
                         </div>
                       </div>
-                      <span className="shrink-0 font-[family-name:var(--font-mono)] text-[13.5px] font-semibold text-[#0a7c78]">
+                      <span className="shrink-0 font-[family-name:var(--font-mono)] text-[13.5px] font-semibold text-[#4d7c0f]">
                         $0.00
                       </span>
                     </div>
@@ -335,7 +336,7 @@ function CartContent() {
 
             <div className="mt-4 flex items-baseline justify-between gap-3">
               <span className="text-[16px] font-semibold text-[#171717]">Subtotal</span>
-              <span className="font-[family-name:var(--font-mono)] text-[22px] font-semibold tabular-nums text-[#0a7c78]">
+              <span className="font-[family-name:var(--font-mono)] text-[22px] font-semibold tabular-nums text-[#4d7c0f]">
                 {totalsByCurrency
                   .map((t) => formatMoneyMinor(t.totalMinor, t.currency))
                   .join(' + ')}
@@ -350,7 +351,7 @@ function CartContent() {
               <button
                 type="button"
                 onClick={() => setPromoOpen((v) => !v)}
-                className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-[#171717] underline underline-offset-4 hover:text-[#0a6662] cursor-pointer"
+                className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-[#171717] underline underline-offset-4 hover:text-[#4d7c0f] cursor-pointer"
               >
                 <Tag className="h-3.5 w-3.5" strokeWidth={1.75} />
                 Have a promo code?

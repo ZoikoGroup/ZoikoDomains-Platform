@@ -2,12 +2,15 @@ import { readFileSync } from 'node:fs';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import {
   BatchCheckoutRequestSchema,
+  ChangePasswordSchema,
   CreateChildNameserverSchema,
   CreateDnsRecordSchema,
   CreateOrderRequestSchema,
   CreatePaymentIntentRequestSchema,
   CreateQuoteRequestSchema,
   CreateRedirectSchema,
+  DisableTotpSchema,
+  EnableTotpSchema,
   ForgotPasswordEmailSchema,
   LoginRequestSchema,
   OrderSslSchema,
@@ -19,8 +22,11 @@ import {
   UpdateDnsRecordSchema,
   UpdateDnssecSchema,
   UpdateDomainContactsSchema,
+  UpdateEmailPreferencesSchema,
   UpdateNameserversSchema,
+  UpdateProfileSchema,
   UpdateTldPricingRuleSchema,
+  VerifyTwoFactorLoginSchema,
   type AuthUser,
 } from '@zoiko/shared';
 import { z } from 'zod';
@@ -166,7 +172,38 @@ export function buildApp(
       : false,
   });
 
+  const rateBuckets = new Map<string, { count: number; resetAt: number }>();
+
+  function getRateRule(url: string): { bucket: string; limit: number; windowMs: number } | null {
+    const path = url.split('?')[0] ?? url;
+    if (!path.startsWith('/v1/')) return null;
+    if (
+      path === '/v1/auth/login' ||
+      path === '/v1/auth/login/verify-2fa' ||
+      path === '/v1/admin/auth/login' ||
+      path === '/v1/admin/auth/login/verify-2fa' ||
+      path === '/v1/auth/signup' ||
+      path === '/v1/auth/signup/verify-otp' ||
+      path.startsWith('/v1/auth/password')
+    ) {
+      return { bucket: `auth:${path}`, limit: 20, windowMs: 60_000 };
+    }
+    if (path === '/v1/domains/availability') {
+      return { bucket: 'availability', limit: 120, windowMs: 60_000 };
+    }
+    return { bucket: 'api', limit: 300, windowMs: 60_000 };
+  }
+
   app.addHook('onRequest', async (req, reply) => {
+    reply.header('X-Content-Type-Options', 'nosniff');
+    reply.header('X-Frame-Options', 'DENY');
+    reply.header('Referrer-Policy', 'strict-origin-when-cross-origin');
+    reply.header('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    reply.header('X-XSS-Protection', '0');
+    if (isProd) {
+      reply.header('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
+
     const origin = req.headers.origin;
     if (origin) {
       reply.header('Access-Control-Allow-Origin', origin);
@@ -179,6 +216,32 @@ export function buildApp(
     reply.header('Access-Control-Allow-Headers', 'Content-Type, Idempotency-Key');
     if (req.method === 'OPTIONS') {
       return reply.code(204).send();
+    }
+
+    const rule = getRateRule(req.url);
+    if (rule) {
+      const now = Date.now();
+      if (rateBuckets.size > 5000) {
+        for (const [k, v] of rateBuckets.entries()) {
+          if (v.resetAt <= now) rateBuckets.delete(k);
+        }
+      }
+      const key = `${req.ip}:${rule.bucket}`;
+      const existing = rateBuckets.get(key);
+      if (!existing || existing.resetAt <= now) {
+        rateBuckets.set(key, { count: 1, resetAt: now + rule.windowMs });
+      } else {
+        existing.count += 1;
+        if (existing.count > rule.limit) {
+          const retryAfter = Math.max(1, Math.ceil((existing.resetAt - now) / 1000));
+          reply.header('Retry-After', String(retryAfter));
+          throw new ProblemError(
+            429,
+            'RATE_LIMIT_EXCEEDED',
+            'Too many requests. Please wait a moment and try again.',
+          );
+        }
+      }
     }
   });
 
@@ -256,6 +319,7 @@ export function buildApp(
   );
 
   app.get('/health', async () => ({ status: 'ok' }));
+  app.get('/v1/health', async () => ({ status: 'ok' }));
 
   app.get('/api', async () => ({
     service: 'Zoiko Domains API',
@@ -301,7 +365,20 @@ export function buildApp(
 
   app.post('/v1/auth/login', async (req, reply) => {
     const parsed = LoginRequestSchema.parse(req.body);
-    const { user, rawToken, maxAgeSec } = await authService.login(parsed);
+    const result = await authService.login(parsed);
+    if ('requiresTwoFactor' in result && result.requiresTwoFactor) {
+      return { requiresTwoFactor: true, challengeToken: result.challengeToken };
+    }
+    setSessionCookie(reply, result.rawToken, result.maxAgeSec, isProd);
+    return { user: result.user };
+  });
+
+  app.post('/v1/auth/login/verify-2fa', async (req, reply) => {
+    const parsed = VerifyTwoFactorLoginSchema.parse(req.body);
+    const { user, rawToken, maxAgeSec } = await authService.verifyTwoFactorLogin({
+      ...parsed,
+      scope: 'customer',
+    });
     setSessionCookie(reply, rawToken, maxAgeSec, isProd);
     return { user };
   });
@@ -320,6 +397,58 @@ export function buildApp(
       return { authenticated: false, user: null };
     }
     return { authenticated: true, user };
+  });
+
+  app.patch('/v1/auth/profile', async (req) => {
+    const user = await requireSession(req);
+    const parsed = UpdateProfileSchema.parse(req.body);
+    const updated = await authService.updateProfile(user.userId, parsed);
+    return { user: updated };
+  });
+
+  app.post('/v1/auth/password/change', async (req) => {
+    const user = await requireSession(req);
+    const parsed = ChangePasswordSchema.parse(req.body);
+    await authService.changePassword(user.userId, parsed, readCookie(req, SESSION_COOKIE));
+    return { ok: true };
+  });
+
+  app.get('/v1/account/email-preferences', async (req) => {
+    const user = await requireSession(req);
+    if (!adminStore) {
+      throw new ProblemError(503, 'STORE_UNAVAILABLE', 'Email preferences store is unavailable');
+    }
+    const preferences = await adminStore.getEmailPreferences(user.userId);
+    return { preferences };
+  });
+
+  app.put('/v1/account/email-preferences', async (req) => {
+    const user = await requireSession(req);
+    if (!adminStore) {
+      throw new ProblemError(503, 'STORE_UNAVAILABLE', 'Email preferences store is unavailable');
+    }
+    const body = UpdateEmailPreferencesSchema.parse(req.body);
+    const preferences = await adminStore.upsertEmailPreferences(user.userId, body);
+    return { preferences };
+  });
+
+  app.post('/v1/account/2fa/totp/setup', async (req) => {
+    const user = await requireSession(req);
+    return authService.setupTotp(user.userId);
+  });
+
+  app.post('/v1/account/2fa/totp/enable', async (req) => {
+    const user = await requireSession(req);
+    const body = EnableTotpSchema.parse(req.body);
+    const updated = await authService.enableTotp(user.userId, body);
+    return { user: updated };
+  });
+
+  app.post('/v1/account/2fa/totp/disable', async (req) => {
+    const user = await requireSession(req);
+    const body = DisableTotpSchema.parse(req.body);
+    const updated = await authService.disableTotp(user.userId, body);
+    return { user: updated };
   });
 
   app.post('/v1/auth/password-reset/request', async (req) => {
@@ -455,10 +584,11 @@ export function buildApp(
   app.get<{ Params: { id: string } }>('/v1/orders/:id', async (req) => {
     const user = await requireSession(req);
     const order = await service.getOrder(user.tenantId, req.params.id);
-    const operation = order.operationId
-      ? publicOp(await service.getOperation(user.tenantId, order.operationId))
-      : null;
-    return { order, operation };
+    const [operation, stripeReceipt] = await Promise.all([
+      order.operationId ? service.getOperation(user.tenantId, order.operationId).then(publicOp) : null,
+      paymentService ? paymentService.getOrderReceipt(order.stripePaymentIntentId) : null,
+    ]);
+    return { order, operation, stripeReceipt };
   });
 
   // --- Authenticated Domains, Settings & Operations ---
@@ -733,7 +863,20 @@ export function buildApp(
   // --- Admin Endpoints (strict role === 'admin' + 2FA required) ---
   app.post('/v1/admin/auth/login', async (req, reply) => {
     const parsed = LoginRequestSchema.parse(req.body);
-    const { user, rawToken, maxAgeSec } = await authService.loginAdmin(parsed);
+    const result = await authService.loginAdmin(parsed);
+    if ('requiresTwoFactor' in result && result.requiresTwoFactor) {
+      return { requiresTwoFactor: true, challengeToken: result.challengeToken };
+    }
+    setSessionCookie(reply, result.rawToken, result.maxAgeSec, isProd);
+    return { user: result.user };
+  });
+
+  app.post('/v1/admin/auth/login/verify-2fa', async (req, reply) => {
+    const parsed = VerifyTwoFactorLoginSchema.parse(req.body);
+    const { user, rawToken, maxAgeSec } = await authService.verifyTwoFactorLogin({
+      ...parsed,
+      scope: 'admin',
+    });
     setSessionCookie(reply, rawToken, maxAgeSec, isProd);
     return { user };
   });
