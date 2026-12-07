@@ -113,6 +113,13 @@ function AccountContent() {
     user.twoFactorMethod === 'sms' ? 'sms' : 'authenticator',
   );
   const [twoFactorSaving, setTwoFactorSaving] = useState(false);
+  const [totpSetup, setTotpSetup] = useState<{
+    secret: string;
+    otpauthUrl: string;
+    qrDataUrl: string;
+  } | null>(null);
+  const [totpCode, setTotpCode] = useState('');
+  const [totpDisableCode, setTotpDisableCode] = useState('');
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -246,6 +253,68 @@ function AccountContent() {
       notify({
         type: 'error',
         message: err instanceof Error ? err.message : 'Unable to update two-factor settings.',
+      });
+    } finally {
+      setTwoFactorSaving(false);
+    }
+  }
+
+  async function handleStartTotpSetup() {
+    setTwoFactorSaving(true);
+    try {
+      const setup = await authAdapter.setupTotp();
+      setTotpSetup(setup);
+      setTotpCode('');
+    } catch (err) {
+      notify({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Unable to start authenticator setup.',
+      });
+    } finally {
+      setTwoFactorSaving(false);
+    }
+  }
+
+  async function handleEnableTotp() {
+    if (!totpSetup) return;
+    const clean = totpCode.replace(/\D/g, '');
+    if (clean.length !== 6) {
+      notify({ type: 'error', message: 'Enter the 6-digit code from your authenticator app.' });
+      return;
+    }
+    setTwoFactorSaving(true);
+    try {
+      await authAdapter.enableTotp(totpSetup.secret, clean);
+      setTotpSetup(null);
+      setTotpCode('');
+      await refreshUser();
+      notify({ type: 'success', message: 'Authenticator app 2FA is now enabled.' });
+    } catch (err) {
+      notify({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Invalid 6-digit authenticator code.',
+      });
+    } finally {
+      setTwoFactorSaving(false);
+    }
+  }
+
+  async function handleDisableTotp() {
+    const clean = totpDisableCode.replace(/\D/g, '');
+    if (clean.length !== 6) {
+      notify({ type: 'error', message: 'Enter your current 6-digit authenticator code to disable 2FA.' });
+      return;
+    }
+    setTwoFactorSaving(true);
+    try {
+      await authAdapter.disableTotp(clean);
+      setTotpDisableCode('');
+      await refreshUser();
+      notify({ type: 'success', message: 'Authenticator app 2FA has been disabled.' });
+    } catch (err) {
+      notify({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Unable to disable 2FA.',
       });
     } finally {
       setTwoFactorSaving(false);
@@ -569,28 +638,136 @@ function AccountContent() {
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center justify-end gap-2.5 border-t border-[#eeeeee] pt-4">
-                {user.twoFactorEnabled && (
+              {twoFactorMethod === 'authenticator' ? (
+                <div className="space-y-4 border-t border-[#eeeeee] pt-4">
+                  {user.totpConfigured ? (
+                    <div className="space-y-3">
+                      <div className="rounded-[10px] border border-[#bbf7d0] bg-[#f0fdf4] px-4 py-3 text-[13px] text-[#166534]">
+                        Authenticator app is configured and enforced on every sign-in.
+                      </div>
+                      {user.role === 'admin' ? (
+                        <p className="text-[12.5px] text-[#737373]">
+                          Two-factor authentication is mandatory for administrator accounts and cannot be disabled.
+                        </p>
+                      ) : (
+                        <div className="flex flex-wrap items-end justify-between gap-3">
+                          <div className="w-full max-w-[240px]">
+                            <Input
+                              label="Enter 6-digit code to disable"
+                              type="text"
+                              inputMode="numeric"
+                              maxLength={6}
+                              placeholder="123456"
+                              value={totpDisableCode}
+                              onChange={(e) => setTotpDisableCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                            />
+                          </div>
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            loading={twoFactorSaving}
+                            loadingText="Disabling"
+                            onClick={() => void handleDisableTotp()}
+                          >
+                            Disable Authenticator 2FA
+                          </Button>
+                        </div>
+                      )}
+                    </div>
+                  ) : totpSetup ? (
+                    <div className="space-y-4 rounded-[10px] border border-[#e5e5e5] bg-[#fafafa] p-4">
+                      <div className="flex flex-col gap-4 sm:flex-row sm:items-start">
+                        <img
+                          src={totpSetup.qrDataUrl}
+                          alt="Scan QR code with your authenticator app"
+                          className="h-[160px] w-[160px] rounded-[8px] border border-[#e5e5e5] bg-white p-1.5"
+                        />
+                        <div className="flex-1 space-y-2.5">
+                          <div className="text-[13.5px] font-semibold text-[#171717]">
+                            1. Scan this QR code
+                          </div>
+                          <p className="text-[12.5px] text-[#525252]">
+                            Open Google Authenticator, 1Password, or Authy and scan the QR code, or enter this setup key manually:
+                          </p>
+                          <div className="rounded-[6px] border border-[#e5e5e5] bg-white px-3 py-2 font-[family-name:var(--font-mono)] text-[12px] tracking-[0.06em] text-[#171717] break-all select-all">
+                            {totpSetup.secret}
+                          </div>
+                          <div className="pt-1">
+                            <Input
+                              label="2. Enter the 6-digit verification code"
+                              type="text"
+                              inputMode="numeric"
+                              maxLength={6}
+                              placeholder="123456"
+                              value={totpCode}
+                              onChange={(e) => setTotpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                            />
+                          </div>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-end gap-2.5 border-t border-[#e5e5e5] pt-3">
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          onClick={() => {
+                            setTotpSetup(null);
+                            setTotpCode('');
+                          }}
+                        >
+                          Cancel
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="primary"
+                          loading={twoFactorSaving}
+                          loadingText="Verifying"
+                          onClick={() => void handleEnableTotp()}
+                        >
+                          Verify &amp; Enable 2FA
+                        </Button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <p className="text-[12.5px] text-[#737373]">
+                        Pair an authenticator app (Google Authenticator, 1Password, Authy) for 6-digit login codes.
+                      </p>
+                      <Button
+                        type="button"
+                        variant="primary"
+                        loading={twoFactorSaving}
+                        loadingText="Preparing QR"
+                        onClick={() => void handleStartTotpSetup()}
+                      >
+                        Set up Authenticator App
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="flex flex-wrap items-center justify-end gap-2.5 border-t border-[#eeeeee] pt-4">
+                  {user.twoFactorEnabled && (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      loading={twoFactorSaving}
+                      loadingText="Updating"
+                      onClick={() => void handleTwoFactorUpdate(false, twoFactorMethod)}
+                    >
+                      Disable 2FA
+                    </Button>
+                  )}
                   <Button
                     type="button"
-                    variant="secondary"
+                    variant="primary"
                     loading={twoFactorSaving}
-                    loadingText="Updating"
-                    onClick={() => void handleTwoFactorUpdate(false, twoFactorMethod)}
+                    loadingText="Saving"
+                    onClick={() => void handleTwoFactorUpdate(true, twoFactorMethod)}
                   >
-                    Disable 2FA
+                    {user.twoFactorEnabled ? 'Update 2FA method' : 'Enable 2FA'}
                   </Button>
-                )}
-                <Button
-                  type="button"
-                  variant="primary"
-                  loading={twoFactorSaving}
-                  loadingText="Saving"
-                  onClick={() => void handleTwoFactorUpdate(true, twoFactorMethod)}
-                >
-                  {user.twoFactorEnabled ? 'Update 2FA method' : 'Enable 2FA'}
-                </Button>
-              </div>
+                </div>
+              )}
             </div>
           </section>
 

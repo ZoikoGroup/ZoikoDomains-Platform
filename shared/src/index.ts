@@ -767,10 +767,28 @@ export interface AuthUser {
   onboardingCompleted: boolean;
   twoFactorEnabled: boolean;
   twoFactorMethod?: 'authenticator' | 'sms';
+  totpConfigured?: boolean;
   role?: 'customer' | 'admin';
   isFirstLogin?: boolean;
   authProvider: 'zoiko-id-stub' | 'zoiko-id-oidc' | 'google' | 'github';
 }
+
+export const VerifyTwoFactorLoginSchema = z.object({
+  challengeToken: z.string().min(16),
+  code: z.string().regex(/^\d{6}$/, 'Enter a 6-digit authenticator code'),
+});
+export type VerifyTwoFactorLoginInput = z.infer<typeof VerifyTwoFactorLoginSchema>;
+
+export const EnableTotpSchema = z.object({
+  secret: z.string().min(16).max(128),
+  code: z.string().regex(/^\d{6}$/, 'Enter a 6-digit authenticator code'),
+});
+export type EnableTotpInput = z.infer<typeof EnableTotpSchema>;
+
+export const DisableTotpSchema = z.object({
+  code: z.string().regex(/^\d{6}$/, 'Enter a 6-digit authenticator code'),
+});
+export type DisableTotpInput = z.infer<typeof DisableTotpSchema>;
 
 export interface AuthSessionResponse {
   authenticated: boolean;

@@ -120,6 +120,7 @@ export interface StoredUser extends AuthUser {
   passwordHash: string;
   role: 'customer' | 'admin';
   stripeCustomerId?: string | null;
+  totpSecret?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -168,6 +169,18 @@ export interface UpdateUserPatch {
   twoFactorMethod?: 'authenticator' | 'sms' | null;
   role?: 'customer' | 'admin';
   stripeCustomerId?: string | null;
+  totpSecret?: string | null;
+}
+
+export interface StoredTwoFactorChallenge {
+  challengeId: string;
+  userId: string;
+  tokenHash: string;
+  rememberMe: boolean;
+  attempts: number;
+  expiresAt: string;
+  consumedAt: string | null;
+  createdAt: string;
 }
 
 export interface StoredOtpChallenge {
@@ -385,6 +398,15 @@ export interface Store {
   ): Promise<StoredOtpChallenge | null>;
   incrementOtpAttempts(challengeId: string): Promise<number>;
   consumeOtpChallenge(challengeId: string): Promise<void>;
+  createTwoFactorChallenge(input: {
+    userId: string;
+    tokenHash: string;
+    rememberMe: boolean;
+    expiresAt: string;
+  }): Promise<void>;
+  findTwoFactorChallengeByTokenHash(tokenHash: string): Promise<StoredTwoFactorChallenge | null>;
+  incrementTwoFactorAttempts(challengeId: string): Promise<number>;
+  consumeTwoFactorChallenge(challengeId: string): Promise<void>;
 
   // Quotes & orders
   createQuote(input: NewQuoteInput): Promise<QuoteDto>;

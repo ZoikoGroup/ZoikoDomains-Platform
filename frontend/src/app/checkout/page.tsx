@@ -315,7 +315,7 @@ function MultiCheckoutInner() {
             Checkout
           </h1>
           <p className="mt-0.5 text-[13.5px] text-[#525252]">
-            Review your order and complete your purchase. All domain registrations and renewals are final and non-refundable.
+            Review your order and complete your purchase. All domain registrations and renewals are final — no cancellations or refunds, even for spelling or typing mistakes.
           </p>
         </div>
 
@@ -460,7 +460,7 @@ function MultiCheckoutInner() {
               </span>
               <span className="text-[13px] leading-[19px] text-[#171717]">
                 I accept the Registration Agreement and understand that today&apos;s charge of{' '}
-                <span className="font-semibold">{formattedTotal}</span> is final and non-refundable once the domain is registered.
+                <span className="font-semibold">{formattedTotal}</span> is final with no cancellations or refunds once registered (even for spelling or typing mistakes). Please verify each domain spelling above.
               </span>
             </label>
 

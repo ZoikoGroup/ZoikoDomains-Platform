@@ -54,12 +54,46 @@ async function postJson<T>(path: string, body: unknown, fallbackError: string): 
 }
 
 class ApiAuthAdapter {
-  async signInWithPassword(input: LoginRequest): Promise<AuthUser> {
+  async signInWithPassword(
+    input: LoginRequest,
+  ): Promise<{ requiresTwoFactor: true; challengeToken: string } | { requiresTwoFactor?: false; user: AuthUser }> {
     const parsed = LoginRequestSchema.parse(input);
+    return postJson<
+      { requiresTwoFactor: true; challengeToken: string } | { requiresTwoFactor?: false; user: AuthUser }
+    >('/auth/login', parsed, 'Unable to sign in right now');
+  }
+
+  async verifyTwoFactorLogin(challengeToken: string, code: string): Promise<AuthUser> {
     const data = await postJson<{ user: AuthUser }>(
-      '/auth/login',
-      parsed,
-      'Unable to sign in right now',
+      '/auth/login/verify-2fa',
+      { challengeToken, code: code.trim() },
+      'Invalid 6-digit authenticator code',
+    );
+    return data.user;
+  }
+
+  async setupTotp(): Promise<{ secret: string; otpauthUrl: string; qrDataUrl: string }> {
+    return postJson<{ secret: string; otpauthUrl: string; qrDataUrl: string }>(
+      '/account/2fa/totp/setup',
+      {},
+      'Unable to generate authenticator setup',
+    );
+  }
+
+  async enableTotp(secret: string, code: string): Promise<AuthUser> {
+    const data = await postJson<{ user: AuthUser }>(
+      '/account/2fa/totp/enable',
+      { secret, code: code.trim() },
+      'Unable to verify authenticator code',
+    );
+    return data.user;
+  }
+
+  async disableTotp(code: string): Promise<AuthUser> {
+    const data = await postJson<{ user: AuthUser }>(
+      '/account/2fa/totp/disable',
+      { code: code.trim() },
+      'Unable to disable authenticator 2FA',
     );
     return data.user;
   }

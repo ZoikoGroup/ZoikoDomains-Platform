@@ -18,7 +18,7 @@ import { formatMoneyMinor, type OrderDto } from '@zoiko/shared';
 import { Button } from '@/components/ui/Button';
 import { Loader } from '@/components/ui/Loader';
 import { PortalShell, usePortal } from '@/features/portal/PortalShell';
-import { getOrder, reconcileOperation, type OperationDto } from '@/lib/domain-api';
+import { getOrder, reconcileOperation, type OperationDto, type StripeReceiptDto } from '@/lib/domain-api';
 
 function escapeHtml(value: string): string {
   return value
@@ -46,7 +46,8 @@ function getPaymentLabel(state: OrderDto['paymentState']): {
   if (state === 'CAPTURED') {
     return {
       label: 'Paid',
-      description: 'Payment completed. All domain purchases are final and non-refundable.',
+      description:
+        'Payment completed. All domain purchases are final with no cancellations or refunds, even for spelling or typing mistakes.',
       tone: 'success',
     };
   }
@@ -113,6 +114,7 @@ function openPrintablePdfReceipt(
     postalCode?: string | null;
     country?: string | null;
   },
+  stripeReceipt?: StripeReceiptDto | null,
 ) {
   const win = window.open('', '_blank', 'width=900,height=720');
   if (!win) return;
@@ -320,6 +322,9 @@ function openPrintablePdfReceipt(
           <div class="label">Invoice Details</div>
           <div class="value">
             Order ID: <span class="mono">${escapeHtml(orderRef)}</span><br />
+            ${stripeReceipt?.receiptNumber ? `Stripe Receipt: <span class="mono">#${escapeHtml(stripeReceipt.receiptNumber)}</span><br />` : ''}
+            ${stripeReceipt?.chargeId ? `Charge ID: <span class="mono">${escapeHtml(stripeReceipt.chargeId)}</span><br />` : order.stripePaymentIntentId ? `Payment Ref: <span class="mono">${escapeHtml(order.stripePaymentIntentId)}</span><br />` : ''}
+            ${stripeReceipt?.cardLast4 ? `Card: <span class="mono">${escapeHtml((stripeReceipt.cardBrand ?? 'Card').toUpperCase())} •••• ${escapeHtml(stripeReceipt.cardLast4)}</span><br />` : ''}
             Issued: ${escapeHtml(issuedDate)}<br />
             Currency: ${escapeHtml(order.currency)}
           </div>
@@ -392,6 +397,7 @@ function OrderDetailContent() {
 
   const [order, setOrder] = useState<OrderDto | null>(null);
   const [operation, setOperation] = useState<OperationDto | null>(null);
+  const [stripeReceipt, setStripeReceipt] = useState<StripeReceiptDto | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [reconciling, setReconciling] = useState(false);
@@ -403,6 +409,7 @@ function OrderDetailContent() {
       const res = await getOrder(params.orderId);
       setOrder(res.order);
       setOperation(res.operation);
+      setStripeReceipt(res.stripeReceipt ?? null);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load order');
     } finally {
@@ -482,9 +489,21 @@ function OrderDetailContent() {
               Check status
             </Button>
           )}
+          {stripeReceipt?.receiptUrl && (
+            <a
+              href={stripeReceipt.receiptUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex h-9 items-center gap-2 rounded-[8px] border border-[#e5e5e5] bg-white px-4 text-[13px] font-semibold text-[#171717] transition-colors hover:border-[#181a15]"
+            >
+              <FileText className="h-3.5 w-3.5" strokeWidth={2} />
+              <span>Stripe Receipt{stripeReceipt.receiptNumber ? ` #${stripeReceipt.receiptNumber}` : ''}</span>
+              <ExternalLink className="h-3 w-3" strokeWidth={2} />
+            </a>
+          )}
           <button
             type="button"
-            onClick={() => openPrintablePdfReceipt(order, user)}
+            onClick={() => openPrintablePdfReceipt(order, user, stripeReceipt)}
             className="inline-flex h-9 items-center gap-2 rounded-[8px] border border-[#181a15] bg-[#181a15] px-4 text-[13px] font-semibold text-[#D8EC36] transition-colors hover:bg-[#2a2d24] cursor-pointer"
           >
             <Download className="h-3.5 w-3.5" strokeWidth={2} />
@@ -537,7 +556,8 @@ function OrderDetailContent() {
                 </span>
               </div>
               <p className="mt-0.5 font-[family-name:var(--font-mono)] text-[12px] text-[#a3a3a3]">
-                Order ID: {orderRef} · Issued {issuedFormatted}
+                Order ID: {orderRef}
+                {stripeReceipt?.receiptNumber ? ` · Receipt #${stripeReceipt.receiptNumber}` : ''} · Issued {issuedFormatted}
               </p>
             </div>
           </div>
@@ -648,6 +668,26 @@ function OrderDetailContent() {
                   {issuedFormatted}
                 </dd>
               </div>
+              {(stripeReceipt?.receiptNumber || stripeReceipt?.chargeId || order.stripePaymentIntentId) && (
+                <div className="flex justify-between gap-2">
+                  <dt className="text-[#737373]">
+                    {stripeReceipt?.receiptNumber ? 'Stripe Receipt' : 'Stripe Payment Ref'}
+                  </dt>
+                  <dd className="font-[family-name:var(--font-mono)] text-[12px] text-[#171717]">
+                    {stripeReceipt?.receiptNumber
+                      ? `#${stripeReceipt.receiptNumber}`
+                      : (stripeReceipt?.chargeId ?? order.stripePaymentIntentId)}
+                  </dd>
+                </div>
+              )}
+              {stripeReceipt?.cardLast4 && (
+                <div className="flex justify-between gap-2">
+                  <dt className="text-[#737373]">Payment Method</dt>
+                  <dd className="font-[family-name:var(--font-mono)] text-[12px] uppercase text-[#171717]">
+                    {stripeReceipt.cardBrand ?? 'Card'} •••• {stripeReceipt.cardLast4}
+                  </dd>
+                </div>
+              )}
             </dl>
           </div>
         </div>

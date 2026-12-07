@@ -6,7 +6,7 @@ import { Eye, EyeOff, ShieldCheck } from 'lucide-react';
 import { BrandMark } from '@/components/ui/BrandMark';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
-import { adminSignIn } from '@/lib/admin-api';
+import { adminSignIn, verifyAdminTwoFactor } from '@/lib/admin-api';
 import { authAdapter } from '@/lib/auth-adapter';
 
 export default function AdminSignInPage() {
@@ -17,6 +17,8 @@ export default function AdminSignInPage() {
   const [rememberMe, setRememberMe] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [challengeToken, setChallengeToken] = useState<string | null>(null);
+  const [totpCode, setTotpCode] = useState('');
 
   useEffect(() => {
     let active = true;
@@ -34,9 +36,32 @@ export default function AdminSignInPage() {
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
+    if (challengeToken) {
+      const clean = totpCode.replace(/\D/g, '');
+      if (clean.length !== 6) {
+        setError('Enter the 6-digit code from your authenticator app');
+        return;
+      }
+      setLoading(true);
+      try {
+        await verifyAdminTwoFactor(challengeToken, clean);
+        router.replace('/admin');
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Invalid authenticator code');
+      } finally {
+        setLoading(false);
+      }
+      return;
+    }
+
     setLoading(true);
     try {
-      await adminSignIn(email.trim(), password, rememberMe);
+      const result = await adminSignIn(email.trim(), password, rememberMe);
+      if ('requiresTwoFactor' in result && result.requiresTwoFactor) {
+        setChallengeToken(result.challengeToken);
+        setTotpCode('');
+        return;
+      }
       router.replace('/admin');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to sign in');
@@ -69,49 +94,85 @@ export default function AdminSignInPage() {
         )}
 
         <form onSubmit={handleSubmit} className="mt-6 space-y-4">
-          <Input
-            label="Administrator Email"
-            type="email"
-            autoComplete="username"
-            required
-            placeholder="admin@zoikodomains.com"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-          />
-
-          <Input
-            label="Password"
-            type={showPassword ? 'text' : 'password'}
-            autoComplete="current-password"
-            required
-            placeholder="Enter administrator password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            rightElement={
+          {challengeToken ? (
+            <>
+              <div className="rounded-[8px] border border-[#e5e5e5] bg-[#fafafa] px-3.5 py-2.5 text-[12.5px] text-[#525252]">
+                Enter the 6-digit code from your authenticator app for{' '}
+                <span className="font-medium text-[#171717]">{email}</span>.
+              </div>
+              <Input
+                label="Authenticator Code"
+                type="text"
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                maxLength={6}
+                required
+                placeholder="123456"
+                value={totpCode}
+                onChange={(e) => setTotpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+              />
+              <Button type="submit" fullWidth loading={loading} loadingText="Verifying code">
+                Verify &amp; Enter Admin Console
+              </Button>
               <button
                 type="button"
-                onClick={() => setShowPassword((prev) => !prev)}
-                aria-label={showPassword ? 'Hide password' : 'Show password'}
-                className="text-[#737373] hover:text-[#171717] cursor-pointer"
+                onClick={() => {
+                  setChallengeToken(null);
+                  setTotpCode('');
+                  setError(null);
+                }}
+                className="block w-full text-center text-[12.5px] font-medium text-[#525252] hover:text-[#171717] cursor-pointer"
               >
-                {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                Back to administrator sign in
               </button>
-            }
-          />
+            </>
+          ) : (
+            <>
+              <Input
+                label="Administrator Email"
+                type="email"
+                autoComplete="username"
+                required
+                placeholder="admin@zoikodomains.com"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+              />
 
-          <label className="flex cursor-pointer items-center gap-2 text-[13px] text-[#525252]">
-            <input
-              type="checkbox"
-              checked={rememberMe}
-              onChange={(e) => setRememberMe(e.target.checked)}
-              className="h-4 w-4 rounded border-[#d4d4d4] accent-[#0a7c78]"
-            />
-            Keep administrator session for 30 days
-          </label>
+              <Input
+                label="Password"
+                type={showPassword ? 'text' : 'password'}
+                autoComplete="current-password"
+                required
+                placeholder="Enter administrator password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                rightElement={
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    className="text-[#737373] hover:text-[#171717] cursor-pointer"
+                  >
+                    {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                }
+              />
 
-          <Button type="submit" fullWidth loading={loading} loadingText="Verifying credentials">
-            Sign in to Admin Console
-          </Button>
+              <label className="flex cursor-pointer items-center gap-2 text-[13px] text-[#525252]">
+                <input
+                  type="checkbox"
+                  checked={rememberMe}
+                  onChange={(e) => setRememberMe(e.target.checked)}
+                  className="h-4 w-4 rounded border-[#d4d4d4] accent-[#0a7c78]"
+                />
+                Keep administrator session for 30 days
+              </label>
+
+              <Button type="submit" fullWidth loading={loading} loadingText="Verifying credentials">
+                Sign in to Admin Console
+              </Button>
+            </>
+          )}
         </form>
       </div>
     </main>

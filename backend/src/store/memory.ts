@@ -37,6 +37,7 @@ import {
   type RegistrarAccountRecord,
   type Store,
   type StoredOtpChallenge,
+  type StoredTwoFactorChallenge,
   type StoredUser,
   type UpdateUserPatch,
 } from './types.js';
@@ -66,6 +67,7 @@ export class MemoryStore implements Store {
     }
   >();
   readonly otpChallenges: StoredOtpChallenge[] = [];
+  readonly twoFactorChallenges = new Map<string, StoredTwoFactorChallenge>();
   readonly quotes = new Map<string, QuoteDto>();
   readonly orders = new Map<
     string,
@@ -629,6 +631,7 @@ export class MemoryStore implements Store {
     }
     if (patch.role !== undefined) u.role = patch.role;
     if (patch.stripeCustomerId !== undefined) u.stripeCustomerId = patch.stripeCustomerId;
+    if (patch.totpSecret !== undefined) u.totpSecret = patch.totpSecret ?? null;
     u.updatedAt = new Date().toISOString();
     return { ...u };
   }
@@ -753,6 +756,48 @@ export class MemoryStore implements Store {
   async consumeOtpChallenge(challengeId: string): Promise<void> {
     const c = this.otpChallenges.find((x) => x.challengeId === challengeId);
     if (c) c.consumedAt = new Date().toISOString();
+  }
+
+  async createTwoFactorChallenge(input: {
+    userId: string;
+    tokenHash: string;
+    rememberMe: boolean;
+    expiresAt: string;
+  }): Promise<void> {
+    const challenge: StoredTwoFactorChallenge = {
+      challengeId: randomUUID(),
+      userId: input.userId,
+      tokenHash: input.tokenHash,
+      rememberMe: input.rememberMe,
+      attempts: 0,
+      expiresAt: input.expiresAt,
+      consumedAt: null,
+      createdAt: new Date().toISOString(),
+    };
+    this.twoFactorChallenges.set(input.tokenHash, challenge);
+  }
+
+  async findTwoFactorChallengeByTokenHash(tokenHash: string): Promise<StoredTwoFactorChallenge | null> {
+    const c = this.twoFactorChallenges.get(tokenHash);
+    return c ? { ...c } : null;
+  }
+
+  async incrementTwoFactorAttempts(challengeId: string): Promise<number> {
+    for (const c of this.twoFactorChallenges.values()) {
+      if (c.challengeId === challengeId) {
+        c.attempts += 1;
+        return c.attempts;
+      }
+    }
+    return 0;
+  }
+
+  async consumeTwoFactorChallenge(challengeId: string): Promise<void> {
+    for (const c of this.twoFactorChallenges.values()) {
+      if (c.challengeId === challengeId && !c.consumedAt) {
+        c.consumedAt = new Date().toISOString();
+      }
+    }
   }
 
   async createQuote(input: NewQuoteInput): Promise<QuoteDto> {
@@ -973,8 +1018,15 @@ export class MemoryStore implements Store {
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
       .slice(0, limit)
       .map((u) => {
-        const { passwordHash: _pw, stripeCustomerId: _sc, createdAt: _c, updatedAt: _u, ...rest } = u;
-        return { ...rest, role: u.role ?? 'customer' };
+        const {
+          passwordHash: _pw,
+          stripeCustomerId: _sc,
+          totpSecret,
+          createdAt: _c,
+          updatedAt: _u,
+          ...rest
+        } = u;
+        return { ...rest, totpConfigured: Boolean(totpSecret), role: u.role ?? 'customer' };
       });
   }
 
