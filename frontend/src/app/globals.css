@@ -158,8 +158,9 @@ html.dark .bg-\[\#eceff4\] {
 }
 
 html.dark .bg-\[\#f4f9ec\],
-html.dark .bg-\[\#f4fbf8\] {
-  background-color: rgba(101, 163, 13, 0.12) !important;
+html.dark .bg-\[\#f4fbf8\],
+html.dark .bg-\[\#f7faf2\] {
+  background-color: rgba(101, 163, 13, 0.14) !important;
 }
 
 html.dark .bg-\[\#ecfccb\],
@@ -168,7 +169,11 @@ html.dark .bg-\[\#ecfccb\]\/70 {
 }
 
 html.dark .hover\:bg-\[\#f4f4f5\]:hover,
-html.dark .hover\:bg-\[\#eeeeee\]:hover {
+html.dark .hover\:bg-\[\#eeeeee\]:hover,
+html.dark .hover\:bg-\[\#fafafa\]:hover,
+html.dark .hover\:bg-\[\#f7faf2\]:hover,
+html.dark .hover\:bg-\[\#f4f9ec\]:hover,
+html.dark .hover\:bg-\[\#ecfccb\]\/40:hover {
   background-color: #282d23 !important;
 }
 
@@ -223,4 +228,12 @@ html.dark textarea {
 html.dark input::placeholder,
 html.dark textarea::placeholder {
   color: #7c8276 !important;
+}
+
+html.dark .zoiko-brand-light {
+  display: none !important;
+}
+
+html.dark .zoiko-brand-dark {
+  display: inline-flex !important;
 }

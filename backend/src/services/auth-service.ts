@@ -253,8 +253,8 @@ export class AuthService {
     }
 
     const deviceName = parseDeviceName(meta?.userAgent);
-    const location = resolveLocationLabel(meta?.ipAddress, meta?.location);
-    const session = await this.issueSession(user.userId, parsed.rememberMe, meta);
+    const location = await resolveLocationAsync(meta?.ipAddress, meta?.location);
+    const session = await this.issueSession(user.userId, parsed.rememberMe, { ...meta, location });
     await this.store.createNotification({
       tenantId: user.tenantId,
       category: 'security',
@@ -314,8 +314,8 @@ export class AuthService {
     }
 
     const deviceName = parseDeviceName(meta?.userAgent);
-    const location = resolveLocationLabel(meta?.ipAddress, meta?.location);
-    const session = await this.issueSession(user.userId, parsed.rememberMe, meta);
+    const location = await resolveLocationAsync(meta?.ipAddress, meta?.location);
+    const session = await this.issueSession(user.userId, parsed.rememberMe, { ...meta, location });
     await this.store.createNotification({
       tenantId: user.tenantId,
       category: 'security',
@@ -379,8 +379,8 @@ export class AuthService {
 
     await this.store.consumeTwoFactorChallenge(challenge.challengeId);
     const deviceName = parseDeviceName(meta?.userAgent);
-    const location = resolveLocationLabel(meta?.ipAddress, meta?.location);
-    const session = await this.issueSession(user.userId, challenge.rememberMe, meta);
+    const location = await resolveLocationAsync(meta?.ipAddress, meta?.location);
+    const session = await this.issueSession(user.userId, challenge.rememberMe, { ...meta, location });
     await this.store.createNotification({
       tenantId: user.tenantId,
       category: 'security',
@@ -740,19 +740,65 @@ function parseDeviceName(userAgent?: string): string {
   return os ? `${browser} on ${os}` : browser;
 }
 
-function resolveLocationLabel(ipAddress?: string, headerLocation?: string): string {
-  if (headerLocation && headerLocation.trim()) return headerLocation.trim();
-  const ip = (ipAddress ?? '').trim();
-  if (
+let cachedGeoLocation: { value: string; expiresAt: number } | null = null;
+
+function isLoopbackOrPrivateIp(ip: string): boolean {
+  return (
     ip === '127.0.0.1' ||
     ip === '::1' ||
     ip === '::ffff:127.0.0.1' ||
     ip.startsWith('192.168.') ||
     ip.startsWith('10.')
-  ) {
+  );
+}
+
+function resolveLocationLabel(ipAddress?: string, headerLocation?: string): string {
+  if (headerLocation && headerLocation.trim()) return headerLocation.trim();
+  const ip = (ipAddress ?? '').trim();
+  if (isLoopbackOrPrivateIp(ip)) {
     return 'Localhost (Development)';
   }
   return 'Unknown location';
+}
+
+async function resolveLocationAsync(ipAddress?: string, headerLocation?: string): Promise<string> {
+  if (headerLocation && headerLocation.trim()) return headerLocation.trim();
+  const ip = (ipAddress ?? '').trim();
+  const isLocal = isLoopbackOrPrivateIp(ip);
+  if (!isLocal) return 'Unknown location';
+  if (process.env.NODE_ENV === 'test' || process.env.VITEST) {
+    return 'Localhost (Development)';
+  }
+  if (cachedGeoLocation && cachedGeoLocation.expiresAt > Date.now()) {
+    return cachedGeoLocation.value;
+  }
+  const urls = ['https://ipwho.is/', 'https://ipapi.co/json/'];
+  try {
+    const value = await Promise.any(
+      urls.map(async (url) => {
+        const res = await fetch(url, {
+          signal: AbortSignal.timeout(500),
+          headers: { Accept: 'application/json' },
+        });
+        if (!res.ok) throw new Error('GeoIP HTTP error');
+        const data = (await res.json()) as {
+          city?: string;
+          country_name?: string;
+          country_code?: string;
+          country?: string;
+        };
+        const parts = [data.city, data.country_code || data.country_name || data.country]
+          .map((p) => p?.trim())
+          .filter(Boolean);
+        if (parts.length === 0) throw new Error('Empty GeoIP response');
+        return parts.join(', ');
+      }),
+    );
+    cachedGeoLocation = { value, expiresAt: Date.now() + 15 * 60 * 1000 };
+    return value;
+  } catch {
+    return 'Localhost (Development)';
+  }
 }
 
 function hashToken(rawToken: string): string {

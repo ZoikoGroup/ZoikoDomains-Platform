@@ -545,9 +545,12 @@ export function buildApp(
   });
 
   // --- Public catalog & availability ---
-  app.get('/v1/catalog/tlds', async () => ({
-    extensions: service.listCatalog(),
-  }));
+  app.get('/v1/catalog/tlds', async (_req, reply) => {
+    reply.header('Cache-Control', 'public, max-age=120, stale-while-revalidate=300');
+    return {
+      extensions: service.listCatalog(),
+    };
+  });
 
   app.get('/v1/domains/availability', async (req) => {
     const { names } = availabilityQuery.parse(req.query);

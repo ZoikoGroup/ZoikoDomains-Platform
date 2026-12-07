@@ -80,6 +80,8 @@ type HeaderMenu = 'notifications' | 'ecosystem' | 'profile' | null;
 
 let cachedPortalUser: AuthUser | null = null;
 let cachedPortalNotifications: NotificationDto[] = [];
+let lastPortalSyncAt = 0;
+const PORTAL_SYNC_TTL_MS = 15_000;
 
 function isValidPortalUser(session: AuthUser | null): session is AuthUser {
   return Boolean(session && session.emailVerified && session.onboardingCompleted);
@@ -184,20 +186,29 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     let active = true;
+    const isFresh =
+      isValidPortalUser(cachedPortalUser) &&
+      Date.now() - lastPortalSyncAt < PORTAL_SYNC_TTL_MS;
+    if (isFresh) {
+      return;
+    }
     void authAdapter.getSession().then((session) => {
       if (!active) return;
       if (!session || !session.emailVerified) {
         cachedPortalUser = null;
         cachedPortalNotifications = [];
+        lastPortalSyncAt = 0;
         router.replace(pathname.startsWith('/admin') ? '/admin/signin' : '/login');
         return;
       }
       if (!session.onboardingCompleted) {
         cachedPortalUser = null;
+        lastPortalSyncAt = 0;
         router.replace('/onboarding');
         return;
       }
       cachedPortalUser = session;
+      lastPortalSyncAt = Date.now();
       setUser(session);
       setChecked(true);
       try {
@@ -315,6 +326,9 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
   }
 
   async function handleSignOut() {
+    cachedPortalUser = null;
+    cachedPortalNotifications = [];
+    lastPortalSyncAt = 0;
     await authAdapter.signOut();
     router.push(pathname.startsWith('/admin') ? '/admin/signin' : '/login');
   }
