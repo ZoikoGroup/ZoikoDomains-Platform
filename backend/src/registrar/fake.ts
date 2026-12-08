@@ -1,3 +1,4 @@
+import type { Money } from '../domain/money.js';
 import {
   RegistrarError,
   type AvailabilityResult,
@@ -5,6 +6,7 @@ import {
   type RegisterResult,
   type RegistrarAdapter,
   type RegistrarDomain,
+  type RegistrantVerification,
 } from './types.js';
 
 export interface FakeAdapterOptions {
@@ -66,6 +68,7 @@ export class FakeRegistrarAdapter implements RegistrarAdapter {
     const domain: RegistrarDomain = {
       domainName: req.domainName,
       expiresAt: expires.toISOString(),
+      status: 'ACTIVE',
       locked: true,
       autorenew: false,
       nameservers: ['ns1.fake-registrar.test', 'ns2.fake-registrar.test'],
@@ -109,6 +112,59 @@ export class FakeRegistrarAdapter implements RegistrarAdapter {
 
   async getDomain(name: string): Promise<RegistrarDomain | null> {
     return this.domains.get(name) ?? null;
+  }
+
+  /** Domain endings whose registry forbids WHOIS privacy (same as the Openprovider sandbox). */
+  readonly privacyBlockedTlds = new Set(['us', 'ca', 'eu', 'in']);
+
+  async isPrivateWhoisAllowed(tld: string): Promise<boolean> {
+    return !this.privacyBlockedTlds.has(tld.replace(/^\./, '').toLowerCase());
+  }
+
+  /** Wholesale transfer price (USD minor); null simulates a registrar without a price. */
+  transferPriceMinor: number | null = 1099;
+  /** Domains whose registrant email is unverified (tests set this). */
+  unverified = new Map<string, { status: 'PENDING' | 'FAILED'; deadline: string | null }>();
+
+  async listRegistrantVerifications(): Promise<RegistrantVerification[]> {
+    return [...this.unverified].map(([domainName, v]) => ({ domainName, ...v }));
+  }
+
+  async getTransferPrice(_domainName: string): Promise<Money | null> {
+    return this.transferPriceMinor === null ? null : { amountMinor: this.transferPriceMinor, currency: 'USD' };
+  }
+
+  /** Names whose inbound transfer the fake registrar refuses outright. */
+  readonly refuseTransfers = new Set<string>();
+
+  async transferDomain(input: {
+    domainName: string;
+    authCode: string;
+    years: number;
+    autoRenew: boolean;
+  }): Promise<RegisterResult> {
+    if (this.domains.has(input.domainName)) {
+      throw new RegistrarError('REJECTED', 'Domain is already in this registrar account', 409);
+    }
+    if (!input.authCode || this.refuseTransfers.has(input.domainName)) {
+      throw new RegistrarError('REJECTED', 'Invalid authorization code', 400);
+    }
+    this.domains.set(input.domainName, {
+      domainName: input.domainName,
+      status: 'PENDING',
+      rawStatus: 'REQ',
+      locked: false,
+      autorenew: false,
+    });
+    return { domainName: input.domainName, externalRef: `transfer:${this.orderSeq++}` };
+  }
+
+  /** Test helper: move a domain's registrar status (e.g. finish or fail a pending transfer). */
+  setStatus(name: string, status: RegistrarDomain['status'], expiresAt?: string): void {
+    const d = this.domains.get(name);
+    if (!d) throw new Error(`fake registrar does not hold ${name}`);
+    d.status = status;
+    if (expiresAt) d.expiresAt = expiresAt;
   }
 
   async listDomains(): Promise<RegistrarDomain[]> {

@@ -1,4 +1,7 @@
 import type {
+  AddonKey,
+  AddonPricingRuleDto,
+  UpdateAddonPricingRuleInput,
   AdminAuditLogDto,
   AuthUser,
   OrderDto,
@@ -21,6 +24,15 @@ export interface AdminOverviewDto {
     capturedRevenueMinor: number;
     totalWholesaleMinor: number;
     totalMarginMinor: number;
+  };
+  payments?: {
+    stripeConfigured: boolean;
+    webhookConfigured: boolean;
+    webhookUrl: string;
+    webhookEvents: string[];
+    awaitingSettlement: number;
+    refundedOrders: number;
+    pendingTransfers: number;
   };
 }
 
@@ -116,9 +128,63 @@ export async function updateAdminPricingRule(
   return data.rule;
 }
 
+export async function fetchAdminAddonPricing(): Promise<AddonPricingRuleDto[]> {
+  const data = await adminFetch<{ rules: AddonPricingRuleDto[] }>(
+    '/admin/addon-pricing',
+    {},
+    'Unable to load add-on pricing',
+  );
+  return data.rules;
+}
+
+export async function updateAdminAddonPricing(
+  addonKey: AddonKey,
+  input: UpdateAddonPricingRuleInput,
+): Promise<AddonPricingRuleDto> {
+  const data = await adminFetch<{ rule: AddonPricingRuleDto }>(
+    `/admin/addon-pricing/${encodeURIComponent(addonKey)}`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    },
+    'Unable to update add-on pricing',
+  );
+  return data.rule;
+}
+
 export async function fetchAdminOrders(): Promise<OrderDto[]> {
   const data = await adminFetch<{ orders: OrderDto[] }>('/admin/orders', {}, 'Unable to load orders');
   return data.orders;
+}
+
+export async function refundAdminOrder(orderId: string, reason: string): Promise<OrderDto> {
+  const data = await adminFetch<{ order: OrderDto }>(
+    `/admin/orders/${encodeURIComponent(orderId)}/refund`,
+    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reason }) },
+    'Unable to refund order',
+  );
+  return data.order;
+}
+
+export interface ReconciliationIssue {
+  kind: 'CHARGED_NOT_DELIVERED' | 'DELIVERED_NOT_CHARGED' | 'AT_REGISTRAR_NOT_IN_APP' | 'IN_APP_NOT_AT_REGISTRAR' | 'EXPIRY_MISMATCH';
+  severity: 'high' | 'medium';
+  subject: string;
+  detail: string;
+  orderId?: string;
+  domainId?: string;
+}
+
+export interface ReconciliationReport {
+  checkedAt: string;
+  registrarChecked: boolean;
+  registrarError: string | null;
+  issues: ReconciliationIssue[];
+}
+
+export async function fetchReconciliation(): Promise<ReconciliationReport> {
+  return adminFetch<ReconciliationReport>('/admin/reconciliation', {}, 'Unable to run reconciliation');
 }
 
 export async function fetchAdminCustomers(): Promise<AuthUser[]> {

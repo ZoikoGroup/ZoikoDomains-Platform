@@ -1,4 +1,8 @@
 import type {
+  AddonAvailabilityDto,
+  AddonCatalogItemDto,
+  AddonKey,
+  OrderAddonDto,
   BatchCheckoutRequest,
   CreateOrderRequest,
   CreatePaymentIntentRequest,
@@ -28,7 +32,7 @@ export interface AvailabilityResultDto {
 
 export interface OperationDto {
   id: string;
-  action: 'register' | 'renew';
+  action: 'register' | 'renew' | 'transfer';
   domainName: string;
   domainId: string | null;
   state: string;
@@ -125,6 +129,57 @@ export async function createQuote(input: CreateQuoteRequest): Promise<QuoteDto> 
   return data.quote;
 }
 
+let cachedAddons: { rows: AddonCatalogItemDto[]; expiresAt: number } | null = null;
+const availabilityCache = new Map<string, Promise<AddonAvailabilityDto>>();
+
+/** Add-ons that cannot be used with this domain (e.g. WHOIS privacy on .us). Cached per domain. */
+export function fetchAddonAvailability(domainName: string): Promise<AddonAvailabilityDto> {
+  const key = domainName.trim().toLowerCase();
+  let pending = availabilityCache.get(key);
+  if (!pending) {
+    pending = apiFetch<{ availability: AddonAvailabilityDto[] }>(
+      `/catalog/addon-availability?domains=${encodeURIComponent(key)}`,
+      {},
+      'Unable to check add-on availability',
+    ).then((d) => d.availability[0] ?? { domainName: key, tld: '', unavailable: [] });
+    // Do not cache failures: the next render retries.
+    pending.catch(() => availabilityCache.delete(key));
+    availabilityCache.set(key, pending);
+  }
+  return pending;
+}
+
+/** Active add-on services with retail prices (USD). */
+export async function fetchAddonCatalog(): Promise<AddonCatalogItemDto[]> {
+  if (cachedAddons && cachedAddons.expiresAt > Date.now()) return cachedAddons.rows;
+  const data = await apiFetch<{ addons: AddonCatalogItemDto[] }>('/catalog/addons', {}, 'Unable to load add-ons');
+  cachedAddons = { rows: data.addons, expiresAt: Date.now() + 60_000 };
+  return data.addons;
+}
+
+/** Re-price an open quote with a new add-on selection (server is the source of truth). */
+export async function setQuoteAddons(quoteId: string, selectedAddons: AddonKey[]): Promise<QuoteDto> {
+  const data = await apiFetch<{ quote: QuoteDto }>(
+    `/quotes/${encodeURIComponent(quoteId)}/addons`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ selectedAddons }),
+    },
+    'Unable to update add-ons',
+  );
+  return data.quote;
+}
+
+export async function listDomainAddons(domainId: string): Promise<OrderAddonDto[]> {
+  const data = await apiFetch<{ addons: OrderAddonDto[] }>(
+    `/domains/${encodeURIComponent(domainId)}/addons`,
+    {},
+    'Unable to load add-ons',
+  );
+  return data.addons;
+}
+
 export async function getQuote(quoteId: string): Promise<QuoteDto> {
   const data = await apiFetch<{ quote: QuoteDto }>(
     `/quotes/${encodeURIComponent(quoteId)}`,
@@ -183,8 +238,8 @@ export async function checkoutBatch(
 export async function createOrderFromQuote(
   input: CreateOrderRequest,
   idempotencyKey = `ord-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
-): Promise<{ order: OrderDto; operation: OperationDto; replayed: boolean }> {
-  return apiFetch<{ order: OrderDto; operation: OperationDto; replayed: boolean }>(
+): Promise<{ order: OrderDto; operation: OperationDto | null; addons: OrderAddonDto[]; replayed: boolean }> {
+  return apiFetch<{ order: OrderDto; operation: OperationDto | null; addons: OrderAddonDto[]; replayed: boolean }>(
     '/orders',
     {
       method: 'POST',

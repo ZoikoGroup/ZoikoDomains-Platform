@@ -11,13 +11,13 @@ export type EmailEventKey =
   | 'billing.renewal_receipt'
   | 'domain.registered'
   | 'domain.expiring_reminder'
+  | 'domain.registrant_verification'
   | 'domain.transfer_initiated'
   | 'domain.deleted_restored'
   | 'security.domain_unlocked'
   | 'security.auth_code_viewed'
   | 'security.ownership_changed'
   | 'dns.zone_changed'
-  | 'ssl.provisioned'
   | 'product.updates';
 
 const MANDATORY_EVENTS = new Set<EmailEventKey>([
@@ -29,6 +29,7 @@ const MANDATORY_EVENTS = new Set<EmailEventKey>([
   'billing.payment_voided',
   'billing.renewal_receipt',
   'domain.expiring_reminder',
+  'domain.registrant_verification',
   'domain.transfer_initiated',
   'domain.deleted_restored',
   'security.domain_unlocked',
@@ -153,7 +154,7 @@ export class EmailService {
     if (!userId) return true;
     const prefs = await this.store.getEmailPreferences(userId);
     if (eventKey === 'domain.registered') return prefs.domainRegistrationOn;
-    if (eventKey === 'dns.zone_changed' || eventKey === 'ssl.provisioned') {
+    if (eventKey === 'dns.zone_changed') {
       return prefs.dnsAndSslAlertsOn;
     }
     if (eventKey === 'product.updates') return prefs.productUpdatesOn;
@@ -360,15 +361,22 @@ export class EmailService {
     to: string;
     name: string;
     code: string;
-    purpose: 'signup_verify' | 'password_reset';
+    purpose: 'signup_verify' | 'password_reset' | 'step_up';
     userId?: string;
   }): Promise<void> {
     const isSignup = input.purpose === 'signup_verify';
+    const isStepUp = input.purpose === 'step_up';
     const eventKey: EmailEventKey = isSignup ? 'auth.signup_otp' : 'auth.password_reset_otp';
     const subject = isSignup
       ? 'Verify your Zoiko Domains account'
-      : 'Reset your Zoiko Domains password';
-    const heading = isSignup ? 'Verify your email address' : 'Reset your password';
+      : isStepUp
+        ? "Verify it's you — Zoiko Domains"
+        : 'Reset your Zoiko Domains password';
+    const heading = isSignup
+      ? 'Verify your email address'
+      : isStepUp
+        ? "Verify it's you"
+        : 'Reset your password';
     const actionLine = isSignup
       ? 'Enter this 6-digit verification code to finish setting up your Zoiko Domains account:'
       : 'Enter this 6-digit verification code to reset your Zoiko Domains password:';
@@ -662,20 +670,16 @@ export class EmailService {
     });
   }
 
-  async sendDnsOrSslNoticeEmail(input: {
+  async sendDnsNoticeEmail(input: {
     userId: string;
     to: string;
     name: string;
     domainName: string;
     summary: string;
     domainId: string;
-    eventKey?: 'dns.zone_changed' | 'ssl.provisioned';
   }): Promise<void> {
-    const eventKey = input.eventKey ?? 'dns.zone_changed';
-    const subject =
-      eventKey === 'ssl.provisioned'
-        ? `SSL certificate update for ${input.domainName}`
-        : `DNS configuration updated for ${input.domainName}`;
+    const eventKey = 'dns.zone_changed' as const;
+    const subject = `DNS configuration updated for ${input.domainName}`;
 
     const bodyHtml = `<p style="margin:0 0 12px;">Hi ${esc(input.name || 'there')},</p>
       <p style="margin:0;">${esc(input.summary)}</p>`;
@@ -683,7 +687,7 @@ export class EmailService {
     const html = this.renderZoikoEmailLayout({
       layout: 'L2',
       preheader: input.summary,
-      heading: eventKey === 'ssl.provisioned' ? 'SSL certificate update' : 'DNS settings updated',
+      heading: 'DNS settings updated',
       bodyHtml,
       ctaLabel: 'View DNS & Security',
       ctaUrl: `${this.appUrl}/dns-security?domainId=${encodeURIComponent(input.domainId)}`,
@@ -696,6 +700,38 @@ export class EmailService {
       userId: input.userId,
       to: input.to,
       eventKey,
+      subject,
+      html,
+      text,
+    });
+  }
+
+  async sendRegistrantVerificationEmail(input: {
+    to: string;
+    name: string;
+    domainName: string;
+    deadline: string | null;
+    failed: boolean;
+    userId?: string;
+  }): Promise<void> {
+    const subject = input.failed
+      ? `Urgent: ${input.domainName} may be suspended - verify your contact email`
+      : `Action required: verify the contact email for ${input.domainName}`;
+    const when = input.deadline ? ` by <strong>${esc(new Date(input.deadline).toDateString())}</strong>` : '';
+    const bodyHtml = `<p style="margin:0 0 12px;">Hi ${esc(input.name || 'there')},</p>
+      <p style="margin:0 0 12px;">ICANN rules require the owner of <strong>${esc(input.domainName)}</strong> to confirm their email address${when}. ${input.failed ? 'The deadline has passed, so the registry may suspend the domain until it is verified.' : 'If it is not verified in time, the registry suspends the domain and its website and email stop working.'}</p>
+      <p style="margin:0;">Look for an email titled "verify your email address" from our registrar partner (check spam), and click the link inside. Contact support if you cannot find it.</p>`;
+    const html = this.renderZoikoEmailLayout({
+      heading: 'Verify your domain contact email',
+      bodyHtml,
+      ctaLabel: 'View domains',
+      ctaUrl: `${this.appUrl}/domains`,
+    });
+    const text = `Verify the contact email for ${input.domainName}${input.deadline ? ` by ${input.deadline}` : ''} or the registry may suspend it. Look for the verification email from our registrar partner.`;
+    await this.dispatch({
+      userId: input.userId ?? null,
+      to: input.to,
+      eventKey: 'domain.registrant_verification',
       subject,
       html,
       text,

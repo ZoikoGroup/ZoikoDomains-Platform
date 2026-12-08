@@ -13,9 +13,13 @@ import {
   type AuthUser,
   type ChangePasswordInput,
   type EmailPreferencesDto,
+  type LinkSocialAccountInput,
   type LoginRequest,
+  type OAuthConnectionDto,
   type SignupAccountInput,
   type SignupProfileInput,
+  type StepUpMethod,
+  type StepUpStatusDto,
   type UpdateEmailPreferencesInput,
   type UpdateProfileInput,
 } from '@zoiko/shared';
@@ -288,6 +292,75 @@ class ApiAuthAdapter {
       method: 'POST',
       credentials: 'include',
     }).catch(() => undefined);
+  }
+
+  async updateUsername(username: string): Promise<AuthUser> {
+    const res = await fetch(`${API_BASE}/account/username`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({ username }),
+    });
+    if (!res.ok) throw await parseError(res, 'Unable to update username');
+    const data = (await res.json()) as { user: AuthUser };
+    return data.user;
+  }
+
+  async listSocialConnections(): Promise<OAuthConnectionDto[]> {
+    const res = await fetch(`${API_BASE}/account/social-logins`, {
+      method: 'GET',
+      credentials: 'include',
+      cache: 'no-store',
+    });
+    if (!res.ok) throw await parseError(res, 'Unable to load social login connections');
+    const data = (await res.json()) as { connections: OAuthConnectionDto[] };
+    return data.connections;
+  }
+
+  async linkSocialConnection(input: LinkSocialAccountInput): Promise<OAuthConnectionDto> {
+    const data = await postJson<{ connection: OAuthConnectionDto }>(
+      '/account/social-logins/link',
+      input,
+      'Unable to connect social account',
+    );
+    return data.connection;
+  }
+
+  async revokeSocialConnection(connectionId: string): Promise<void> {
+    const res = await fetch(`${API_BASE}/account/social-logins/${encodeURIComponent(connectionId)}`, {
+      method: 'DELETE',
+      credentials: 'include',
+    });
+    if (!res.ok) throw await parseError(res, 'Unable to revoke social login');
+  }
+
+  async getStepUpStatus(): Promise<StepUpStatusDto> {
+    const res = await fetch(`${API_BASE}/auth/step-up/status`, {
+      method: 'GET',
+      credentials: 'include',
+      cache: 'no-store',
+    });
+    if (!res.ok) throw await parseError(res, 'Unable to check verification status');
+    return (await res.json()) as StepUpStatusDto;
+  }
+
+  async requestStepUpOtp(): Promise<{ sent: true; email: string; devPreviewCode?: string }> {
+    return postJson<{ sent: true; email: string; devPreviewCode?: string }>(
+      '/auth/step-up/request-otp',
+      {},
+      'Unable to send verification code',
+    );
+  }
+
+  async verifyStepUp(
+    method: StepUpMethod,
+    code: string,
+  ): Promise<{ verified: true; expiresAt: string }> {
+    return postJson<{ verified: true; expiresAt: string }>(
+      '/auth/step-up/verify',
+      { method, code: code.trim() },
+      'Invalid 6-digit verification code',
+    );
   }
 }
 

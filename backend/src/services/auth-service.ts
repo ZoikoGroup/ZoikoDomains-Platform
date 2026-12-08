@@ -1,22 +1,29 @@
-import { createHash, randomBytes, randomInt, scryptSync, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomInt, scryptSync, timingSafeEqual } from 'node:crypto';
 import QRCode from 'qrcode';
 import {
   ChangePasswordSchema,
   DisableTotpSchema,
   EnableTotpSchema,
   ForgotPasswordEmailSchema,
+  LinkSocialAccountSchema,
   LoginRequestSchema,
   OtpVerificationSchema,
   ResetPasswordSchema,
   SignupAccountSchema,
   SignupProfileSchema,
   UpdateProfileSchema,
+  UpdateUsernameSchema,
+  VerifyStepUpSchema,
   VerifyTwoFactorLoginSchema,
   type AuthSessionDeviceDto,
   type AuthUser,
   type ChangePasswordInput,
+  type LinkSocialAccountInput,
+  type OAuthConnectionDto,
   type SignupAccountInput,
   type SignupProfileInput,
+  type StepUpMethod,
+  type StepUpStatusDto,
   type UpdateProfileInput,
 } from '@zoiko/shared';
 import type { Store, StoredUser } from '../store/types.js';
@@ -30,6 +37,11 @@ const TWO_FACTOR_CHALLENGE_TTL_MS = 5 * 60 * 1000;
 const MAX_TWO_FACTOR_ATTEMPTS = 5;
 const SHORT_SESSION_SEC = 24 * 60 * 60;
 const REMEMBER_SESSION_SEC = 30 * 24 * 60 * 60;
+const STEP_UP_TTL_MS = 10 * 60 * 1000;
+const STEP_UP_SECRET =
+  process.env.STRIPE_WEBHOOK_SECRET ||
+  process.env.SESSION_SECRET ||
+  randomBytes(32).toString('hex');
 
 export class AuthService {
   constructor(
@@ -513,7 +525,10 @@ export class AuthService {
     const challenge = await this.store.getLatestOtpChallenge(clean, 'password_reset');
     await this.validateAndConsumeOtp(challenge, code);
 
-    await this.store.updateUser(user.userId, { passwordHash: hashPassword(parsedPass.password) });
+    await this.store.updateUser(user.userId, {
+      passwordHash: hashPassword(parsedPass.password),
+      passwordUpdatedAt: new Date().toISOString(),
+    });
     await this.store.revokeAllUserSessions(user.userId);
     await this.store.createNotification({
       tenantId: user.tenantId,
@@ -554,6 +569,8 @@ export class AuthService {
       companyName: profile.accountType === 'business' ? profile.companyName : undefined,
       country: profile.country,
       phone,
+      secondaryPhone: profile.secondaryPhone ? profile.secondaryPhone.trim() : null,
+      defaultCurrency: profile.defaultCurrency ?? 'USD',
       addressLine1: profile.addressLine1,
       city: profile.city,
       stateRegion: profile.stateRegion,
@@ -580,6 +597,7 @@ export class AuthService {
     }
     await this.store.updateUser(user.userId, {
       passwordHash: hashPassword(parsed.newPassword),
+      passwordUpdatedAt: new Date().toISOString(),
     });
     await this.store.revokeAllUserSessions(
       user.userId,
@@ -600,6 +618,116 @@ export class AuthService {
         name: user.displayName,
       })
       .catch(() => undefined);
+  }
+
+  async updateUsername(userId: string, usernameInput: string): Promise<AuthUser> {
+    const parsed = UpdateUsernameSchema.parse({ username: usernameInput });
+    const clean = parsed.username.trim();
+    const existing = await this.store.findUserByUsername(clean);
+    if (existing && existing.userId !== userId) {
+      throw new ProblemError(409, 'USERNAME_TAKEN', 'This username is already taken. Choose another one.');
+    }
+    const updated = await this.store.updateUser(userId, { username: clean });
+    return toPublicUser(updated);
+  }
+
+  async listSocialConnections(userId: string): Promise<OAuthConnectionDto[]> {
+    return this.store.listOAuthConnections(userId);
+  }
+
+  /**
+   * Linking requires proving ownership of the provider account through a real OAuth
+   * authorization-code flow. Accepting a typed email (the previous behaviour) let anyone
+   * attach someone else's identity, so linking is refused until OAuth/Zoiko iD is wired.
+   */
+  async linkSocialConnection(
+    _userId: string,
+    input: LinkSocialAccountInput,
+  ): Promise<OAuthConnectionDto> {
+    LinkSocialAccountSchema.parse(input);
+    throw new ProblemError(
+      501,
+      'SOCIAL_LOGIN_UNAVAILABLE',
+      'Social sign-in is not available yet. It will arrive with Zoiko iD single sign-on.',
+    );
+  }
+
+  async revokeSocialConnection(userId: string, connectionId: string): Promise<void> {
+    const revoked = await this.store.revokeOAuthConnection(userId, connectionId);
+    if (!revoked) {
+      throw new ProblemError(404, 'SOCIAL_CONNECTION_NOT_FOUND', 'Social login connection not found');
+    }
+  }
+
+  getStepUpStatus(user: AuthUser, rawToken: string | undefined): StepUpStatusDto {
+    const availableMethods: StepUpMethod[] = ['email_otp'];
+    if (user.totpConfigured) availableMethods.push('totp');
+    const expiresAt = verifyStepUpToken(user.userId, rawToken);
+    return {
+      verified: expiresAt !== null,
+      expiresAt,
+      availableMethods,
+    };
+  }
+
+  async requestStepUpOtp(
+    userId: string,
+  ): Promise<{ sent: true; email: string; devPreviewCode?: string }> {
+    const user = await this.store.findUserById(userId);
+    if (!user) {
+      throw new ProblemError(404, 'ACCOUNT_NOT_FOUND', 'Account not found');
+    }
+    const code = generateOtp();
+    await this.store.createOtpChallenge({
+      email: user.email,
+      purpose: 'step_up',
+      codeHash: hashOtp(code),
+      expiresAt: new Date(Date.now() + OTP_TTL_MS).toISOString(),
+    });
+    await this.emailService?.sendOtpEmail({
+      userId: user.userId,
+      to: user.email,
+      name: user.displayName,
+      code,
+      purpose: 'step_up',
+    });
+    return {
+      sent: true,
+      email: user.email,
+      ...(this.opts.exposeDevPreviewOtp ? { devPreviewCode: code } : {}),
+    };
+  }
+
+  async verifyStepUp(
+    userId: string,
+    input: { method: StepUpMethod; code: string },
+  ): Promise<{ verified: true; stepUpToken: string; expiresAt: string; maxAgeSec: number }> {
+    const parsed = VerifyStepUpSchema.parse(input);
+    const user = await this.store.findUserById(userId);
+    if (!user) {
+      throw new ProblemError(404, 'ACCOUNT_NOT_FOUND', 'Account not found');
+    }
+
+    if (parsed.method === 'totp') {
+      if (!user.totpSecret) {
+        throw new ProblemError(400, 'TOTP_NOT_CONFIGURED', 'Authenticator app is not configured on this account');
+      }
+      if (!verifyTotpCode(user.totpSecret, parsed.code)) {
+        throw new ProblemError(401, 'INVALID_STEP_UP_CODE', 'Invalid 6-digit authenticator code');
+      }
+    } else {
+      const challenge = await this.store.getLatestOtpChallenge(user.email, 'step_up');
+      await this.validateAndConsumeOtp(challenge, parsed.code);
+    }
+
+    const expiresAtMs = Date.now() + STEP_UP_TTL_MS;
+    const stepUpToken = signStepUpToken(user.userId, expiresAtMs);
+    return {
+      verified: true,
+      stepUpToken,
+      expiresAt: new Date(expiresAtMs).toISOString(),
+      maxAgeSec: Math.floor(STEP_UP_TTL_MS / 1000),
+    };
   }
 
   async listUserSessions(
@@ -625,7 +753,6 @@ export class AuthService {
       throw new ProblemError(404, 'SESSION_NOT_FOUND', 'Session not found');
     }
   }
-
   private async generateUniqueCustomerId(): Promise<string> {
     for (let attempt = 0; attempt < 10; attempt++) {
       const candidate = String(randomInt(10_000_000, 100_000_000));
@@ -803,6 +930,29 @@ async function resolveLocationAsync(ipAddress?: string, headerLocation?: string)
 
 function hashToken(rawToken: string): string {
   return createHash('sha256').update(rawToken).digest('hex');
+}
+
+function signStepUpToken(userId: string, expiresAtMs: number): string {
+  const payload = `${userId}.${expiresAtMs}`;
+  const sig = createHmac('sha256', STEP_UP_SECRET).update(payload).digest('hex');
+  return `${payload}.${sig}`;
+}
+
+function verifyStepUpToken(userId: string, token: string | undefined): string | null {
+  if (!token) return null;
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  const [tokenUserId, expStr, sig] = parts;
+  if (!tokenUserId || !expStr || !sig || tokenUserId !== userId) return null;
+  const expiresAtMs = Number(expStr);
+  if (!Number.isFinite(expiresAtMs) || expiresAtMs <= Date.now()) return null;
+  const expected = Buffer.from(
+    createHmac('sha256', STEP_UP_SECRET).update(`${tokenUserId}.${expStr}`).digest('hex'),
+    'hex',
+  );
+  const actual = Buffer.from(sig, 'hex');
+  if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) return null;
+  return new Date(expiresAtMs).toISOString();
 }
 
 function toPublicUser(user: StoredUser): AuthUser {

@@ -4,19 +4,30 @@ import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } fr
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { ArrowLeft, Check, CheckCircle2, Lock, ShieldCheck } from 'lucide-react';
-import { findTldPolicy, formatMoneyMinor, type OrderDto, type QuoteDto } from '@zoiko/shared';
+import {
+  findTldPolicy,
+  formatDisplayMoneyMinor,
+  formatMoneyMinor,
+  type AddonCatalogItemDto,
+  type AddonKey,
+  type OrderDto,
+  type QuoteDto,
+} from '@zoiko/shared';
+import { AddonLines, AddonPicker } from '@/features/checkout/AddonPicker';
 import { Button } from '@/components/ui/Button';
 import { Loader } from '@/components/ui/Loader';
 import { StripePaymentBox } from '@/features/checkout/StripePaymentBox';
 import { PurchaseStepper } from '@/features/dashboard/PurchaseStepper';
 import { RequirementsBadge } from '@/features/dashboard/RequirementsBadge';
 import { PortalShell, usePortal } from '@/features/portal/PortalShell';
-import { clearCartDomains, getCartItems } from '@/lib/cart-store';
+import { clearCartDomains, getCartItems, updateCartItem } from '@/lib/cart-store';
 import {
   checkoutBatch,
   createPaymentIntent,
+  fetchAddonCatalog,
   getPaymentConfig,
   getQuote,
+  setQuoteAddons,
 } from '@/lib/domain-api';
 
 function MultiCheckoutInner() {
@@ -33,6 +44,7 @@ function MultiCheckoutInner() {
   );
 
   const { user, refreshNotifications, notify } = usePortal();
+  const displayCurrency = user.defaultCurrency ?? 'USD';
   const agreementRef = useRef<HTMLElement | null>(null);
   const [quotes, setQuotes] = useState<QuoteDto[]>([]);
   const [loading, setLoading] = useState(true);
@@ -44,6 +56,36 @@ function MultiCheckoutInner() {
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [completedOrders, setCompletedOrders] = useState<OrderDto[]>([]);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [addonCatalog, setAddonCatalog] = useState<AddonCatalogItemDto[]>([]);
+  const [repricingQuoteId, setRepricingQuoteId] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    fetchAddonCatalog()
+      .then((rows) => {
+        if (active) setAddonCatalog(rows);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  /** Toggle an add-on: the server re-prices the quote, then the payment form refreshes. */
+  async function toggleAddon(quote: QuoteDto, key: AddonKey, next: boolean) {
+    const current = quote.addons.map((a) => a.addonKey);
+    const selected = next ? [...new Set([...current, key])] : current.filter((k) => k !== key);
+    setRepricingQuoteId(quote.quoteId);
+    try {
+      const updated = await setQuoteAddons(quote.quoteId, selected);
+      setQuotes((prev) => prev.map((q) => (q.quoteId === updated.quoteId ? updated : q)));
+      updateCartItem(quote.domainName, { selectedAddons: selected });
+    } catch (err) {
+      notify({ type: 'error', message: err instanceof Error ? err.message : 'Unable to update add-ons' });
+    } finally {
+      setRepricingQuoteId(null);
+    }
+  }
 
   const [paymentConfig, setPaymentConfig] = useState<{
     configured: boolean;
@@ -184,6 +226,7 @@ function MultiCheckoutInner() {
           items: quotes.map((q) => ({
             quoteId: q.quoteId,
             autoRenew: Boolean(autoRenewByQuote[q.quoteId]),
+            selectedAddons: q.addons.map((a) => a.addonKey),
           })),
           acceptedTerms: true,
           paymentIntentId,
@@ -296,8 +339,11 @@ function MultiCheckoutInner() {
 
   const mm = String(Math.floor(secondsLeft / 60)).padStart(2, '0');
   const ss = String(secondsLeft % 60).padStart(2, '0');
-  const formattedTotal = totalsByCurrency
+  const formattedBilledTotal = totalsByCurrency
     .map((t) => formatMoneyMinor(t.totalMinor, t.currency))
+    .join(' + ');
+  const formattedTotal = totalsByCurrency
+    .map((t) => formatDisplayMoneyMinor(t.totalMinor, t.currency, displayCurrency))
     .join(' + ');
 
   return (
@@ -387,7 +433,7 @@ function MultiCheckoutInner() {
                               </span>
                             </span>
                             <span className="text-[12.5px] text-[#525252]">
-                              Enable automatic renewal ({formatMoneyMinor(quote.renewalMinor, quote.currency)}/yr)
+                              Enable automatic renewal ({formatDisplayMoneyMinor(quote.renewalMinor, quote.currency, displayCurrency)}/yr)
                             </span>
                           </label>
                         </div>
@@ -395,13 +441,28 @@ function MultiCheckoutInner() {
 
                       <div className="text-right">
                         <div className="font-[family-name:var(--font-mono)] text-[18px] font-semibold tabular-nums text-[#4d7c0f]">
-                          {formatMoneyMinor(quote.totalMinor, quote.currency)}
+                          {formatDisplayMoneyMinor(quote.totalMinor, quote.currency, displayCurrency)}
                         </div>
+                        {quote.addonsTotalMinor > 0 && (
+                          <div className="text-[11.5px] text-[#737373]">incl. add-ons</div>
+                        )}
                         <div className="text-[12px] text-[#737373]">
-                          Renews {formatMoneyMinor(quote.renewalMinor, quote.currency)}/yr
+                          Renews {formatDisplayMoneyMinor(quote.renewalMinor, quote.currency, displayCurrency)}/yr
                         </div>
                       </div>
                     </div>
+                    {!expired && (
+                      <div className="-mx-6 -mb-6 mt-4">
+                        <AddonPicker
+                          catalog={addonCatalog}
+                          selected={quote.addons.map((a) => a.addonKey)}
+                          onToggle={(key, next) => void toggleAddon(quote, key, next)}
+                          displayCurrency={displayCurrency}
+                          busy={repricingQuoteId === quote.quoteId || submitting}
+                          domainLabel={quote.domainName}
+                        />
+                      </div>
+                    )}
                   </div>
                 );
               })}
@@ -486,14 +547,17 @@ function MultiCheckoutInner() {
 
           <dl className="mt-4 space-y-2 text-[13px]">
             {quotes.map((q) => (
-              <div key={q.quoteId} className="flex justify-between gap-2">
-                <dt className="truncate font-mono text-[#525252]">
-                  {q.displayName} ({q.years}y)
-                </dt>
-                <dd className="shrink-0 font-mono font-medium tabular-nums text-[#171717]">
-                  {formatMoneyMinor(q.totalMinor, q.currency)}
-                </dd>
-              </div>
+              <React.Fragment key={q.quoteId}>
+                <div className="flex justify-between gap-2">
+                  <dt className="truncate font-mono text-[#525252]">
+                    {q.displayName} ({q.years}y)
+                  </dt>
+                  <dd className="shrink-0 font-mono font-medium tabular-nums text-[#171717]">
+                    {formatDisplayMoneyMinor(q.totalMinor - q.addonsTotalMinor, q.currency, displayCurrency)}
+                  </dd>
+                </div>
+                <AddonLines lines={q.addons} currency={q.currency} displayCurrency={displayCurrency} />
+              </React.Fragment>
             ))}
           </dl>
 
@@ -503,6 +567,11 @@ function MultiCheckoutInner() {
               {formattedTotal}
             </span>
           </div>
+          {displayCurrency !== 'USD' && (
+            <div className="mt-1 text-right text-[12px] font-medium text-[#525252]">
+              Final bill debited in USD: <span className="font-mono">{formattedBilledTotal}</span>
+            </div>
+          )}
 
           {submitError && (
             <div
@@ -516,7 +585,7 @@ function MultiCheckoutInner() {
           <Button
             type="submit"
             variant="primary"
-            disabled={expired}
+            disabled={expired || repricingQuoteId !== null || intentLoading}
             loading={submitting}
             loadingText="Submitting order"
             className="mt-4 h-12 w-full rounded-[8px] text-[14.5px] font-semibold"

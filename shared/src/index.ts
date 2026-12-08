@@ -687,6 +687,13 @@ export const UpdateProfileSchema = z
     city: z.string().trim().min(1, 'Select or enter your city').max(80),
     stateRegion: z.string().trim().min(1, 'Select or enter state or region').max(80),
     postalCode: z.string().trim().max(24),
+    secondaryPhone: z
+      .string()
+      .trim()
+      .max(32, 'Secondary phone number is too long')
+      .regex(/^(|\+?[0-9\s()-]{6,25})$/, 'Enter a valid secondary phone number')
+      .optional(),
+    defaultCurrency: z.enum(['USD', 'EUR', 'GBP', 'INR', 'CAD', 'AUD']).optional(),
   })
   .superRefine((val, ctx) => {
     const localDigits = val.phoneNumber.replace(/\D/g, '');
@@ -753,12 +760,15 @@ export interface AuthUser {
   customerId?: string;
   email: string;
   displayName: string;
+  username?: string;
   firstName?: string;
   lastName?: string;
   accountType?: 'personal' | 'business';
   companyName?: string;
   country?: string;
   phone?: string;
+  secondaryPhone?: string;
+  defaultCurrency?: string;
   addressLine1?: string;
   city?: string;
   stateRegion?: string;
@@ -768,6 +778,7 @@ export interface AuthUser {
   twoFactorEnabled: boolean;
   twoFactorMethod?: 'authenticator' | 'sms';
   totpConfigured?: boolean;
+  passwordUpdatedAt?: string;
   role?: 'customer' | 'admin';
   isFirstLogin?: boolean;
   authProvider: 'zoiko-id-stub' | 'zoiko-id-oidc' | 'google' | 'github';
@@ -789,6 +800,48 @@ export const DisableTotpSchema = z.object({
   code: z.string().regex(/^\d{6}$/, 'Enter a 6-digit authenticator code'),
 });
 export type DisableTotpInput = z.infer<typeof DisableTotpSchema>;
+
+export const UpdateUsernameSchema = z.object({
+  username: z
+    .string()
+    .trim()
+    .min(3, 'Username must be at least 3 characters')
+    .max(32, 'Username cannot exceed 32 characters')
+    .regex(/^[a-zA-Z0-9._-]+$/, 'Use letters, numbers, dots, underscores, or hyphens only'),
+});
+export type UpdateUsernameInput = z.infer<typeof UpdateUsernameSchema>;
+
+export type SocialProvider = 'google' | 'github';
+
+export const LinkSocialAccountSchema = z.object({
+  provider: z.enum(['google', 'github']),
+  providerEmail: z.string().trim().email('Enter a valid email address'),
+  displayName: z.string().trim().max(80).optional(),
+});
+export type LinkSocialAccountInput = z.infer<typeof LinkSocialAccountSchema>;
+
+export interface OAuthConnectionDto {
+  connectionId: string;
+  provider: SocialProvider;
+  providerEmail: string;
+  displayName?: string | null;
+  connectedAt: string;
+  lastUsedAt?: string | null;
+}
+
+export type StepUpMethod = 'email_otp' | 'totp';
+
+export const VerifyStepUpSchema = z.object({
+  method: z.enum(['email_otp', 'totp']),
+  code: z.string().trim().regex(/^\d{6}$/, 'Enter the 6-digit verification code'),
+});
+export type VerifyStepUpInput = z.infer<typeof VerifyStepUpSchema>;
+
+export interface StepUpStatusDto {
+  verified: boolean;
+  expiresAt?: string | null;
+  availableMethods: StepUpMethod[];
+}
 
 export interface AuthSessionResponse {
   authenticated: boolean;
@@ -848,17 +901,111 @@ export interface ProblemDetails {
   instance?: string;
 }
 
+// ---------------------------------------------------------------- Add-on services
+
+export const ADDON_KEYS = ['whois_privacy'] as const;
+export type AddonKey = (typeof ADDON_KEYS)[number];
+export type AddonCategory = 'PRIVACY';
+export const AddonKeySchema = z.enum(ADDON_KEYS);
+
+/** Optional add-ons chosen for one domain. Duplicates are rejected; empty means "no add-ons". */
+export const SelectedAddonsSchema = z
+  .array(AddonKeySchema)
+  .max(ADDON_KEYS.length)
+  .refine((keys) => new Set(keys).size === keys.length, 'Each add-on can be selected once');
+export type SelectedAddons = z.infer<typeof SelectedAddonsSchema>;
+
+/** Public catalog entry: retail price only (wholesale and commission stay server-side). */
+export interface AddonCatalogItemDto {
+  addonKey: AddonKey;
+  displayName: string;
+  description: string;
+  category: AddonCategory;
+  retailMinor: number;
+  currency: string;
+}
+
+/** Admin view of an add-on pricing rule, with the computed retail price and margin. */
+export interface AddonPricingRuleDto {
+  addonKey: AddonKey;
+  displayName: string;
+  description: string;
+  category: AddonCategory;
+  wholesaleMinor: number;
+  commissionBps: number;
+  minMarginMinor: number;
+  roundingMode: PricingRoundingMode;
+  currency: string;
+  active: boolean;
+  retailMinor: number;
+  marginMinor: number;
+  updatedAt: string;
+}
+
+export const UpdateAddonPricingRuleSchema = z.object({
+  wholesaleMinor: z.number().int().min(0).max(10_000_000).optional(),
+  commissionBps: z.number().int().min(0, 'Commission cannot be negative').max(50000, 'Max 500%'),
+  minMarginMinor: z.number().int().min(0).max(1_000_000).default(0),
+  roundingMode: z.enum(['EXACT', 'CEIL_99']).default('EXACT'),
+  active: z.boolean().default(true),
+});
+export type UpdateAddonPricingRuleInput = z.infer<typeof UpdateAddonPricingRuleSchema>;
+
+/** Add-ons that cannot be used with a domain (e.g. WHOIS privacy on a registry that forbids it). */
+export interface AddonAvailabilityDto {
+  domainName: string;
+  /** Domain ending without the leading dot, e.g. "us". */
+  tld: string;
+  unavailable: Array<{ addonKey: AddonKey; reason: string }>;
+}
+
+/** Price-locked add-on line inside a quote. */
+export interface QuoteAddonLineDto {
+  addonKey: AddonKey;
+  displayName: string;
+  category: AddonCategory;
+  wholesaleMinor: number;
+  retailMinor: number;
+}
+
+export const UpdateQuoteAddonsSchema = z.object({
+  selectedAddons: SelectedAddonsSchema,
+});
+export type UpdateQuoteAddonsInput = z.infer<typeof UpdateQuoteAddonsSchema>;
+
+export type OrderAddonStatus = 'PENDING' | 'PENDING_VALIDATION' | 'ACTIVE' | 'FAILED' | 'CANCELED';
+
+export interface OrderAddonDto {
+  orderAddonId: string;
+  orderId: string;
+  domainId: string | null;
+  domainName: string;
+  addonKey: AddonKey;
+  displayName: string;
+  category: AddonCategory;
+  status: OrderAddonStatus;
+  retailMinor: number;
+  currency: string;
+  failureReason: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface QuoteDto {
   quoteId: string;
   tenantId: string;
   domainName: string;
   displayName: string;
   tld: string;
-  operation: 'REGISTER' | 'RENEW';
+  /** ADDON: add-on services only, for a domain the customer already owns. */
+  operation: 'REGISTER' | 'RENEW' | 'ADDON' | 'TRANSFER';
   years: number;
   unitPriceMinor: number;
   renewalMinor: number;
+  /** Domain subtotal + add-ons; this is the amount authorized on the card. */
   totalMinor: number;
+  addons: QuoteAddonLineDto[];
+  addonsTotalMinor: number;
   wholesaleUnitMinor?: number | null;
   commissionBps?: number | null;
   currency: string;
@@ -878,7 +1025,9 @@ export interface OrderDto {
   quoteId: string;
   domainName: string;
   years: number;
+  /** Domain subtotal + add-ons as quoted. */
   totalMinor: number;
+  addonsTotalMinor: number;
   wholesaleTotalMinor?: number | null;
   commissionBps?: number | null;
   currency: string;
@@ -887,6 +1036,8 @@ export interface OrderDto {
   fulfillmentState: OrderFulfillmentState;
   operationId: string | null;
   domainId: string | null;
+  /** What was bought (from the order's quote). */
+  orderType?: 'REGISTER' | 'RENEW' | 'ADDON' | 'TRANSFER';
   stripePaymentIntentId?: string | null;
   consentVersion: string;
   acceptedAt: string;
@@ -908,8 +1059,9 @@ export interface NotificationDto {
 
 export const CreateQuoteRequestSchema = z.object({
   domainName: z.string().trim().min(1).max(300),
-  operation: z.enum(['REGISTER', 'RENEW']).default('REGISTER'),
+  operation: z.enum(['REGISTER', 'RENEW', 'ADDON', 'TRANSFER']).default('REGISTER'),
   years: z.number().int().min(1).max(10).default(1),
+  selectedAddons: SelectedAddonsSchema.optional(),
 });
 
 export type CreateQuoteRequest = z.infer<typeof CreateQuoteRequestSchema>;
@@ -921,6 +1073,10 @@ export const CreateOrderRequestSchema = z.object({
   }),
   autoRenew: z.boolean().default(false),
   paymentIntentId: z.string().min(1).optional(),
+  /** Optional confirmation of the add-ons the customer saw; must match the quote. */
+  selectedAddons: SelectedAddonsSchema.optional(),
+  /** EPP authorization code; required for TRANSFER quotes. Sent to the registrar, never stored. */
+  authCode: z.string().trim().min(4, 'EPP / Authorization code is required').max(128).optional(),
 });
 
 export type CreateOrderRequest = z.infer<typeof CreateOrderRequestSchema>;
@@ -938,6 +1094,7 @@ export const BatchCheckoutRequestSchema = z.object({
       z.object({
         quoteId: z.string().uuid('Invalid quote identifier'),
         autoRenew: z.boolean().default(false),
+        selectedAddons: SelectedAddonsSchema.optional(),
       }),
     )
     .min(1)
@@ -1116,24 +1273,6 @@ export const CreateRedirectSchema = z.object({
   forwardPath: z.boolean().default(true),
 });
 export type CreateRedirectInput = z.infer<typeof CreateRedirectSchema>;
-
-export interface DomainSslCertDto {
-  sslId: string;
-  domainId: string;
-  commonName: string;
-  productName: string;
-  status: 'PENDING_VALIDATION' | 'ACTIVE' | 'EXPIRED' | 'REVOKED';
-  validationMethod: string;
-  issuedAt: string | null;
-  expiresAt: string | null;
-  createdAt: string;
-}
-
-export const OrderSslSchema = z.object({
-  productCode: z.enum(['ZOIKO_DV_SINGLE', 'ZOIKO_DV_WILDCARD']).default('ZOIKO_DV_SINGLE'),
-  validationMethod: z.enum(['DNS', 'HTTP']).default('DNS'),
-});
-export type OrderSslInput = z.infer<typeof OrderSslSchema>;
 
 export interface DnsHistoryEntryDto {
   historyId: string;
@@ -1758,11 +1897,38 @@ export function findTldPolicy(domainName: string): DomainExtension | undefined {
   return SORTED_BY_SUFFIX_LEN.find((ext) => clean === ext.tld || clean.endsWith(ext.tld));
 }
 
+export const USD_DISPLAY_RATES: Record<string, number> = {
+  USD: 1,
+  INR: 85,
+  EUR: 0.92,
+  GBP: 0.79,
+  CAD: 1.38,
+  AUD: 1.54,
+};
+
 export function formatMoneyMinor(amountMinor: number, currency = 'USD'): string {
   const value = (amountMinor / 100).toFixed(2);
   if (currency === 'USD') return `$${value}`;
   if (currency === 'GBP') return `£${value}`;
   if (currency === 'EUR') return `€${value}`;
   if (currency === 'INR') return `₹${value}`;
+  if (currency === 'CAD') return `CA$${value}`;
+  if (currency === 'AUD') return `A$${value}`;
   return `${value} ${currency}`;
+}
+
+export function formatDisplayMoneyMinor(
+  amountMinor: number,
+  sourceCurrency = 'USD',
+  displayCurrency = 'USD',
+): string {
+  const src = sourceCurrency.toUpperCase();
+  const target = displayCurrency.toUpperCase();
+  if (src === target || src !== 'USD') {
+    return formatMoneyMinor(amountMinor, src);
+  }
+  const rate = USD_DISPLAY_RATES[target];
+  if (!rate) return formatMoneyMinor(amountMinor, src);
+  const convertedMinor = Math.round(amountMinor * rate);
+  return formatMoneyMinor(convertedMinor, target);
 }

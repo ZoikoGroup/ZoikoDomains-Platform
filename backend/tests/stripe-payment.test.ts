@@ -70,6 +70,10 @@ class MockStripeGateway implements StripeGateway {
     this.nextEvent = ev;
   }
 
+  refunds: Array<{ id: string; amount?: number }> = [];
+  async refundPaymentIntent(id: string, amount?: number): Promise<void> {
+    this.refunds.push({ id, amount });
+  }
   constructWebhookEvent(_rawBody: Buffer, signature: string, _secret: string): StripeWebhookEvent {
     if (signature !== 'valid_sig' || !this.nextEvent) {
       throw new Error('Invalid signature');

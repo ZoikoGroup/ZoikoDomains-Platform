@@ -6,11 +6,15 @@ import { ShieldAlert, ShieldCheck } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { PortalShell, usePortal } from '@/features/portal/PortalShell';
+import { AddonCommissionSection } from '@/features/admin/AddonCommissionSection';
 import {
   fetchAdminAuditLogs,
   fetchAdminCustomers,
   fetchAdminDomains,
   fetchAdminOrders,
+  fetchReconciliation,
+  refundAdminOrder,
+  type ReconciliationReport,
   fetchAdminOverview,
   fetchAdminPricingRules,
   reconcileAdminOperation,
@@ -19,7 +23,7 @@ import {
 } from '@/lib/admin-api';
 import type { ManagedDomainDto } from '@/lib/domain-api';
 
-type AdminTab = 'pricing' | 'overview' | 'orders' | 'directory' | 'audit';
+type AdminTab = 'pricing' | 'overview' | 'orders' | 'reconciliation' | 'directory' | 'audit';
 
 function previewRetailMinor(
   wholesaleMinor: number,
@@ -43,6 +47,22 @@ function humanPaymentLabel(state: OrderDto['paymentState']): string {
   if (state === 'VOIDED') return 'Released';
   if (state === 'REFUNDED') return 'Refunded';
   return state;
+}
+
+const RECON_LABELS: Record<string, string> = {
+  CHARGED_NOT_DELIVERED: 'Charged, not delivered',
+  DELIVERED_NOT_CHARGED: 'Delivered, not charged',
+  AT_REGISTRAR_NOT_IN_APP: 'At Openprovider only',
+  IN_APP_NOT_AT_REGISTRAR: 'Missing at Openprovider',
+  EXPIRY_MISMATCH: 'Expiry mismatch',
+};
+
+function humanOrderType(type: OrderDto['orderType']): string {
+  if (type === 'TRANSFER') return 'Transfer';
+  if (type === 'RENEW') return 'Renewal';
+  if (type === 'ADDON') return 'Add-on';
+  if (type === 'REGISTER') return 'Registration';
+  return '—';
 }
 
 function humanFulfillmentLabel(state: OrderDto['fulfillmentState']): string {
@@ -80,6 +100,9 @@ function AdminConsoleContent() {
   >({});
   const [savingTld, setSavingTld] = useState<string | null>(null);
   const [reconcilingOpId, setReconcilingOpId] = useState<string | null>(null);
+  const [refundingId, setRefundingId] = useState<string | null>(null);
+  const [recon, setRecon] = useState<ReconciliationReport | null>(null);
+  const [reconLoading, setReconLoading] = useState(false);
 
   // New TLD form
   const [newTld, setNewTld] = useState('');
@@ -265,10 +288,51 @@ function AdminConsoleContent() {
     }
   }
 
+  async function handleRefund(order: OrderDto) {
+    const reason = window.prompt(
+      `Refund ${formatMoneyMinor(order.totalMinor, order.currency)} for ${order.domainName}?\n\nThe domain stays registered (registrar fees are not returned). Enter a reason:`,
+    );
+    if (reason === null) return;
+    if (reason.trim().length < 3) {
+      setError('A refund reason of at least 3 characters is required.');
+      return;
+    }
+    setRefundingId(order.orderId);
+    setError(null);
+    setNotice(null);
+    try {
+      await refundAdminOrder(order.orderId, reason.trim());
+      setNotice(`Refunded ${formatMoneyMinor(order.totalMinor, order.currency)} for ${order.domainName}.`);
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to refund order');
+    } finally {
+      setRefundingId(null);
+    }
+  }
+
+  async function runReconciliation() {
+    setReconLoading(true);
+    setError(null);
+    try {
+      setRecon(await fetchReconciliation());
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to run reconciliation');
+    } finally {
+      setReconLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    if (tab === 'reconciliation' && !recon && !reconLoading) void runReconciliation();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab]);
+
   const tabs: Array<{ id: AdminTab; label: string }> = [
     { id: 'pricing', label: 'Pricing & Commissions' },
     { id: 'overview', label: 'Overview & Registrar' },
     { id: 'orders', label: 'Orders & Payments' },
+    { id: 'reconciliation', label: 'Reconciliation' },
     { id: 'directory', label: 'Customers & Domains' },
     { id: 'audit', label: 'Audit Log' },
   ];
@@ -323,7 +387,7 @@ function AdminConsoleContent() {
           <div className="rounded-[10px] border border-[#e5e5e5] bg-white p-5">
             <h2 className="text-[16px] font-semibold text-[#171717]">Dynamic Per-TLD Commission Rules</h2>
             <p className="mt-1 text-[13px] text-[#525252]">
-              Retail price is computed automatically from live Openprovider wholesale cost: wholesale × (1 + commission %).
+              Retail price is computed automatically from live Openprovider wholesale cost: wholesale × (1 + commission %). Applies to registrations, renewals and inbound transfers.
               If Openprovider raises a TLD from $10.00 to $11.00, a 30% rule updates retail from $13.00 to $14.30 automatically.
             </p>
 
@@ -481,6 +545,8 @@ function AdminConsoleContent() {
               </Button>
             </div>
           </form>
+
+          <AddonCommissionSection onSaved={(message) => setNotice(message)} />
         </div>
       )}
 
@@ -517,6 +583,55 @@ function AdminConsoleContent() {
         </div>
       )}
 
+
+      {tab === 'overview' && overview?.payments && (
+        <div className="mt-4 rounded-[10px] border border-[#e5e5e5] bg-white p-5">
+          <h2 className="text-[16px] font-semibold text-[#171717]">Payments &amp; Stripe Webhook</h2>
+          <div className="mt-3 grid gap-3 text-[13px] sm:grid-cols-2 lg:grid-cols-5">
+            <div>
+              <p className="text-[12px] text-[#737373]">Stripe gateway</p>
+              <p className={`font-semibold ${overview.payments.stripeConfigured ? 'text-[#4d7c0f]' : 'text-[#dc2626]'}`}>
+                {overview.payments.stripeConfigured ? 'Configured' : 'Not configured'}
+              </p>
+            </div>
+            <div>
+              <p className="text-[12px] text-[#737373]">Webhook signing secret</p>
+              <p className={`font-semibold ${overview.payments.webhookConfigured ? 'text-[#4d7c0f]' : 'text-[#b45309]'}`}>
+                {overview.payments.webhookConfigured ? 'Configured' : 'Missing'}
+              </p>
+            </div>
+            <div>
+              <p className="text-[12px] text-[#737373]">Awaiting settlement (&gt;24h)</p>
+              <p className="font-semibold text-[#171717]">{overview.payments.awaitingSettlement}</p>
+            </div>
+            <div>
+              <p className="text-[12px] text-[#737373]">Pending transfers</p>
+              <p className="font-semibold text-[#171717]">{overview.payments.pendingTransfers}</p>
+            </div>
+            <div>
+              <p className="text-[12px] text-[#737373]">Refunded orders</p>
+              <p className="font-semibold text-[#171717]">{overview.payments.refundedOrders}</p>
+            </div>
+          </div>
+          {!overview.payments.webhookConfigured && (
+            <div className="mt-4 rounded-[8px] border border-[#f59e0b]/30 bg-[#fffbeb] p-4 text-[12.5px] leading-[19px] text-[#525252]">
+              <p className="font-medium text-[#171717]">Set up the Stripe webhook so refunds and disputes made in Stripe sync here:</p>
+              <ol className="mt-1.5 list-decimal space-y-1 pl-5">
+                <li>Stripe Dashboard → Developers → Webhooks → Add endpoint.</li>
+                <li>
+                  Endpoint URL: <code className="font-mono">https://&lt;your-api-host&gt;{overview.payments.webhookUrl}</code>
+                </li>
+                <li>Events: <code className="font-mono">{overview.payments.webhookEvents.join(', ')}</code></li>
+                <li>Copy the signing secret (whsec_…) into <code className="font-mono">STRIPE_WEBHOOK_SECRET</code> in the backend environment and restart.</li>
+                <li>
+                  Local development: <code className="font-mono">stripe listen --forward-to localhost:3000{overview.payments.webhookUrl}</code>
+                </li>
+              </ol>
+            </div>
+          )}
+        </div>
+      )}
+
       {tab === 'orders' && (
         <div className="rounded-[10px] border border-[#e5e5e5] bg-white p-5">
           <h2 className="text-[16px] font-semibold text-[#171717]">All Orders & Stripe Payments</h2>
@@ -525,6 +640,7 @@ function AdminConsoleContent() {
               <thead>
                 <tr className="border-b border-[#e5e5e5] text-[12px] uppercase tracking-wide text-[#737373]">
                   <th className="py-2.5 pr-3">Domain</th>
+                  <th className="py-2.5 pr-3">Type</th>
                   <th className="py-2.5 pr-3">Retail</th>
                   <th className="py-2.5 pr-3">Wholesale</th>
                   <th className="py-2.5 pr-3">Margin</th>
@@ -542,6 +658,7 @@ function AdminConsoleContent() {
                       <td className="py-3 pr-3 font-medium text-[#171717]">
                         {o.domainName} ({o.years}y)
                       </td>
+                      <td className="py-3 pr-3 text-[#525252]">{humanOrderType(o.orderType)}</td>
                       <td className="py-3 pr-3">{formatMoneyMinor(o.totalMinor, o.currency)}</td>
                       <td className="py-3 pr-3 text-[#525252]">{formatMoneyMinor(wholesale, o.currency)}</td>
                       <td className="py-3 pr-3 font-medium text-[#0a7c78]">{formatMoneyMinor(margin, o.currency)}</td>
@@ -557,6 +674,15 @@ function AdminConsoleContent() {
                           >
                             Reconcile
                           </Button>
+                        ) : o.paymentState === 'CAPTURED' && o.stripePaymentIntentId ? (
+                          <Button
+                            variant="secondary"
+                            loading={refundingId === o.orderId}
+                            loadingText="Refunding"
+                            onClick={() => void handleRefund(o)}
+                          >
+                            Refund
+                          </Button>
                         ) : (
                           <span className="text-[12px] text-[#737373]">—</span>
                         )}
@@ -567,6 +693,64 @@ function AdminConsoleContent() {
               </tbody>
             </table>
           </div>
+        </div>
+      )}
+
+      {tab === 'reconciliation' && (
+        <div className="rounded-[10px] border border-[#e5e5e5] bg-white p-5">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h2 className="text-[16px] font-semibold text-[#171717]">Openprovider &amp; Stripe Reconciliation</h2>
+              <p className="mt-0.5 text-[12.5px] text-[#737373]">
+                Finds money or domains that slipped between systems: charges without a domain, domains without a charge,
+                and domains billed by Openprovider that no customer owns.
+                {recon && ` Last checked ${new Date(recon.checkedAt).toLocaleString()}.`}
+              </p>
+            </div>
+            <Button variant="secondary" loading={reconLoading} loadingText="Checking" onClick={() => void runReconciliation()}>
+              Run check
+            </Button>
+          </div>
+          {recon && !recon.registrarChecked && (
+            <p className="mt-3 rounded-[8px] bg-[#fffbeb] px-3 py-2 text-[12.5px] text-[#92400e]">
+              Openprovider could not be checked{recon.registrarError ? `: ${recon.registrarError}` : ''}. Only payment checks ran.
+            </p>
+          )}
+          {recon && recon.issues.length === 0 && (
+            <p className="mt-4 flex items-center gap-2 text-[13.5px] font-medium text-[#4d7c0f]">
+              <ShieldCheck className="h-4 w-4" /> Everything matches.
+            </p>
+          )}
+          {recon && recon.issues.length > 0 && (
+            <div className="mt-4 overflow-x-auto">
+              <table className="w-full min-w-[680px] text-left text-[13.5px]">
+                <thead>
+                  <tr className="border-b border-[#e5e5e5] text-[12px] uppercase tracking-wide text-[#737373]">
+                    <th className="py-2.5 pr-3">Issue</th>
+                    <th className="py-2.5 pr-3">Domain</th>
+                    <th className="py-2.5">What it means</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#f0f0f0]">
+                  {recon.issues.map((i, idx) => (
+                    <tr key={`${i.kind}-${i.subject}-${idx}`}>
+                      <td className="py-3 pr-3">
+                        <span
+                          className={`inline-flex rounded-full px-2.5 py-0.5 text-[11.5px] font-medium ${
+                            i.severity === 'high' ? 'bg-[#fef3f2] text-[#dc2626]' : 'bg-[#fef3e2] text-[#9a5b13]'
+                          }`}
+                        >
+                          {RECON_LABELS[i.kind] ?? i.kind}
+                        </span>
+                      </td>
+                      <td className="py-3 pr-3 font-mono text-[#171717]">{i.subject}</td>
+                      <td className="py-3 text-[#525252]">{i.detail}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       )}
 

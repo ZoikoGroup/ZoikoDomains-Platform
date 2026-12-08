@@ -13,13 +13,15 @@ import {
   DisableTotpSchema,
   EnableTotpSchema,
   ForgotPasswordEmailSchema,
+  LinkSocialAccountSchema,
   LoginRequestSchema,
-  OrderSslSchema,
+  UpdateAddonPricingRuleSchema,
+  UpdateQuoteAddonsSchema,
+  AddonKeySchema,
   OtpVerificationSchema,
   ResetPasswordSchema,
   SignupAccountSchema,
   SignupProfileSchema,
-  TransferDomainSchema,
   UpdateDnsRecordSchema,
   UpdateDnssecSchema,
   UpdateDomainContactsSchema,
@@ -27,11 +29,14 @@ import {
   UpdateNameserversSchema,
   UpdateProfileSchema,
   UpdateTldPricingRuleSchema,
+  UpdateUsernameSchema,
+  VerifyStepUpSchema,
   VerifyTwoFactorLoginSchema,
   type AuthUser,
 } from '@zoiko/shared';
 import { z } from 'zod';
 import type { RegistrarAdapter } from './registrar/types.js';
+import { addonAvailability } from './domain/addons.js';
 import { ProblemError } from './services/errors.js';
 import type { AuthService } from './services/auth-service.js';
 import type { DomainDnsService } from './services/domain-dns-service.js';
@@ -41,6 +46,7 @@ import type { PricingService } from './services/pricing-service.js';
 import type { Store } from './store/types.js';
 
 const SESSION_COOKIE = 'zoiko_session';
+const STEP_UP_COOKIE = 'zoiko_stepup';
 
 const indexHtmlUrl = new URL('../public/index.html', import.meta.url);
 const loadIndexHtml = () => readFileSync(indexHtmlUrl, 'utf8');
@@ -196,6 +202,7 @@ export function buildApp(
       path === '/v1/admin/auth/login/verify-2fa' ||
       path === '/v1/auth/signup' ||
       path === '/v1/auth/signup/verify-otp' ||
+      path.startsWith('/v1/auth/step-up/') ||
       path.startsWith('/v1/auth/password')
     ) {
       return { bucket: `auth:${path}`, limit: 20, windowMs: 60_000 };
@@ -333,6 +340,217 @@ export function buildApp(
   app.get('/health', async () => ({ status: 'ok' }));
   app.get('/v1/health', async () => ({ status: 'ok' }));
 
+  const statusHistory: Array<{
+    checkedAt: string;
+    overall: 'operational' | 'degraded' | 'outage';
+    avgLatencyMs: number;
+  }> = [];
+  const statusIncidents: Array<{
+    id: string;
+    component: string;
+    status: 'degraded' | 'outage';
+    message: string;
+    detectedAt: string;
+  }> = [];
+
+  app.get('/v1/status', async () => {
+    const checkedAt = new Date().toISOString();
+    type ComponentStatus = 'operational' | 'degraded' | 'outage';
+    interface StatusComponent {
+      id: string;
+      name: string;
+      description: string;
+      group: 'Core Platform' | 'Domain & DNS Services' | 'Billing & Communications';
+      status: ComponentStatus;
+      latencyMs: number | null;
+      detail: string;
+    }
+
+    const components: StatusComponent[] = [];
+
+    // 1. Platform API & Auth
+    const apiStart = performance.now();
+    components.push({
+      id: 'platform-api',
+      name: 'Platform API & Authentication',
+      description: 'REST API, session management, 2FA, and account services',
+      group: 'Core Platform',
+      status: 'operational',
+      latencyMs: Math.max(1, Math.round(performance.now() - apiStart)),
+      detail: 'Responding normally',
+    });
+
+    // 2. Database Store (real query latency)
+    const dbStart = performance.now();
+    try {
+      if (adminStore) {
+        await adminStore.listPricingRules();
+      } else {
+        await service.listOrders('__status_probe__');
+      }
+      components.push({
+        id: 'database',
+        name: 'Database & Persistence',
+        description: 'PostgreSQL primary store, migrations, and session ledger',
+        group: 'Core Platform',
+        status: 'operational',
+        latencyMs: Math.max(1, Math.round(performance.now() - dbStart)),
+        detail: adminStore ? 'Database query succeeded' : 'Store responding',
+      });
+    } catch (err) {
+      components.push({
+        id: 'database',
+        name: 'Database & Persistence',
+        description: 'PostgreSQL primary store, migrations, and session ledger',
+        group: 'Core Platform',
+        status: 'outage',
+        latencyMs: Math.round(performance.now() - dbStart),
+        detail: err instanceof Error ? err.message : 'Database probe failed',
+      });
+    }
+
+    // 3. Domain Registrar & Availability Engine
+    const regStart = performance.now();
+    if (registrar?.getResellerStats) {
+      try {
+        const stats = await registrar.getResellerStats();
+        const regLatency = Math.max(1, Math.round(performance.now() - regStart));
+        components.push({
+          id: 'registrar',
+          name: 'Domain Registrar & Availability',
+          description: 'Live domain search, registration, renewals, and transfers',
+          group: 'Domain & DNS Services',
+          status: stats.connected ? 'operational' : 'degraded',
+          latencyMs: regLatency,
+          detail: stats.connected
+            ? `Registrar API connected (${stats.activeDomains} active domains)`
+            : 'Registrar connection degraded',
+        });
+      } catch (err) {
+        components.push({
+          id: 'registrar',
+          name: 'Domain Registrar & Availability',
+          description: 'Live domain search, registration, renewals, and transfers',
+          group: 'Domain & DNS Services',
+          status: 'degraded',
+          latencyMs: Math.round(performance.now() - regStart),
+          detail: err instanceof Error ? err.message : 'Registrar probe failed',
+        });
+      }
+    } else {
+      try {
+        await service.checkAvailability(['zoiko-health-probe.com']);
+        components.push({
+          id: 'registrar',
+          name: 'Domain Registrar & Availability',
+          description: 'Live domain search, registration, renewals, and transfers',
+          group: 'Domain & DNS Services',
+          status: 'operational',
+          latencyMs: Math.max(1, Math.round(performance.now() - regStart)),
+          detail: 'Availability adapter responding',
+        });
+      } catch (err) {
+        components.push({
+          id: 'registrar',
+          name: 'Domain Registrar & Availability',
+          description: 'Live domain search, registration, renewals, and transfers',
+          group: 'Domain & DNS Services',
+          status: 'degraded',
+          latencyMs: Math.round(performance.now() - regStart),
+          detail: err instanceof Error ? err.message : 'Availability probe failed',
+        });
+      }
+    }
+
+    // 4. DNS Management
+    components.push({
+      id: 'dns',
+      name: 'DNS Management',
+      description: 'Authoritative DNS records, DNSSEC and redirects',
+      group: 'Domain & DNS Services',
+      status: domainDnsService ? 'operational' : 'degraded',
+      latencyMs: null,
+      detail: domainDnsService ? 'DNS service active' : 'DNS service not configured',
+    });
+
+    // 5. Stripe Payment Gateway
+    const stripeConfigured = Boolean(paymentService?.isConfigured());
+    const webhookConfigured = Boolean(paymentService?.isWebhookConfigured());
+    components.push({
+      id: 'payments',
+      name: 'Payment Processing (Stripe)',
+      description: 'Card authorization, capture, receipts, and webhook verification',
+      group: 'Billing & Communications',
+      status: stripeConfigured ? 'operational' : 'degraded',
+      latencyMs: null,
+      detail: stripeConfigured ? 'Stripe gateway configured' : 'Stripe gateway not configured',
+    });
+    components.push({
+      id: 'payments-webhook',
+      name: 'Payment Notifications (Stripe webhook)',
+      description: 'Refunds, disputes and late payment outcomes reported by Stripe',
+      group: 'Billing & Communications',
+      status: webhookConfigured ? 'operational' : 'degraded',
+      latencyMs: null,
+      detail: webhookConfigured ? 'Webhook signing secret configured' : 'Webhook signing secret not configured',
+    });
+
+    // 6. Transactional Email (Resend)
+    const emailConfigured = Boolean(process.env.RESEND_API_KEY?.trim());
+    components.push({
+      id: 'email',
+      name: 'Transactional Email (Resend)',
+      description: 'Verification OTPs, security alerts, order receipts, and domain notices',
+      group: 'Billing & Communications',
+      status: emailConfigured ? 'operational' : 'degraded',
+      latencyMs: null,
+      detail: emailConfigured ? 'Resend delivery active' : 'Email API key not configured',
+    });
+
+    const hasOutage = components.some((c) => c.status === 'outage');
+    const hasDegraded = components.some((c) => c.status === 'degraded');
+    const overall: 'operational' | 'degraded' | 'outage' = hasOutage
+      ? 'outage'
+      : hasDegraded
+        ? 'degraded'
+        : 'operational';
+
+    const latencies = components
+      .map((c) => c.latencyMs)
+      .filter((v): v is number => typeof v === 'number');
+    const avgLatencyMs = latencies.length
+      ? Math.round(latencies.reduce((a, b) => a + b, 0) / latencies.length)
+      : 0;
+
+    statusHistory.push({ checkedAt, overall, avgLatencyMs });
+    if (statusHistory.length > 30) statusHistory.shift();
+
+    for (const comp of components) {
+      if (comp.status !== 'operational') {
+        const last = statusIncidents[0];
+        if (!last || last.component !== comp.name || last.message !== comp.detail) {
+          statusIncidents.unshift({
+            id: `${comp.id}-${Date.now()}`,
+            component: comp.name,
+            status: comp.status,
+            message: comp.detail,
+            detectedAt: checkedAt,
+          });
+          if (statusIncidents.length > 10) statusIncidents.pop();
+        }
+      }
+    }
+
+    return {
+      overall,
+      checkedAt,
+      uptimeSeconds: Math.floor(process.uptime()),
+      components,
+      recentChecks: [...statusHistory],
+      incidents: [...statusIncidents],
+    };
+  });
+
   app.get('/api', async () => ({
     service: 'Zoiko Domains API',
     registrar: 'Wholesale registrar sandbox',
@@ -430,8 +648,46 @@ export function buildApp(
     return { authenticated: true, user };
   });
 
+  function requireStepUp(req: FastifyRequest, user: AuthUser): void {
+    const status = authService.getStepUpStatus(user, readCookie(req, STEP_UP_COOKIE));
+    if (!status.verified) {
+      throw new ProblemError(
+        403,
+        'STEP_UP_REQUIRED',
+        "Verify it's you with a 6-digit code before making this change.",
+      );
+    }
+  }
+
+  app.get('/v1/auth/step-up/status', async (req) => {
+    const user = await requireSession(req);
+    return authService.getStepUpStatus(user, readCookie(req, STEP_UP_COOKIE));
+  });
+
+  app.post('/v1/auth/step-up/request-otp', async (req) => {
+    const user = await requireSession(req);
+    return authService.requestStepUpOtp(user.userId);
+  });
+
+  app.post('/v1/auth/step-up/verify', async (req, reply) => {
+    const user = await requireSession(req);
+    const body = VerifyStepUpSchema.parse(req.body);
+    const { stepUpToken, expiresAt, maxAgeSec } = await authService.verifyStepUp(user.userId, body);
+    const cookieParts = [
+      `${STEP_UP_COOKIE}=${encodeURIComponent(stepUpToken)}`,
+      'Path=/',
+      'HttpOnly',
+      'SameSite=Lax',
+      `Max-Age=${maxAgeSec}`,
+    ];
+    if (isProd) cookieParts.push('Secure');
+    reply.header('Set-Cookie', cookieParts.join('; '));
+    return { verified: true, expiresAt };
+  });
+
   app.patch('/v1/auth/profile', async (req) => {
     const user = await requireSession(req);
+    requireStepUp(req, user);
     const parsed = UpdateProfileSchema.parse(req.body);
     const updated = await authService.updateProfile(user.userId, parsed);
     return { user: updated };
@@ -439,6 +695,7 @@ export function buildApp(
 
   app.post('/v1/auth/password/change', async (req) => {
     const user = await requireSession(req);
+    requireStepUp(req, user);
     const parsed = ChangePasswordSchema.parse(req.body);
     await authService.changePassword(user.userId, parsed, readCookie(req, SESSION_COOKIE));
     return { ok: true };
@@ -526,6 +783,34 @@ export function buildApp(
     return { user: updated };
   });
 
+  app.put('/v1/account/username', async (req) => {
+    const user = await requireSession(req);
+    requireStepUp(req, user);
+    const body = UpdateUsernameSchema.parse(req.body);
+    const updated = await authService.updateUsername(user.userId, body.username);
+    return { user: updated };
+  });
+
+  app.get('/v1/account/social-logins', async (req) => {
+    const user = await requireSession(req);
+    const connections = await authService.listSocialConnections(user.userId);
+    return { connections };
+  });
+
+  app.post('/v1/account/social-logins/link', async (req) => {
+    const user = await requireSession(req);
+    const body = LinkSocialAccountSchema.parse(req.body);
+    const connection = await authService.linkSocialConnection(user.userId, body);
+    return { connection };
+  });
+
+  app.delete('/v1/account/social-logins/:connectionId', async (req) => {
+    const user = await requireSession(req);
+    const { connectionId } = req.params as { connectionId: string };
+    await authService.revokeSocialConnection(user.userId, connectionId);
+    return { ok: true };
+  });
+
   app.post('/v1/auth/password-reset/request', async (req) => {
     const { email } = ForgotPasswordEmailSchema.parse(req.body);
     return authService.requestPasswordReset(email);
@@ -568,8 +853,32 @@ export function buildApp(
       domainName: body.domainName,
       operation: body.operation,
       years: body.years,
+      selectedAddons: body.selectedAddons,
     });
     return reply.status(201).send({ quote });
+  });
+
+  app.put<{ Params: { id: string } }>('/v1/quotes/:id/addons', async (req) => {
+    const user = await requireSession(req);
+    const quoteId = uuidParamSchema.parse(req.params.id);
+    const body = UpdateQuoteAddonsSchema.parse(req.body);
+    const quote = await service.setQuoteAddons(user.tenantId, quoteId, body.selectedAddons);
+    return { quote };
+  });
+
+  /** Which add-ons cannot be used with the given domains (comma-separated, max 50). */
+  app.get<{ Querystring: { domains?: string } }>('/v1/catalog/addon-availability', async (req) => {
+    const names = [...new Set(String(req.query.domains ?? '').split(',').map((d) => d.trim().toLowerCase()).filter(Boolean))];
+    if (names.length === 0 || names.length > 50 || names.some((n) => n.length > 253 || !/^[a-z0-9.-]+\.[a-z0-9-]+$/.test(n))) {
+      throw new ProblemError(422, 'INVALID_DOMAINS', 'Provide 1-50 comma-separated domain names');
+    }
+    return { availability: await Promise.all(names.map((n) => addonAvailability(registrar ?? {}, n))) };
+  });
+
+  app.get('/v1/catalog/addons', async (_req, reply) => {
+    if (!pricingService) return { addons: [] };
+    reply.header('Cache-Control', 'public, max-age=60');
+    return { addons: await pricingService.listAddonCatalog() };
   });
 
   app.get<{ Params: { id: string } }>('/v1/quotes/:id', async (req) => {
@@ -627,12 +936,15 @@ export function buildApp(
       acceptedTerms: body.acceptedTerms,
       autoRenew: body.autoRenew,
       paymentIntentId: body.paymentIntentId,
+      selectedAddons: body.selectedAddons,
+      authCode: body.authCode,
     });
+    const addons = await service.listOrderAddons(user.tenantId, order.orderId);
     const status = !replayed && order.fulfillmentState === 'CONFIRMED' ? 201 : 200;
     return reply
       .status(status)
       .header('Location', `/v1/orders/${order.orderId}`)
-      .send({ order, operation: publicOp(operation), replayed });
+      .send({ order, operation: operation ? publicOp(operation) : null, addons, replayed });
   });
 
   app.post('/v1/orders/checkout', async (req, reply) => {
@@ -662,11 +974,12 @@ export function buildApp(
   app.get<{ Params: { id: string } }>('/v1/orders/:id', async (req) => {
     const user = await requireSession(req);
     const order = await service.getOrder(user.tenantId, req.params.id);
-    const [operation, stripeReceipt] = await Promise.all([
+    const [operation, stripeReceipt, addons] = await Promise.all([
       order.operationId ? service.getOperation(user.tenantId, order.operationId).then(publicOp) : null,
       paymentService ? paymentService.getOrderReceipt(order.stripePaymentIntentId) : null,
+      service.listOrderAddons(user.tenantId, order.orderId),
     ]);
-    return { order, operation, stripeReceipt };
+    return { order, operation, stripeReceipt, addons };
   });
 
   // --- Authenticated Domains, Settings & Operations ---
@@ -841,13 +1154,10 @@ export function buildApp(
     },
   );
 
-  app.post<{ Params: { id: string } }>('/v1/domains/:id/ssl', async (req, reply) => {
+  app.get<{ Params: { id: string } }>('/v1/domains/:id/addons', async (req) => {
     const user = await requireSession(req);
-    if (!domainDnsService) throw new ProblemError(503, 'DNS_UNAVAILABLE', 'DNS management not configured');
     const domainId = uuidParamSchema.parse(req.params.id);
-    const body = OrderSslSchema.parse(req.body);
-    const sslCert = await domainDnsService.orderSsl(user, domainId, body);
-    return reply.status(201).send({ sslCert });
+    return { addons: await service.listDomainAddons(user.tenantId, domainId) };
   });
 
   app.get<{ Params: { id: string } }>('/v1/domains/:id/logs', async (req) => {
@@ -866,12 +1176,14 @@ export function buildApp(
     return { authCode };
   });
 
-  app.post('/v1/domains/transfers', async (req, reply) => {
-    const user = await requireSession(req);
-    if (!domainDnsService) throw new ProblemError(503, 'DNS_UNAVAILABLE', 'DNS management not configured');
-    const body = TransferDomainSchema.parse(req.body);
-    const transfer = await domainDnsService.transferDomainIn(user, body);
-    return reply.status(201).send({ transfer });
+  // Inbound transfers are paid: create a TRANSFER quote, authorize, then POST /v1/orders with authCode.
+  app.post('/v1/domains/transfers', async (req) => {
+    await requireSession(req);
+    throw new ProblemError(
+      402,
+      'TRANSFER_PAYMENT_REQUIRED',
+      'Transfers are paid. Create a quote with operation TRANSFER and complete checkout with the authorization code.',
+    );
   });
 
   app.post<{ Params: { id: string } }>('/v1/domains/:id/delete', async (req) => {
@@ -1001,8 +1313,27 @@ export function buildApp(
       0,
     );
 
+    const dayAgo = Date.now() - 24 * 60 * 60 * 1000;
+    const payments = {
+      stripeConfigured: Boolean(paymentService?.isConfigured()),
+      webhookConfigured: Boolean(paymentService?.isWebhookConfigured()),
+      webhookUrl: '/v1/webhooks/stripe',
+      webhookEvents: [
+        'payment_intent.succeeded',
+        'payment_intent.canceled',
+        'payment_intent.payment_failed',
+        'charge.refunded',
+        'charge.dispute.created',
+      ],
+      /** Authorized more than a day ago and not yet captured/released (waiting on a registrar). */
+      awaitingSettlement: orders.filter((o) => o.paymentState === 'AUTHORIZED' && new Date(o.createdAt).getTime() < dayAgo).length,
+      refundedOrders: orders.filter((o) => o.paymentState === 'REFUNDED').length,
+      pendingTransfers: orders.filter((o) => o.orderType === 'TRANSFER' && o.fulfillmentState === 'PENDING').length,
+    };
+
     return {
       resellerStats,
+      payments,
       summary: {
         totalCustomers: customers.length,
         totalDomains: domains.length,
@@ -1052,12 +1383,156 @@ export function buildApp(
     return { rule };
   });
 
+  app.get('/v1/admin/addon-pricing', async (req) => {
+    await requireAdmin(req);
+    if (!pricingService) {
+      throw new ProblemError(503, 'PRICING_UNAVAILABLE', 'Pricing service is not configured');
+    }
+    return { rules: await pricingService.listAddonRules() };
+  });
+
+  app.put<{ Params: { addonKey: string } }>('/v1/admin/addon-pricing/:addonKey', async (req) => {
+    const admin = await requireAdmin(req);
+    if (!pricingService || !adminStore) {
+      throw new ProblemError(503, 'PRICING_UNAVAILABLE', 'Pricing service is not configured');
+    }
+    const addonKey = AddonKeySchema.parse(req.params.addonKey);
+    const body = UpdateAddonPricingRuleSchema.parse(req.body);
+    const before = (await pricingService.listAddonRules()).find((r) => r.addonKey === addonKey);
+    const rule = await pricingService.updateAddonRule(addonKey, body, admin.userId);
+    await adminStore.createAuditLog({
+      actorUserId: admin.userId,
+      actorEmail: admin.email,
+      action: 'ADDON_PRICING_UPDATED',
+      target: addonKey,
+      detail: {
+        before: before
+          ? {
+              wholesaleMinor: before.wholesaleMinor,
+              commissionBps: before.commissionBps,
+              minMarginMinor: before.minMarginMinor,
+              roundingMode: before.roundingMode,
+              active: before.active,
+            }
+          : null,
+        after: {
+          wholesaleMinor: rule.wholesaleMinor,
+          commissionBps: rule.commissionBps,
+          minMarginMinor: rule.minMarginMinor,
+          roundingMode: rule.roundingMode,
+          active: rule.active,
+          retailMinor: rule.retailMinor,
+        },
+      },
+    });
+    return { rule };
+  });
+
   app.get('/v1/admin/orders', async (req) => {
     await requireAdmin(req);
     if (!adminStore) {
       throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
     }
     return { orders: await adminStore.listAllOrders(100) };
+  });
+
+  /** Refund a captured order (its own amount only: batch orders share one Stripe payment). */
+  app.post<{ Params: { id: string } }>('/v1/admin/orders/:id/refund', async (req) => {
+    const admin = await requireAdmin(req);
+    if (!adminStore) throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
+    const orderId = uuidParamSchema.parse(req.params.id);
+    const body = z
+      .object({ reason: z.string().trim().min(3).max(500) })
+      .parse(req.body ?? {});
+    const order = (await adminStore.listAllOrders(5000)).find((o) => o.orderId === orderId);
+    if (!order) throw new ProblemError(404, 'ORDER_NOT_FOUND', 'Order not found');
+    if (order.paymentState !== 'CAPTURED') {
+      throw new ProblemError(409, 'ORDER_NOT_REFUNDABLE', 'Only paid (captured) orders can be refunded');
+    }
+    if (!order.stripePaymentIntentId || !paymentService?.isConfigured()) {
+      throw new ProblemError(409, 'REFUND_UNAVAILABLE', 'This order has no Stripe payment to refund');
+    }
+    await paymentService.refundIntent(order.stripePaymentIntentId, order.totalMinor);
+    await adminStore.updateOrder(order.tenantId, order.orderId, { paymentState: 'REFUNDED' });
+    await adminStore
+      .createNotification({
+        tenantId: order.tenantId,
+        category: 'billing',
+        title: `Refund issued for ${order.domainName}`,
+        detail: 'Your payment has been refunded to the original card. It usually appears within 5-10 business days.',
+        targetRoute: `/billing/orders/${order.orderId}`,
+        actionRequired: false,
+      })
+      .catch(() => undefined);
+    await adminStore.createAuditLog({
+      actorUserId: admin.userId,
+      actorEmail: admin.email,
+      action: 'ORDER_REFUNDED',
+      target: order.orderId,
+      detail: { domainName: order.domainName, amountMinor: order.totalMinor, currency: order.currency, reason: body.reason },
+    });
+    return { order: { ...order, paymentState: 'REFUNDED' as const } };
+  });
+
+  /**
+   * Compare what the registrar holds and what Stripe charged with our records.
+   * Anything listed here is money or a domain that has slipped between systems.
+   */
+  app.get('/v1/admin/reconciliation', async (req) => {
+    await requireAdmin(req);
+    if (!adminStore) throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
+    const [orders, domains] = await Promise.all([adminStore.listAllOrders(5000), adminStore.listAllDomains(5000)]);
+    let registrarDomains: Array<{ domainName: string; expiresAt?: string; status?: string }> | null = null;
+    let registrarError: string | null = null;
+    if (registrar) {
+      try {
+        registrarDomains = await registrar.listDomains();
+      } catch (err) {
+        registrarError = err instanceof Error ? err.message : 'Registrar unreachable';
+      }
+    }
+    const weekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
+    const issues: Array<{ kind: string; severity: 'high' | 'medium'; subject: string; detail: string; orderId?: string; domainId?: string }> = [];
+
+    for (const o of orders) {
+      if (o.paymentState === 'CAPTURED' && o.fulfillmentState === 'FAILED') {
+        issues.push({ kind: 'CHARGED_NOT_DELIVERED', severity: 'high', subject: o.domainName, orderId: o.orderId,
+          detail: 'Customer was charged but the registrar step failed. Refund or retry.' });
+      }
+      if (o.paymentState === 'AUTHORIZED' && o.fulfillmentState === 'CONFIRMED' && new Date(o.createdAt).getTime() < weekAgo) {
+        issues.push({ kind: 'DELIVERED_NOT_CHARGED', severity: 'high', subject: o.domainName, orderId: o.orderId,
+          detail: 'Domain was delivered but the payment hold was never captured (it may have expired).' });
+      }
+    }
+
+    if (registrarDomains) {
+      const ours = new Map(domains.map((d) => [d.nameALabel.toLowerCase(), d]));
+      const theirs = new Map(registrarDomains.map((d) => [d.domainName.toLowerCase(), d]));
+      for (const [name, r] of theirs) {
+        if (r.status === 'DELETED') continue;
+        if (!ours.has(name)) {
+          issues.push({ kind: 'AT_REGISTRAR_NOT_IN_APP', severity: 'medium', subject: name,
+            detail: 'Registered in the Openprovider account (and billed to you) but not linked to any customer.' });
+        }
+      }
+      for (const d of domains) {
+        if (d.lifecycleState !== 'ACTIVE') continue;
+        const r = theirs.get(d.nameALabel.toLowerCase());
+        if (!r) {
+          issues.push({ kind: 'IN_APP_NOT_AT_REGISTRAR', severity: 'high', subject: d.nameULabel, domainId: d.domainId,
+            detail: 'Customer sees this domain as active, but it is not in the Openprovider account.' });
+        } else if (r.expiresAt && d.expiresAt && Math.abs(new Date(r.expiresAt).getTime() - new Date(d.expiresAt).getTime()) > 2 * 24 * 60 * 60 * 1000) {
+          issues.push({ kind: 'EXPIRY_MISMATCH', severity: 'medium', subject: d.nameULabel, domainId: d.domainId,
+            detail: `Expiry differs: app ${d.expiresAt.slice(0, 10)}, registrar ${r.expiresAt.slice(0, 10)}.` });
+        }
+      }
+    }
+    return {
+      checkedAt: new Date().toISOString(),
+      registrarChecked: registrarDomains !== null,
+      registrarError,
+      issues,
+    };
   });
 
   app.get('/v1/admin/customers', async (req) => {

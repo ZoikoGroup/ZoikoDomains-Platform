@@ -9,6 +9,7 @@ import { Button } from '@/components/ui/Button';
 import { Loader } from '@/components/ui/Loader';
 import { Input } from '@/components/ui/Input';
 import { PortalShell, usePortal } from '@/features/portal/PortalShell';
+import { DomainAddonsPanel } from '@/features/addons/DomainAddonsPanel';
 import { createQuote, updateDomainSettings } from '@/lib/domain-api';
 import {
   deleteManagedDomain,
@@ -113,7 +114,7 @@ function ToggleSwitch({
 function DomainDetailContent() {
   const params = useParams<{ domainId: string }>();
   const router = useRouter();
-  const { refreshNotifications, notify } = usePortal();
+  const { user, refreshNotifications, notify } = usePortal();
 
   const [bundle, setBundle] = useState<DomainManagementBundleDto | null>(null);
   const [loading, setLoading] = useState(true);
@@ -438,11 +439,18 @@ function DomainDetailContent() {
               </form>
             )}
 
-            <div className="flex items-center justify-between pt-2">
-              <span className="text-[14px] text-[#171717]">Privacy protection</span>
+            <div className="flex items-center justify-between gap-3 pt-2">
+              <span className="min-w-0">
+                <span className="block text-[14px] text-[#171717]">Privacy protection</span>
+                {bundle?.privacyAllowed === false && (
+                  <span className="mt-0.5 block text-[12px] text-[#737373]">
+                    {bundle.privacyUnavailableReason ?? 'WHOIS privacy is not available for this type of domain.'}
+                  </span>
+                )}
+              </span>
               <ToggleSwitch
                 checked={domain.privacyEnabled}
-                disabled={busy === 'privacyEnabled'}
+                disabled={busy === 'privacyEnabled' || (bundle?.privacyAllowed === false && !domain.privacyEnabled)}
                 label="Toggle WHOIS privacy protection"
                 onChange={() =>
                   void runAction(
@@ -551,6 +559,14 @@ function DomainDetailContent() {
           </div>
         </div>
       </div>
+
+      {bundle && (
+        <DomainAddonsPanel
+          domainName={domain.nameALabel}
+          addons={bundle.addons ?? []}
+          displayCurrency={user.defaultCurrency ?? 'USD'}
+        />
+      )}
     </div>
   );
 }
