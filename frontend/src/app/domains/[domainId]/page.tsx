@@ -431,6 +431,9 @@ function DomainDetailContent() {
                 <Input label="City" value={contact.city} onChange={(e) => setContact({ ...contact, city: e.target.value })} required />
                 <Input label="Postal Code" value={contact.postalCode} onChange={(e) => setContact({ ...contact, postalCode: e.target.value })} required />
                 <Input label="Country (2-letter)" maxLength={2} value={contact.country} onChange={(e) => setContact({ ...contact, country: e.target.value.toUpperCase() })} required />
+                <div className="sm:col-span-2 rounded-[6px] border border-[#fde047] bg-[#fefce8] px-3 py-2 text-[12px] text-[#713f12] dark:border-[#f59e0b]/40 dark:bg-[#272213] dark:text-[#fde68a]">
+                  Per ICANN policy, changing the domain owner (name, organization, or email) applies a 60-day transfer lock and sends security notices to both the previous and new registrant.
+                </div>
                 <div className="sm:col-span-2">
                   <Button type="submit" loading={busy === 'save-contacts'} loadingText="Saving">
                     Save Ownership Contact
@@ -492,6 +495,12 @@ function DomainDetailContent() {
                 Transfer Center
               </Link>
             </div>
+            {domain.transferLockUntil && new Date(domain.transferLockUntil).getTime() > Date.now() && (
+              <div className="rounded-[8px] border border-[#fde047] bg-[#fefce8] px-3 py-2 text-[12.5px] text-[#713f12] dark:border-[#f59e0b]/40 dark:bg-[#272213] dark:text-[#fde68a]">
+                ICANN 60-day transfer lock active until{' '}
+                <strong>{new Date(domain.transferLockUntil).toDateString()}</strong> following a domain owner change.
+              </div>
+            )}
 
             <div className="flex items-center justify-between">
               <span className="text-[14px] text-[#171717]">Domain lock</span>

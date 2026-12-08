@@ -276,10 +276,12 @@ export class AuthService {
       actionRequired: false,
     });
     void this.emailService
-      ?.sendAdminLoginAlertEmail({
+      ?.sendCustomerLoginAlertEmail({
         userId: user.userId,
         to: user.email,
         name: user.displayName,
+        deviceName,
+        location,
         timestamp: new Date().toISOString(),
       })
       .catch(() => undefined);
@@ -341,6 +343,8 @@ export class AuthService {
         userId: user.userId,
         to: user.email,
         name: user.displayName,
+        deviceName,
+        location,
         timestamp: new Date().toISOString(),
       })
       .catch(() => undefined);
@@ -401,14 +405,29 @@ export class AuthService {
       targetRoute: '/account?tab=security',
       actionRequired: false,
     });
-    void this.emailService
-      ?.sendAdminLoginAlertEmail({
-        userId: user.userId,
-        to: user.email,
-        name: user.displayName,
-        timestamp: new Date().toISOString(),
-      })
-      .catch(() => undefined);
+    if (input.scope === 'admin') {
+      void this.emailService
+        ?.sendAdminLoginAlertEmail({
+          userId: user.userId,
+          to: user.email,
+          name: user.displayName,
+          deviceName,
+          location,
+          timestamp: new Date().toISOString(),
+        })
+        .catch(() => undefined);
+    } else {
+      void this.emailService
+        ?.sendCustomerLoginAlertEmail({
+          userId: user.userId,
+          to: user.email,
+          name: user.displayName,
+          deviceName,
+          location,
+          timestamp: new Date().toISOString(),
+        })
+        .catch(() => undefined);
+    }
     return { user: toPublicUser(user), ...session };
   }
 
@@ -442,6 +461,15 @@ export class AuthService {
       twoFactorEnabled: true,
       twoFactorMethod: 'authenticator',
     });
+    void this.emailService
+      ?.sendTotpStatusEmail({
+        userId: updated.userId,
+        to: updated.email,
+        name: updated.displayName,
+        enabled: true,
+        timestamp: new Date().toISOString(),
+      })
+      .catch(() => undefined);
     return toPublicUser(updated);
   }
 
@@ -462,6 +490,15 @@ export class AuthService {
       twoFactorEnabled: false,
       twoFactorMethod: null,
     });
+    void this.emailService
+      ?.sendTotpStatusEmail({
+        userId: updated.userId,
+        to: updated.email,
+        name: updated.displayName,
+        enabled: false,
+        timestamp: new Date().toISOString(),
+      })
+      .catch(() => undefined);
     return toPublicUser(updated);
   }
 
@@ -576,6 +613,14 @@ export class AuthService {
       stateRegion: profile.stateRegion,
       postalCode: profile.postalCode,
     });
+    void this.emailService
+      ?.sendProfileUpdatedEmail({
+        userId: updated.userId,
+        to: updated.email,
+        name: updated.displayName,
+        timestamp: new Date().toISOString(),
+      })
+      .catch(() => undefined);
     return toPublicUser(updated);
   }
 
@@ -748,9 +793,23 @@ export class AuthService {
   }
 
   async revokeUserSession(userId: string, sessionId: string): Promise<void> {
+    const activeSessions = await this.store.listActiveUserSessions(userId);
+    const target = activeSessions.find((s) => s.sessionId === sessionId);
     const revoked = await this.store.revokeUserSessionById(userId, sessionId);
     if (!revoked) {
       throw new ProblemError(404, 'SESSION_NOT_FOUND', 'Session not found');
+    }
+    const user = await this.store.findUserById(userId);
+    if (user) {
+      void this.emailService
+        ?.sendSessionRevokedEmail({
+          userId: user.userId,
+          to: user.email,
+          name: user.displayName,
+          deviceName: target?.deviceName ?? 'Web Browser',
+          timestamp: new Date().toISOString(),
+        })
+        .catch(() => undefined);
     }
   }
   private async generateUniqueCustomerId(): Promise<string> {

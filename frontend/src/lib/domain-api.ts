@@ -4,6 +4,7 @@ import type {
   AddonKey,
   OrderAddonDto,
   BatchCheckoutRequest,
+  CouponValidationResultDto,
   CreateOrderRequest,
   CreatePaymentIntentRequest,
   CreateQuoteRequest,
@@ -57,6 +58,7 @@ export interface ManagedDomainDto {
   epoch: number | null;
   autoRenew: boolean;
   registrarLock: boolean;
+  transferLockUntil?: string | null;
   dnssecEnabled: boolean;
   privacyEnabled: boolean;
 }
@@ -200,11 +202,32 @@ export async function getPaymentConfig(): Promise<{
   );
 }
 
+export async function validateCoupon(input: {
+  code?: string;
+  codes?: string[];
+  quoteIds?: string[];
+  totalMinor?: number;
+  currency?: string;
+}): Promise<CouponValidationResultDto> {
+  const data = await apiFetch<{ coupon: CouponValidationResultDto }>(
+    '/coupons/validate',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    },
+    'Invalid or inapplicable coupon code',
+  );
+  return data.coupon;
+}
+
 export async function createPaymentIntent(input: CreatePaymentIntentRequest): Promise<{
   paymentIntentId: string;
   clientSecret: string;
   amountMinor: number;
   currency: string;
+  discountMinor?: number;
+  couponCode?: string | null;
 }> {
   return apiFetch(
     '/payments/intent',

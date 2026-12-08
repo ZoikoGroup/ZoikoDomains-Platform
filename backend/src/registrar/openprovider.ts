@@ -218,7 +218,7 @@ export class OpenproviderAdapter implements RegistrarAdapter {
       throw new RegistrarError('REJECTED', 'Price or currency changed before registration', 409);
     }
 
-    const handle = await this.resolveDefaultHandle();
+    const handle = req.ownerHandle ?? (await this.resolveDefaultHandle());
     const { name, extension } = splitDomain(req.domainName);
     const payload: Record<string, unknown> = {
       domain: { name, extension },
@@ -555,8 +555,9 @@ export class OpenproviderAdapter implements RegistrarAdapter {
     authCode: string;
     years: number;
     autoRenew: boolean;
+    ownerHandle?: string;
   }): Promise<RegisterResult> {
-    const handle = await this.resolveDefaultHandle();
+    const handle = input.ownerHandle ?? (await this.resolveDefaultHandle());
     const data = await this.call<OpDomain>('POST', '/domains/transfer', {
       domain: splitDomain(input.domainName),
       auth_code: input.authCode,
@@ -588,6 +589,10 @@ export class OpenproviderAdapter implements RegistrarAdapter {
     }
     const data = await this.call<OpDomain>('POST', `/domains/${existing.id}/restore`);
     return { expiresAt: normalizeOpDate(data.expiration_date) };
+  }
+
+  async ensureCustomerHandle(contact: DomainContactDto): Promise<string> {
+    return this.createCustomerHandle(contact);
   }
 
   private async createCustomerHandle(c: DomainContactDto): Promise<string> {

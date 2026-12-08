@@ -61,7 +61,9 @@ export interface RegistrarAdapter {
     authCode: string;
     years: number;
     autoRenew: boolean;
+    ownerHandle?: string;
   }): Promise<RegisterResult>;
+  ensureCustomerHandle?(contact: DomainContactDto): Promise<string>;
   deleteDomain?(name: string): Promise<void>;
   restoreDomain?(name: string): Promise<{ expiresAt?: string }>;
 }
@@ -89,6 +91,7 @@ export interface RegisterRequest {
   /** Price the customer accepted. The adapter must send it so the registrar rejects a changed price. */
   expectedPrice: Money;
   autoRenew?: boolean;
+  ownerHandle?: string;
 }
 
 export interface RegisterResult {
