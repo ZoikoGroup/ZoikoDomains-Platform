@@ -13,11 +13,13 @@ import type {
   DomainSslCertDto,
   EmailPreferencesDto,
   NotificationDto,
+  OAuthConnectionDto,
   OrderDto,
   OrderFulfillmentState,
   OrderPaymentState,
   PricingRoundingMode,
   QuoteDto,
+  SocialProvider,
   TldPricingRuleDto,
   UpdateEmailPreferencesInput,
 } from '@zoiko/shared';
@@ -137,6 +139,8 @@ export interface CreateUserInput {
   companyName?: string;
   country?: string;
   phone?: string;
+  secondaryPhone?: string | null;
+  defaultCurrency?: string;
   addressLine1?: string;
   city?: string;
   stateRegion?: string;
@@ -159,6 +163,8 @@ export interface UpdateUserPatch {
   companyName?: string;
   country?: string;
   phone?: string;
+  secondaryPhone?: string | null;
+  defaultCurrency?: string;
   addressLine1?: string;
   city?: string;
   stateRegion?: string;
@@ -170,6 +176,8 @@ export interface UpdateUserPatch {
   role?: 'customer' | 'admin';
   stripeCustomerId?: string | null;
   totpSecret?: string | null;
+  username?: string | null;
+  passwordUpdatedAt?: string | null;
 }
 
 export interface StoredTwoFactorChallenge {
@@ -186,7 +194,7 @@ export interface StoredTwoFactorChallenge {
 export interface StoredOtpChallenge {
   challengeId: string;
   email: string;
-  purpose: 'signup_verify' | 'password_reset';
+  purpose: 'signup_verify' | 'password_reset' | 'step_up';
   codeHash: string;
   attempts: number;
   expiresAt: string;
@@ -362,6 +370,16 @@ export interface Store {
   findUserByEmail(email: string): Promise<StoredUser | null>;
   findUserById(userId: string): Promise<StoredUser | null>;
   findUserByCustomerId(customerId: string): Promise<StoredUser | null>;
+  findUserByUsername(username: string): Promise<StoredUser | null>;
+  listOAuthConnections(userId: string): Promise<OAuthConnectionDto[]>;
+  upsertOAuthConnection(input: {
+    userId: string;
+    provider: SocialProvider;
+    providerUserId: string;
+    providerEmail: string;
+    displayName?: string | null;
+  }): Promise<OAuthConnectionDto>;
+  revokeOAuthConnection(userId: string, connectionId: string): Promise<boolean>;
   createUser(input: CreateUserInput): Promise<StoredUser>;
   updateUser(userId: string, patch: UpdateUserPatch): Promise<StoredUser>;
   createSession(
@@ -388,13 +406,13 @@ export interface Store {
   revokeAllUserSessions(userId: string, exceptTokenHash?: string): Promise<void>;
   createOtpChallenge(input: {
     email: string;
-    purpose: 'signup_verify' | 'password_reset';
+    purpose: 'signup_verify' | 'password_reset' | 'step_up';
     codeHash: string;
     expiresAt: string;
   }): Promise<void>;
   getLatestOtpChallenge(
     email: string,
-    purpose: 'signup_verify' | 'password_reset',
+    purpose: 'signup_verify' | 'password_reset' | 'step_up',
   ): Promise<StoredOtpChallenge | null>;
   incrementOtpAttempts(challengeId: string): Promise<number>;
   consumeOtpChallenge(challengeId: string): Promise<void>;

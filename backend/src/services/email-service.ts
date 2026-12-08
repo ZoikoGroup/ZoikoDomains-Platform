@@ -291,15 +291,22 @@ export class EmailService {
     to: string;
     name: string;
     code: string;
-    purpose: 'signup_verify' | 'password_reset';
+    purpose: 'signup_verify' | 'password_reset' | 'step_up';
     userId?: string;
   }): Promise<void> {
     const isSignup = input.purpose === 'signup_verify';
+    const isStepUp = input.purpose === 'step_up';
     const eventKey: EmailEventKey = isSignup ? 'auth.signup_otp' : 'auth.password_reset_otp';
     const subject = isSignup
       ? 'Verify your Zoiko Domains account'
-      : 'Reset your Zoiko Domains password';
-    const heading = isSignup ? 'Verify your email address' : 'Reset your password';
+      : isStepUp
+        ? "Verify it's you — Zoiko Domains"
+        : 'Reset your Zoiko Domains password';
+    const heading = isSignup
+      ? 'Verify your email address'
+      : isStepUp
+        ? "Verify it's you"
+        : 'Reset your password';
     const actionLine = isSignup
       ? 'Enter this 6-digit verification code to finish setting up your Zoiko Domains account:'
       : 'Enter this 6-digit verification code to reset your Zoiko Domains password:';

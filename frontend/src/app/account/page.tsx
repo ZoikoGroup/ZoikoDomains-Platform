@@ -1,15 +1,25 @@
 'use client';
 
-import React, { Suspense, useEffect, useState } from 'react';
+import React, { Suspense, useEffect, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
+  Banknote,
   Bell,
+  Building2,
+  Check,
+  CheckCircle2,
+  Copy,
+  Globe,
+  Hash,
   KeyRound,
   Lock,
   LogOut,
   Mail,
+  MapPin,
   Pencil,
+  Phone,
   ShieldCheck,
+  Smartphone,
   User,
   X,
 } from 'lucide-react';
@@ -18,6 +28,9 @@ import {
   UpdateProfileSchema,
   type AuthUser,
   type EmailPreferencesDto,
+  type OAuthConnectionDto,
+  type SocialProvider,
+  type StepUpMethod,
 } from '@zoiko/shared';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
@@ -104,6 +117,10 @@ function AccountContent() {
   const [firstName, setFirstName] = useState('');
   const [lastName, setLastName] = useState('');
   const [profile, setProfile] = useState<ContactProfileDraft>(() => buildDraftFromUser(user).profile);
+  const [secondaryPhone, setSecondaryPhone] = useState(user.secondaryPhone ?? '');
+  const [defaultCurrency, setDefaultCurrency] = useState<'USD' | 'EUR' | 'GBP' | 'INR' | 'CAD' | 'AUD'>(
+    (user.defaultCurrency as 'USD' | 'EUR' | 'GBP' | 'INR' | 'CAD' | 'AUD') || 'USD',
+  );
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -127,6 +144,30 @@ function AccountContent() {
   const [passwordFormError, setPasswordFormError] = useState<string | null>(null);
   const [passwordSaving, setPasswordSaving] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
+  const [copiedCustomerId, setCopiedCustomerId] = useState(false);
+  const [editingUsername, setEditingUsername] = useState(false);
+  const [usernameInput, setUsernameInput] = useState(user.username ?? '');
+  const [usernameSaving, setUsernameSaving] = useState(false);
+  const [socialConnections, setSocialConnections] = useState<OAuthConnectionDto[]>([]);
+  const [socialLoading, setSocialLoading] = useState(true);
+  const [socialExpanded, setSocialExpanded] = useState(false);
+  const [linkingProvider, setLinkingProvider] = useState<SocialProvider>('google');
+  const [socialEmail, setSocialEmail] = useState(user.email);
+  const [socialSaving, setSocialSaving] = useState(false);
+  const [revokingConnectionId, setRevokingConnectionId] = useState<string | null>(null);
+  const [stepUpVerified, setStepUpVerified] = useState(false);
+  const [stepUpExpiresAt, setStepUpExpiresAt] = useState<string | null>(null);
+  const [stepUpModalOpen, setStepUpModalOpen] = useState(false);
+  const [stepUpMethod, setStepUpMethod] = useState<StepUpMethod>(
+    user.totpConfigured ? 'totp' : 'email_otp',
+  );
+  const [stepUpCode, setStepUpCode] = useState('');
+  const [stepUpPreviewCode, setStepUpPreviewCode] = useState<string | null>(null);
+  const [stepUpSending, setStepUpSending] = useState(false);
+  const [stepUpVerifying, setStepUpVerifying] = useState(false);
+  const [stepUpReason, setStepUpReason] = useState('performing a sensitive action');
+  const [stepUpError, setStepUpError] = useState<string | null>(null);
+  const pendingActionRef = useRef<(() => void) | null>(null);
 
   // Notification preferences state
   const [emailPrefs, setEmailPrefs] = useState<EmailPreferencesDto | null>(null);
@@ -155,19 +196,207 @@ function AccountContent() {
     };
   }, []);
 
+  useEffect(() => {
+    setUsernameInput(user.username ?? '');
+  }, [user.username]);
+
+  useEffect(() => {
+    let active = true;
+    authAdapter
+      .listSocialConnections()
+      .then((list) => {
+        if (active) setSocialConnections(list);
+      })
+      .catch(() => {
+        // Keep UI responsive
+      })
+      .finally(() => {
+        if (active) setSocialLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    authAdapter
+      .getStepUpStatus()
+      .then((status) => {
+        if (!active) return;
+        setStepUpVerified(status.verified);
+        setStepUpExpiresAt(status.expiresAt ?? null);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  async function sendStepUpEmailCode() {
+    setStepUpSending(true);
+    setStepUpError(null);
+    try {
+      const res = await authAdapter.requestStepUpOtp();
+      setStepUpPreviewCode(res.devPreviewCode ?? null);
+      notify({ type: 'success', message: `Verification code sent to ${res.email}.` });
+    } catch (err) {
+      setStepUpError(err instanceof Error ? err.message : 'Unable to send verification code.');
+    } finally {
+      setStepUpSending(false);
+    }
+  }
+
+  function openStepUpPrompt(reason: string, onVerified?: () => void) {
+    pendingActionRef.current = onVerified ?? null;
+    setStepUpReason(reason);
+    setStepUpCode('');
+    setStepUpError(null);
+    setStepUpPreviewCode(null);
+    const defaultMethod: StepUpMethod = user.totpConfigured ? 'totp' : 'email_otp';
+    setStepUpMethod(defaultMethod);
+    setStepUpModalOpen(true);
+    if (defaultMethod === 'email_otp') {
+      void sendStepUpEmailCode();
+    }
+  }
+
+  function runWithStepUp(reason: string, action: () => void) {
+    const stillValid =
+      stepUpVerified && (!stepUpExpiresAt || Date.parse(stepUpExpiresAt) > Date.now());
+    if (stillValid) {
+      action();
+      return;
+    }
+    openStepUpPrompt(reason, action);
+  }
+
+  async function handleVerifyStepUp(e: React.FormEvent) {
+    e.preventDefault();
+    const clean = stepUpCode.replace(/\D/g, '');
+    if (clean.length !== 6) {
+      setStepUpError('Enter the 6-digit verification code.');
+      return;
+    }
+    setStepUpVerifying(true);
+    setStepUpError(null);
+    try {
+      const res = await authAdapter.verifyStepUp(stepUpMethod, clean);
+      setStepUpVerified(true);
+      setStepUpExpiresAt(res.expiresAt);
+      setStepUpModalOpen(false);
+      setStepUpCode('');
+      notify({ type: 'success', message: "Identity verified. You're cleared for 10 minutes." });
+      const next = pendingActionRef.current;
+      pendingActionRef.current = null;
+      if (next) next();
+    } catch (err) {
+      setStepUpError(err instanceof Error ? err.message : 'Invalid verification code.');
+    } finally {
+      setStepUpVerifying(false);
+    }
+  }
+
+  function handleCopyCustomerId() {
+    if (!user.customerId) return;
+    void navigator.clipboard?.writeText(user.customerId);
+    setCopiedCustomerId(true);
+    setTimeout(() => setCopiedCustomerId(false), 1800);
+  }
+
+  async function handleSaveUsername(e: React.FormEvent) {
+    e.preventDefault();
+    const clean = usernameInput.trim();
+    if (clean.length < 3) {
+      notify({ type: 'error', message: 'Username must be at least 3 characters.' });
+      return;
+    }
+    setUsernameSaving(true);
+    try {
+      await authAdapter.updateUsername(clean);
+      await refreshUser();
+      setEditingUsername(false);
+      notify({ type: 'success', message: 'Username updated.' });
+    } catch (err) {
+      notify({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Unable to update username.',
+      });
+    } finally {
+      setUsernameSaving(false);
+    }
+  }
+
+  async function handleLinkSocial(e: React.FormEvent) {
+    e.preventDefault();
+    const cleanEmail = socialEmail.trim();
+    if (!cleanEmail) {
+      notify({ type: 'error', message: 'Enter the email address for your social account.' });
+      return;
+    }
+    setSocialSaving(true);
+    try {
+      const conn = await authAdapter.linkSocialConnection({
+        provider: linkingProvider,
+        providerEmail: cleanEmail,
+        displayName: user.displayName,
+      });
+      setSocialConnections((prev) => [
+        conn,
+        ...prev.filter((c) => c.provider !== conn.provider && c.connectionId !== conn.connectionId),
+      ]);
+      notify({
+        type: 'success',
+        message: `${linkingProvider === 'google' ? 'Google' : 'GitHub'} login connected.`,
+      });
+    } catch (err) {
+      notify({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Unable to link social account.',
+      });
+    } finally {
+      setSocialSaving(false);
+    }
+  }
+
+  async function handleRevokeSocial(connectionId: string, provider: SocialProvider) {
+    setRevokingConnectionId(connectionId);
+    try {
+      await authAdapter.revokeSocialConnection(connectionId);
+      setSocialConnections((prev) => prev.filter((c) => c.connectionId !== connectionId));
+      notify({
+        type: 'success',
+        message: `${provider === 'google' ? 'Google' : 'GitHub'} login revoked.`,
+      });
+    } catch (err) {
+      notify({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Unable to revoke social login.',
+      });
+    } finally {
+      setRevokingConnectionId(null);
+    }
+  }
+
   function selectTab(tab: AccountTab) {
     if (tab !== 'profile') setEditing(false);
     router.replace(`/account?tab=${tab}`, { scroll: false });
   }
 
   function startEditing() {
-    const initial = buildDraftFromUser(user);
-    setFirstName(initial.firstName);
-    setLastName(initial.lastName);
-    setProfile(initial.profile);
-    setErrors({});
-    setSaveError(null);
-    setEditing(true);
+    runWithStepUp('editing your personal information', () => {
+      const initial = buildDraftFromUser(user);
+      setFirstName(initial.firstName);
+      setLastName(initial.lastName);
+      setProfile(initial.profile);
+      setSecondaryPhone(user.secondaryPhone ?? '');
+      setDefaultCurrency(
+        (user.defaultCurrency as 'USD' | 'EUR' | 'GBP' | 'INR' | 'CAD' | 'AUD') || 'USD',
+      );
+      setErrors({});
+      setSaveError(null);
+      setEditing(true);
+    });
   }
 
   function clearError(field: string) {
@@ -205,6 +434,8 @@ function AccountContent() {
       city: profile.city.trim(),
       stateRegion: profile.stateRegion.trim(),
       postalCode: profile.postalCode.trim(),
+      secondaryPhone: secondaryPhone.trim(),
+      defaultCurrency,
     };
 
     const parsed = UpdateProfileSchema.safeParse(payload);
@@ -321,6 +552,36 @@ function AccountContent() {
     }
   }
 
+  async function executePasswordChange(data: {
+    currentPassword: string;
+    newPassword: string;
+    confirmPassword: string;
+  }) {
+    setPasswordSaving(true);
+    try {
+      await authAdapter.changePassword(data);
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmPassword('');
+      setPasswordErrors({});
+      await refreshUser();
+      notify({
+        type: 'success',
+        message: 'Password updated successfully.',
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to update password';
+      if (msg.toLowerCase().includes("verify it's you")) {
+        setStepUpVerified(false);
+        openStepUpPrompt('changing your password', () => void executePasswordChange(data));
+        return;
+      }
+      setPasswordFormError(msg);
+    } finally {
+      setPasswordSaving(false);
+    }
+  }
+
   async function handleChangePassword(e: React.FormEvent) {
     e.preventDefault();
     setPasswordFormError(null);
@@ -341,22 +602,9 @@ function AccountContent() {
       return;
     }
 
-    setPasswordSaving(true);
-    try {
-      await authAdapter.changePassword(parsed.data);
-      setCurrentPassword('');
-      setNewPassword('');
-      setConfirmPassword('');
-      setPasswordErrors({});
-      notify({
-        type: 'success',
-        message: 'Password updated successfully.',
-      });
-    } catch (err) {
-      setPasswordFormError(err instanceof Error ? err.message : 'Unable to update password');
-    } finally {
-      setPasswordSaving(false);
-    }
+    runWithStepUp('changing your password', () => {
+      void executePasswordChange(parsed.data);
+    });
   }
 
   async function handleSignOut() {
@@ -472,36 +720,124 @@ function AccountContent() {
           </div>
 
           {!editing ? (
-            <dl className="mt-5 grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
-              <div>
-                <dt className="text-[12px] text-[#737373]">Account type</dt>
-                <dd className="mt-1 text-[14px] font-medium capitalize text-[#171717]">
-                  {user.accountType ?? 'Personal'}
-                  {user.companyName ? ` · ${user.companyName}` : ''}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-[12px] text-[#737373]">Customer ID</dt>
-                <dd className="mt-1 font-[family-name:var(--font-mono)] text-[13px] font-medium tabular-nums text-[#171717]">
-                  {user.customerId ?? '—'}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-[12px] text-[#737373]">Country / Phone</dt>
-                <dd className="mt-1 font-[family-name:var(--font-mono)] text-[13px] text-[#171717]">
-                  {user.country ?? 'US'}
-                  {user.phone ? ` · ${user.phone}` : ''}
-                </dd>
-              </div>
-              <div className="sm:col-span-2 lg:col-span-3">
-                <dt className="text-[12px] text-[#737373]">Billing &amp; registrant address</dt>
-                <dd className="mt-1 text-[13px] text-[#171717]">
-                  {user.addressLine1
-                    ? `${user.addressLine1}, ${user.city ?? ''}${user.stateRegion ? ` ${user.stateRegion}` : ''} ${user.postalCode ?? ''}`
-                    : 'On file'}
-                </dd>
-              </div>
-            </dl>
+            <div className="mt-2 divide-y divide-[#eeeeee]">
+              {[
+                {
+                  icon: User,
+                  label: 'Full name',
+                  value: user.displayName || '—',
+                },
+                {
+                  icon: Hash,
+                  label: 'Customer ID',
+                  value: user.customerId ?? '—',
+                  mono: true,
+                  readOnlyCopy: true,
+                },
+                {
+                  icon: MapPin,
+                  label: 'Address',
+                  value: user.addressLine1
+                    ? `${user.addressLine1}, ${user.city ?? ''}${user.stateRegion ? `, ${user.stateRegion}` : ''}${user.postalCode ? ` ${user.postalCode}` : ''}${user.country ? ` · ${user.country}` : ''}`
+                    : user.country ?? 'Not set',
+                },
+                {
+                  icon: Building2,
+                  label: 'Organization',
+                  value:
+                    user.accountType === 'business' && user.companyName
+                      ? user.companyName
+                      : user.companyName || 'Personal account',
+                },
+                {
+                  icon: Mail,
+                  label: 'Email',
+                  value: user.email,
+                  verified: user.emailVerified,
+                  mono: true,
+                },
+                {
+                  icon: Phone,
+                  label: 'Primary mobile phone',
+                  value: user.phone || 'Not set',
+                  mono: Boolean(user.phone),
+                },
+                {
+                  icon: Smartphone,
+                  label: 'Secondary mobile phone',
+                  value: user.secondaryPhone || 'Not set',
+                  mono: Boolean(user.secondaryPhone),
+                },
+                {
+                  icon: Banknote,
+                  label: 'Default currency',
+                  value: user.defaultCurrency ?? 'USD',
+                  mono: true,
+                },
+              ].map((row) => {
+                const RowIcon = row.icon;
+                return (
+                  <div
+                    key={row.label}
+                    className="flex items-center justify-between gap-4 py-3.5 first:pt-4 last:pb-1"
+                  >
+                    <div className="flex min-w-0 items-start gap-3.5">
+                      <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] bg-[#f4f4f5] text-[#525252]">
+                        <RowIcon className="h-4 w-4" strokeWidth={1.75} />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-[13.5px] font-medium text-[#171717]">
+                            {row.label}
+                          </span>
+                          {row.verified && (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-[#ecfccb] px-2 py-0.5 text-[10.5px] font-semibold tracking-[0.03em] text-[#4d7c0f]">
+                              <CheckCircle2 className="h-3 w-3" strokeWidth={2.2} />
+                              VERIFIED
+                            </span>
+                          )}
+                        </div>
+                        <div
+                          className={`mt-0.5 truncate text-[13px] ${
+                            row.value === 'Not set' ? 'text-[#a3a3a3]' : 'text-[#525252]'
+                          } ${row.mono ? 'font-[family-name:var(--font-mono)]' : ''}`}
+                        >
+                          {row.value}
+                        </div>
+                      </div>
+                    </div>
+                    {row.readOnlyCopy ? (
+                      <button
+                        type="button"
+                        onClick={handleCopyCustomerId}
+                        title="Copy Customer ID (cannot be edited)"
+                        className="inline-flex shrink-0 items-center gap-1.5 rounded-[6px] border border-[#e5e5e5] px-2.5 py-1 text-[12px] font-medium text-[#525252] transition-colors hover:bg-[#fafafa] hover:text-[#171717] cursor-pointer"
+                      >
+                        {copiedCustomerId ? (
+                          <>
+                            <Check className="h-3.5 w-3.5 text-[#4d7c0f]" strokeWidth={2} />
+                            <span className="text-[#4d7c0f]">Copied</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="h-3.5 w-3.5" strokeWidth={1.75} />
+                            <span>Copy</span>
+                          </>
+                        )}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={startEditing}
+                        className="shrink-0 rounded-[6px] px-2.5 py-1 text-[12.5px] font-medium text-[#4d7c0f] transition-colors hover:bg-[#f4f9ec] cursor-pointer"
+                      >
+                        Edit
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
           ) : (
             <form onSubmit={(e) => void handleSaveProfile(e)} className="mt-5 space-y-4">
               <div className="flex items-center justify-between">
@@ -555,6 +891,47 @@ function AccountContent() {
                 onClearError={clearError}
               />
 
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <Input
+                  label="Secondary mobile phone (optional)"
+                  name="secondaryPhone"
+                  type="tel"
+                  placeholder="+1 555 019 2834"
+                  value={secondaryPhone}
+                  onChange={(e) => {
+                    setSecondaryPhone(e.target.value);
+                    clearError('secondaryPhone');
+                  }}
+                  error={errors.secondaryPhone}
+                />
+                <div className="flex flex-col gap-1.5">
+                  <label
+                    htmlFor="defaultCurrency"
+                    className="text-[13px] font-medium text-[#171717]"
+                  >
+                    Default currency
+                  </label>
+                  <select
+                    id="defaultCurrency"
+                    name="defaultCurrency"
+                    value={defaultCurrency}
+                    onChange={(e) =>
+                      setDefaultCurrency(
+                        e.target.value as 'USD' | 'EUR' | 'GBP' | 'INR' | 'CAD' | 'AUD',
+                      )
+                    }
+                    className="h-10 rounded-[8px] border border-[#d4d4d4] bg-white px-3 text-[13.5px] text-[#171717] transition-colors focus:border-[#181a15] focus:outline-none"
+                  >
+                    <option value="USD">USD — US Dollar ($)</option>
+                    <option value="INR">INR — Indian Rupee (₹)</option>
+                    <option value="EUR">EUR — Euro (€)</option>
+                    <option value="GBP">GBP — British Pound (£)</option>
+                    <option value="CAD">CAD — Canadian Dollar ($)</option>
+                    <option value="AUD">AUD — Australian Dollar ($)</option>
+                  </select>
+                </div>
+              </div>
+
               <div className="flex items-center justify-end gap-2.5 border-t border-[#eeeeee] pt-4">
                 <Button type="button" variant="secondary" onClick={() => setEditing(false)}>
                   Cancel
@@ -571,6 +948,277 @@ function AccountContent() {
       {/* Security Tab */}
       {activeTab === 'security' && (
         <div className="space-y-5">
+          {/* Account Information */}
+          <section className="rounded-[12px] border border-[#e5e5e5] bg-white p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#eeeeee] pb-4">
+              <div>
+                <h2 className="text-[16px] font-semibold text-[#171717]">Account Information</h2>
+                <p className="mt-0.5 text-[12.5px] text-[#737373]">
+                  Use this information to identify yourself when contacting Zoiko Domains support.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                {stepUpVerified && (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-[#ecfccb] px-2.5 py-1 text-[11.5px] font-medium text-[#4d7c0f]">
+                    <CheckCircle2 className="h-3.5 w-3.5" strokeWidth={2} />
+                    Identity verified
+                  </span>
+                )}
+                <Button
+                  type="button"
+                  variant="secondary"
+                  onClick={() => openStepUpPrompt('verifying suspicious account activity')}
+                  className="h-8 px-3 text-[12px]"
+                >
+                  <ShieldCheck className="h-3.5 w-3.5" strokeWidth={1.75} />
+                  <span>Verify it&apos;s you</span>
+                </Button>
+              </div>
+            </div>
+
+            <div className="divide-y divide-[#eeeeee]">
+              {/* Customer ID (read-only + copy) */}
+              <div className="flex items-center justify-between gap-4 py-3.5">
+                <div className="flex items-start gap-3.5">
+                  <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] bg-[#f4f4f5] text-[#525252]">
+                    <Hash className="h-4 w-4" strokeWidth={1.75} />
+                  </div>
+                  <div>
+                    <div className="text-[13.5px] font-medium text-[#171717]">Customer ID</div>
+                    <div className="mt-0.5 font-[family-name:var(--font-mono)] text-[13px] text-[#525252] tabular-nums">
+                      {user.customerId ?? '—'}{' '}
+                      <span className="font-sans text-[11.5px] text-[#a3a3a3]">
+                        (Unique · cannot be edited)
+                      </span>
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleCopyCustomerId}
+                  aria-label="Copy Customer ID"
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-[6px] border border-[#e5e5e5] px-2.5 py-1 text-[12px] font-medium text-[#525252] transition-colors hover:bg-[#fafafa] hover:text-[#171717] cursor-pointer"
+                >
+                  {copiedCustomerId ? (
+                    <>
+                      <Check className="h-3.5 w-3.5 text-[#4d7c0f]" strokeWidth={2} />
+                      <span className="text-[#4d7c0f]">Copied</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3.5 w-3.5" strokeWidth={1.75} />
+                      <span>Copy</span>
+                    </>
+                  )}
+                </button>
+              </div>
+
+              {/* Username (editable) */}
+              <div className="py-3.5">
+                <div className="flex items-center justify-between gap-4">
+                  <div className="flex items-start gap-3.5">
+                    <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] bg-[#f4f4f5] text-[#525252]">
+                      <User className="h-4 w-4" strokeWidth={1.75} />
+                    </div>
+                    <div>
+                      <div className="text-[13.5px] font-medium text-[#171717]">Username</div>
+                      <div className="mt-0.5 font-[family-name:var(--font-mono)] text-[13px] text-[#525252]">
+                        {user.username || (
+                          <span className="font-sans text-[#a3a3a3]">Not set</span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                  {!editingUsername && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        runWithStepUp('changing your username', () => {
+                          setUsernameInput(user.username ?? '');
+                          setEditingUsername(true);
+                        })
+                      }
+                      className="shrink-0 rounded-[6px] px-2.5 py-1 text-[12.5px] font-medium text-[#4d7c0f] transition-colors hover:bg-[#f4f9ec] cursor-pointer"
+                    >
+                      {user.username ? 'Change' : 'Set username'}
+                    </button>
+                  )}
+                </div>
+
+                {editingUsername && (
+                  <form
+                    onSubmit={(e) => void handleSaveUsername(e)}
+                    className="mt-3 ml-11 flex flex-wrap items-end gap-2.5 rounded-[10px] border border-[#e5e5e5] bg-[#fafafa] p-3.5"
+                  >
+                    <div className="min-w-[220px] flex-1">
+                      <Input
+                        label="New username"
+                        name="username"
+                        placeholder="vigneshzoiko"
+                        value={usernameInput}
+                        onChange={(e) => setUsernameInput(e.target.value)}
+                      />
+                    </div>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      onClick={() => setEditingUsername(false)}
+                    >
+                      Cancel
+                    </Button>
+                    <Button
+                      type="submit"
+                      variant="primary"
+                      loading={usernameSaving}
+                      loadingText="Saving"
+                    >
+                      Save username
+                    </Button>
+                  </form>
+                )}
+              </div>
+
+              {/* Password last updated */}
+              <div className="flex items-center justify-between gap-4 py-3.5">
+                <div className="flex items-start gap-3.5">
+                  <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] bg-[#f4f4f5] text-[#525252]">
+                    <Lock className="h-4 w-4" strokeWidth={1.75} />
+                  </div>
+                  <div>
+                    <div className="text-[13.5px] font-medium text-[#171717]">Password</div>
+                    <div className="mt-0.5 text-[12.5px] text-[#525252]">
+                      {user.passwordUpdatedAt
+                        ? `Last updated ${new Date(user.passwordUpdatedAt).toLocaleString(undefined, {
+                            day: 'numeric',
+                            month: 'short',
+                            year: 'numeric',
+                            hour: 'numeric',
+                            minute: '2-digit',
+                          })}`
+                        : 'Last updated date unavailable'}
+                    </div>
+                  </div>
+                </div>
+                <a
+                  href="#change-password-section"
+                  className="shrink-0 rounded-[6px] px-2.5 py-1 text-[12.5px] font-medium text-[#4d7c0f] transition-colors hover:bg-[#f4f9ec]"
+                >
+                  Change
+                </a>
+              </div>
+
+              {/* Social Login (OAuth) */}
+              <div className="py-3.5">
+                <div className="flex items-center justify-between gap-4">
+                  <div className="flex items-start gap-3.5">
+                    <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] bg-[#f4f4f5] text-[#525252]">
+                      <Globe className="h-4 w-4" strokeWidth={1.75} />
+                    </div>
+                    <div>
+                      <div className="text-[13.5px] font-medium text-[#171717]">Social Login</div>
+                      <div className="mt-0.5 text-[12.5px] text-[#525252]">
+                        {socialLoading
+                          ? 'Loading connected OAuth accounts...'
+                          : socialConnections.length > 0
+                            ? `${socialConnections.length} OAuth account${socialConnections.length === 1 ? '' : 's'} connected (${socialConnections
+                                .map((c) => (c.provider === 'google' ? 'Google' : 'GitHub'))
+                                .join(', ')})`
+                            : 'Manage how you sign in to Zoiko Domains with your social accounts.'}
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSocialExpanded((prev) => !prev)}
+                    className="shrink-0 rounded-[6px] px-2.5 py-1 text-[12.5px] font-medium text-[#4d7c0f] transition-colors hover:bg-[#f4f9ec] cursor-pointer"
+                  >
+                    {socialExpanded ? 'Hide' : 'Manage'}
+                  </button>
+                </div>
+
+                {socialExpanded && (
+                  <div className="mt-3 ml-11 space-y-3 rounded-[10px] border border-[#e5e5e5] bg-[#fafafa] p-4">
+                    {socialConnections.length > 0 ? (
+                      <div className="space-y-2">
+                        {socialConnections.map((conn) => (
+                          <div
+                            key={conn.connectionId}
+                            className="flex flex-wrap items-center justify-between gap-3 rounded-[8px] border border-[#e5e5e5] bg-white px-3.5 py-2.5"
+                          >
+                            <div>
+                              <div className="text-[13px] font-semibold capitalize text-[#171717]">
+                                {conn.provider}
+                              </div>
+                              <div className="font-[family-name:var(--font-mono)] text-[12px] text-[#525252]">
+                                {conn.providerEmail}
+                              </div>
+                              <div className="text-[11.5px] text-[#737373]">
+                                Connected {new Date(conn.connectedAt).toLocaleDateString()}
+                              </div>
+                            </div>
+                            <Button
+                              type="button"
+                              variant="secondary"
+                              loading={revokingConnectionId === conn.connectionId}
+                              loadingText="Revoking"
+                              onClick={() => void handleRevokeSocial(conn.connectionId, conn.provider)}
+                            >
+                              Revoke
+                            </Button>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="text-[12.5px] text-[#737373]">
+                        No OAuth social accounts are currently linked.
+                      </p>
+                    )}
+
+                    <form
+                      onSubmit={(e) => void handleLinkSocial(e)}
+                      className="flex flex-wrap items-end gap-2.5 border-t border-[#e5e5e5] pt-3"
+                    >
+                      <div className="flex flex-col gap-1.5">
+                        <label
+                          htmlFor="socialProvider"
+                          className="text-[12.5px] font-medium text-[#171717]"
+                        >
+                          Provider
+                        </label>
+                        <select
+                          id="socialProvider"
+                          value={linkingProvider}
+                          onChange={(e) => setLinkingProvider(e.target.value as SocialProvider)}
+                          className="h-10 rounded-[8px] border border-[#d4d4d4] bg-white px-3 text-[13px] text-[#171717]"
+                        >
+                          <option value="google">Google OAuth</option>
+                          <option value="github">GitHub OAuth</option>
+                        </select>
+                      </div>
+                      <div className="min-w-[210px] flex-1">
+                        <Input
+                          label="Account email"
+                          type="email"
+                          placeholder="name@company.com"
+                          value={socialEmail}
+                          onChange={(e) => setSocialEmail(e.target.value)}
+                        />
+                      </div>
+                      <Button
+                        type="submit"
+                        variant="primary"
+                        loading={socialSaving}
+                        loadingText="Connecting"
+                      >
+                        Connect OAuth
+                      </Button>
+                    </form>
+                  </div>
+                )}
+              </div>
+            </div>
+          </section>
+
           {/* Two-Factor Authentication */}
           <section className="rounded-[12px] border border-[#e5e5e5] bg-white p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#eeeeee] pb-4">
@@ -772,7 +1420,10 @@ function AccountContent() {
           </section>
 
           {/* Change Password */}
-          <section className="rounded-[12px] border border-[#e5e5e5] bg-white p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+          <section
+            id="change-password-section"
+            className="rounded-[12px] border border-[#e5e5e5] bg-white p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)]"
+          >
             <div className="flex items-center gap-2.5 border-b border-[#eeeeee] pb-4">
               <KeyRound className="h-4 w-4 text-[#4d7c0f]" strokeWidth={2} />
               <div>
@@ -1012,6 +1663,168 @@ function AccountContent() {
             </div>
           </div>
         </section>
+      )}
+
+      {/* Verify It's You Modal */}
+      {stepUpModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="verify-its-you-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-4"
+        >
+          <div className="w-full max-w-[440px] rounded-[14px] border border-[#e5e5e5] bg-white p-6 shadow-xl">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-9 w-9 items-center justify-center rounded-[9px] bg-[#ecfccb] text-[#4d7c0f]">
+                  <ShieldCheck className="h-5 w-5" strokeWidth={2} />
+                </div>
+                <div>
+                  <h3
+                    id="verify-its-you-title"
+                    className="text-[16px] font-semibold text-[#171717]"
+                  >
+                    Verify it&apos;s you
+                  </h3>
+                  <p className="text-[12.5px] text-[#737373]">
+                    Required before {stepUpReason}.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setStepUpModalOpen(false);
+                  pendingActionRef.current = null;
+                }}
+                aria-label="Close verification dialog"
+                className="rounded-[6px] p-1 text-[#737373] hover:bg-[#f4f4f5] hover:text-[#171717] cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-4">
+              <div className="text-[12px] font-medium text-[#525252]">
+                Choose a verification method
+              </div>
+              <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStepUpMethod('email_otp');
+                    setStepUpCode('');
+                    setStepUpError(null);
+                    void sendStepUpEmailCode();
+                  }}
+                  className={`rounded-[10px] border p-3 text-left transition-colors cursor-pointer ${
+                    stepUpMethod === 'email_otp'
+                      ? 'border-[#65a30d] bg-[#f4f9ec]'
+                      : 'border-[#e5e5e5] bg-white hover:border-[#d4d4d8]'
+                  }`}
+                >
+                  <div className="text-[13px] font-semibold text-[#171717]">Email OTP</div>
+                  <div className="mt-0.5 truncate text-[11.5px] text-[#737373]">
+                    {user.email}
+                  </div>
+                </button>
+
+                {user.totpConfigured && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStepUpMethod('totp');
+                      setStepUpCode('');
+                      setStepUpError(null);
+                    }}
+                    className={`rounded-[10px] border p-3 text-left transition-colors cursor-pointer ${
+                      stepUpMethod === 'totp'
+                        ? 'border-[#65a30d] bg-[#f4f9ec]'
+                        : 'border-[#e5e5e5] bg-white hover:border-[#d4d4d8]'
+                    }`}
+                  >
+                    <div className="text-[13px] font-semibold text-[#171717]">
+                      Authenticator App
+                    </div>
+                    <div className="mt-0.5 text-[11.5px] text-[#737373]">6-digit TOTP code</div>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {stepUpError && (
+              <div
+                role="alert"
+                className="mt-3 rounded-[8px] border border-[#dc2626]/25 bg-[#dc2626]/[0.05] px-3 py-2 text-[12.5px] text-[#dc2626]"
+              >
+                {stepUpError}
+              </div>
+            )}
+
+            {stepUpPreviewCode && stepUpMethod === 'email_otp' && (
+              <div className="mt-3 rounded-[8px] border border-[#d9f99d] bg-[#f7fee7] px-3 py-2 text-[12px] text-[#3f6212]">
+                Dev preview OTP:{' '}
+                <span className="font-[family-name:var(--font-mono)] font-semibold">
+                  {stepUpPreviewCode}
+                </span>
+              </div>
+            )}
+
+            <form onSubmit={(e) => void handleVerifyStepUp(e)} className="mt-4 space-y-3.5">
+              <Input
+                label={
+                  stepUpMethod === 'totp'
+                    ? '6-digit authenticator code'
+                    : '6-digit email verification code'
+                }
+                type="text"
+                inputMode="numeric"
+                maxLength={6}
+                placeholder="123456"
+                value={stepUpCode}
+                onChange={(e) => setStepUpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+              />
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                {stepUpMethod === 'email_otp' ? (
+                  <button
+                    type="button"
+                    disabled={stepUpSending}
+                    onClick={() => void sendStepUpEmailCode()}
+                    className="text-[12.5px] font-medium text-[#4d7c0f] hover:underline disabled:opacity-50 cursor-pointer"
+                  >
+                    {stepUpSending ? 'Sending code...' : 'Resend email code'}
+                  </button>
+                ) : (
+                  <span className="text-[12px] text-[#737373]">
+                    Enter code from your authenticator app
+                  </span>
+                )}
+
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    onClick={() => {
+                      setStepUpModalOpen(false);
+                      pendingActionRef.current = null;
+                    }}
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    loading={stepUpVerifying}
+                    loadingText="Verifying"
+                  >
+                    Verify &amp; continue
+                  </Button>
+                </div>
+              </div>
+            </form>
+          </div>
+        </div>
       )}
     </div>
   );

@@ -2,6 +2,28 @@
 
 > **Goal:** Make Zoiko Domains appear 100% as a direct domain seller so customers never see Openprovider's name, emails, nameservers, or panels.
 
+## Progress Tracker — Live Account (`RID: 331835`)
+
+### Completed
+- [x] Dedicated API access enabled on Openprovider live account
+- [x] `dns-zoiko` nameserver group created in `cp.openprovider.eu`
+- [x] Cloudflare `A`/`AAAA` records added for `ns1`, `ns2`, `ns3.zoikodomains.com`
+- [x] **Branded Domain Authentication** (`zoikodomains.com`) configured
+- [x] **Email Verification Branding (`ive`)** saved & activated (`no-reply@zoikodomains.com`, `Zoiko Domains`)
+
+### Remaining (Pre-Launch)
+- [ ] Activate **Whois Data Reminder (`wdrp`)**, **FOA**, **ERRP**, and **Trade confirmation** email templates
+- [ ] Accept **WPP (WHOIS Privacy Protection)** contract under **Account → Contracts**
+- [ ] Request Openprovider support to switch live account currency from **GBP (£)** to **USD ($)** before funding
+- [ ] Codebase: Create per-customer contact handles (`POST /customers`) and clean default DNS records on registration
+
+### Deferred / Post-GCP Deployment (Marked Later)
+- [ ] **Enable 2FA** on Openprovider Control Panel login *(marked Later — mandatory Jan 11)*
+- [ ] **GoDaddy Glue Records (Host names)** & **PowerDNS on 2 GCP `e2-micro` VMs** (`IP_1`, `IP_2`), then update `dns-zoiko` + Cloudflare IPs and set `OPENPROVIDER_NS_GROUP=dns-zoiko`
+- [ ] Update Email Verification **Confirmation link** to `https://zoikodomains.com/verify-contact?email=%%email%%&authCode=%%authCode%%`
+- [ ] Enable **API IP Allowlisting** in Openprovider for production GCP static egress IP
+- [ ] Fund live Openprovider wallet & activate **Basic S Membership** when launching live
+
 ---
 
 ## 1. Default Nameservers Show `openprovider.nl / .be / .eu`
@@ -16,6 +38,8 @@ When a domain is registered with the default `dns-openprovider` nameserver group
    - `ns3.zoikodomains.com` → `162.159.48.89` / `2400:cb00:2049:1::a29f:3059`
 2. In Openprovider Control Panel (**DNS management → Nameserver groups**), create a custom group (e.g., `dns-zoiko`) containing `ns1.zoikodomains.com`, `ns2.zoikodomains.com`, and `ns3.zoikodomains.com`.
 3. Update `nsGroup` in `backend/src/registrar/openprovider.ts` (via `OPENPROVIDER_NS_GROUP=dns-zoiko`) so every newly registered domain uses `*.zoikodomains.com` automatically.
+
+> **Update (Verified):** Openprovider disabled native vanity masking over `*.openprovider.nl` (`162.159.*`). Keep `dns-openprovider` until you deploy **PowerDNS on 2 GCP `e2-micro` VMs** (`IP_1`, `IP_2`), then update `dns-zoiko`, Cloudflare DNS, and GoDaddy glue records to `IP_1` / `IP_2` and set `OPENPROVIDER_NS_GROUP=dns-zoiko`.
 
 ---
 
@@ -47,7 +71,9 @@ In Openprovider Control Panel (**Account → Email templates / Notification cent
 When a customer clicks the ICANN contact verification link inside the verification email, the hosted landing page may display generic/registrar branding.
 
 **Solution:**
-In Openprovider Control Panel (**Account → White-label / Contact verifications**), upload the Zoiko Domains logo, set the page title to `Zoiko Domains`, and configure your support email/link.
+1. In Openprovider Control Panel (**Account → Settings → Email Verification Branding**), set **E-mail sender** to `no-reply@zoikodomains.com` and **Reseller name** to `Zoiko Domains`.
+2. **Post-GCP Deployment:** Build a `/verify-contact` endpoint/page on `zoikodomains.com` and update the template's **Confirmation link** from `https://icann-verification.registrar.eu/?email=%%email%%&authCode=%%authCode%%` to:
+   `https://zoikodomains.com/verify-contact?email=%%email%%&authCode=%%authCode%%`
 
 ---
 

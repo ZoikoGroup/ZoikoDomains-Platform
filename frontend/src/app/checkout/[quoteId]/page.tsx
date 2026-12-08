@@ -4,7 +4,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import { ArrowLeft, Check, ShieldCheck } from 'lucide-react';
-import { formatMoneyMinor, type QuoteDto } from '@zoiko/shared';
+import { formatDisplayMoneyMinor, formatMoneyMinor, type QuoteDto } from '@zoiko/shared';
 import { Button } from '@/components/ui/Button';
 import { Loader } from '@/components/ui/Loader';
 import { StripePaymentBox } from '@/features/checkout/StripePaymentBox';
@@ -22,6 +22,7 @@ function CheckoutContent() {
   const params = useParams<{ quoteId: string }>();
   const quoteId = params.quoteId;
   const { user, refreshNotifications } = usePortal();
+  const displayCurrency = user.defaultCurrency ?? 'USD';
 
   const [quote, setQuote] = useState<QuoteDto | null>(null);
   const [loading, setLoading] = useState(true);
@@ -222,10 +223,15 @@ function CheckoutContent() {
             <div className="text-right">
               <div className="text-[12px] text-[#737373]">Total due today</div>
               <div className="font-[family-name:var(--font-mono)] text-[24px] font-semibold tabular-nums text-[#171717]">
-                {formatMoneyMinor(quote.totalMinor, quote.currency)}
+                {formatDisplayMoneyMinor(quote.totalMinor, quote.currency, displayCurrency)}
               </div>
+              {displayCurrency !== 'USD' && (
+                <div className="text-[12px] font-medium text-[#4d7c0f]">
+                  Billed in USD: {formatMoneyMinor(quote.totalMinor, quote.currency)}
+                </div>
+              )}
               <div className="text-[12px] text-[#525252]">
-                Current renewal: {formatMoneyMinor(quote.renewalMinor, quote.currency)} / year
+                Current renewal: {formatDisplayMoneyMinor(quote.renewalMinor, quote.currency, displayCurrency)} / year
               </div>
             </div>
           </div>

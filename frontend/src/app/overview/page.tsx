@@ -21,7 +21,7 @@ import {
   UserCheck,
   Zap,
 } from 'lucide-react';
-import { EXTENSIONS_CATALOG, formatMoneyMinor, type OrderDto } from '@zoiko/shared';
+import { EXTENSIONS_CATALOG, formatDisplayMoneyMinor, type OrderDto } from '@zoiko/shared';
 import { Loader } from '@/components/ui/Loader';
 import { PortalShell, usePortal } from '@/features/portal/PortalShell';
 import {
@@ -217,7 +217,7 @@ function OverviewContent() {
       })),
       ...orders.slice(0, 4).map((o) => ({
         id: `ord-${o.orderId}`,
-        title: `Order: ${o.domainName} (${formatMoneyMinor(o.totalMinor, o.currency)})`,
+        title: `Order: ${o.domainName} (${formatDisplayMoneyMinor(o.totalMinor, o.currency, user.defaultCurrency ?? 'USD')})`,
         time: o.createdAt,
         href: `/billing/orders/${o.orderId}`,
         kind: 'order' as const,
@@ -814,7 +814,7 @@ function OverviewContent() {
               <span className="flex items-center gap-1 font-[family-name:var(--font-mono)] font-medium text-[#171717]">
                 <span>
                   {latestOrder
-                    ? formatMoneyMinor(latestOrder.totalMinor, latestOrder.currency)
+                    ? formatDisplayMoneyMinor(latestOrder.totalMinor, latestOrder.currency, user.defaultCurrency ?? 'USD')
                     : 'No orders'}
                 </span>
                 <ChevronRight className="h-3.5 w-3.5 text-[#737373]" strokeWidth={1.75} />

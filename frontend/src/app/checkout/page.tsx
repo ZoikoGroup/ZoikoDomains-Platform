@@ -4,7 +4,13 @@ import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } fr
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { ArrowLeft, Check, CheckCircle2, Lock, ShieldCheck } from 'lucide-react';
-import { findTldPolicy, formatMoneyMinor, type OrderDto, type QuoteDto } from '@zoiko/shared';
+import {
+  findTldPolicy,
+  formatDisplayMoneyMinor,
+  formatMoneyMinor,
+  type OrderDto,
+  type QuoteDto,
+} from '@zoiko/shared';
 import { Button } from '@/components/ui/Button';
 import { Loader } from '@/components/ui/Loader';
 import { StripePaymentBox } from '@/features/checkout/StripePaymentBox';
@@ -33,6 +39,7 @@ function MultiCheckoutInner() {
   );
 
   const { user, refreshNotifications, notify } = usePortal();
+  const displayCurrency = user.defaultCurrency ?? 'USD';
   const agreementRef = useRef<HTMLElement | null>(null);
   const [quotes, setQuotes] = useState<QuoteDto[]>([]);
   const [loading, setLoading] = useState(true);
@@ -296,8 +303,11 @@ function MultiCheckoutInner() {
 
   const mm = String(Math.floor(secondsLeft / 60)).padStart(2, '0');
   const ss = String(secondsLeft % 60).padStart(2, '0');
-  const formattedTotal = totalsByCurrency
+  const formattedBilledTotal = totalsByCurrency
     .map((t) => formatMoneyMinor(t.totalMinor, t.currency))
+    .join(' + ');
+  const formattedTotal = totalsByCurrency
+    .map((t) => formatDisplayMoneyMinor(t.totalMinor, t.currency, displayCurrency))
     .join(' + ');
 
   return (
@@ -387,7 +397,7 @@ function MultiCheckoutInner() {
                               </span>
                             </span>
                             <span className="text-[12.5px] text-[#525252]">
-                              Enable automatic renewal ({formatMoneyMinor(quote.renewalMinor, quote.currency)}/yr)
+                              Enable automatic renewal ({formatDisplayMoneyMinor(quote.renewalMinor, quote.currency, displayCurrency)}/yr)
                             </span>
                           </label>
                         </div>
@@ -395,10 +405,10 @@ function MultiCheckoutInner() {
 
                       <div className="text-right">
                         <div className="font-[family-name:var(--font-mono)] text-[18px] font-semibold tabular-nums text-[#4d7c0f]">
-                          {formatMoneyMinor(quote.totalMinor, quote.currency)}
+                          {formatDisplayMoneyMinor(quote.totalMinor, quote.currency, displayCurrency)}
                         </div>
                         <div className="text-[12px] text-[#737373]">
-                          Renews {formatMoneyMinor(quote.renewalMinor, quote.currency)}/yr
+                          Renews {formatDisplayMoneyMinor(quote.renewalMinor, quote.currency, displayCurrency)}/yr
                         </div>
                       </div>
                     </div>
@@ -491,7 +501,7 @@ function MultiCheckoutInner() {
                   {q.displayName} ({q.years}y)
                 </dt>
                 <dd className="shrink-0 font-mono font-medium tabular-nums text-[#171717]">
-                  {formatMoneyMinor(q.totalMinor, q.currency)}
+                  {formatDisplayMoneyMinor(q.totalMinor, q.currency, displayCurrency)}
                 </dd>
               </div>
             ))}
@@ -503,6 +513,11 @@ function MultiCheckoutInner() {
               {formattedTotal}
             </span>
           </div>
+          {displayCurrency !== 'USD' && (
+            <div className="mt-1 text-right text-[12px] font-medium text-[#525252]">
+              Final bill debited in USD: <span className="font-mono">{formattedBilledTotal}</span>
+            </div>
+          )}
 
           {submitError && (
             <div

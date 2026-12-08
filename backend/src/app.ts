@@ -12,6 +12,7 @@ import {
   DisableTotpSchema,
   EnableTotpSchema,
   ForgotPasswordEmailSchema,
+  LinkSocialAccountSchema,
   LoginRequestSchema,
   OrderSslSchema,
   OtpVerificationSchema,
@@ -26,6 +27,8 @@ import {
   UpdateNameserversSchema,
   UpdateProfileSchema,
   UpdateTldPricingRuleSchema,
+  UpdateUsernameSchema,
+  VerifyStepUpSchema,
   VerifyTwoFactorLoginSchema,
   type AuthUser,
 } from '@zoiko/shared';
@@ -40,6 +43,7 @@ import type { PricingService } from './services/pricing-service.js';
 import type { Store } from './store/types.js';
 
 const SESSION_COOKIE = 'zoiko_session';
+const STEP_UP_COOKIE = 'zoiko_stepup';
 
 const indexHtmlUrl = new URL('../public/index.html', import.meta.url);
 const loadIndexHtml = () => readFileSync(indexHtmlUrl, 'utf8');
@@ -184,6 +188,7 @@ export function buildApp(
       path === '/v1/admin/auth/login/verify-2fa' ||
       path === '/v1/auth/signup' ||
       path === '/v1/auth/signup/verify-otp' ||
+      path.startsWith('/v1/auth/step-up/') ||
       path.startsWith('/v1/auth/password')
     ) {
       return { bucket: `auth:${path}`, limit: 20, windowMs: 60_000 };
@@ -321,6 +326,207 @@ export function buildApp(
   app.get('/health', async () => ({ status: 'ok' }));
   app.get('/v1/health', async () => ({ status: 'ok' }));
 
+  const statusHistory: Array<{
+    checkedAt: string;
+    overall: 'operational' | 'degraded' | 'outage';
+    avgLatencyMs: number;
+  }> = [];
+  const statusIncidents: Array<{
+    id: string;
+    component: string;
+    status: 'degraded' | 'outage';
+    message: string;
+    detectedAt: string;
+  }> = [];
+
+  app.get('/v1/status', async () => {
+    const checkedAt = new Date().toISOString();
+    type ComponentStatus = 'operational' | 'degraded' | 'outage';
+    interface StatusComponent {
+      id: string;
+      name: string;
+      description: string;
+      group: 'Core Platform' | 'Domain & DNS Services' | 'Billing & Communications';
+      status: ComponentStatus;
+      latencyMs: number | null;
+      detail: string;
+    }
+
+    const components: StatusComponent[] = [];
+
+    // 1. Platform API & Auth
+    const apiStart = performance.now();
+    components.push({
+      id: 'platform-api',
+      name: 'Platform API & Authentication',
+      description: 'REST API, session management, 2FA, and account services',
+      group: 'Core Platform',
+      status: 'operational',
+      latencyMs: Math.max(1, Math.round(performance.now() - apiStart)),
+      detail: 'Responding normally',
+    });
+
+    // 2. Database Store (real query latency)
+    const dbStart = performance.now();
+    try {
+      if (adminStore) {
+        await adminStore.listPricingRules();
+      } else {
+        await service.listOrders('__status_probe__');
+      }
+      components.push({
+        id: 'database',
+        name: 'Database & Persistence',
+        description: 'PostgreSQL primary store, migrations, and session ledger',
+        group: 'Core Platform',
+        status: 'operational',
+        latencyMs: Math.max(1, Math.round(performance.now() - dbStart)),
+        detail: adminStore ? 'Database query succeeded' : 'Store responding',
+      });
+    } catch (err) {
+      components.push({
+        id: 'database',
+        name: 'Database & Persistence',
+        description: 'PostgreSQL primary store, migrations, and session ledger',
+        group: 'Core Platform',
+        status: 'outage',
+        latencyMs: Math.round(performance.now() - dbStart),
+        detail: err instanceof Error ? err.message : 'Database probe failed',
+      });
+    }
+
+    // 3. Domain Registrar & Availability Engine
+    const regStart = performance.now();
+    if (registrar?.getResellerStats) {
+      try {
+        const stats = await registrar.getResellerStats();
+        const regLatency = Math.max(1, Math.round(performance.now() - regStart));
+        components.push({
+          id: 'registrar',
+          name: 'Domain Registrar & Availability',
+          description: 'Live domain search, registration, renewals, and transfers',
+          group: 'Domain & DNS Services',
+          status: stats.connected ? 'operational' : 'degraded',
+          latencyMs: regLatency,
+          detail: stats.connected
+            ? `Registrar API connected (${stats.activeDomains} active domains)`
+            : 'Registrar connection degraded',
+        });
+      } catch (err) {
+        components.push({
+          id: 'registrar',
+          name: 'Domain Registrar & Availability',
+          description: 'Live domain search, registration, renewals, and transfers',
+          group: 'Domain & DNS Services',
+          status: 'degraded',
+          latencyMs: Math.round(performance.now() - regStart),
+          detail: err instanceof Error ? err.message : 'Registrar probe failed',
+        });
+      }
+    } else {
+      try {
+        await service.checkAvailability(['zoiko-health-probe.com']);
+        components.push({
+          id: 'registrar',
+          name: 'Domain Registrar & Availability',
+          description: 'Live domain search, registration, renewals, and transfers',
+          group: 'Domain & DNS Services',
+          status: 'operational',
+          latencyMs: Math.max(1, Math.round(performance.now() - regStart)),
+          detail: 'Availability adapter responding',
+        });
+      } catch (err) {
+        components.push({
+          id: 'registrar',
+          name: 'Domain Registrar & Availability',
+          description: 'Live domain search, registration, renewals, and transfers',
+          group: 'Domain & DNS Services',
+          status: 'degraded',
+          latencyMs: Math.round(performance.now() - regStart),
+          detail: err instanceof Error ? err.message : 'Availability probe failed',
+        });
+      }
+    }
+
+    // 4. DNS & SSL Management
+    components.push({
+      id: 'dns-ssl',
+      name: 'DNS & SSL Management',
+      description: 'Authoritative DNS records, DNSSEC, redirects, and SSL issuance',
+      group: 'Domain & DNS Services',
+      status: domainDnsService ? 'operational' : 'degraded',
+      latencyMs: null,
+      detail: domainDnsService ? 'DNS & SSL service active' : 'DNS service not configured',
+    });
+
+    // 5. Stripe Payment Gateway
+    const stripeConfigured = Boolean(paymentService?.isConfigured);
+    components.push({
+      id: 'payments',
+      name: 'Payment Processing (Stripe)',
+      description: 'Card authorization, capture, receipts, and webhook verification',
+      group: 'Billing & Communications',
+      status: stripeConfigured ? 'operational' : 'degraded',
+      latencyMs: null,
+      detail: stripeConfigured ? 'Stripe gateway configured' : 'Stripe gateway not configured',
+    });
+
+    // 6. Transactional Email (Resend)
+    const emailConfigured = Boolean(process.env.RESEND_API_KEY?.trim());
+    components.push({
+      id: 'email',
+      name: 'Transactional Email (Resend)',
+      description: 'Verification OTPs, security alerts, order receipts, and domain notices',
+      group: 'Billing & Communications',
+      status: emailConfigured ? 'operational' : 'degraded',
+      latencyMs: null,
+      detail: emailConfigured ? 'Resend delivery active' : 'Email API key not configured',
+    });
+
+    const hasOutage = components.some((c) => c.status === 'outage');
+    const hasDegraded = components.some((c) => c.status === 'degraded');
+    const overall: 'operational' | 'degraded' | 'outage' = hasOutage
+      ? 'outage'
+      : hasDegraded
+        ? 'degraded'
+        : 'operational';
+
+    const latencies = components
+      .map((c) => c.latencyMs)
+      .filter((v): v is number => typeof v === 'number');
+    const avgLatencyMs = latencies.length
+      ? Math.round(latencies.reduce((a, b) => a + b, 0) / latencies.length)
+      : 0;
+
+    statusHistory.push({ checkedAt, overall, avgLatencyMs });
+    if (statusHistory.length > 30) statusHistory.shift();
+
+    for (const comp of components) {
+      if (comp.status !== 'operational') {
+        const last = statusIncidents[0];
+        if (!last || last.component !== comp.name || last.message !== comp.detail) {
+          statusIncidents.unshift({
+            id: `${comp.id}-${Date.now()}`,
+            component: comp.name,
+            status: comp.status,
+            message: comp.detail,
+            detectedAt: checkedAt,
+          });
+          if (statusIncidents.length > 10) statusIncidents.pop();
+        }
+      }
+    }
+
+    return {
+      overall,
+      checkedAt,
+      uptimeSeconds: Math.floor(process.uptime()),
+      components,
+      recentChecks: [...statusHistory],
+      incidents: [...statusIncidents],
+    };
+  });
+
   app.get('/api', async () => ({
     service: 'Zoiko Domains API',
     registrar: 'Wholesale registrar sandbox',
@@ -399,8 +605,46 @@ export function buildApp(
     return { authenticated: true, user };
   });
 
+  function requireStepUp(req: FastifyRequest, user: AuthUser): void {
+    const status = authService.getStepUpStatus(user, readCookie(req, STEP_UP_COOKIE));
+    if (!status.verified) {
+      throw new ProblemError(
+        403,
+        'STEP_UP_REQUIRED',
+        "Verify it's you with a 6-digit code before making this change.",
+      );
+    }
+  }
+
+  app.get('/v1/auth/step-up/status', async (req) => {
+    const user = await requireSession(req);
+    return authService.getStepUpStatus(user, readCookie(req, STEP_UP_COOKIE));
+  });
+
+  app.post('/v1/auth/step-up/request-otp', async (req) => {
+    const user = await requireSession(req);
+    return authService.requestStepUpOtp(user.userId);
+  });
+
+  app.post('/v1/auth/step-up/verify', async (req, reply) => {
+    const user = await requireSession(req);
+    const body = VerifyStepUpSchema.parse(req.body);
+    const { stepUpToken, expiresAt, maxAgeSec } = await authService.verifyStepUp(user.userId, body);
+    const cookieParts = [
+      `${STEP_UP_COOKIE}=${encodeURIComponent(stepUpToken)}`,
+      'Path=/',
+      'HttpOnly',
+      'SameSite=Lax',
+      `Max-Age=${maxAgeSec}`,
+    ];
+    if (isProd) cookieParts.push('Secure');
+    reply.header('Set-Cookie', cookieParts.join('; '));
+    return { verified: true, expiresAt };
+  });
+
   app.patch('/v1/auth/profile', async (req) => {
     const user = await requireSession(req);
+    requireStepUp(req, user);
     const parsed = UpdateProfileSchema.parse(req.body);
     const updated = await authService.updateProfile(user.userId, parsed);
     return { user: updated };
@@ -408,6 +652,7 @@ export function buildApp(
 
   app.post('/v1/auth/password/change', async (req) => {
     const user = await requireSession(req);
+    requireStepUp(req, user);
     const parsed = ChangePasswordSchema.parse(req.body);
     await authService.changePassword(user.userId, parsed, readCookie(req, SESSION_COOKIE));
     return { ok: true };
@@ -449,6 +694,34 @@ export function buildApp(
     const body = DisableTotpSchema.parse(req.body);
     const updated = await authService.disableTotp(user.userId, body);
     return { user: updated };
+  });
+
+  app.put('/v1/account/username', async (req) => {
+    const user = await requireSession(req);
+    requireStepUp(req, user);
+    const body = UpdateUsernameSchema.parse(req.body);
+    const updated = await authService.updateUsername(user.userId, body.username);
+    return { user: updated };
+  });
+
+  app.get('/v1/account/social-logins', async (req) => {
+    const user = await requireSession(req);
+    const connections = await authService.listSocialConnections(user.userId);
+    return { connections };
+  });
+
+  app.post('/v1/account/social-logins/link', async (req) => {
+    const user = await requireSession(req);
+    const body = LinkSocialAccountSchema.parse(req.body);
+    const connection = await authService.linkSocialConnection(user.userId, body);
+    return { connection };
+  });
+
+  app.delete('/v1/account/social-logins/:connectionId', async (req) => {
+    const user = await requireSession(req);
+    const { connectionId } = req.params as { connectionId: string };
+    await authService.revokeSocialConnection(user.userId, connectionId);
+    return { ok: true };
   });
 
   app.post('/v1/auth/password-reset/request', async (req) => {

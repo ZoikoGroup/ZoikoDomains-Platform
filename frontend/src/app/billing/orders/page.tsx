@@ -3,12 +3,14 @@
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { ArrowRight } from 'lucide-react';
-import { formatMoneyMinor, type OrderDto } from '@zoiko/shared';
-import { PortalShell } from '@/features/portal/PortalShell';
+import { formatDisplayMoneyMinor, formatMoneyMinor, type OrderDto } from '@zoiko/shared';
+import { PortalShell, usePortal } from '@/features/portal/PortalShell';
 import { Loader } from '@/components/ui/Loader';
 import { listOrders } from '@/lib/domain-api';
 
 function OrdersContent() {
+  const { user } = usePortal();
+  const displayCurrency = user.defaultCurrency ?? 'USD';
   const [orders, setOrders] = useState<OrderDto[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -131,7 +133,12 @@ function OrdersContent() {
                       </span>
                     </td>
                     <td className="py-3 pr-4 font-[family-name:var(--font-mono)] tabular-nums text-[#171717]">
-                      {formatMoneyMinor(order.totalMinor, order.currency)}
+                      {formatDisplayMoneyMinor(order.totalMinor, order.currency, displayCurrency)}
+                      {displayCurrency !== 'USD' && order.currency === 'USD' && (
+                        <span className="ml-1.5 text-[11.5px] text-[#737373]">
+                          ({formatMoneyMinor(order.totalMinor, order.currency)})
+                        </span>
+                      )}
                     </td>
                     <td className="py-3 pr-4 font-[family-name:var(--font-mono)] text-[12px] text-[#737373]">
                       {new Date(order.createdAt).toLocaleDateString()}

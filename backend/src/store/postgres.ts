@@ -14,11 +14,13 @@ import type {
   DomainSslCertDto,
   EmailPreferencesDto,
   NotificationDto,
+  OAuthConnectionDto,
   OrderDto,
   OrderFulfillmentState,
   OrderPaymentState,
   PricingRoundingMode,
   QuoteDto,
+  SocialProvider,
   TldPricingRuleDto,
   UpdateEmailPreferencesInput,
 } from '@zoiko/shared';
@@ -46,8 +48,8 @@ import {
 const OP_COLUMNS = `operation_id, tenant_id, idempotency_key, request_hash, action, name_alabel, domain_id,
   account_id, state, years, price_minor, currency, external_ref, reason, version, created_at, updated_at`;
 
-const USER_COLUMNS = `user_id, tenant_id, customer_id, email, password_hash, display_name, first_name, last_name,
-  account_type, company_name, country, phone, address_line1, city, state_region, postal_code,
+const USER_COLUMNS = `user_id, tenant_id, customer_id, email, username, password_hash, password_updated_at, display_name, first_name, last_name,
+  account_type, company_name, country, phone, secondary_phone, default_currency, address_line1, city, state_region, postal_code,
   email_verified, onboarding_completed, two_factor_enabled, two_factor_method, totp_secret, role, stripe_customer_id, created_at, updated_at`;
 
 const QUOTE_COLUMNS = `quote_id, tenant_id, user_id, domain_alabel, domain_ulabel, tld, operation, years,
@@ -630,13 +632,112 @@ export class PostgresStore implements Store {
     return r.rows[0] ? mapUser(r.rows[0]) : null;
   }
 
+  async findUserByUsername(username: string): Promise<StoredUser | null> {
+    const r = await this.pool.query(
+      `SELECT ${USER_COLUMNS} FROM users WHERE LOWER(username) = LOWER($1) LIMIT 1`,
+      [username.trim()],
+    );
+    return r.rows[0] ? mapUser(r.rows[0]) : null;
+  }
+
+  async listOAuthConnections(userId: string): Promise<OAuthConnectionDto[]> {
+    const r = await this.pool.query(
+      `SELECT connection_id, provider, provider_email, display_name, connected_at, last_used_at
+       FROM oauth_connections
+       WHERE user_id = $1 AND revoked_at IS NULL
+       ORDER BY connected_at DESC`,
+      [userId],
+    );
+    return r.rows.map((row) => ({
+      connectionId: String(row.connection_id),
+      provider: row.provider as SocialProvider,
+      providerEmail: String(row.provider_email),
+      displayName: (row.display_name as string | null) ?? null,
+      connectedAt: new Date(row.connected_at as string).toISOString(),
+      lastUsedAt: row.last_used_at ? new Date(row.last_used_at as string).toISOString() : null,
+    }));
+  }
+
+  async upsertOAuthConnection(input: {
+    userId: string;
+    provider: SocialProvider;
+    providerUserId: string;
+    providerEmail: string;
+    displayName?: string | null;
+  }): Promise<OAuthConnectionDto> {
+    const existing = await this.pool.query(
+      `SELECT connection_id FROM oauth_connections
+       WHERE user_id = $1 AND provider = $2 AND revoked_at IS NULL
+       LIMIT 1`,
+      [input.userId, input.provider],
+    );
+    if (existing.rows[0]) {
+      const r = await this.pool.query(
+        `UPDATE oauth_connections
+         SET provider_user_id = $2,
+             provider_email = $3,
+             display_name = COALESCE($4, display_name),
+             last_used_at = now()
+         WHERE connection_id = $1
+         RETURNING connection_id, provider, provider_email, display_name, connected_at, last_used_at`,
+        [
+          existing.rows[0].connection_id,
+          input.providerUserId,
+          input.providerEmail.trim().toLowerCase(),
+          input.displayName ?? null,
+        ],
+      );
+      const row = r.rows[0]!;
+      return {
+        connectionId: String(row.connection_id),
+        provider: row.provider as SocialProvider,
+        providerEmail: String(row.provider_email),
+        displayName: (row.display_name as string | null) ?? null,
+        connectedAt: new Date(row.connected_at as string).toISOString(),
+        lastUsedAt: row.last_used_at ? new Date(row.last_used_at as string).toISOString() : null,
+      };
+    }
+
+    const r = await this.pool.query(
+      `INSERT INTO oauth_connections (user_id, provider, provider_user_id, provider_email, display_name, last_used_at)
+       VALUES ($1, $2, $3, $4, $5, now())
+       RETURNING connection_id, provider, provider_email, display_name, connected_at, last_used_at`,
+      [
+        input.userId,
+        input.provider,
+        input.providerUserId,
+        input.providerEmail.trim().toLowerCase(),
+        input.displayName ?? null,
+      ],
+    );
+    const row = r.rows[0]!;
+    return {
+      connectionId: String(row.connection_id),
+      provider: row.provider as SocialProvider,
+      providerEmail: String(row.provider_email),
+      displayName: (row.display_name as string | null) ?? null,
+      connectedAt: new Date(row.connected_at as string).toISOString(),
+      lastUsedAt: row.last_used_at ? new Date(row.last_used_at as string).toISOString() : null,
+    };
+  }
+
+  async revokeOAuthConnection(userId: string, connectionId: string): Promise<boolean> {
+    const r = await this.pool.query(
+      `UPDATE oauth_connections
+       SET revoked_at = now()
+       WHERE user_id = $1 AND connection_id = $2 AND revoked_at IS NULL`,
+      [userId, connectionId],
+    );
+    return (r.rowCount ?? 0) > 0;
+  }
+
   async createUser(input: CreateUserInput): Promise<StoredUser> {
     const r = await this.pool.query(
       `INSERT INTO users (
-         tenant_id, customer_id, email, password_hash, display_name, first_name, last_name,
+         tenant_id, customer_id, email, password_hash, password_updated_at, display_name, first_name, last_name,
          account_type, company_name, country, phone, address_line1, city, state_region,
          postal_code, email_verified, onboarding_completed, two_factor_enabled, two_factor_method
-       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
+       ) VALUES ($1,$2,$3,$4,now(),$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
        RETURNING ${USER_COLUMNS}`,
       [
         input.tenantId,
@@ -689,6 +790,10 @@ export class PostgresStore implements Store {
          role = $20,
          stripe_customer_id = $21,
          totp_secret = $22,
+         secondary_phone = $23,
+         default_currency = $24,
+         username = $25,
+         password_updated_at = $26,
          updated_at = now()
        WHERE user_id = $1
        RETURNING ${USER_COLUMNS}`,
@@ -715,6 +820,10 @@ export class PostgresStore implements Store {
         patch.role ?? current.role,
         patch.stripeCustomerId === null ? null : (patch.stripeCustomerId ?? current.stripeCustomerId ?? null),
         patch.totpSecret === null ? null : (patch.totpSecret ?? current.totpSecret ?? null),
+        patch.secondaryPhone === null ? null : (patch.secondaryPhone ?? current.secondaryPhone ?? null),
+        patch.defaultCurrency ?? current.defaultCurrency ?? 'USD',
+        patch.username === null ? null : (patch.username ?? current.username ?? null),
+        patch.passwordUpdatedAt === null ? null : (patch.passwordUpdatedAt ?? current.passwordUpdatedAt ?? null),
       ],
     );
     return mapUser(r.rows[0]!);
@@ -821,7 +930,7 @@ export class PostgresStore implements Store {
 
   async createOtpChallenge(input: {
     email: string;
-    purpose: 'signup_verify' | 'password_reset';
+    purpose: 'signup_verify' | 'password_reset' | 'step_up';
     codeHash: string;
     expiresAt: string;
   }): Promise<void> {
@@ -833,7 +942,7 @@ export class PostgresStore implements Store {
 
   async getLatestOtpChallenge(
     email: string,
-    purpose: 'signup_verify' | 'password_reset',
+    purpose: 'signup_verify' | 'password_reset' | 'step_up',
   ): Promise<StoredOtpChallenge | null> {
     const r = await this.pool.query(
       `SELECT challenge_id, email, purpose, code_hash, attempts, expires_at, consumed_at, created_at
@@ -1461,7 +1570,11 @@ function mapUser(row: Record<string, unknown>): StoredUser {
     tenantId: String(row.tenant_id),
     customerId: (row.customer_id as string | null) ?? undefined,
     email: String(row.email),
+    username: (row.username as string | null) ?? undefined,
     passwordHash: String(row.password_hash),
+    passwordUpdatedAt: row.password_updated_at
+      ? new Date(row.password_updated_at as string).toISOString()
+      : new Date(row.created_at as string).toISOString(),
     displayName: String(row.display_name),
     firstName: (row.first_name as string | null) ?? undefined,
     lastName: (row.last_name as string | null) ?? undefined,
@@ -1469,6 +1582,8 @@ function mapUser(row: Record<string, unknown>): StoredUser {
     companyName: (row.company_name as string | null) ?? undefined,
     country: (row.country as string | null) ?? undefined,
     phone: (row.phone as string | null) ?? undefined,
+    secondaryPhone: (row.secondary_phone as string | null) ?? undefined,
+    defaultCurrency: (row.default_currency as string | null) ?? 'USD',
     addressLine1: (row.address_line1 as string | null) ?? undefined,
     city: (row.city as string | null) ?? undefined,
     stateRegion: (row.state_region as string | null) ?? undefined,

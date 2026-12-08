@@ -4,7 +4,7 @@ import React, { Suspense, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { RefreshCw, RotateCw } from 'lucide-react';
-import { formatMoneyMinor } from '@zoiko/shared';
+import { formatDisplayMoneyMinor } from '@zoiko/shared';
 import { Button } from '@/components/ui/Button';
 import { Loader } from '@/components/ui/Loader';
 import { PortalShell, usePortal } from '@/features/portal/PortalShell';
@@ -57,7 +57,8 @@ function RenewalsContent() {
   const searchParams = useSearchParams();
   const activeTab: RenewalsTab = searchParams.get('tab') === 'auto' ? 'auto' : 'upcoming';
 
-  const { refreshNotifications, notify } = usePortal();
+  const { user, refreshNotifications, notify } = usePortal();
+  const displayCurrency = user.defaultCurrency ?? 'USD';
 
   const [domains, setDomains] = useState<ManagedDomainDto[]>([]);
   const [operations, setOperations] = useState<OperationDto[]>([]);
@@ -389,7 +390,7 @@ function RenewalsContent() {
                           </span>
                         </td>
                         <td className="py-3 pr-4 font-[family-name:var(--font-mono)] tabular-nums text-[#171717]">
-                          {formatMoneyMinor(op.price.amountMinor, op.price.currency)}
+                          {formatDisplayMoneyMinor(op.price.amountMinor, op.price.currency, displayCurrency)}
                         </td>
                         <td className="py-3 pr-4 text-[#525252]">{op.reason ?? 'Completed'}</td>
                         <td className="py-3 text-right">

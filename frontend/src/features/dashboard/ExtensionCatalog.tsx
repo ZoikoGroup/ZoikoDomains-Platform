@@ -32,11 +32,12 @@ import {
   fetchCatalogTlds,
   type AvailabilityResultDto,
 } from '@/lib/domain-api';
+import { usePortal } from '@/features/portal/PortalShell';
 import {
   EXTENSION_CATEGORIES,
   EXTENSIONS_CATALOG,
   findTldPolicy,
-  formatMoneyMinor,
+  formatDisplayMoneyMinor,
   type DomainExtension,
   type ExtensionCategory,
 } from '@zoiko/shared';
@@ -189,6 +190,12 @@ interface ExtensionCatalogProps {
 }
 
 export function ExtensionCatalog({ launchQuery }: ExtensionCatalogProps) {
+  const { user } = usePortal();
+  const displayCurrency = user.defaultCurrency ?? 'USD';
+  const formatPrice = (amountMinor: number, sourceCurrency = 'USD') =>
+    formatDisplayMoneyMinor(amountMinor, sourceCurrency, displayCurrency);
+  const formatTerm = (term: string) =>
+    displayCurrency === 'USD' ? term : term.replace(/^USD\b/, displayCurrency);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   const [catalog, setCatalog] = useState<DomainExtension[]>(EXTENSIONS_CATALOG);
@@ -568,12 +575,12 @@ export function ExtensionCatalog({ launchQuery }: ExtensionCatalogProps) {
                           <>
                             <div className="text-left sm:text-right">
                               <div className="text-[22px] font-semibold tabular-nums leading-tight text-[#171717]">
-                                {formatMoneyMinor(estTotal, item.purchasePrice.currency)}
+                                {formatPrice(estTotal, item.purchasePrice.currency)}
                               </div>
                               <div className="text-[12px] text-[#525252]">
                                 for {minYears} {minYears === 1 ? 'year' : 'years'}
                                 {policy && item.purchasePrice.currency === 'USD'
-                                  ? ` · renews ${formatMoneyMinor(policy.renewalMinor)}/yr`
+                                  ? ` · renews ${formatPrice(policy.renewalMinor)}/yr`
                                   : ''}
                               </div>
                             </div>
@@ -713,7 +720,7 @@ export function ExtensionCatalog({ launchQuery }: ExtensionCatalogProps) {
                             <>
                               <div className="text-right">
                                 <div className="text-[15px] font-semibold tabular-nums text-[#171717]">
-                                  {formatMoneyMinor(estTotal, item.purchasePrice.currency)}
+                                  {formatPrice(estTotal, item.purchasePrice.currency)}
                                 </div>
                                 <div className="text-[11px] text-[#737373]">
                                   {minYears} {minYears === 1 ? 'yr' : 'yrs'}
@@ -888,10 +895,10 @@ export function ExtensionCatalog({ launchQuery }: ExtensionCatalogProps) {
                     Registration
                   </span>
                   <div className="font-[family-name:var(--font-sans)] text-[16px] font-semibold tabular-nums leading-tight text-[#171717]">
-                    {formatMoneyMinor(ext.registrationMinor)}
+                    {formatPrice(ext.registrationMinor)}
                   </div>
                   <div className="mt-0.5 text-[12px] leading-[16px] text-[#737373]">
-                    {ext.registrationTerm}
+                    {formatTerm(ext.registrationTerm)}
                   </div>
                   {ext.registrationNote && (
                     <div className="mt-0.5 text-[11.5px] italic leading-[15px] text-[#737373]">
@@ -906,10 +913,10 @@ export function ExtensionCatalog({ launchQuery }: ExtensionCatalogProps) {
                     Renewal
                   </span>
                   <div className="text-[16px] font-semibold tabular-nums leading-tight text-[#171717]">
-                    {formatMoneyMinor(ext.renewalMinor)}
+                    {formatPrice(ext.renewalMinor)}
                   </div>
                   <div className="mt-0.5 text-[12px] leading-[16px] text-[#737373]">
-                    {ext.renewalTerm}
+                    {formatTerm(ext.renewalTerm)}
                   </div>
                 </div>
 
@@ -919,10 +926,10 @@ export function ExtensionCatalog({ launchQuery }: ExtensionCatalogProps) {
                     Transfer
                   </span>
                   <div className="text-[16px] font-semibold tabular-nums leading-tight text-[#171717]">
-                    {ext.transferMinor === 0 ? 'Free' : formatMoneyMinor(ext.transferMinor)}
+                    {ext.transferMinor === 0 ? 'Free' : formatPrice(ext.transferMinor)}
                   </div>
                   <div className="mt-0.5 text-[12px] leading-[16px] text-[#737373]">
-                    {ext.transferTerm}
+                    {formatTerm(ext.transferTerm)}
                   </div>
                 </div>
 
@@ -999,19 +1006,19 @@ export function ExtensionCatalog({ launchQuery }: ExtensionCatalogProps) {
               <div>
                 <dt className="text-[11px] font-medium uppercase text-[#737373]">Registration</dt>
                 <dd className="mt-1 text-[15px] font-semibold tabular-nums text-[#171717]">
-                  {formatMoneyMinor(detailsExt.registrationMinor)}
+                  {formatPrice(detailsExt.registrationMinor)}
                 </dd>
               </div>
               <div>
                 <dt className="text-[11px] font-medium uppercase text-[#737373]">Renewal</dt>
                 <dd className="mt-1 text-[15px] font-semibold tabular-nums text-[#171717]">
-                  {formatMoneyMinor(detailsExt.renewalMinor)}
+                  {formatPrice(detailsExt.renewalMinor)}
                 </dd>
               </div>
               <div>
                 <dt className="text-[11px] font-medium uppercase text-[#737373]">Transfer</dt>
                 <dd className="mt-1 text-[15px] font-semibold tabular-nums text-[#171717]">
-                  {detailsExt.transferMinor === 0 ? 'Free' : formatMoneyMinor(detailsExt.transferMinor)}
+                  {detailsExt.transferMinor === 0 ? 'Free' : formatPrice(detailsExt.transferMinor)}
                 </dd>
               </div>
             </dl>

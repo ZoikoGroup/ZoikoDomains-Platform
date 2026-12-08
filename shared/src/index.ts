@@ -687,6 +687,13 @@ export const UpdateProfileSchema = z
     city: z.string().trim().min(1, 'Select or enter your city').max(80),
     stateRegion: z.string().trim().min(1, 'Select or enter state or region').max(80),
     postalCode: z.string().trim().max(24),
+    secondaryPhone: z
+      .string()
+      .trim()
+      .max(32, 'Secondary phone number is too long')
+      .regex(/^(|\+?[0-9\s()-]{6,25})$/, 'Enter a valid secondary phone number')
+      .optional(),
+    defaultCurrency: z.enum(['USD', 'EUR', 'GBP', 'INR', 'CAD', 'AUD']).optional(),
   })
   .superRefine((val, ctx) => {
     const localDigits = val.phoneNumber.replace(/\D/g, '');
@@ -753,12 +760,15 @@ export interface AuthUser {
   customerId?: string;
   email: string;
   displayName: string;
+  username?: string;
   firstName?: string;
   lastName?: string;
   accountType?: 'personal' | 'business';
   companyName?: string;
   country?: string;
   phone?: string;
+  secondaryPhone?: string;
+  defaultCurrency?: string;
   addressLine1?: string;
   city?: string;
   stateRegion?: string;
@@ -768,6 +778,7 @@ export interface AuthUser {
   twoFactorEnabled: boolean;
   twoFactorMethod?: 'authenticator' | 'sms';
   totpConfigured?: boolean;
+  passwordUpdatedAt?: string;
   role?: 'customer' | 'admin';
   isFirstLogin?: boolean;
   authProvider: 'zoiko-id-stub' | 'zoiko-id-oidc' | 'google' | 'github';
@@ -789,6 +800,48 @@ export const DisableTotpSchema = z.object({
   code: z.string().regex(/^\d{6}$/, 'Enter a 6-digit authenticator code'),
 });
 export type DisableTotpInput = z.infer<typeof DisableTotpSchema>;
+
+export const UpdateUsernameSchema = z.object({
+  username: z
+    .string()
+    .trim()
+    .min(3, 'Username must be at least 3 characters')
+    .max(32, 'Username cannot exceed 32 characters')
+    .regex(/^[a-zA-Z0-9._-]+$/, 'Use letters, numbers, dots, underscores, or hyphens only'),
+});
+export type UpdateUsernameInput = z.infer<typeof UpdateUsernameSchema>;
+
+export type SocialProvider = 'google' | 'github';
+
+export const LinkSocialAccountSchema = z.object({
+  provider: z.enum(['google', 'github']),
+  providerEmail: z.string().trim().email('Enter a valid email address'),
+  displayName: z.string().trim().max(80).optional(),
+});
+export type LinkSocialAccountInput = z.infer<typeof LinkSocialAccountSchema>;
+
+export interface OAuthConnectionDto {
+  connectionId: string;
+  provider: SocialProvider;
+  providerEmail: string;
+  displayName?: string | null;
+  connectedAt: string;
+  lastUsedAt?: string | null;
+}
+
+export type StepUpMethod = 'email_otp' | 'totp';
+
+export const VerifyStepUpSchema = z.object({
+  method: z.enum(['email_otp', 'totp']),
+  code: z.string().trim().regex(/^\d{6}$/, 'Enter the 6-digit verification code'),
+});
+export type VerifyStepUpInput = z.infer<typeof VerifyStepUpSchema>;
+
+export interface StepUpStatusDto {
+  verified: boolean;
+  expiresAt?: string | null;
+  availableMethods: StepUpMethod[];
+}
 
 export interface AuthSessionResponse {
   authenticated: boolean;
@@ -1737,11 +1790,38 @@ export function findTldPolicy(domainName: string): DomainExtension | undefined {
   return SORTED_BY_SUFFIX_LEN.find((ext) => clean === ext.tld || clean.endsWith(ext.tld));
 }
 
+export const USD_DISPLAY_RATES: Record<string, number> = {
+  USD: 1,
+  INR: 85,
+  EUR: 0.92,
+  GBP: 0.79,
+  CAD: 1.38,
+  AUD: 1.54,
+};
+
 export function formatMoneyMinor(amountMinor: number, currency = 'USD'): string {
   const value = (amountMinor / 100).toFixed(2);
   if (currency === 'USD') return `$${value}`;
   if (currency === 'GBP') return `£${value}`;
   if (currency === 'EUR') return `€${value}`;
   if (currency === 'INR') return `₹${value}`;
+  if (currency === 'CAD') return `CA$${value}`;
+  if (currency === 'AUD') return `A$${value}`;
   return `${value} ${currency}`;
+}
+
+export function formatDisplayMoneyMinor(
+  amountMinor: number,
+  sourceCurrency = 'USD',
+  displayCurrency = 'USD',
+): string {
+  const src = sourceCurrency.toUpperCase();
+  const target = displayCurrency.toUpperCase();
+  if (src === target || src !== 'USD') {
+    return formatMoneyMinor(amountMinor, src);
+  }
+  const rate = USD_DISPLAY_RATES[target];
+  if (!rate) return formatMoneyMinor(amountMinor, src);
+  const convertedMinor = Math.round(amountMinor * rate);
+  return formatMoneyMinor(convertedMinor, target);
 }

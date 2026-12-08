@@ -13,12 +13,12 @@ import {
   Tag,
   Trash2,
 } from 'lucide-react';
-import { findTldPolicy, formatMoneyMinor } from '@zoiko/shared';
+import { findTldPolicy, formatDisplayMoneyMinor, formatMoneyMinor } from '@zoiko/shared';
 import { Button } from '@/components/ui/Button';
 import { Loader } from '@/components/ui/Loader';
 import { PurchaseStepper } from '@/features/dashboard/PurchaseStepper';
 import { RequirementsBadge } from '@/features/dashboard/RequirementsBadge';
-import { PortalShell } from '@/features/portal/PortalShell';
+import { PortalShell, usePortal } from '@/features/portal/PortalShell';
 import {
   clearCartDomains,
   getCartItems,
@@ -84,6 +84,8 @@ function CartContent() {
     return subscribeCart(() => setItems(getCartItems()));
   }, []);
 
+  const { user } = usePortal();
+  const displayCurrency = user.defaultCurrency ?? 'USD';
   const totalsByCurrency = useMemo(() => summarizeCartByCurrency(items), [items]);
 
   async function handleContinueToCheckout() {
@@ -248,7 +250,7 @@ function CartContent() {
                           <p className="mt-2.5 text-[12.5px] text-[#525252]">
                             Renews {formatRenewalMonthYear(item.years)}
                             {policy && item.currency === 'USD'
-                              ? ` for ${formatMoneyMinor(policy.renewalMinor)}/yr`
+                              ? ` for ${formatDisplayMoneyMinor(policy.renewalMinor, 'USD', displayCurrency)}/yr`
                               : ''}
                           </p>
                         </div>
@@ -257,10 +259,10 @@ function CartContent() {
                       <div className="flex flex-col items-end justify-between gap-3">
                         <div className="text-right">
                           <div className="font-[family-name:var(--font-mono)] text-[19px] font-semibold tabular-nums text-[#4d7c0f]">
-                            {formatMoneyMinor(subtotal, item.currency)}
+                            {formatDisplayMoneyMinor(subtotal, item.currency, displayCurrency)}
                           </div>
                           <div className="text-[12px] text-[#737373]">
-                            {formatMoneyMinor(item.unitPriceMinor, item.currency)} / yr
+                            {formatDisplayMoneyMinor(item.unitPriceMinor, item.currency, displayCurrency)} / yr
                           </div>
                         </div>
                         <button
@@ -338,10 +340,16 @@ function CartContent() {
               <span className="text-[16px] font-semibold text-[#171717]">Subtotal</span>
               <span className="font-[family-name:var(--font-mono)] text-[22px] font-semibold tabular-nums text-[#4d7c0f]">
                 {totalsByCurrency
-                  .map((t) => formatMoneyMinor(t.totalMinor, t.currency))
+                  .map((t) => formatDisplayMoneyMinor(t.totalMinor, t.currency, displayCurrency))
                   .join(' + ')}
               </span>
             </div>
+            {displayCurrency !== 'USD' && (
+              <p className="mt-1 text-[12px] font-medium text-[#525252]">
+                Final bill will be debited in USD (
+                {totalsByCurrency.map((t) => formatMoneyMinor(t.totalMinor, t.currency)).join(' + ')})
+              </p>
+            )}
             <p className="mt-1 text-[12px] text-[#737373]">
               Subtotal does not include applicable taxes and fees
             </p>

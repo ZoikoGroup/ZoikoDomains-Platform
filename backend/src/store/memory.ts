@@ -14,11 +14,13 @@ import type {
   DomainSslCertDto,
   EmailPreferencesDto,
   NotificationDto,
+  OAuthConnectionDto,
   OrderDto,
   OrderFulfillmentState,
   OrderPaymentState,
   PricingRoundingMode,
   QuoteDto,
+  SocialProvider,
   TldPricingRuleDto,
   UpdateEmailPreferencesInput,
 } from '@zoiko/shared';
@@ -68,6 +70,10 @@ export class MemoryStore implements Store {
   >();
   readonly otpChallenges: StoredOtpChallenge[] = [];
   readonly twoFactorChallenges = new Map<string, StoredTwoFactorChallenge>();
+  readonly oauthConnections = new Map<
+    string,
+    OAuthConnectionDto & { userId: string; providerUserId: string; revokedAt: string | null }
+  >();
   readonly quotes = new Map<string, QuoteDto>();
   readonly orders = new Map<
     string,
@@ -569,6 +575,63 @@ export class MemoryStore implements Store {
     return null;
   }
 
+  async findUserByUsername(username: string): Promise<StoredUser | null> {
+    const clean = username.trim().toLowerCase();
+    for (const u of this.users.values()) {
+      if (u.username && u.username.toLowerCase() === clean) return { ...u };
+    }
+    return null;
+  }
+
+  async listOAuthConnections(userId: string): Promise<OAuthConnectionDto[]> {
+    return [...this.oauthConnections.values()]
+      .filter((c) => c.userId === userId && !c.revokedAt)
+      .sort((a, b) => b.connectedAt.localeCompare(a.connectedAt))
+      .map(({ userId: _u, providerUserId: _p, revokedAt: _r, ...dto }) => ({ ...dto }));
+  }
+
+  async upsertOAuthConnection(input: {
+    userId: string;
+    provider: SocialProvider;
+    providerUserId: string;
+    providerEmail: string;
+    displayName?: string | null;
+  }): Promise<OAuthConnectionDto> {
+    const now = new Date().toISOString();
+    for (const existing of this.oauthConnections.values()) {
+      if (existing.userId === input.userId && existing.provider === input.provider && !existing.revokedAt) {
+        existing.providerUserId = input.providerUserId;
+        existing.providerEmail = input.providerEmail.trim().toLowerCase();
+        existing.displayName = input.displayName ?? existing.displayName ?? null;
+        existing.lastUsedAt = now;
+        const { userId: _u, providerUserId: _p, revokedAt: _r, ...dto } = existing;
+        return { ...dto };
+      }
+    }
+    const connectionId = randomUUID();
+    const record = {
+      connectionId,
+      userId: input.userId,
+      provider: input.provider,
+      providerUserId: input.providerUserId,
+      providerEmail: input.providerEmail.trim().toLowerCase(),
+      displayName: input.displayName ?? null,
+      connectedAt: now,
+      lastUsedAt: now,
+      revokedAt: null,
+    };
+    this.oauthConnections.set(connectionId, record);
+    const { userId: _u, providerUserId: _p, revokedAt: _r, ...dto } = record;
+    return { ...dto };
+  }
+
+  async revokeOAuthConnection(userId: string, connectionId: string): Promise<boolean> {
+    const c = this.oauthConnections.get(connectionId);
+    if (!c || c.userId !== userId || c.revokedAt) return false;
+    c.revokedAt = new Date().toISOString();
+    return true;
+  }
+
   async createUser(input: CreateUserInput): Promise<StoredUser> {
     const email = input.email.trim().toLowerCase();
     if (await this.findUserByEmail(email)) {
@@ -597,6 +660,7 @@ export class MemoryStore implements Store {
       role: input.role ?? 'customer',
       twoFactorEnabled: Boolean(input.twoFactorEnabled),
       twoFactorMethod: input.twoFactorMethod,
+      passwordUpdatedAt: now,
       isFirstLogin: false,
       authProvider: 'zoiko-id-oidc',
       createdAt: now,
@@ -619,6 +683,10 @@ export class MemoryStore implements Store {
     if (patch.companyName !== undefined) u.companyName = patch.companyName;
     if (patch.country !== undefined) u.country = patch.country;
     if (patch.phone !== undefined) u.phone = patch.phone;
+    if (patch.secondaryPhone !== undefined) {
+      u.secondaryPhone = patch.secondaryPhone ?? undefined;
+    }
+    if (patch.defaultCurrency !== undefined) u.defaultCurrency = patch.defaultCurrency;
     if (patch.addressLine1 !== undefined) u.addressLine1 = patch.addressLine1;
     if (patch.city !== undefined) u.city = patch.city;
     if (patch.stateRegion !== undefined) u.stateRegion = patch.stateRegion;
@@ -632,6 +700,10 @@ export class MemoryStore implements Store {
     if (patch.role !== undefined) u.role = patch.role;
     if (patch.stripeCustomerId !== undefined) u.stripeCustomerId = patch.stripeCustomerId;
     if (patch.totpSecret !== undefined) u.totpSecret = patch.totpSecret ?? null;
+    if (patch.username !== undefined) u.username = patch.username ?? undefined;
+    if (patch.passwordUpdatedAt !== undefined) {
+      u.passwordUpdatedAt = patch.passwordUpdatedAt ?? undefined;
+    }
     u.updatedAt = new Date().toISOString();
     return { ...u };
   }
@@ -716,7 +788,7 @@ export class MemoryStore implements Store {
 
   async createOtpChallenge(input: {
     email: string;
-    purpose: 'signup_verify' | 'password_reset';
+    purpose: 'signup_verify' | 'password_reset' | 'step_up';
     codeHash: string;
     expiresAt: string;
   }): Promise<void> {
@@ -734,7 +806,7 @@ export class MemoryStore implements Store {
 
   async getLatestOtpChallenge(
     email: string,
-    purpose: 'signup_verify' | 'password_reset',
+    purpose: 'signup_verify' | 'password_reset' | 'step_up',
   ): Promise<StoredOtpChallenge | null> {
     const clean = email.trim().toLowerCase();
     for (let i = this.otpChallenges.length - 1; i >= 0; i--) {
