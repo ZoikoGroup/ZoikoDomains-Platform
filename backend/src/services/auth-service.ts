@@ -635,23 +635,21 @@ export class AuthService {
     return this.store.listOAuthConnections(userId);
   }
 
+  /**
+   * Linking requires proving ownership of the provider account through a real OAuth
+   * authorization-code flow. Accepting a typed email (the previous behaviour) let anyone
+   * attach someone else's identity, so linking is refused until OAuth/Zoiko iD is wired.
+   */
   async linkSocialConnection(
-    userId: string,
+    _userId: string,
     input: LinkSocialAccountInput,
   ): Promise<OAuthConnectionDto> {
-    const parsed = LinkSocialAccountSchema.parse(input);
-    const email = parsed.providerEmail.trim().toLowerCase();
-    const providerUserId = createHash('sha256')
-      .update(`${parsed.provider}:${email}`)
-      .digest('hex')
-      .slice(0, 24);
-    return this.store.upsertOAuthConnection({
-      userId,
-      provider: parsed.provider,
-      providerUserId,
-      providerEmail: email,
-      displayName: parsed.displayName?.trim() || null,
-    });
+    LinkSocialAccountSchema.parse(input);
+    throw new ProblemError(
+      501,
+      'SOCIAL_LOGIN_UNAVAILABLE',
+      'Social sign-in is not available yet. It will arrive with Zoiko iD single sign-on.',
+    );
   }
 
   async revokeSocialConnection(userId: string, connectionId: string): Promise<void> {

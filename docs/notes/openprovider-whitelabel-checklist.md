@@ -8,19 +8,23 @@
 - [x] Dedicated API access enabled on Openprovider live account
 - [x] `dns-zoiko` nameserver group created in `cp.openprovider.eu`
 - [x] Cloudflare `A`/`AAAA` records added for `ns1`, `ns2`, `ns3.zoikodomains.com`
-- [x] **Branded Domain Authentication** (`zoikodomains.com`) configured
 - [x] **Email Verification Branding (`ive`)** saved & activated (`no-reply@zoikodomains.com`, `Zoiko Domains`)
+- [x] **Whois Data Reminder (`wdrp`)** saved & activated
+- [x] **FOA branding** saved & activated (`no-reply@zoikodomains.com`, `Zoiko Domains`, `TAC-URL: https://zoikodomains.com/terms`)
+- [x] **TCN**, **ERRP**, and **Trade confirmation** email templates saved & activated
+- [x] **WPP (WHOIS Privacy Protection)** contract signed under **Account → Contracts**
 
 ### Remaining (Pre-Launch)
-- [ ] Activate **Whois Data Reminder (`wdrp`)**, **FOA**, **ERRP**, and **Trade confirmation** email templates
-- [ ] Accept **WPP (WHOIS Privacy Protection)** contract under **Account → Contracts**
+- [ ] Sign registry contracts under **Account → Contracts** for priority TLDs you sell (`.com`, `.net`, `.org`, `.io`, `.co`, `.ai`, `.app`, `.dev`, `.in`, `.uk`, `.eu`)
 - [ ] Request Openprovider support to switch live account currency from **GBP (£)** to **USD ($)** before funding
 - [ ] Codebase: Create per-customer contact handles (`POST /customers`) and clean default DNS records on registration
 
 ### Deferred / Post-GCP Deployment (Marked Later)
+- [ ] **Branded Domain Authentication (`zoikodomains.com`)** — add DNS records in Cloudflare (grey cloud) and click Verify in Openprovider *(marked Later)*
 - [ ] **Enable 2FA** on Openprovider Control Panel login *(marked Later — mandatory Jan 11)*
 - [ ] **GoDaddy Glue Records (Host names)** & **PowerDNS on 2 GCP `e2-micro` VMs** (`IP_1`, `IP_2`), then update `dns-zoiko` + Cloudflare IPs and set `OPENPROVIDER_NS_GROUP=dns-zoiko`
 - [ ] Update Email Verification **Confirmation link** to `https://zoikodomains.com/verify-contact?email=%%email%%&authCode=%%authCode%%`
+- [ ] Update FOA Transfer **Confirmation link** to `https://zoikodomains.com/transfer-confirm?domainId=%%domainId%%&authCode=%%authCode%%&domain=%%domain%%`
 - [ ] Enable **API IP Allowlisting** in Openprovider for production GCP static egress IP
 - [ ] Fund live Openprovider wallet & activate **Basic S Membership** when launching live
 

@@ -189,7 +189,9 @@ function OrdersContent() {
                               ? 'Not charged'
                               : order.paymentState === 'FAILED'
                                 ? 'Declined'
-                                : 'Processing'}
+                                : order.paymentState === 'REFUNDED'
+                                  ? 'Refunded'
+                                  : 'Processing'}
                         </span>
                       </td>
                       <td className="py-3 pr-4">

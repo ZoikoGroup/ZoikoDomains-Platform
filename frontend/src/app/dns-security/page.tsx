@@ -13,6 +13,7 @@ import { Button } from '@/components/ui/Button';
 import { Loader } from '@/components/ui/Loader';
 import { Input } from '@/components/ui/Input';
 import { PortalShell, usePortal } from '@/features/portal/PortalShell';
+import { DomainAddonsPanel } from '@/features/addons/DomainAddonsPanel';
 import { listManagedDomains, type ManagedDomainDto } from '@/lib/domain-api';
 import {
   createDnsRecord,
@@ -20,7 +21,6 @@ import {
   deleteDnsRecord,
   deleteDomainRedirect,
   getDomainManagementBundle,
-  orderDomainSsl,
   resetDnsRecords,
   restoreDnsHistory,
   updateDomainDnssec,
@@ -30,11 +30,11 @@ import {
   type DomainManagementBundleDto,
 } from '@/lib/domain-dns-api';
 
-type DnsTab = 'dns' | 'nameservers' | 'subdomains' | 'child_ns' | 'redirects' | 'dnssec' | 'ssl' | 'history' | 'logs';
+type DnsTab = 'dns' | 'nameservers' | 'subdomains' | 'child_ns' | 'redirects' | 'dnssec' | 'addons' | 'history' | 'logs';
 
 function DnsSecurityInner() {
   const searchParams = useSearchParams();
-  const { refreshNotifications, notify } = usePortal();
+  const { user, refreshNotifications, notify } = usePortal();
 
   const [domains, setDomains] = useState<ManagedDomainDto[]>([]);
   const [selectedDomainId, setSelectedDomainId] = useState<string>('');
@@ -64,13 +64,11 @@ function DnsSecurityInner() {
   const [dsAlg, setDsAlg] = useState('13');
   const [dsDigestType, setDsDigestType] = useState('2');
   const [dsDigest, setDsDigest] = useState('');
-  const [sslProduct, setSslProduct] = useState<'ZOIKO_DV_SINGLE' | 'ZOIKO_DV_WILDCARD'>('ZOIKO_DV_SINGLE');
-  const [sslMethod, setSslMethod] = useState<'DNS' | 'HTTP'>('DNS');
   const [logCategory, setLogCategory] = useState<DomainActivityCategory | 'ALL'>('ALL');
 
   useEffect(() => {
     const requestedTab = searchParams.get('tab') as DnsTab | null;
-    if (requestedTab && ['dns', 'nameservers', 'subdomains', 'child_ns', 'redirects', 'dnssec', 'ssl', 'history', 'logs'].includes(requestedTab)) {
+    if (requestedTab && ['dns', 'nameservers', 'subdomains', 'child_ns', 'redirects', 'dnssec', 'addons', 'history', 'logs'].includes(requestedTab)) {
       setTab(requestedTab);
     }
   }, [searchParams]);
@@ -143,7 +141,7 @@ function DnsSecurityInner() {
     return (
       <div className="rounded-[12px] border border-[#e5e5e5] bg-white p-8 text-center">
         <h1 className="text-[20px] font-semibold text-[#171717]">DNS &amp; Security</h1>
-        <p className="mt-2 text-[14px] text-[#525252]">Register a domain first to manage DNS records, nameservers, SSL, and logs.</p>
+        <p className="mt-2 text-[14px] text-[#525252]">Register a domain first to manage DNS records, nameservers, and logs.</p>
       </div>
     );
   }
@@ -155,7 +153,7 @@ function DnsSecurityInner() {
     { id: 'child_ns', label: 'Child NS' },
     { id: 'redirects', label: 'Redirects' },
     { id: 'dnssec', label: 'DNSSEC' },
-    { id: 'ssl', label: 'SSL' },
+    { id: 'addons', label: 'Add-ons' },
     { id: 'history', label: 'DNS History' },
     { id: 'logs', label: `Activity Logs (${bundle?.activityLogs.length ?? 0})` },
   ];
@@ -168,7 +166,7 @@ function DnsSecurityInner() {
         <div>
           <h1 className="text-[24px] font-semibold tracking-[-0.02em] text-[#171717]">DNS &amp; Security</h1>
           <p className="mt-1 text-[13.5px] text-[#525252]">
-            Manage nameservers, DNS zones, subdomains, child NS, redirects, DNSSEC, SSL, history, and immutable activity logs.
+            Manage nameservers, DNS zones, subdomains, child NS, redirects, DNSSEC, add-ons, history, and immutable activity logs.
           </p>
         </div>
 
@@ -550,50 +548,12 @@ function DnsSecurityInner() {
             </div>
           )}
 
-          {tab === 'ssl' && (
-            <div className="space-y-5">
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  void runAction('order-ssl', async () => { await orderDomainSsl(domain.domainId, { productCode: sslProduct, validationMethod: sslMethod }); }, 'Zoiko SSL certificate provisioned.');
-                }}
-                className="rounded-[10px] border border-[#e5e5e5] bg-white p-5 space-y-4"
-              >
-                <h2 className="text-[16px] font-semibold text-[#171717]">Zoiko SSL Certificates</h2>
-                <div className="grid gap-4 sm:grid-cols-2">
-                  <div>
-                    <label className="mb-1 block text-[13px] font-medium text-[#171717]">Certificate Type</label>
-                    <select value={sslProduct} onChange={(e) => setSslProduct(e.target.value as 'ZOIKO_DV_SINGLE' | 'ZOIKO_DV_WILDCARD')} className="h-10 w-full rounded-[6px] border border-[#d4d4d4] bg-white px-3 text-[14px]">
-                      <option value="ZOIKO_DV_SINGLE">Zoiko Essential DV SSL ({domain.nameALabel})</option>
-                      <option value="ZOIKO_DV_WILDCARD">Zoiko Wildcard DV SSL (*.{domain.nameALabel})</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-[13px] font-medium text-[#171717]">Validation Method</label>
-                    <select value={sslMethod} onChange={(e) => setSslMethod(e.target.value as 'DNS' | 'HTTP')} className="h-10 w-full rounded-[6px] border border-[#d4d4d4] bg-white px-3 text-[14px]">
-                      <option value="DNS">Automatic DNS Validation</option>
-                      <option value="HTTP">HTTP File Validation</option>
-                    </select>
-                  </div>
-                </div>
-                <Button type="submit" loading={busy === 'order-ssl'}>Provision SSL Certificate</Button>
-              </form>
-
-              <div className="rounded-[10px] border border-[#e5e5e5] bg-white p-5">
-                <ul className="divide-y divide-[#f0f0f0] text-[13.5px]">
-                  {bundle.sslCerts.map((c) => (
-                    <li key={c.sslId} className="flex items-center justify-between py-2.5">
-                      <div>
-                        <p className="font-semibold">{c.productName} · {c.commonName}</p>
-                        <p className="text-[12.5px] text-[#525252]">Validation: {c.validationMethod}</p>
-                      </div>
-                      <span className="rounded-full bg-[#ecfccb] px-2.5 py-0.5 text-[12px] font-medium text-[#4d7c0f]">{c.status}</span>
-                    </li>
-                  ))}
-                  {bundle.sslCerts.length === 0 && <li className="py-4 text-[#737373]">No SSL certificates issued yet.</li>}
-                </ul>
-              </div>
-            </div>
+          {tab === 'addons' && (
+            <DomainAddonsPanel
+              domainName={domain.nameALabel}
+              addons={bundle.addons ?? []}
+              displayCurrency={user.defaultCurrency ?? 'USD'}
+            />
           )}
 
           {tab === 'history' && (
@@ -637,7 +597,6 @@ function DnsSecurityInner() {
                   <option value="OWNERSHIP">Ownership</option>
                   <option value="PRIVACY">Privacy</option>
                   <option value="LOCK">Domain Lock</option>
-                  <option value="SSL">SSL</option>
                   <option value="DNS_RESET">DNS Reset</option>
                   <option value="AUTO_RENEW">Auto-Renew</option>
                   <option value="AUTH_CODE">Auth Code</option>

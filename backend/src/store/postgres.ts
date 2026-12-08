@@ -12,7 +12,6 @@ import type {
   DomainActivityLogDto,
   DomainContactsDto,
   DomainRedirectDto,
-  DomainSslCertDto,
   EmailPreferencesDto,
   NotificationDto,
   OAuthConnectionDto,
@@ -25,6 +24,11 @@ import type {
   SupportTicketDto,
   TldPricingRuleDto,
   UpdateEmailPreferencesInput,
+  AddonKey,
+  OrderAddonDto,
+  OrderAddonStatus,
+  QuoteAddonLineDto,
+  UpdateAddonPricingRuleInput,
 } from '@zoiko/shared';
 import {
   OpenOperationConflict,
@@ -39,16 +43,21 @@ import {
   type Operation,
   type OperationAction,
   type OperationState,
+  type AutoRenewAttempt,
+  type AutoRenewOutcome,
   type RegistrarAccountRecord,
   type Store,
   type StoredOtpChallenge,
   type StoredTwoFactorChallenge,
   type StoredUser,
   type UpdateUserPatch,
+  type NewOrderAddonInput,
+  type OrderAddonPatch,
 } from './types.js';
+import { DEFAULT_ADDON_RULES, type AddonPricingRuleRecord } from '../domain/addons.js';
 
 const OP_COLUMNS = `operation_id, tenant_id, idempotency_key, request_hash, action, name_alabel, domain_id,
-  account_id, state, years, price_minor, currency, external_ref, reason, version, created_at, updated_at`;
+  account_id, state, years, price_minor, currency, auto_renew, external_ref, reason, version, created_at, updated_at`;
 
 const USER_COLUMNS = `user_id, tenant_id, customer_id, email, username, password_hash, password_updated_at, display_name, first_name, last_name,
   account_type, company_name, country, phone, secondary_phone, default_currency, address_line1, city, state_region, postal_code,
@@ -56,11 +65,12 @@ const USER_COLUMNS = `user_id, tenant_id, customer_id, email, username, password
 
 const QUOTE_COLUMNS = `quote_id, tenant_id, user_id, domain_alabel, domain_ulabel, tld, operation, years,
   unit_price_minor, renewal_minor, total_minor, wholesale_unit_minor, commission_bps, currency, premium, sponsor_id, quote_hash, expires_at,
-  consumed_at, created_at`;
+  consumed_at, created_at, addons, addons_total_minor`;
 
 const ORDER_COLUMNS = `order_id, tenant_id, user_id, quote_id, idempotency_key, payment_state, fulfillment_state,
-  operation_id, domain_id, domain_alabel, years, total_minor, wholesale_total_minor, commission_bps, currency, auto_renew,
-  stripe_payment_intent_id, stripe_payment_method_id, consent_version, accepted_at, created_at, updated_at`;
+  operation_id, domain_id, domain_alabel, years, total_minor, addons_total_minor, wholesale_total_minor, commission_bps, currency, auto_renew,
+  stripe_payment_intent_id, stripe_payment_method_id, consent_version, accepted_at, created_at, updated_at,
+  (SELECT q.operation FROM quotes q WHERE q.quote_id = orders.quote_id) AS order_type`;
 
 const NOTIFICATION_COLUMNS = `notification_id, tenant_id, category, title, detail, target_route,
   action_required, read_at, created_at`;
@@ -88,8 +98,8 @@ export class PostgresStore implements Store {
     try {
       const r = await this.pool.query(
         `INSERT INTO operations (tenant_id, idempotency_key, request_hash, action, name_alabel, domain_id, account_id,
-           state, years, price_minor, currency)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+           state, years, price_minor, currency, auto_renew)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
          ON CONFLICT (tenant_id, idempotency_key) DO NOTHING
          RETURNING ${OP_COLUMNS}`,
         [
@@ -104,6 +114,7 @@ export class PostgresStore implements Store {
           op.years,
           op.priceMinor,
           op.currency,
+          Boolean(op.autoRenew),
         ],
       );
       if (r.rows[0]) return { op: mapOp(r.rows[0]), created: true };
@@ -113,6 +124,9 @@ export class PostgresStore implements Store {
     } catch (err) {
       if (isUniqueViolation(err, 'operations_one_open_register')) {
         throw new OpenOperationConflict('Another registration for this name is in progress');
+      }
+      if (isUniqueViolation(err, 'operations_one_open_transfer')) {
+        throw new OpenOperationConflict('Another transfer for this name is in progress');
       }
       throw err;
     }
@@ -132,6 +146,98 @@ export class PostgresStore implements Store {
       [tenantId],
     );
     return r.rows.map(mapOp);
+  }
+
+  async listStaleOperations(input: {
+    states: OperationState[];
+    updatedBefore: string;
+    limit: number;
+  }): Promise<Operation[]> {
+    const r = await this.pool.query(
+      `SELECT ${OP_COLUMNS} FROM operations
+       WHERE state = ANY($1::text[]) AND updated_at < $2
+       ORDER BY updated_at ASC LIMIT $3`,
+      [input.states, input.updatedBefore, input.limit],
+    );
+    return r.rows.map(mapOp);
+  }
+
+  async listDomainsExpiringBefore(before: string, limit: number): Promise<DomainRecord[]> {
+    const r = await this.pool.query(
+      `SELECT d.domain_id, d.tenant_id, d.name_alabel, d.name_ulabel, d.lifecycle_state, d.expires_at,
+              d.auto_renew, d.registrar_lock, d.dnssec_enabled, d.privacy_enabled,
+              d.nameservers, d.contacts, d.dnssec_ds_records,
+              h.sponsor_id, h.account_id, cs.epoch
+       FROM domains d
+       LEFT JOIN current_sponsorship cs ON cs.domain_id = d.domain_id
+       LEFT JOIN sponsorship_history h ON h.domain_id = cs.domain_id AND h.epoch = cs.epoch
+       WHERE d.lifecycle_state = 'ACTIVE' AND d.expires_at IS NOT NULL AND d.expires_at < $1
+       ORDER BY d.expires_at ASC
+       LIMIT $2`,
+      [before, limit],
+    );
+    return r.rows.map(mapDomain);
+  }
+
+  async claimExpiryReminder(domainId: string, expiresAt: string, daysBefore: number): Promise<boolean> {
+    const r = await this.pool.query(
+      `INSERT INTO expiry_reminders (domain_id, expires_at, days_before) VALUES ($1, $2, $3)
+       ON CONFLICT DO NOTHING RETURNING domain_id`,
+      [domainId, expiresAt, daysBefore],
+    );
+    return r.rowCount === 1;
+  }
+
+  async claimVerificationReminder(domainId: string, key: string): Promise<boolean> {
+    const r = await this.pool.query(
+      `INSERT INTO verification_reminders (domain_id, reminder_key) VALUES ($1, $2)
+       ON CONFLICT DO NOTHING RETURNING domain_id`,
+      [domainId, key],
+    );
+    return r.rowCount === 1;
+  }
+
+  async releaseExpiryReminder(domainId: string, expiresAt: string, daysBefore: number): Promise<void> {
+    await this.pool.query(
+      'DELETE FROM expiry_reminders WHERE domain_id = $1 AND expires_at = $2 AND days_before = $3',
+      [domainId, expiresAt, daysBefore],
+    );
+  }
+
+  async recordAutoRenewAttempt(input: Omit<AutoRenewAttempt, 'attemptedAt'>): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO auto_renew_attempts (domain_id, tenant_id, expires_at, outcome, detail, order_id)
+       VALUES ($1, $2, $3, $4, $5, $6)`,
+      [input.domainId, input.tenantId, input.expiresAt, input.outcome, input.detail, input.orderId],
+    );
+  }
+
+  async listAutoRenewAttempts(domainId: string, expiresAt: string): Promise<AutoRenewAttempt[]> {
+    const r = await this.pool.query(
+      `SELECT domain_id, tenant_id, expires_at, outcome, detail, order_id, attempted_at
+       FROM auto_renew_attempts WHERE domain_id = $1 AND expires_at = $2
+       ORDER BY attempted_at DESC LIMIT 50`,
+      [domainId, expiresAt],
+    );
+    return r.rows.map((row) => ({
+      domainId: row.domain_id as string,
+      tenantId: row.tenant_id as string,
+      expiresAt: new Date(row.expires_at as string).toISOString(),
+      outcome: row.outcome as AutoRenewOutcome,
+      detail: (row.detail as string | null) ?? null,
+      orderId: (row.order_id as string | null) ?? null,
+      attemptedAt: new Date(row.attempted_at as string).toISOString(),
+    }));
+  }
+
+  async findReusablePaymentMethod(tenantId: string): Promise<string | null> {
+    const r = await this.pool.query<{ pm: string }>(
+      `SELECT stripe_payment_method_id AS pm FROM orders
+       WHERE tenant_id = $1 AND stripe_payment_method_id IS NOT NULL AND payment_state = 'CAPTURED'
+       ORDER BY created_at DESC LIMIT 1`,
+      [tenantId],
+    );
+    return r.rows[0]?.pm ?? null;
   }
 
   async updateOperation(
@@ -155,8 +261,8 @@ export class PostgresStore implements Store {
     try {
       await client.query('BEGIN');
       const d = await client.query<{ domain_id: string }>(
-        `INSERT INTO domains (tenant_id, name_alabel, name_ulabel, lifecycle_state, expires_at, auto_renew)
-         VALUES ($1, $2, $3, 'ACTIVE', $4, $5) RETURNING domain_id`,
+        `INSERT INTO domains (tenant_id, name_alabel, name_ulabel, lifecycle_state, expires_at, auto_renew, privacy_enabled, dnssec_enabled)
+         VALUES ($1, $2, $3, 'ACTIVE', $4, $5, false, false) RETURNING domain_id`,
         [c.tenantId, c.nameALabel, c.nameULabel, c.expiresAt ?? null, Boolean(c.autoRenew)],
       );
       const domainId = d.rows[0]!.domain_id;
@@ -478,47 +584,6 @@ export class PostgresStore implements Store {
       [tenantId, domainId, redirectId],
     );
     return (r.rowCount ?? 0) > 0;
-  }
-
-  async listSslCerts(tenantId: string, domainId: string): Promise<DomainSslCertDto[]> {
-    const r = await this.pool.query(
-      `SELECT ssl_id, domain_id, common_name, product_name, status, validation_method, issued_at, expires_at, created_at
-       FROM domain_ssl_certs
-       WHERE tenant_id = $1 AND domain_id = $2
-       ORDER BY created_at DESC`,
-      [tenantId, domainId],
-    );
-    return r.rows.map(mapSslCert);
-  }
-
-  async createSslCert(input: {
-    tenantId: string;
-    domainId: string;
-    commonName: string;
-    productName: string;
-    status: DomainSslCertDto['status'];
-    validationMethod: string;
-    externalRef?: string | null;
-    issuedAt?: string | null;
-    expiresAt?: string | null;
-  }): Promise<DomainSslCertDto> {
-    const r = await this.pool.query(
-      `INSERT INTO domain_ssl_certs (tenant_id, domain_id, common_name, product_name, status, validation_method, external_ref, issued_at, expires_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-       RETURNING ssl_id, domain_id, common_name, product_name, status, validation_method, issued_at, expires_at, created_at`,
-      [
-        input.tenantId,
-        input.domainId,
-        input.commonName,
-        input.productName,
-        input.status,
-        input.validationMethod,
-        input.externalRef ?? null,
-        input.issuedAt ?? null,
-        input.expiresAt ?? null,
-      ],
-    );
-    return mapSslCert(r.rows[0]!);
   }
 
   async createDnsHistory(input: {
@@ -1039,8 +1104,9 @@ export class PostgresStore implements Store {
     const r = await this.pool.query(
       `INSERT INTO quotes (
          tenant_id, user_id, domain_alabel, domain_ulabel, tld, operation, years,
-         unit_price_minor, renewal_minor, total_minor, wholesale_unit_minor, commission_bps, currency, premium, sponsor_id, quote_hash, expires_at
-       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
+         unit_price_minor, renewal_minor, total_minor, wholesale_unit_minor, commission_bps, currency, premium, sponsor_id, quote_hash, expires_at,
+         addons, addons_total_minor
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18::jsonb,$19)
        RETURNING ${QUOTE_COLUMNS}`,
       [
         input.tenantId,
@@ -1060,6 +1126,8 @@ export class PostgresStore implements Store {
         input.sponsorId,
         input.quoteHash,
         input.expiresAt,
+        JSON.stringify(input.addons ?? []),
+        input.addonsTotalMinor ?? 0,
       ],
     );
     return mapQuote(r.rows[0]!);
@@ -1096,8 +1164,8 @@ export class PostgresStore implements Store {
       `INSERT INTO orders (
          tenant_id, user_id, quote_id, idempotency_key, payment_state, fulfillment_state,
          domain_alabel, years, total_minor, wholesale_total_minor, commission_bps, currency, auto_renew,
-         stripe_payment_intent_id, stripe_payment_method_id, consent_version
-       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+         stripe_payment_intent_id, stripe_payment_method_id, consent_version, addons_total_minor
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
        ON CONFLICT (tenant_id, idempotency_key) DO NOTHING
        RETURNING ${ORDER_COLUMNS}`,
       [
@@ -1117,6 +1185,7 @@ export class PostgresStore implements Store {
         input.stripePaymentIntentId ?? null,
         input.stripePaymentMethodId ?? null,
         input.consentVersion,
+        input.addonsTotalMinor ?? 0,
       ],
     );
     if (r.rows[0]) return { order: mapOrder(r.rows[0]), created: true };
@@ -1276,6 +1345,102 @@ export class PostgresStore implements Store {
       [tld, input.commissionBps, input.minMarginMinor, input.roundingMode, input.active, input.updatedBy],
     );
     return mapPricingRule(r.rows[0]!);
+  }
+
+  async listAddonPricingRules(): Promise<AddonPricingRuleRecord[]> {
+    const r = await this.pool.query(
+      `SELECT addon_key, display_name, description, category, wholesale_minor, commission_bps, min_margin_minor,
+              rounding_mode, currency, active, updated_at
+       FROM addon_pricing_rules ORDER BY category, addon_key`,
+    );
+    return r.rows.map(mapAddonRule);
+  }
+
+  async updateAddonPricingRule(
+    addonKey: AddonKey,
+    patch: UpdateAddonPricingRuleInput,
+    updatedBy: string,
+  ): Promise<AddonPricingRuleRecord | null> {
+    const r = await this.pool.query(
+      `UPDATE addon_pricing_rules
+       SET wholesale_minor = COALESCE($2, wholesale_minor),
+           commission_bps = $3, min_margin_minor = $4, rounding_mode = $5, active = $6,
+           updated_by = $7, updated_at = now()
+       WHERE addon_key = $1
+       RETURNING addon_key, display_name, description, category, wholesale_minor, commission_bps, min_margin_minor,
+                 rounding_mode, currency, active, updated_at`,
+      [addonKey, patch.wholesaleMinor ?? null, patch.commissionBps, patch.minMarginMinor, patch.roundingMode, patch.active, updatedBy],
+    );
+    return r.rows[0] ? mapAddonRule(r.rows[0]) : null;
+  }
+
+  async setQuoteAddons(
+    tenantId: string,
+    quoteId: string,
+    addons: QuoteAddonLineDto[],
+    addonsTotalMinor: number,
+    totalMinor: number,
+  ): Promise<QuoteDto | null> {
+    const r = await this.pool.query(
+      `UPDATE quotes SET addons = $3::jsonb, addons_total_minor = $4, total_minor = $5
+       WHERE tenant_id = $1 AND quote_id = $2 AND consumed_at IS NULL AND expires_at > now()
+       RETURNING ${QUOTE_COLUMNS}`,
+      [tenantId, quoteId, JSON.stringify(addons), addonsTotalMinor, totalMinor],
+    );
+    return r.rows[0] ? mapQuote(r.rows[0]) : null;
+  }
+
+  async createOrderAddons(rows: NewOrderAddonInput[]): Promise<OrderAddonDto[]> {
+    const out: OrderAddonDto[] = [];
+    for (const row of rows) {
+      const r = await this.pool.query(
+        `INSERT INTO order_addons (order_id, tenant_id, domain_id, domain_alabel, addon_key, display_name, category,
+           wholesale_minor, retail_minor, currency)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+         ON CONFLICT (order_id, addon_key) DO UPDATE SET updated_at = order_addons.updated_at
+         RETURNING ${ORDER_ADDON_COLUMNS}`,
+        [row.orderId, row.tenantId, row.domainId, row.domainALabel, row.addonKey, row.displayName, row.category,
+          row.wholesaleMinor, row.retailMinor, row.currency],
+      );
+      out.push(mapOrderAddon(r.rows[0]!));
+    }
+    return out;
+  }
+
+  async listOrderAddons(tenantId: string, orderId: string): Promise<OrderAddonDto[]> {
+    const r = await this.pool.query(
+      `SELECT ${ORDER_ADDON_COLUMNS} FROM order_addons WHERE tenant_id = $1 AND order_id = $2 ORDER BY created_at, addon_key`,
+      [tenantId, orderId],
+    );
+    return r.rows.map(mapOrderAddon);
+  }
+
+  async listDomainAddons(tenantId: string, domainId: string): Promise<OrderAddonDto[]> {
+    const r = await this.pool.query(
+      `SELECT ${ORDER_ADDON_COLUMNS} FROM order_addons WHERE tenant_id = $1 AND domain_id = $2 ORDER BY created_at DESC`,
+      [tenantId, domainId],
+    );
+    return r.rows.map(mapOrderAddon);
+  }
+
+  async updateOrderAddon(tenantId: string, orderAddonId: string, patch: OrderAddonPatch): Promise<OrderAddonDto | null> {
+    const r = await this.pool.query(
+      `UPDATE order_addons
+       SET status = COALESCE($3, status),
+           domain_id = CASE WHEN $4::boolean THEN $5::uuid ELSE domain_id END,
+           external_ref = COALESCE($6, external_ref),
+           failure_reason = CASE WHEN $7::boolean THEN $8 ELSE failure_reason END,
+           updated_at = now()
+       WHERE tenant_id = $1 AND order_addon_id = $2
+       RETURNING ${ORDER_ADDON_COLUMNS}`,
+      [
+        tenantId, orderAddonId, patch.status ?? null,
+        patch.domainId !== undefined, patch.domainId ?? null,
+        patch.externalRef ?? null,
+        patch.failureReason !== undefined, patch.failureReason ?? null,
+      ],
+    );
+    return r.rows[0] ? mapOrderAddon(r.rows[0]) : null;
   }
 
   async listAllOrders(limit = 100): Promise<OrderDto[]> {
@@ -1517,6 +1682,7 @@ function mapOp(row: Record<string, unknown>): Operation {
     years: Number(row.years),
     priceMinor: Number(row.price_minor),
     currency: String(row.currency),
+    autoRenew: Boolean(row.auto_renew),
     externalRef: (row.external_ref as string | null) ?? null,
     reason: (row.reason as string | null) ?? null,
     version: Number(row.version),
@@ -1580,20 +1746,6 @@ function mapRedirect(row: Record<string, unknown>): DomainRedirectDto {
     targetUrl: String(row.target_url),
     redirectType: (Number(row.redirect_type) === 302 ? 302 : 301) as 301 | 302,
     forwardPath: Boolean(row.forward_path),
-    createdAt: new Date(row.created_at as string).toISOString(),
-  };
-}
-
-function mapSslCert(row: Record<string, unknown>): DomainSslCertDto {
-  return {
-    sslId: String(row.ssl_id),
-    domainId: String(row.domain_id),
-    commonName: String(row.common_name),
-    productName: String(row.product_name),
-    status: row.status as DomainSslCertDto['status'],
-    validationMethod: String(row.validation_method),
-    issuedAt: row.issued_at ? new Date(row.issued_at as string).toISOString() : null,
-    expiresAt: row.expires_at ? new Date(row.expires_at as string).toISOString() : null,
     createdAt: new Date(row.created_at as string).toISOString(),
   };
 }
@@ -1668,11 +1820,13 @@ function mapQuote(row: Record<string, unknown>): QuoteDto {
     domainName: String(row.domain_alabel),
     displayName: String(row.domain_ulabel),
     tld: String(row.tld),
-    operation: row.operation as 'REGISTER' | 'RENEW',
+    operation: row.operation as QuoteDto['operation'],
     years: Number(row.years),
     unitPriceMinor: Number(row.unit_price_minor),
     renewalMinor: Number(row.renewal_minor),
     totalMinor: Number(row.total_minor),
+    addons: Array.isArray(row.addons) ? (row.addons as QuoteAddonLineDto[]) : [],
+    addonsTotalMinor: Number(row.addons_total_minor ?? 0),
     wholesaleUnitMinor: row.wholesale_unit_minor !== null && row.wholesale_unit_minor !== undefined ? Number(row.wholesale_unit_minor) : null,
     commissionBps: row.commission_bps !== null && row.commission_bps !== undefined ? Number(row.commission_bps) : null,
     currency: String(row.currency),
@@ -1684,6 +1838,43 @@ function mapQuote(row: Record<string, unknown>): QuoteDto {
   };
 }
 
+const ORDER_ADDON_COLUMNS = `order_addon_id, order_id, domain_id, domain_alabel, addon_key, display_name, category,
+  status, retail_minor, currency, failure_reason, created_at, updated_at`;
+
+function mapOrderAddon(row: Record<string, unknown>): OrderAddonDto {
+  return {
+    orderAddonId: String(row.order_addon_id),
+    orderId: String(row.order_id),
+    domainId: (row.domain_id as string | null) ?? null,
+    domainName: String(row.domain_alabel),
+    addonKey: row.addon_key as AddonKey,
+    displayName: String(row.display_name),
+    category: row.category as OrderAddonDto['category'],
+    status: row.status as OrderAddonStatus,
+    retailMinor: Number(row.retail_minor),
+    currency: String(row.currency).trim(),
+    failureReason: (row.failure_reason as string | null) ?? null,
+    createdAt: new Date(row.created_at as string).toISOString(),
+    updatedAt: new Date(row.updated_at as string).toISOString(),
+  };
+}
+
+function mapAddonRule(row: Record<string, unknown>): AddonPricingRuleRecord {
+  return {
+    addonKey: row.addon_key as AddonKey,
+    displayName: String(row.display_name),
+    description: String(row.description ?? ''),
+    category: row.category as AddonPricingRuleRecord['category'],
+    wholesaleMinor: Number(row.wholesale_minor),
+    commissionBps: Number(row.commission_bps),
+    minMarginMinor: Number(row.min_margin_minor),
+    roundingMode: row.rounding_mode as PricingRoundingMode,
+    currency: String(row.currency).trim(),
+    active: Boolean(row.active),
+    updatedAt: new Date(row.updated_at as string).toISOString(),
+  };
+}
+
 function mapOrder(row: Record<string, unknown>): OrderDto {
   return {
     orderId: String(row.order_id),
@@ -1692,6 +1883,7 @@ function mapOrder(row: Record<string, unknown>): OrderDto {
     domainName: String(row.domain_alabel),
     years: Number(row.years),
     totalMinor: Number(row.total_minor),
+    addonsTotalMinor: Number(row.addons_total_minor ?? 0),
     wholesaleTotalMinor: row.wholesale_total_minor !== null && row.wholesale_total_minor !== undefined ? Number(row.wholesale_total_minor) : null,
     commissionBps: row.commission_bps !== null && row.commission_bps !== undefined ? Number(row.commission_bps) : null,
     currency: String(row.currency),
@@ -1700,6 +1892,7 @@ function mapOrder(row: Record<string, unknown>): OrderDto {
     fulfillmentState: row.fulfillment_state as OrderFulfillmentState,
     operationId: (row.operation_id as string | null) ?? null,
     domainId: (row.domain_id as string | null) ?? null,
+    orderType: (row.order_type as OrderDto['orderType']) ?? undefined,
     stripePaymentIntentId: (row.stripe_payment_intent_id as string | null) ?? null,
     consentVersion: String(row.consent_version),
     acceptedAt: new Date(row.accepted_at as string).toISOString(),

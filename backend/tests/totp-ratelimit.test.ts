@@ -359,16 +359,15 @@ describe('Account Security Info: Username, Password Timestamp, Step-Up & Social 
     });
     expect(u2.statusCode).toBe(409);
 
-    // Link & revoke Google OAuth connection
+    // Unverified linking (typed email, no OAuth proof) must be refused.
     const linkRes = await app.inject({
       method: 'POST',
       url: '/v1/account/social-logins/link',
       headers: { cookie: cookie1 },
       payload: { provider: 'google', providerEmail: 'vignesh@gmail.com' },
     });
-    expect(linkRes.statusCode).toBe(200);
-    const { connection } = linkRes.json<{ connection: { connectionId: string; provider: string } }>();
-    expect(connection.provider).toBe('google');
+    expect(linkRes.statusCode).toBe(501);
+    expect(linkRes.json<{ type: string }>().type).toContain('social_login_unavailable');
 
     const listRes = await app.inject({
       method: 'GET',
@@ -376,20 +375,6 @@ describe('Account Security Info: Username, Password Timestamp, Step-Up & Social 
       headers: { cookie: cookie1 },
     });
     expect(listRes.statusCode).toBe(200);
-    expect(listRes.json<{ connections: Array<{ connectionId: string }> }>().connections).toHaveLength(1);
-
-    const revokeRes = await app.inject({
-      method: 'DELETE',
-      url: `/v1/account/social-logins/${connection.connectionId}`,
-      headers: { cookie: cookie1 },
-    });
-    expect(revokeRes.statusCode).toBe(200);
-
-    const listAfter = await app.inject({
-      method: 'GET',
-      url: '/v1/account/social-logins',
-      headers: { cookie: cookie1 },
-    });
-    expect(listAfter.json<{ connections: Array<{ connectionId: string }> }>().connections).toHaveLength(0);
+    expect(listRes.json<{ connections: Array<{ connectionId: string }> }>().connections).toHaveLength(0);
   });
 });

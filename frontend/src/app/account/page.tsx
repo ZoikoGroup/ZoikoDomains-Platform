@@ -153,9 +153,6 @@ function AccountContent() {
   const [socialConnections, setSocialConnections] = useState<OAuthConnectionDto[]>([]);
   const [socialLoading, setSocialLoading] = useState(true);
   const [socialExpanded, setSocialExpanded] = useState(false);
-  const [linkingProvider, setLinkingProvider] = useState<SocialProvider>('google');
-  const [socialEmail, setSocialEmail] = useState(user.email);
-  const [socialSaving, setSocialSaving] = useState(false);
   const [revokingConnectionId, setRevokingConnectionId] = useState<string | null>(null);
   const [stepUpVerified, setStepUpVerified] = useState(false);
   const [stepUpExpiresAt, setStepUpExpiresAt] = useState<string | null>(null);
@@ -349,38 +346,6 @@ function AccountContent() {
       });
     } finally {
       setUsernameSaving(false);
-    }
-  }
-
-  async function handleLinkSocial(e: React.FormEvent) {
-    e.preventDefault();
-    const cleanEmail = socialEmail.trim();
-    if (!cleanEmail) {
-      notify({ type: 'error', message: 'Enter the email address for your social account.' });
-      return;
-    }
-    setSocialSaving(true);
-    try {
-      const conn = await authAdapter.linkSocialConnection({
-        provider: linkingProvider,
-        providerEmail: cleanEmail,
-        displayName: user.displayName,
-      });
-      setSocialConnections((prev) => [
-        conn,
-        ...prev.filter((c) => c.provider !== conn.provider && c.connectionId !== conn.connectionId),
-      ]);
-      notify({
-        type: 'success',
-        message: `${linkingProvider === 'google' ? 'Google' : 'GitHub'} login connected.`,
-      });
-    } catch (err) {
-      notify({
-        type: 'error',
-        message: err instanceof Error ? err.message : 'Unable to link social account.',
-      });
-    } finally {
-      setSocialSaving(false);
     }
   }
 
@@ -1222,45 +1187,9 @@ function AccountContent() {
                       </p>
                     )}
 
-                    <form
-                      onSubmit={(e) => void handleLinkSocial(e)}
-                      className="flex flex-wrap items-end gap-2.5 border-t border-[#e5e5e5] pt-3"
-                    >
-                      <div className="flex flex-col gap-1.5">
-                        <label
-                          htmlFor="socialProvider"
-                          className="text-[12.5px] font-medium text-[#171717]"
-                        >
-                          Provider
-                        </label>
-                        <select
-                          id="socialProvider"
-                          value={linkingProvider}
-                          onChange={(e) => setLinkingProvider(e.target.value as SocialProvider)}
-                          className="h-10 rounded-[8px] border border-[#d4d4d4] bg-white px-3 text-[13px] text-[#171717]"
-                        >
-                          <option value="google">Google OAuth</option>
-                          <option value="github">GitHub OAuth</option>
-                        </select>
-                      </div>
-                      <div className="min-w-[210px] flex-1">
-                        <Input
-                          label="Account email"
-                          type="email"
-                          placeholder="name@company.com"
-                          value={socialEmail}
-                          onChange={(e) => setSocialEmail(e.target.value)}
-                        />
-                      </div>
-                      <Button
-                        type="submit"
-                        variant="primary"
-                        loading={socialSaving}
-                        loadingText="Connecting"
-                      >
-                        Connect OAuth
-                      </Button>
-                    </form>
+                    <p className="border-t border-[#e5e5e5] pt-3 text-[12.5px] text-[#737373]">
+                      Signing in with Google or GitHub will be available with Zoiko iD single sign-on.
+                    </p>
                   </div>
                 )}
               </div>
@@ -1714,9 +1643,9 @@ function AccountContent() {
                       },
                       {
                         key: 'dnsAndSslAlertsOn' as const,
-                        title: 'DNS & SSL Activity Alerts',
+                        title: 'DNS Activity Alerts',
                         detail:
-                          'Updates for nameserver changes, DNS zone resets/restores, and SSL provisioning.',
+                          'Updates for nameserver changes and DNS zone resets/restores.',
                       },
                       {
                         key: 'productUpdatesOn' as const,

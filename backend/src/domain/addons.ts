@@ -1,0 +1,73 @@
+import type { AddonAvailabilityDto, AddonCategory, AddonKey, PricingRoundingMode } from '@zoiko/shared';
+import type { RegistrarAdapter } from '../registrar/types.js';
+
+/** Stored add-on pricing rule (retail is computed, never stored). */
+export interface AddonPricingRuleRecord {
+  addonKey: AddonKey;
+  displayName: string;
+  description: string;
+  category: AddonCategory;
+  wholesaleMinor: number;
+  commissionBps: number;
+  minMarginMinor: number;
+  roundingMode: PricingRoundingMode;
+  currency: string;
+  active: boolean;
+  updatedAt: string;
+}
+
+/** Same defaults as database/migrations/016_addon_services.sql (used by the in-memory store). */
+export const DEFAULT_ADDON_RULES: AddonPricingRuleRecord[] = [
+  {
+    addonKey: 'whois_privacy',
+    displayName: 'WHOIS Privacy Protection',
+    description: 'Hides your personal contact details from the public WHOIS directory. Included free.',
+    category: 'PRIVACY',
+    wholesaleMinor: 0,
+    commissionBps: 0,
+    minMarginMinor: 0,
+    roundingMode: 'EXACT',
+    currency: 'USD',
+    active: true,
+    updatedAt: new Date(0).toISOString(),
+  },
+];
+
+/** Domain ending without the dot: everything after the first label ("example.co.uk" -> "co.uk"). */
+export function tldOf(domainName: string): string {
+  return domainName.toLowerCase().replace(/\.$/, '').split('.').slice(1).join('.');
+}
+
+export function privacyUnavailableReason(tld: string): string {
+  return `WHOIS privacy is not available for .${tld} domains. The registry for this domain type does not allow it.`;
+}
+
+/**
+ * Whether WHOIS privacy can be used for `domainName`. Returns null when the registrar cannot
+ * answer right now: callers then allow it, because provisioning re-checks with the registrar
+ * and a refused add-on is never charged.
+ */
+export async function isPrivacyAllowed(
+  registrar: Pick<RegistrarAdapter, 'isPrivateWhoisAllowed'>,
+  domainName: string,
+): Promise<boolean | null> {
+  const tld = tldOf(domainName);
+  if (!tld || !registrar.isPrivateWhoisAllowed) return null;
+  try {
+    return await registrar.isPrivateWhoisAllowed(tld);
+  } catch {
+    return null;
+  }
+}
+
+export async function addonAvailability(
+  registrar: Pick<RegistrarAdapter, 'isPrivateWhoisAllowed'>,
+  domainName: string,
+): Promise<AddonAvailabilityDto> {
+  const tld = tldOf(domainName);
+  const unavailable: AddonAvailabilityDto['unavailable'] = [];
+  if ((await isPrivacyAllowed(registrar, domainName)) === false) {
+    unavailable.push({ addonKey: 'whois_privacy', reason: privacyUnavailableReason(tld) });
+  }
+  return { domainName, tld, unavailable };
+}

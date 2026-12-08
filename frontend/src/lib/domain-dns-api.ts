@@ -8,9 +8,8 @@ import type {
   DomainActivityLogDto,
   DomainContactsDto,
   DomainRedirectDto,
-  DomainSslCertDto,
   DnssecDsRecordDto,
-  OrderSslInput,
+  OrderAddonDto,
   TransferDomainInput,
   UpdateDnsRecordInput,
   UpdateDnssecInput,
@@ -31,7 +30,10 @@ export interface DomainManagementBundleDto {
   records: DnsRecordDto[];
   childNameservers: ChildNameserverDto[];
   redirects: DomainRedirectDto[];
-  sslCerts: DomainSslCertDto[];
+  addons: OrderAddonDto[];
+  /** False when the registry for this domain ending forbids WHOIS privacy. */
+  privacyAllowed?: boolean;
+  privacyUnavailableReason?: string | null;
   dnsHistory: DnsHistoryEntryDto[];
   activityLogs: DomainActivityLogDto[];
 }
@@ -224,22 +226,6 @@ export async function deleteDomainRedirect(domainId: string, redirectId: string)
   );
 }
 
-export async function orderDomainSsl(
-  domainId: string,
-  input: OrderSslInput,
-): Promise<DomainSslCertDto> {
-  const data = await dnsFetch<{ sslCert: DomainSslCertDto }>(
-    `/domains/${encodeURIComponent(domainId)}/ssl`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(input),
-    },
-    'Unable to provision SSL certificate',
-  );
-  return data.sslCert;
-}
-
 export async function getDomainAuthCode(domainId: string): Promise<string> {
   const data = await dnsFetch<{ authCode: string }>(
     `/domains/${encodeURIComponent(domainId)}/auth-code`,
@@ -249,19 +235,12 @@ export async function getDomainAuthCode(domainId: string): Promise<string> {
   return data.authCode;
 }
 
-export async function initiateDomainTransfer(
-  input: TransferDomainInput,
-): Promise<{ domainName: string; status: string; externalRef: string }> {
-  const data = await dnsFetch<{ transfer: { domainName: string; status: string; externalRef: string } }>(
-    '/domains/transfers',
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(input),
-    },
-    'Unable to initiate domain transfer',
-  );
-  return data.transfer;
+export interface DomainTransferResult {
+  domainName: string;
+  /** PENDING: accepted by the registrar, waiting for release. VERIFYING: outcome being confirmed. */
+  status: 'PENDING' | 'VERIFYING';
+  externalRef: string | null;
+  operationId: string;
 }
 
 export async function deleteManagedDomain(domainId: string): Promise<ExtendedManagedDomainDto> {

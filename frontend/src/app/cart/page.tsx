@@ -13,7 +13,14 @@ import {
   Tag,
   Trash2,
 } from 'lucide-react';
-import { findTldPolicy, formatDisplayMoneyMinor, formatMoneyMinor } from '@zoiko/shared';
+import {
+  findTldPolicy,
+  formatDisplayMoneyMinor,
+  formatMoneyMinor,
+  type AddonCatalogItemDto,
+  type AddonKey,
+} from '@zoiko/shared';
+import { AddonPicker } from '@/features/checkout/AddonPicker';
 import { Button } from '@/components/ui/Button';
 import { Loader } from '@/components/ui/Loader';
 import { PurchaseStepper } from '@/features/dashboard/PurchaseStepper';
@@ -28,7 +35,7 @@ import {
   updateCartItem,
   type DomainCartItem,
 } from '@/lib/cart-store';
-import { createQuote } from '@/lib/domain-api';
+import { createQuote, fetchAddonCatalog } from '@/lib/domain-api';
 
 function formatRenewalMonthYear(years: number): string {
   const d = new Date();
@@ -84,9 +91,34 @@ function CartContent() {
     return subscribeCart(() => setItems(getCartItems()));
   }, []);
 
+  const [addonCatalog, setAddonCatalog] = useState<AddonCatalogItemDto[]>([]);
+  useEffect(() => {
+    let active = true;
+    fetchAddonCatalog()
+      .then((rows) => {
+        if (active) setAddonCatalog(rows);
+      })
+      .catch(() => {
+        // Add-ons are optional; the cart still works without the catalog.
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+  const addonPrices = useMemo(
+    () => Object.fromEntries(addonCatalog.map((a) => [a.addonKey, a.retailMinor])) as Partial<Record<AddonKey, number>>,
+    [addonCatalog],
+  );
+
   const { user } = usePortal();
   const displayCurrency = user.defaultCurrency ?? 'USD';
-  const totalsByCurrency = useMemo(() => summarizeCartByCurrency(items), [items]);
+  const totalsByCurrency = useMemo(() => summarizeCartByCurrency(items, addonPrices), [items, addonPrices]);
+
+  function toggleAddon(item: DomainCartItem, key: AddonKey, next: boolean) {
+    const current = item.selectedAddons ?? [];
+    const selectedAddons = next ? [...new Set([...current, key])] : current.filter((k) => k !== key);
+    setItems(updateCartItem(item.domainName, { selectedAddons }));
+  }
 
   async function handleContinueToCheckout() {
     if (items.length === 0) return;
@@ -99,6 +131,8 @@ function CartContent() {
             domainName: item.domainName,
             operation: 'REGISTER',
             years: item.years,
+            // Only add-ons that are still offered; the server re-prices and validates them.
+            selectedAddons: (item.selectedAddons ?? []).filter((k) => addonCatalog.some((a) => a.addonKey === k)),
           }),
         ),
       );
@@ -293,7 +327,7 @@ function CartContent() {
                           </div>
                           <ul className="mt-1.5 list-disc space-y-0.5 pl-4 text-[12.5px] text-[#525252]">
                             <li>Registrar transfer lock, DNSSEC, and authoritative DNS included.</li>
-                            <li>Eligible WHOIS registrant privacy protection at no extra charge.</li>
+                            <li>WHOIS privacy protection is free: select it under optional add-ons.</li>
                           </ul>
                         </div>
                       </div>
@@ -322,6 +356,14 @@ function CartContent() {
                       </div>
                     </div>
                   </div>
+
+                  <AddonPicker
+                    catalog={addonCatalog}
+                    selected={item.selectedAddons ?? []}
+                    onToggle={(key, next) => toggleAddon(item, key, next)}
+                    displayCurrency={displayCurrency}
+                    domainLabel={item.domainName}
+                  />
                 </div>
               );
             })}

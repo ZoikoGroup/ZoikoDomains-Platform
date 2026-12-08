@@ -60,6 +60,10 @@ class MockStripeGateway implements StripeGateway {
     pi.status = 'canceled';
     return { ...pi };
   }
+  refunds: Array<{ id: string; amount?: number }> = [];
+  async refundPaymentIntent(id: string, amount?: number): Promise<void> {
+    this.refunds.push({ id, amount });
+  }
   constructWebhookEvent(): StripeWebhookEvent {
     throw new Error('Not used');
   }

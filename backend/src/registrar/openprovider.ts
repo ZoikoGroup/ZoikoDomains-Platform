@@ -1,3 +1,4 @@
+import type { Money } from '../domain/money.js';
 import { resolveNs, resolveSoa } from 'node:dns/promises';
 import {
   findTldPolicy,
@@ -13,7 +14,9 @@ import {
   type RegisterResult,
   type RegistrarAdapter,
   type RegistrarDomain,
+  type RegistrarDomainStatus,
   type ResellerStats,
+  type RegistrantVerification,
 } from './types.js';
 
 export interface OpenproviderOptions {
@@ -225,7 +228,8 @@ export class OpenproviderAdapter implements RegistrarAdapter {
       tech_handle: handle,
       billing_handle: handle,
       ns_group: this.nsGroup,
-      autorenew: req.autoRenew === false ? 'off' : 'on',
+      // Zoiko owns renewal billing; the registrar must never auto-renew on our account.
+      autorenew: 'off',
     };
     if (avail.premium) {
       payload.accept_premium_fee = fromMinorUnits(avail.purchasePrice.amountMinor);
@@ -289,6 +293,30 @@ export class OpenproviderAdapter implements RegistrarAdapter {
     return out;
   }
 
+  async listRegistrantVerifications(): Promise<RegistrantVerification[]> {
+    const out: RegistrantVerification[] = [];
+    const limit = 100;
+    for (let offset = 0; ; offset += limit) {
+      const data = await this.call<{
+        results?: Array<OpDomain & { verification_email_status?: string; verification_email_exp_date?: string }>;
+        total?: number;
+      }>('GET', `/domains?limit=${limit}&offset=${offset}&with_verification_email=true`);
+      const batch = data.results ?? [];
+      for (const d of batch) {
+        const name = extractDomainName(d);
+        if (!name) continue;
+        const raw = (d.verification_email_status ?? '').toLowerCase();
+        const status: RegistrantVerification['status'] =
+          raw === 'verified' || raw === '' ? 'VERIFIED' : raw === 'failed' ? 'FAILED' : 'PENDING';
+        const exp = d.verification_email_exp_date;
+        const deadline = exp && !exp.startsWith('0000') ? new Date(exp.replace(' ', 'T') + 'Z').toISOString() : null;
+        out.push({ domainName: name, status, deadline });
+      }
+      if (batch.length < limit || (typeof data.total === 'number' && offset + limit >= data.total)) break;
+    }
+    return out;
+  }
+
   async getResellerStats(): Promise<ResellerStats> {
     const data = await this.call<{
       customer?: { total?: number };
@@ -317,7 +345,8 @@ export class OpenproviderAdapter implements RegistrarAdapter {
     if (!existing?.id) return;
     const body: Record<string, unknown> = {};
     if (patch.locked !== undefined) body.is_locked = patch.locked;
-    if (patch.autorenew !== undefined) body.autorenew = patch.autorenew ? 'on' : 'off';
+    // Customer auto-renew is a Zoiko setting; keep the registrar flag pinned off.
+    if (patch.autorenew !== undefined) body.autorenew = 'off';
     if (patch.privacyEnabled !== undefined) body.is_private_whois_enabled = patch.privacyEnabled;
     if (patch.dnssecEnabled !== undefined) body.is_dnssec_enabled = patch.dnssecEnabled;
     if (patch.nameservers && patch.nameservers.length >= 2) {
@@ -415,22 +444,16 @@ export class OpenproviderAdapter implements RegistrarAdapter {
     }
   }
 
-  async orderSslCertificate(input: {
-    commonName: string;
-    productCode: 'ZOIKO_DV_SINGLE' | 'ZOIKO_DV_WILDCARD';
-  }): Promise<{ externalRef: string; status: 'PENDING_VALIDATION' | 'ACTIVE' }> {
-    // Map Zoiko white-label SKUs to Openprovider EssentialSSL (31) / EssentialSSL Wildcard (32)
-    const productId = input.productCode === 'ZOIKO_DV_WILDCARD' ? 32 : 31;
-    const data = await this.call<{ id?: number }>('POST', '/ssl/orders', {
-      product_id: productId,
-      period: 1,
-      domain_name: input.commonName,
-      autorenew: 'off',
-    });
-    return {
-      externalRef: data.id != null ? `ssl:${data.id}` : `ssl:${input.commonName}`,
-      status: 'PENDING_VALIDATION',
-    };
+  private readonly tldPrivacyCache = new Map<string, { allowed: boolean; expiresAt: number }>();
+
+  async isPrivateWhoisAllowed(tld: string): Promise<boolean> {
+    const key = tld.replace(/^\./, '').toLowerCase();
+    const cached = this.tldPrivacyCache.get(key);
+    if (cached && cached.expiresAt > Date.now()) return cached.allowed;
+    const data = await this.call<{ is_private_whois_allowed?: boolean }>('GET', `/tlds/${encodeURIComponent(key)}`);
+    const allowed = data.is_private_whois_allowed === true;
+    this.tldPrivacyCache.set(key, { allowed, expiresAt: Date.now() + 24 * 60 * 60 * 1000 });
+    return allowed;
   }
 
   async getDomainFullState(name: string): Promise<{
@@ -515,6 +538,18 @@ export class OpenproviderAdapter implements RegistrarAdapter {
     return raw?.auth_code ?? null;
   }
 
+  async getTransferPrice(domainName: string): Promise<Money | null> {
+    const { name, extension } = splitDomain(domainName);
+    const data = await this.call<{ price?: { product?: OpMoney; reseller?: OpMoney } }>(
+      'GET',
+      `/domains/prices?domain.name=${encodeURIComponent(name)}&domain.extension=${encodeURIComponent(extension)}&operation=transfer&period=1`,
+    );
+    // reseller = what Openprovider charges us; product = list price (fallback only).
+    const money = data.price?.reseller ?? data.price?.product;
+    if (!money || typeof money.price !== 'number' || !money.currency) return null;
+    return { amountMinor: toMinorUnits(money.price), currency: money.currency.toUpperCase() };
+  }
+
   async transferDomain(input: {
     domainName: string;
     authCode: string;
@@ -531,7 +566,7 @@ export class OpenproviderAdapter implements RegistrarAdapter {
       tech_handle: handle,
       billing_handle: handle,
       ns_group: this.nsGroup,
-      autorenew: input.autoRenew ? 'on' : 'off',
+      autorenew: 'off',
     });
     return {
       domainName: input.domainName,
@@ -738,7 +773,22 @@ function mapDomain(d: OpDomain): RegistrarDomain {
     locked: d.is_locked,
     autorenew: d.autorenew === 'on',
     nameservers: d.name_servers?.map((n) => n.name).filter((n): n is string => Boolean(n)),
+    status: mapOpStatus(d.status),
+    rawStatus: d.status,
   };
+}
+
+/**
+ * Openprovider domain status codes: ACT active, REQ requested, PEN pending, SCH scheduled,
+ * FAI failed, DEL deleted, DEL-DEL / DEL-RQ deletion states.
+ */
+function mapOpStatus(status: string | undefined): RegistrarDomainStatus | undefined {
+  if (!status) return undefined;
+  const s = status.toUpperCase();
+  if (s === 'ACT') return 'ACTIVE';
+  if (s === 'FAI') return 'FAILED';
+  if (s.startsWith('DEL')) return 'DELETED';
+  return 'PENDING';
 }
 
 function safeMessage(text: string): string | undefined {

@@ -22,7 +22,8 @@ import {
   type ManagedDomainDto,
   type OperationDto,
 } from '@/lib/domain-api';
-import { getDomainAuthCode, initiateDomainTransfer } from '@/lib/domain-dns-api';
+import { createQuote } from '@/lib/domain-api';
+import { getDomainAuthCode } from '@/lib/domain-dns-api';
 
 type TransferTab = 'inbound' | 'outbound' | 'status';
 
@@ -78,17 +79,18 @@ function TransfersContent() {
     e.preventDefault();
     setTransferring(true);
     try {
-      const res = await initiateDomainTransfer({
-        domainName: transferDomain,
-        authCode,
+      // Transfers are paid (includes a 1-year extension): quote, then checkout with the auth code.
+      const quote = await createQuote({
+        domainName: transferDomain.trim().toLowerCase(),
+        operation: 'TRANSFER',
         years: 1,
-        autoRenew: true,
       });
-      notify({ type: 'success', message: `Transfer initiated for ${res.domainName}.` });
-      setTransferDomain('');
-      setAuthCode('');
-      await loadData();
-      selectTab('status');
+      try {
+        sessionStorage.setItem(`transfer-auth:${quote.quoteId}`, authCode);
+      } catch {
+        /* storage unavailable: checkout asks for the code again */
+      }
+      router.push(`/checkout/${quote.quoteId}`);
     } catch (err) {
       notify({
         type: 'error',
@@ -218,8 +220,8 @@ function TransfersContent() {
               onChange={(e) => setAuthCode(e.target.value)}
             />
           </div>
-          <Button type="submit" loading={transferring} loadingText="Initiating transfer">
-            Initiate Inbound Transfer
+          <Button type="submit" loading={transferring} loadingText="Preparing checkout">
+            Continue to Payment
           </Button>
         </form>
       )}
@@ -391,7 +393,12 @@ function TransfersContent() {
                             {op.state}
                           </span>
                         </td>
-                        <td className="py-3 pr-4 text-[#525252]">{op.reason ?? 'In progress'}</td>
+                        <td className="py-3 pr-4 text-[#525252]">{op.reason ??
+                            (op.state === 'CONFIRMED'
+                              ? 'Completed'
+                              : op.state === 'PENDING_EXTERNAL'
+                                ? 'Waiting for current registrar to release'
+                                : 'In progress')}</td>
                         <td className="py-3 text-right font-[family-name:var(--font-mono)] text-[12px] text-[#737373]">
                           {new Date(op.createdAt).toLocaleDateString()}
                         </td>

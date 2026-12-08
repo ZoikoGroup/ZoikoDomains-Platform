@@ -1,5 +1,11 @@
+import type { AddonPricingRuleRecord } from '../domain/addons.js';
 import type {
+  AddonKey,
   AdminAuditLogDto,
+  OrderAddonDto,
+  OrderAddonStatus,
+  QuoteAddonLineDto,
+  UpdateAddonPricingRuleInput,
   AuthUser,
   ChildNameserverDto,
   CreateSupportTicketInput,
@@ -11,7 +17,6 @@ import type {
   DomainActivityLogDto,
   DomainContactsDto,
   DomainRedirectDto,
-  DomainSslCertDto,
   EmailPreferencesDto,
   NotificationDto,
   OAuthConnectionDto,
@@ -37,7 +42,7 @@ export type OperationState =
   | 'REVIEW_REQUIRED'
   | 'CANCELED';
 
-export type OperationAction = 'register' | 'renew';
+export type OperationAction = 'register' | 'renew' | 'transfer';
 
 export interface Operation {
   operationId: string;
@@ -52,6 +57,8 @@ export interface Operation {
   years: number;
   priceMinor: number;
   currency: string;
+  /** Customer's auto-renew preference to apply when the operation completes. */
+  autoRenew: boolean;
   externalRef: string | null;
   reason: string | null;
   version: number;
@@ -71,6 +78,7 @@ export interface NewOperation {
   years: number;
   priceMinor: number;
   currency: string;
+  autoRenew?: boolean;
 }
 
 export interface DomainRecord {
@@ -210,11 +218,13 @@ export interface NewQuoteInput {
   domainALabel: string;
   domainULabel: string;
   tld: string;
-  operation: 'REGISTER' | 'RENEW';
+  operation: 'REGISTER' | 'RENEW' | 'ADDON' | 'TRANSFER';
   years: number;
   unitPriceMinor: number;
   renewalMinor: number;
   totalMinor: number;
+  addons?: QuoteAddonLineDto[];
+  addonsTotalMinor?: number;
   wholesaleUnitMinor?: number | null;
   commissionBps?: number | null;
   currency: string;
@@ -232,6 +242,7 @@ export interface NewOrderInput {
   domainName: string;
   years: number;
   totalMinor: number;
+  addonsTotalMinor?: number;
   wholesaleTotalMinor?: number | null;
   commissionBps?: number | null;
   currency: string;
@@ -255,12 +266,69 @@ export interface NewNotificationInput {
 /** Raised when another unresolved registration for the same name already exists. */
 export class OpenOperationConflict extends Error {}
 
+export interface NewOrderAddonInput {
+  orderId: string;
+  tenantId: string;
+  domainId: string | null;
+  domainALabel: string;
+  addonKey: AddonKey;
+  displayName: string;
+  category: QuoteAddonLineDto['category'];
+  wholesaleMinor: number;
+  retailMinor: number;
+  currency: string;
+}
+
+export interface OrderAddonPatch {
+  status?: OrderAddonStatus;
+  domainId?: string | null;
+  externalRef?: string | null;
+  failureReason?: string | null;
+}
+
+/** SSL certificate including the registrar reference (never sent to customers). */
+export type AutoRenewOutcome =
+  | 'RENEWED'
+  | 'PENDING'
+  | 'PAYMENT_FAILED'
+  | 'NO_PAYMENT_METHOD'
+  | 'REGISTRAR_FAILED'
+  | 'ERROR';
+
+export interface AutoRenewAttempt {
+  domainId: string;
+  tenantId: string;
+  expiresAt: string;
+  outcome: AutoRenewOutcome;
+  detail: string | null;
+  orderId: string | null;
+  attemptedAt: string;
+}
+
 export interface Store {
   ensureAccount(acc: RegistrarAccountRecord): Promise<void>;
   findOperationByKey(tenantId: string, key: string): Promise<Operation | null>;
   createOperation(op: NewOperation): Promise<{ op: Operation; created: boolean }>;
   getOperation(tenantId: string, operationId: string): Promise<Operation | null>;
   listOperations(tenantId: string): Promise<Operation[]>;
+  /** Cross-tenant scan for background jobs: operations in `states` not touched since `updatedBefore`. */
+  listStaleOperations(input: {
+    states: OperationState[];
+    updatedBefore: string;
+    limit: number;
+  }): Promise<Operation[]>;
+  /** ACTIVE domains (all tenants) with a known expiry before `before`, soonest first. */
+  listDomainsExpiringBefore(before: string, limit: number): Promise<DomainRecord[]>;
+  /** Atomically claim a reminder slot. Returns false if it was already claimed. */
+  claimExpiryReminder(domainId: string, expiresAt: string, daysBefore: number): Promise<boolean>;
+  /** Claim a registrant-verification reminder slot; false if already sent. */
+  claimVerificationReminder(domainId: string, key: string): Promise<boolean>;
+  /** Undo a claim when the reminder could not be delivered, so the next run retries it. */
+  releaseExpiryReminder(domainId: string, expiresAt: string, daysBefore: number): Promise<void>;
+  recordAutoRenewAttempt(input: Omit<AutoRenewAttempt, 'attemptedAt'>): Promise<void>;
+  listAutoRenewAttempts(domainId: string, expiresAt: string): Promise<AutoRenewAttempt[]>;
+  /** Most recent card on this tenant's paid orders (candidate for off-session renewals). */
+  findReusablePaymentMethod(tenantId: string): Promise<string | null>;
   updateOperation(
     operationId: string,
     expectedVersion: number,
@@ -331,18 +399,6 @@ export interface Store {
   }): Promise<DomainRedirectDto>;
   deleteRedirect(tenantId: string, domainId: string, redirectId: string): Promise<boolean>;
 
-  listSslCerts(tenantId: string, domainId: string): Promise<DomainSslCertDto[]>;
-  createSslCert(input: {
-    tenantId: string;
-    domainId: string;
-    commonName: string;
-    productName: string;
-    status: DomainSslCertDto['status'];
-    validationMethod: string;
-    externalRef?: string | null;
-    issuedAt?: string | null;
-    expiresAt?: string | null;
-  }): Promise<DomainSslCertDto>;
 
   createDnsHistory(input: {
     tenantId: string;
@@ -455,6 +511,25 @@ export interface Store {
 
   // Admin: pricing, oversight & audit log
   listPricingRules(): Promise<TldPricingRuleDto[]>;
+  listAddonPricingRules(): Promise<AddonPricingRuleRecord[]>;
+  updateAddonPricingRule(
+    addonKey: AddonKey,
+    patch: UpdateAddonPricingRuleInput,
+    updatedBy: string,
+  ): Promise<AddonPricingRuleRecord | null>;
+  /** Record a registrar-fetched wholesale price (REGISTRAR-sourced rules only). */
+  /** Replace a quote's add-on lines and total; only while the quote is unconsumed and unexpired. */
+  setQuoteAddons(
+    tenantId: string,
+    quoteId: string,
+    addons: QuoteAddonLineDto[],
+    addonsTotalMinor: number,
+    totalMinor: number,
+  ): Promise<QuoteDto | null>;
+  createOrderAddons(rows: NewOrderAddonInput[]): Promise<OrderAddonDto[]>;
+  listOrderAddons(tenantId: string, orderId: string): Promise<OrderAddonDto[]>;
+  listDomainAddons(tenantId: string, domainId: string): Promise<OrderAddonDto[]>;
+  updateOrderAddon(tenantId: string, orderAddonId: string, patch: OrderAddonPatch): Promise<OrderAddonDto | null>;
   upsertPricingRule(input: {
     tld: string;
     commissionBps: number;

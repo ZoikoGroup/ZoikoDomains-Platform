@@ -19,6 +19,11 @@ export interface RegistrarAdapter {
   getDomain(name: string): Promise<RegistrarDomain | null>;
   listDomains(): Promise<RegistrarDomain[]>;
   getResellerStats?(): Promise<ResellerStats>;
+  /**
+   * Whether the registry for this domain ending allows WHOIS privacy (e.g. .us, .ca, .eu
+   * forbid it). `tld` has no leading dot. Adapters should cache the answer.
+   */
+  isPrivateWhoisAllowed?(tld: string): Promise<boolean>;
   updateDomainUpstream?(
     name: string,
     patch: {
@@ -37,10 +42,6 @@ export interface RegistrarAdapter {
   ): Promise<void>;
   upsertChildNameserver?(hostname: string, ipAddresses: string[]): Promise<void>;
   deleteChildNameserver?(hostname: string): Promise<void>;
-  orderSslCertificate?(input: {
-    commonName: string;
-    productCode: 'ZOIKO_DV_SINGLE' | 'ZOIKO_DV_WILDCARD';
-  }): Promise<{ externalRef: string; status: 'PENDING_VALIDATION' | 'ACTIVE' }>;
   getDomainFullState?(name: string): Promise<{
     locked: boolean;
     autorenew: boolean;
@@ -51,6 +52,10 @@ export interface RegistrarAdapter {
     records: Array<{ type: string; name: string; value: string; ttl: number; priority: number | null }>;
   } | null>;
   getAuthCode?(name: string): Promise<string | null>;
+  /** ICANN registrant email verification state for every domain in the account. */
+  listRegistrantVerifications?(): Promise<RegistrantVerification[]>;
+  /** Wholesale price to transfer `domainName` in (includes the 1-year extension). */
+  getTransferPrice?(domainName: string): Promise<Money | null>;
   transferDomain?(input: {
     domainName: string;
     authCode: string;
@@ -93,8 +98,20 @@ export interface RegisterResult {
   charged?: Money;
 }
 
+/**
+ * Normalized registrar-side state of a domain:
+ *  ACTIVE  - held and usable in our account
+ *  PENDING - requested but not complete yet (e.g. inbound transfer awaiting the losing registrar)
+ *  FAILED  - the request ended without effect (transfer refused/expired, registration failed)
+ *  DELETED - deleted / in redemption
+ */
+export type RegistrarDomainStatus = 'ACTIVE' | 'PENDING' | 'FAILED' | 'DELETED';
+
 export interface RegistrarDomain {
   domainName: string;
+  status?: RegistrarDomainStatus;
+  /** Raw provider status code, for logs and support. */
+  rawStatus?: string;
   expiresAt?: string;
   locked?: boolean;
   autorenew?: boolean;
@@ -115,4 +132,12 @@ export class RegistrarError extends Error {
   ) {
     super(message);
   }
+}
+
+export interface RegistrantVerification {
+  domainName: string;
+  /** Normalized: VERIFIED | PENDING (not yet verified) | FAILED (deadline passed, domain may be suspended). */
+  status: 'VERIFIED' | 'PENDING' | 'FAILED';
+  /** When the registry suspends the domain if still unverified (null if unknown). */
+  deadline: string | null;
 }

@@ -213,16 +213,6 @@ describe('White-labeled DNS, Domain Management & Immutable Activity Logs', () =>
     expect(dnssecRes.statusCode).toBe(200);
     expect(dnssecRes.json().domain.dnssecDsRecords.length).toBe(1);
 
-    // 8. SSL Provisioning
-    const sslRes = await app.inject({
-      method: 'POST',
-      url: `/v1/domains/${owner.domainId}/ssl`,
-      headers: { cookie: owner.cookie },
-      payload: { productCode: 'ZOIKO_DV_WILDCARD', validationMethod: 'DNS' },
-    });
-    expect(sslRes.statusCode).toBe(201);
-    expect(sslRes.json().sslCert.commonName).toBe('*.managedsite.com');
-
     // 9. Management bundle + DNS History Restore + Immutable Activity Logs
     const bundleRes = await app.inject({
       method: 'GET',
@@ -281,8 +271,9 @@ describe('White-labeled DNS, Domain Management & Immutable Activity Logs', () =>
       headers: { cookie: owner.cookie },
       payload: { domainName: 'transferredin.com', authCode: 'EPP-123456', years: 1, autoRenew: true },
     });
-    expect(transferRes.statusCode).toBe(201);
-    expect(transferRes.json().transfer.domainName).toBe('transferredin.com');
+    // Transfers are paid orders now; the old free endpoint refuses.
+    expect(transferRes.statusCode).toBe(402);
+    expect(transferRes.json().title).toBe('TRANSFER_PAYMENT_REQUIRED');
 
     // Delete works because domain was unlocked in step 3; re-lock first to test lock guard
     await app.inject({
