@@ -12,10 +12,13 @@ import {
 import { InvalidDomainNameError, normalizeDomainName, type NormalizedName } from '../domain/names.js';
 import { RegistrarError, type AvailabilityResult, type RegistrarAdapter } from '../registrar/types.js';
 import { OpenOperationConflict, type DomainRecord, type Operation, type Store } from '../store/types.js';
+import type { AddonKey, QuoteAddonLineDto } from '@zoiko/shared';
 import { ProblemError } from './errors.js';
 import type { EmailService } from './email-service.js';
 import type { PaymentService } from './payment-service.js';
 import { calculateRetailMinor, type PricingService } from './pricing-service.js';
+import type { AddonService } from './addon-service.js';
+import { addonAvailability } from '../domain/addons.js';
 
 export interface RegisterInput {
   tenantId: string;
@@ -32,8 +35,9 @@ export interface CreateQuoteInput {
   tenantId: string;
   userId: string;
   domainName: string;
-  operation: 'REGISTER' | 'RENEW';
+  operation: 'REGISTER' | 'RENEW' | 'ADDON' | 'TRANSFER';
   years: number;
+  selectedAddons?: AddonKey[];
 }
 
 export interface CreateOrderInput {
@@ -46,21 +50,39 @@ export interface CreateOrderInput {
   paymentIntentId?: string;
   paymentMethodId?: string | null;
   deferPaymentSettlement?: boolean;
+  /** If given, must equal the add-ons locked in the quote (guards against stale UIs). */
+  selectedAddons?: AddonKey[];
+  /** EPP authorization code for TRANSFER quotes (passed to the registrar, never stored). */
+  authCode?: string;
+}
+
+export interface OrderResult {
+  order: OrderDto;
+  /** null for ADDON-only orders (no registrar operation). */
+  operation: Operation | null;
+  replayed: boolean;
 }
 
 export interface BatchCheckoutInput {
   tenantId: string;
   userId: string;
   idempotencyKey: string;
-  items: Array<{ quoteId: string; autoRenew: boolean }>;
+  items: Array<{ quoteId: string; autoRenew: boolean; selectedAddons?: AddonKey[] }>;
   acceptedTerms: boolean;
   paymentIntentId?: string;
 }
 
 const RECONCILABLE: Operation['state'][] = ['SUBMITTING', 'UNKNOWN_OUTCOME'];
+/** Inbound transfers additionally wait in PENDING_EXTERNAL until the losing registrar releases them. */
+const TRANSFER_RECONCILABLE: Operation['state'][] = ['SUBMITTING', 'UNKNOWN_OUTCOME', 'PENDING_EXTERNAL'];
+/** A transfer still pending after this long needs a human (ICANN window is 5 days + registry lag). */
+const TRANSFER_REVIEW_AFTER_MS = 10 * 24 * 60 * 60 * 1000;
 const STANDARD_QUOTE_TTL_MS = 15 * 60 * 1000;
 const PREMIUM_QUOTE_TTL_MS = 5 * 60 * 1000;
 const CONSENT_VERSION = 'v1.0-2026-12-03';
+/** Stripe releases uncaptured authorizations after ~7 days; settle what is known before that. */
+export const AUTHORIZATION_SETTLE_AFTER_MS = 6 * 24 * 60 * 60 * 1000;
+const UNRESOLVED_STATES: Operation['state'][] = ['SUBMITTING', 'UNKNOWN_OUTCOME', 'REVIEW_REQUIRED'];
 
 /**
  * Registration, quote, order, renewal & reconciliation orchestration
@@ -73,6 +95,7 @@ export class DomainService {
     private readonly paymentService?: PaymentService,
     private readonly pricingService?: PricingService,
     private readonly emailService?: EmailService,
+    private readonly addonService?: AddonService,
   ) {}
 
   listCatalog() {
@@ -98,6 +121,8 @@ export class DomainService {
 
   async createQuote(input: CreateQuoteInput): Promise<QuoteDto> {
     const name = this.normalize(input.domainName);
+    if (input.operation === 'ADDON') return this.createAddonOnlyQuote(input, name);
+    if (input.operation === 'TRANSFER') return this.createTransferQuote(input, name);
     const policy = findTldPolicy(name.aLabel);
     const tld = policy?.tld ?? `.${name.aLabel.split('.').slice(1).join('.')}`;
     const minYears = policy?.minYears ?? 1;
@@ -150,7 +175,6 @@ export class DomainService {
         years: input.years,
         unitPriceMinor,
         renewalMinor: unitPriceMinor,
-        totalMinor,
         wholesaleUnitMinor: this.pricingService ? wholesaleUnitMinor : null,
         commissionBps,
         currency,
@@ -158,6 +182,7 @@ export class DomainService {
         sponsorId: owned.sponsorId ?? this.registrar.sponsorId,
         quoteHash,
         expiresAt,
+        ...(await this.addonQuoteFields(input.selectedAddons, currency, totalMinor, name.aLabel)),
       });
     }
 
@@ -197,7 +222,6 @@ export class DomainService {
       years: input.years,
       unitPriceMinor,
       renewalMinor,
-      totalMinor,
       wholesaleUnitMinor: this.pricingService ? wholesaleUnitMinor : null,
       commissionBps,
       currency,
@@ -205,7 +229,154 @@ export class DomainService {
       sponsorId: this.registrar.sponsorId,
       quoteHash,
       expiresAt,
+      ...(await this.addonQuoteFields(input.selectedAddons, currency, totalMinor, name.aLabel)),
     });
+  }
+
+  /** Price-lock the selected add-ons into a quote: domain subtotal + add-ons = totalMinor. */
+  private async addonQuoteFields(
+    keys: AddonKey[] | undefined,
+    currency: string,
+    domainSubtotalMinor: number,
+    domainName: string,
+  ): Promise<{ addons: QuoteAddonLineDto[]; addonsTotalMinor: number; totalMinor: number }> {
+    if (!keys || keys.length === 0) return { addons: [], addonsTotalMinor: 0, totalMinor: domainSubtotalMinor };
+    const { unavailable } = await addonAvailability(this.registrar, domainName);
+    const blocked = unavailable.find((u) => keys.includes(u.addonKey));
+    if (blocked) throw new ProblemError(422, 'ADDON_NOT_SUPPORTED_FOR_TLD', blocked.reason);
+    if (!this.pricingService) {
+      throw new ProblemError(503, 'ADDONS_UNAVAILABLE', 'Add-on services are not configured');
+    }
+    const { lines, totalMinor } = await this.pricingService.priceAddons(keys, currency);
+    return { addons: lines, addonsTotalMinor: totalMinor, totalMinor: domainSubtotalMinor + totalMinor };
+  }
+
+  /** Add-ons bought later for a domain the customer already owns (e.g. future paid services). */
+  private async createAddonOnlyQuote(input: CreateQuoteInput, name: NormalizedName): Promise<QuoteDto> {
+    const keys = input.selectedAddons ?? [];
+    if (keys.length === 0) {
+      throw new ProblemError(422, 'ADDON_REQUIRED', 'Select at least one add-on to purchase');
+    }
+    const owned = (await this.store.listDomains(input.tenantId)).find(
+      (d) => d.nameALabel === name.aLabel && d.lifecycleState === 'ACTIVE',
+    );
+    if (!owned) {
+      throw new ProblemError(404, 'DOMAIN_NOT_FOUND', `${name.uLabel} is not an active domain in this workspace`);
+    }
+    const currency = 'USD';
+    const fields = await this.addonQuoteFields(keys, currency, 0, name.aLabel);
+    if (fields.totalMinor <= 0) {
+      throw new ProblemError(
+        422,
+        'NOTHING_TO_PURCHASE',
+        'The selected add-ons are free. Turn them on from your domain settings instead.',
+      );
+    }
+    return this.store.createQuote({
+      tenantId: input.tenantId,
+      userId: input.userId,
+      domainALabel: name.aLabel,
+      domainULabel: name.uLabel,
+      tld: `.${name.aLabel.split('.').slice(1).join('.')}`,
+      operation: 'ADDON',
+      years: 1,
+      unitPriceMinor: 0,
+      renewalMinor: 0,
+      wholesaleUnitMinor: null,
+      commissionBps: null,
+      currency,
+      premium: false,
+      sponsorId: owned.sponsorId ?? this.registrar.sponsorId,
+      quoteHash: hashRequest({ tenantId: input.tenantId, domain: name.aLabel, op: 'ADDON', addons: keys }),
+      expiresAt: new Date(Date.now() + STANDARD_QUOTE_TTL_MS).toISOString(),
+      ...fields,
+    });
+  }
+
+  /**
+   * Inbound transfer quote: the registrar's transfer price (it includes a 1-year extension)
+   * plus the TLD commission. The domain must be registered elsewhere and not already ours.
+   */
+  private async createTransferQuote(input: CreateQuoteInput, name: NormalizedName): Promise<QuoteDto> {
+    if (input.selectedAddons && input.selectedAddons.length > 0) {
+      throw new ProblemError(
+        422,
+        'ADDONS_NOT_AVAILABLE_FOR_TRANSFER',
+        'Add-ons can be turned on once the transfer completes.',
+      );
+    }
+    if (!this.registrar.transferDomain || !this.registrar.getTransferPrice) {
+      throw new ProblemError(501, 'TRANSFER_UNSUPPORTED', 'Inbound transfers are not available yet');
+    }
+    const owned = (await this.store.listDomains(input.tenantId)).find(
+      (d) => d.nameALabel === name.aLabel && d.lifecycleState !== 'RELEASED',
+    );
+    if (owned) {
+      throw new ProblemError(409, 'DOMAIN_ALREADY_MANAGED', `${name.uLabel} is already in your account`);
+    }
+    const [avail] = await this.callRegistrar(() => this.registrar.checkAvailability([name.aLabel]));
+    if (avail?.available) {
+      throw new ProblemError(
+        422,
+        'DOMAIN_NOT_REGISTERED',
+        `${name.uLabel} is not registered yet, so it cannot be transferred. Register it instead.`,
+      );
+    }
+    const price = await this.callRegistrar(() => this.registrar.getTransferPrice!(name.aLabel));
+    if (!price) {
+      throw new ProblemError(422, 'PRICE_UNAVAILABLE', `Transfer pricing is unavailable for ${name.uLabel}`);
+    }
+    const rule = this.pricingService ? await this.pricingService.resolveRuleForDomain(name.aLabel) : null;
+    const unitPriceMinor = rule ? calculateRetailMinor(price.amountMinor, rule) : price.amountMinor;
+    return this.store.createQuote({
+      tenantId: input.tenantId,
+      userId: input.userId,
+      domainALabel: name.aLabel,
+      domainULabel: name.uLabel,
+      tld: `.${name.aLabel.split('.').slice(1).join('.')}`,
+      operation: 'TRANSFER',
+      years: 1,
+      unitPriceMinor,
+      renewalMinor: unitPriceMinor,
+      wholesaleUnitMinor: this.pricingService ? price.amountMinor : null,
+      commissionBps: rule ? rule.commissionBps : null,
+      currency: price.currency,
+      premium: false,
+      sponsorId: this.registrar.sponsorId,
+      quoteHash: hashRequest({ tenantId: input.tenantId, domain: name.aLabel, op: 'TRANSFER', totalMinor: unitPriceMinor }),
+      expiresAt: new Date(Date.now() + STANDARD_QUOTE_TTL_MS).toISOString(),
+      addons: [],
+      addonsTotalMinor: 0,
+      totalMinor: unitPriceMinor,
+    });
+  }
+
+  /** Change the add-ons on an open quote (cart/checkout toggles). Re-priced server-side. */
+  async setQuoteAddons(tenantId: string, quoteId: string, keys: AddonKey[]): Promise<QuoteDto> {
+    const quote = await this.getQuote(tenantId, quoteId);
+    if (quote.consumedAt) throw new ProblemError(409, 'QUOTE_CONSUMED', 'This quote has already been submitted');
+    if (quote.operation === 'ADDON' && keys.length === 0) {
+      throw new ProblemError(422, 'ADDON_REQUIRED', 'Select at least one add-on to purchase');
+    }
+    if (quote.operation === 'TRANSFER' && keys.length > 0) {
+      throw new ProblemError(422, 'ADDONS_NOT_AVAILABLE_FOR_TRANSFER', 'Add-ons can be turned on once the transfer completes.');
+    }
+    const domainSubtotal = quote.totalMinor - quote.addonsTotalMinor;
+    const fields = await this.addonQuoteFields(keys, quote.currency, domainSubtotal, quote.domainName);
+    if (quote.operation === 'ADDON' && fields.totalMinor <= 0) {
+      throw new ProblemError(422, 'NOTHING_TO_PURCHASE', 'The selected add-ons are free. Turn them on from your domain settings instead.');
+    }
+    const updated = await this.store.setQuoteAddons(
+      tenantId,
+      quoteId,
+      fields.addons,
+      fields.addonsTotalMinor,
+      fields.totalMinor,
+    );
+    if (!updated) {
+      throw new ProblemError(409, 'QUOTE_EXPIRED', 'Quote expired. Create a fresh quote to confirm current pricing.');
+    }
+    return updated;
   }
 
   async getQuote(tenantId: string, quoteId: string): Promise<QuoteDto> {
@@ -214,9 +385,7 @@ export class DomainService {
     return q;
   }
 
-  async createOrderFromQuote(
-    input: CreateOrderInput,
-  ): Promise<{ order: OrderDto; operation: Operation; replayed: boolean }> {
+  async createOrderFromQuote(input: CreateOrderInput): Promise<OrderResult> {
     if (!input.acceptedTerms) {
       throw new ProblemError(422, 'CONSENT_REQUIRED', 'Accept registration terms before placing an order');
     }
@@ -228,8 +397,11 @@ export class DomainService {
       }
       const op = priorOrder.operationId
         ? await this.getOperation(input.tenantId, priorOrder.operationId)
-        : undefined;
-      if (!op) throw new ProblemError(409, 'ORDER_INCOMPLETE', 'Order operation unavailable');
+        : null;
+      const priorQuote = await this.store.getQuote(input.tenantId, priorOrder.quoteId);
+      if (!op && priorQuote?.operation !== 'ADDON') {
+        throw new ProblemError(409, 'ORDER_INCOMPLETE', 'Order operation unavailable');
+      }
       return { order: priorOrder, operation: op, replayed: true };
     }
 
@@ -241,6 +413,24 @@ export class DomainService {
     if (new Date(quote.expiresAt).getTime() <= Date.now()) {
       throw new ProblemError(409, 'QUOTE_EXPIRED', 'Quote expired. Create a fresh quote to confirm current pricing.');
     }
+    if (input.selectedAddons) {
+      const want = [...new Set(input.selectedAddons)].sort().join(',');
+      const have = quote.addons.map((a) => a.addonKey).sort().join(',');
+      if (want !== have) {
+        throw new ProblemError(
+          409,
+          'ADDON_SELECTION_MISMATCH',
+          'Your add-on selection changed. Review the updated total and confirm again.',
+        );
+      }
+    }
+    if (quote.operation === 'TRANSFER' && !input.authCode?.trim()) {
+      throw new ProblemError(422, 'AUTH_CODE_REQUIRED', 'Enter the EPP / authorization code from your current registrar');
+    }
+    if (quote.operation === 'ADDON' && this.addonService === undefined) {
+      throw new ProblemError(503, 'ADDONS_UNAVAILABLE', 'Add-on services are not configured');
+    }
+    const domainSubtotalMinor = quote.totalMinor - quote.addonsTotalMinor;
 
     let verifiedMethodId = input.paymentMethodId ?? null;
     if (!input.deferPaymentSettlement && this.paymentService?.isConfigured()) {
@@ -272,6 +462,7 @@ export class DomainService {
       domainName: quote.domainName,
       years: quote.years,
       totalMinor: quote.totalMinor,
+      addonsTotalMinor: quote.addonsTotalMinor,
       wholesaleTotalMinor,
       commissionBps: quote.commissionBps ?? null,
       currency: quote.currency,
@@ -283,11 +474,32 @@ export class DomainService {
       consentVersion: CONSENT_VERSION,
     });
 
-    const registrarExpectedMinor = wholesaleTotalMinor ?? quote.totalMinor;
+    const knownDomain =
+      quote.operation === 'REGISTER'
+        ? null
+        : ((await this.store.listDomains(input.tenantId)).find((d) => d.nameALabel === quote.domainName) ?? null);
+    await this.addonService?.recordOrderAddons(order, quote.addons, knownDomain?.domainId ?? null);
+
+    if (quote.operation === 'ADDON') {
+      return this.fulfillAddonOnlyOrder(input, quote, order, knownDomain?.domainId ?? null);
+    }
+
+    const registrarExpectedMinor = wholesaleTotalMinor ?? domainSubtotalMinor;
     const opKey = `order:${order.orderId}`;
     let operation: Operation;
     try {
-      if (quote.operation === 'RENEW') {
+      if (quote.operation === 'TRANSFER') {
+        operation = await this.transferIn({
+          tenantId: input.tenantId,
+          idempotencyKey: opKey,
+          domainName: quote.domainName,
+          authCode: input.authCode!,
+          years: quote.years,
+          autoRenew: input.autoRenew,
+          priceMinor: registrarExpectedMinor,
+          currency: quote.currency,
+        });
+      } else if (quote.operation === 'RENEW') {
         const domain = (await this.store.listDomains(input.tenantId)).find(
           (d) => d.nameALabel === quote.domainName,
         );
@@ -323,18 +535,38 @@ export class DomainService {
         paymentState: 'VOIDED',
         fulfillmentState: 'FAILED',
       });
+      await this.addonService?.cancelOrderAddons(order, 'Domain purchase did not complete');
       throw err;
     }
 
+    // Add-ons are delivered only once the domain is ours, and BEFORE capture so that only
+    // what was actually delivered is charged.
+    let chargeAddonsMinor = 0;
+    if (operation.state === 'CONFIRMED' && operation.domainId && this.addonService) {
+      chargeAddonsMinor = (await this.addonService.provisionOrderAddons(order, operation.domainId, input.userId))
+        .chargeableMinor;
+    } else if (operation.state === 'REJECTED' || operation.state === 'CANCELED') {
+      await this.addonService?.cancelOrderAddons(order, 'Domain purchase did not complete');
+    }
+
     let mapped = mapOperationToOrderStates(operation.state);
+    const transferAccepted = quote.operation === 'TRANSFER' && operation.state === 'PENDING_EXTERNAL';
     if (!input.deferPaymentSettlement && input.paymentIntentId && this.paymentService?.isConfigured()) {
       if (operation.state === 'CONFIRMED') {
-        await this.paymentService.captureIntent(input.paymentIntentId, quote.totalMinor);
+        await this.paymentService.captureIntent(input.paymentIntentId, domainSubtotalMinor + chargeAddonsMinor);
         mapped = { paymentState: 'CAPTURED', fulfillmentState: 'CONFIRMED' };
+      } else if (transferAccepted) {
+        // The registrar accepted the transfer request: charge now (refunded automatically if
+        // the transfer later fails). The authorization would expire before most transfers end.
+        await this.paymentService.captureIntent(input.paymentIntentId, domainSubtotalMinor);
+        mapped = { paymentState: 'CAPTURED', fulfillmentState: 'PENDING' };
       } else if (operation.state === 'REJECTED') {
         await this.paymentService.cancelIntent(input.paymentIntentId);
         mapped = { paymentState: 'VOIDED', fulfillmentState: 'FAILED' };
       }
+    } else if (input.deferPaymentSettlement && input.paymentIntentId && this.paymentService?.isConfigured()) {
+      // Multi-domain checkout settles the shared authorization once, after every item.
+      mapped = { ...mapped, paymentState: 'AUTHORIZED' };
     }
 
     const updatedOrder =
@@ -345,8 +577,208 @@ export class DomainService {
         domainId: operation.domainId,
       })) ?? order;
 
-    await this.recordOrderNotification(input.tenantId, updatedOrder, operation);
+    if (quote.operation !== 'TRANSFER') {
+      await this.recordOrderNotification(input.tenantId, updatedOrder, operation);
+    }
     return { order: updatedOrder, operation, replayed: false };
+  }
+
+  /**
+   * Submit an inbound transfer at the registrar for a paid TRANSFER order. Throws (so the
+   * caller voids the payment) when the registrar refuses; an ambiguous outcome is left as
+   * UNKNOWN_OUTCOME for the reconciler.
+   */
+  async transferIn(input: {
+    tenantId: string;
+    idempotencyKey: string;
+    domainName: string;
+    authCode: string;
+    years: number;
+    autoRenew: boolean;
+    priceMinor: number;
+    currency: string;
+  }): Promise<Operation> {
+    const name = this.normalize(input.domainName);
+    if (!this.registrar.transferDomain) {
+      throw new ProblemError(501, 'TRANSFER_UNSUPPORTED', 'Inbound transfers are not available yet');
+    }
+    const prior = await this.store.findOperationByKey(input.tenantId, input.idempotencyKey);
+    if (prior) return prior;
+    const owned = (await this.store.listDomains(input.tenantId)).find(
+      (d) => d.nameALabel === name.aLabel && d.lifecycleState !== 'RELEASED',
+    );
+    if (owned) {
+      throw new ProblemError(409, 'DOMAIN_ALREADY_MANAGED', `${name.uLabel} is already in your account`);
+    }
+
+    let op: Operation;
+    try {
+      op = (
+        await this.store.createOperation({
+          tenantId: input.tenantId,
+          idempotencyKey: input.idempotencyKey,
+          requestHash: hashRequest({ action: 'transfer', name: name.aLabel, years: input.years, price: input.priceMinor }),
+          action: 'transfer',
+          nameALabel: name.aLabel,
+          accountId: this.registrar.accountId,
+          state: 'SUBMITTING',
+          years: input.years,
+          priceMinor: input.priceMinor,
+          currency: input.currency,
+          autoRenew: input.autoRenew,
+        })
+      ).op;
+    } catch (err) {
+      if (err instanceof OpenOperationConflict) {
+        throw new ProblemError(409, 'TRANSFER_IN_PROGRESS', `A transfer for ${name.uLabel} is already in progress`);
+      }
+      throw err;
+    }
+
+    try {
+      const res = await this.registrar.transferDomain({
+        domainName: name.aLabel,
+        authCode: input.authCode,
+        years: input.years,
+        autoRenew: input.autoRenew,
+      });
+      op = await this.store.updateOperation(op.operationId, op.version, {
+        state: 'PENDING_EXTERNAL',
+        externalRef: res.externalRef,
+      });
+    } catch (err) {
+      if (err instanceof RegistrarError && err.kind === 'REJECTED') {
+        await this.store.updateOperation(op.operationId, op.version, { state: 'REJECTED', reason: err.message });
+        throw new ProblemError(
+          422,
+          'TRANSFER_REJECTED',
+          'The transfer was refused. Check the authorization code and that the domain is unlocked at your current registrar, then try again. You were not charged.',
+        );
+      }
+      // Timeout / 5xx / our own failure: the registrar may have accepted it. Reconcile later.
+      op = await this.store
+        .updateOperation(op.operationId, op.version, {
+          state: 'UNKNOWN_OUTCOME',
+          reason: err instanceof Error ? err.message : 'Transfer request outcome unknown',
+        })
+        .catch(() => op);
+    }
+
+    await this.store.createNotification({
+      tenantId: input.tenantId,
+      category: 'registration',
+      title: `Transfer requested: ${name.uLabel}`,
+      detail:
+        op.state === 'PENDING_EXTERNAL'
+          ? 'The current registrar has been asked to release the domain. This usually takes up to 5 days; approve the transfer email from your current registrar to speed it up. If the transfer fails, you are refunded automatically.'
+          : 'We are confirming the transfer request with the registry. Your card is only charged once it is accepted.',
+      targetRoute: '/transfers?tab=status',
+      actionRequired: false,
+    });
+    return op;
+  }
+
+  /**
+   * Settle one payment authorization, shared by every order of a checkout. Stripe allows a
+   * single capture per PaymentIntent, so it is captured ONCE, for every delivered item, after
+   * all items are resolved (or released when nothing was delivered). `force` settles what is
+   * known when the authorization is about to expire.
+   */
+  async settlePayment(tenantId: string, paymentIntentId: string, force = false): Promise<void> {
+    if (!this.paymentService?.isConfigured()) return;
+    const all = (await this.store.findOrdersByPaymentIntent(paymentIntentId)).filter((o) => o.tenantId === tenantId);
+    if (all.length === 0 || all.some((o) => o.paymentState === 'CAPTURED' || o.paymentState === 'REFUNDED')) return;
+    const open = all.filter((o) => o.paymentState === 'AUTHORIZED');
+    if (open.length === 0) return;
+
+    const items = await Promise.all(
+      open.map(async (order) => {
+        if (!order.operationId) {
+          return { order, charge: order.fulfillmentState === 'CONFIRMED', pending: order.fulfillmentState === 'PENDING' };
+        }
+        const op = await this.store.getOperation(tenantId, order.operationId);
+        const transferAccepted = op?.action === 'transfer' && op.state === 'PENDING_EXTERNAL';
+        return {
+          order,
+          charge: op?.state === 'CONFIRMED' || transferAccepted,
+          pending: !op || UNRESOLVED_STATES.includes(op.state) || (op.action !== 'transfer' && op.state === 'PENDING_EXTERNAL'),
+        };
+      }),
+    );
+    if (!force && items.some((i) => i.pending)) return;
+
+    let total = 0;
+    for (const i of items) if (i.charge) total += await this.chargeableMinorForOrder(i.order, true);
+    if (total > 0) await this.paymentService.captureIntent(paymentIntentId, total);
+    else await this.paymentService.cancelIntent(paymentIntentId);
+    for (const i of items) {
+      await this.store.updateOrder(tenantId, i.order.orderId, {
+        paymentState: i.charge && total > 0 ? 'CAPTURED' : 'VOIDED',
+      });
+    }
+  }
+
+  /** Background: settle authorizations that would otherwise expire unpaid at Stripe. */
+  async settleStaleAuthorizations(now = Date.now()): Promise<number> {
+    const seen = new Set<string>();
+    let settled = 0;
+    for (const o of await this.store.listAllOrders(1000)) {
+      const pi = o.stripePaymentIntentId;
+      if (o.paymentState !== 'AUTHORIZED' || !pi || seen.has(pi)) continue;
+      if (now - new Date(o.createdAt).getTime() < AUTHORIZATION_SETTLE_AFTER_MS) continue;
+      seen.add(pi);
+      await this.settlePayment(o.tenantId, pi, true);
+      settled++;
+    }
+    return settled;
+  }
+
+  /** ADDON quote: no registrar operation; provision, then capture what was delivered. */
+  private async fulfillAddonOnlyOrder(
+    input: CreateOrderInput,
+    quote: QuoteDto,
+    order: OrderDto,
+    domainId: string | null,
+  ): Promise<OrderResult> {
+    let chargeable = 0;
+    if (domainId) {
+      chargeable = (await this.addonService!.provisionOrderAddons(order, domainId, input.userId)).chargeableMinor;
+    } else {
+      await this.addonService!.cancelOrderAddons(order, 'Domain is no longer in this account');
+    }
+    const settle = !input.deferPaymentSettlement && input.paymentIntentId && this.paymentService?.isConfigured();
+    if (settle) {
+      if (chargeable > 0) await this.paymentService!.captureIntent(input.paymentIntentId!, chargeable);
+      else await this.paymentService!.cancelIntent(input.paymentIntentId!);
+    }
+    const delivered = chargeable > 0;
+    const updated =
+      (await this.store.updateOrder(input.tenantId, order.orderId, {
+        paymentState: delivered ? (settle || !input.paymentIntentId ? 'CAPTURED' : 'AUTHORIZED') : 'VOIDED',
+        fulfillmentState: delivered ? 'CONFIRMED' : 'FAILED',
+        domainId,
+      })) ?? order;
+    await this.store.createNotification({
+      tenantId: input.tenantId,
+      category: 'billing',
+      title: delivered ? `Add-ons ordered: ${quote.displayName}` : `Add-ons not delivered: ${quote.displayName}`,
+      detail: delivered
+        ? `${quote.addons.map((a) => a.displayName).join(', ')} added. Manage them from your domain page.`
+        : 'We could not provision the selected add-ons, so your card was not charged.',
+      targetRoute: domainId ? `/domains/${domainId}` : `/billing/orders/${order.orderId}`,
+      actionRequired: !delivered,
+    });
+    return { order: updated, operation: null, replayed: false };
+  }
+
+  /** Amount to charge for an order: domain subtotal (if confirmed) + delivered add-ons. */
+  private async chargeableMinorForOrder(order: OrderDto, domainConfirmed: boolean): Promise<number> {
+    const addons = this.addonService ? await this.addonService.listOrderAddons(order.tenantId, order.orderId) : [];
+    const delivered = addons
+      .filter((a) => a.status === 'ACTIVE' || a.status === 'PENDING_VALIDATION')
+      .reduce((sum, a) => sum + a.retailMinor, 0);
+    const domainSubtotal = order.totalMinor - order.addonsTotalMinor;
+    return (domainConfirmed ? domainSubtotal : 0) + delivered;
   }
 
   async checkoutBatch(input: BatchCheckoutInput): Promise<{
@@ -367,7 +799,10 @@ export class DomainService {
         if (new Date(q.expiresAt).getTime() <= Date.now()) {
           throw new ProblemError(409, 'QUOTE_EXPIRED', `Price hold expired for ${q.displayName}. Request a fresh quote.`);
         }
-        return { quote: q, autoRenew: item.autoRenew };
+        if (q.operation === 'TRANSFER') {
+          throw new ProblemError(422, 'TRANSFER_CHECKOUT_SEPARATELY', `Check out the transfer of ${q.displayName} on its own`);
+        }
+        return { quote: q, autoRenew: item.autoRenew, selectedAddons: item.selectedAddons };
       }),
     );
 
@@ -393,7 +828,7 @@ export class DomainService {
     const operations: Operation[] = [];
 
     for (let i = 0; i < quotes.length; i++) {
-      const { quote, autoRenew } = quotes[i]!;
+      const { quote, autoRenew, selectedAddons } = quotes[i]!;
       const itemKey = `${input.idempotencyKey}:${i}`;
       try {
         const res = await this.createOrderFromQuote({
@@ -406,9 +841,10 @@ export class DomainService {
           paymentIntentId: input.paymentIntentId,
           paymentMethodId: verifiedMethodId,
           deferPaymentSettlement: true,
+          selectedAddons,
         });
         orders.push(res.order);
-        operations.push(res.operation);
+        if (res.operation) operations.push(res.operation);
       } catch (err) {
         const persisted = await this.store.findOrderByKey(input.tenantId, itemKey);
         if (persisted) {
@@ -425,33 +861,13 @@ export class DomainService {
       }
     }
 
-    const confirmedIds = new Set(
-      operations.filter((op) => op.state === 'CONFIRMED').map((op) => op.operationId),
-    );
-    const hasPendingUnknown = operations.some(
-      (op) => op.state === 'UNKNOWN_OUTCOME' || op.state === 'SUBMITTING' || op.state === 'REVIEW_REQUIRED',
-    );
-    const confirmedTotal = orders
-      .filter((o) => o.operationId && confirmedIds.has(o.operationId))
-      .reduce((sum, o) => sum + o.totalMinor, 0);
-
-    if (this.paymentService?.isConfigured() && input.paymentIntentId && !hasPendingUnknown) {
-      if (confirmedTotal > 0) {
-        await this.paymentService.captureIntent(input.paymentIntentId, confirmedTotal);
-      } else {
-        await this.paymentService.cancelIntent(input.paymentIntentId);
-      }
-
+    // One capture for everything delivered, once every item has an outcome. Items still being
+    // confirmed by the registrar keep the authorization open; the reconciler settles it later.
+    if (this.paymentService?.isConfigured() && input.paymentIntentId) {
+      await this.settlePayment(input.tenantId, input.paymentIntentId);
       for (let i = 0; i < orders.length; i++) {
-        const ord = orders[i]!;
-        const isConfirmed = Boolean(ord.operationId && confirmedIds.has(ord.operationId));
-        const nextPaymentState: OrderPaymentState = isConfirmed ? 'CAPTURED' : 'VOIDED';
-        if (ord.paymentState !== nextPaymentState) {
-          const updated = await this.store.updateOrder(input.tenantId, ord.orderId, {
-            paymentState: nextPaymentState,
-          });
-          if (updated) orders[i] = updated;
-        }
+        const fresh = await this.store.getOrder(input.tenantId, orders[i]!.orderId);
+        if (fresh) orders[i] = fresh;
       }
     }
 
@@ -514,6 +930,7 @@ export class DomainService {
         years: input.years,
         priceMinor: input.expectedPriceMinor,
         currency: input.currency,
+        autoRenew: Boolean(input.autoRenew),
       });
     } catch (err) {
       if (err instanceof OpenOperationConflict) {
@@ -644,6 +1061,7 @@ export class DomainService {
   /** Resolve an UNKNOWN_OUTCOME by reading the pinned registrar account (V42-R10). */
   async reconcile(tenantId: string, operationId: string): Promise<Operation> {
     const op = await this.getOperation(tenantId, operationId);
+    if (op.action === 'transfer') return this.reconcileTransfer(op);
     if (!RECONCILABLE.includes(op.state)) return op;
 
     // Route pinning: only the account the request was sent to can answer what happened.
@@ -654,7 +1072,14 @@ export class DomainService {
       });
     }
 
-    const found = await this.callRegistrar(() => this.registrar.getDomain(op.nameALabel));
+    const registrarView = await this.callRegistrar(() => this.registrar.getDomain(op.nameALabel));
+    // Still being processed upstream: do not decide yet, the next run checks again.
+    if (registrarView?.status === 'PENDING') return op;
+    // A failed/deleted object at the registrar is not a successful registration.
+    const found =
+      registrarView && registrarView.status !== 'FAILED' && registrarView.status !== 'DELETED'
+        ? registrarView
+        : null;
     let resolved: Operation;
     if (op.action === 'renew' && op.domainId) {
       resolved = found
@@ -678,7 +1103,7 @@ export class DomainService {
           operationId: op.operationId, tenantId, nameALabel: name.aLabel, nameULabel: name.uLabel,
           accountId: this.registrar.accountId, sponsorId: this.registrar.sponsorId,
           externalRef: op.externalRef ?? `domain:${op.nameALabel}`, expiresAt: found.expiresAt,
-          source: 'reconciliation_read',
+          source: 'reconciliation_read', autoRenew: op.autoRenew,
         },
         op.version,
       );
@@ -690,21 +1115,21 @@ export class DomainService {
 
     const linkedOrder = await this.store.findOrderByOperation(tenantId, resolved.operationId);
     if (linkedOrder) {
-      let mapped = mapOperationToOrderStates(resolved.state);
-      if (linkedOrder.stripePaymentIntentId && this.paymentService?.isConfigured()) {
-        if (resolved.state === 'CONFIRMED') {
-          await this.paymentService.captureIntent(linkedOrder.stripePaymentIntentId, linkedOrder.totalMinor);
-          mapped = { paymentState: 'CAPTURED', fulfillmentState: 'CONFIRMED' };
-        } else if (resolved.state === 'REJECTED') {
-          await this.paymentService.cancelIntent(linkedOrder.stripePaymentIntentId);
-          mapped = { paymentState: 'VOIDED', fulfillmentState: 'FAILED' };
-        }
+      if (resolved.state === 'CONFIRMED' && resolved.domainId && this.addonService) {
+        const owner = await this.store.findOwnerEmailByTenant(tenantId);
+        if (owner) await this.addonService.provisionOrderAddons(linkedOrder, resolved.domainId, owner.userId);
+      } else if (resolved.state === 'REJECTED') {
+        await this.addonService?.cancelOrderAddons(linkedOrder, 'Domain purchase did not complete');
       }
-      const updatedOrder = await this.store.updateOrder(tenantId, linkedOrder.orderId, {
-        paymentState: mapped.paymentState,
+      const mapped = mapOperationToOrderStates(resolved.state);
+      const settles = Boolean(linkedOrder.stripePaymentIntentId && this.paymentService?.isConfigured());
+      await this.store.updateOrder(tenantId, linkedOrder.orderId, {
         fulfillmentState: mapped.fulfillmentState,
         domainId: resolved.domainId,
+        ...(settles ? {} : { paymentState: mapped.paymentState }),
       });
+      if (settles) await this.settlePayment(tenantId, linkedOrder.stripePaymentIntentId!);
+      const updatedOrder = await this.store.getOrder(tenantId, linkedOrder.orderId);
       if (updatedOrder) {
         await this.recordOrderNotification(tenantId, updatedOrder, resolved);
       }
@@ -713,8 +1138,136 @@ export class DomainService {
     return resolved;
   }
 
+  /**
+   * Inbound transfer: confirm ownership only when the registrar reports the domain ACTIVE in
+   * our account; fail it when the registrar reports failure or never received it.
+   */
+  private async reconcileTransfer(op: Operation): Promise<Operation> {
+    if (!TRANSFER_RECONCILABLE.includes(op.state)) return op;
+    if (op.accountId !== this.registrar.accountId) {
+      return this.store.updateOperation(op.operationId, op.version, {
+        state: 'REVIEW_REQUIRED',
+        reason: `Transfer was sent via ${op.accountId}; current adapter is ${this.registrar.accountId}`,
+      });
+    }
+
+    const view = await this.callRegistrar(() => this.registrar.getDomain(op.nameALabel));
+    const status = view ? (view.status ?? 'ACTIVE') : null;
+    let resolved: Operation;
+
+    if (status === 'ACTIVE') {
+      const name = normalizeDomainName(op.nameALabel);
+      resolved = await this.store.confirmRegistration(
+        {
+          operationId: op.operationId,
+          tenantId: op.tenantId,
+          nameALabel: name.aLabel,
+          nameULabel: name.uLabel,
+          accountId: this.registrar.accountId,
+          sponsorId: this.registrar.sponsorId,
+          externalRef: op.externalRef ?? `transfer:${op.nameALabel}`,
+          expiresAt: view?.expiresAt,
+          source: 'inbound_transfer',
+          autoRenew: op.autoRenew,
+        },
+        op.version,
+      );
+      await this.store.createNotification({
+        tenantId: op.tenantId,
+        category: 'registration',
+        title: `Transfer complete: ${name.uLabel}`,
+        detail: `${name.uLabel} is now managed in your Zoiko Domains account.`,
+        targetRoute: resolved.domainId ? `/domains/${resolved.domainId}` : '/domains',
+        actionRequired: false,
+      });
+      await this.settleTransferOrder(resolved);
+      return resolved;
+    }
+
+    if (status === 'PENDING') {
+      const ageMs = Date.now() - new Date(op.createdAt).getTime();
+      if (ageMs > TRANSFER_REVIEW_AFTER_MS) {
+        return this.store.updateOperation(op.operationId, op.version, {
+          state: 'REVIEW_REQUIRED',
+          reason: `Transfer still pending at registrar (${view?.rawStatus ?? 'pending'}) after 10 days`,
+        });
+      }
+      // Accepted upstream; move ambiguous states forward and refresh the check timestamp.
+      const accepted = await this.store.updateOperation(op.operationId, op.version, { state: 'PENDING_EXTERNAL' });
+      await this.settleTransferOrder(accepted);
+      return accepted;
+    }
+
+    const reason =
+      status === null
+        ? 'Verified no effect: registrar has no transfer for this domain'
+        : `Transfer failed at registrar (${view?.rawStatus ?? status})`;
+    resolved = await this.store.updateOperation(op.operationId, op.version, { state: 'REJECTED', reason });
+    const refunded = await this.settleTransferOrder(resolved);
+    await this.store.createNotification({
+      tenantId: op.tenantId,
+      category: 'registration',
+      title: `Transfer failed: ${op.nameALabel}`,
+      detail: `The transfer did not complete. ${refunded ? 'Your payment has been refunded. ' : 'You were not charged. '}Check the authorization code and that the domain is unlocked at the current registrar, then try again.`,
+      targetRoute: '/transfers?tab=status',
+      actionRequired: true,
+    });
+    return resolved;
+  }
+
+  /**
+   * Keep the transfer's order in step with the operation: capture once the registrar accepted
+   * it, refund (if already charged) or release the hold when it failed. Returns true when a
+   * refund was issued.
+   */
+  private async settleTransferOrder(op: Operation): Promise<boolean> {
+    const order = await this.store.findOrderByOperation(op.tenantId, op.operationId);
+    if (!order) return false; // legacy free transfers had no order
+    const pi = order.stripePaymentIntentId;
+    const payments = Boolean(pi && this.paymentService?.isConfigured());
+
+    if (op.state === 'CONFIRMED' || op.state === 'PENDING_EXTERNAL') {
+      await this.store.updateOrder(op.tenantId, order.orderId, {
+        fulfillmentState: op.state === 'CONFIRMED' ? 'CONFIRMED' : 'PENDING',
+        domainId: op.domainId ?? null,
+        ...(payments ? {} : { paymentState: 'CAPTURED' as const }),
+      });
+      if (payments && order.paymentState === 'AUTHORIZED') await this.settlePayment(op.tenantId, pi!);
+      return false;
+    }
+    if (op.state === 'REJECTED' || op.state === 'CANCELED') {
+      let refunded = false;
+      let paymentState: OrderPaymentState = order.paymentState === 'CAPTURED' ? 'REFUNDED' : 'VOIDED';
+      if (payments && order.paymentState === 'CAPTURED') {
+        await this.paymentService!.refundIntent(pi!);
+        refunded = true;
+      } else if (payments && order.paymentState === 'AUTHORIZED') {
+        await this.paymentService!.cancelIntent(pi!);
+      } else if (!payments) {
+        paymentState = 'VOIDED';
+      }
+      await this.store.updateOrder(op.tenantId, order.orderId, { paymentState, fulfillmentState: 'FAILED' });
+      return refunded;
+    }
+    return false;
+  }
+
+  /** Background entry point: reconcile one operation without a user session. */
+  reconcileOperation(op: Operation): Promise<Operation> {
+    return this.reconcile(op.tenantId, op.operationId);
+  }
+
   listDomains(tenantId: string): Promise<DomainRecord[]> {
     return this.store.listDomains(tenantId);
+  }
+
+  listOrderAddons(tenantId: string, orderId: string) {
+    return this.store.listOrderAddons(tenantId, orderId);
+  }
+
+  async listDomainAddons(tenantId: string, domainId: string) {
+    await this.getDomain(tenantId, domainId);
+    return this.store.listDomainAddons(tenantId, domainId);
   }
 
   async getDomain(tenantId: string, domainId: string): Promise<DomainRecord> {

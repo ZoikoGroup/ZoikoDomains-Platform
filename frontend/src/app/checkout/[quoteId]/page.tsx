@@ -4,7 +4,15 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import { ArrowLeft, Check, ShieldCheck } from 'lucide-react';
-import { formatMoneyMinor, type QuoteDto } from '@zoiko/shared';
+import {
+  formatDisplayMoneyMinor,
+  formatMoneyMinor,
+  type AddonCatalogItemDto,
+  type AddonKey,
+  type QuoteDto,
+} from '@zoiko/shared';
+import { Input } from '@/components/ui/Input';
+import { AddonLines, AddonPicker } from '@/features/checkout/AddonPicker';
 import { Button } from '@/components/ui/Button';
 import { Loader } from '@/components/ui/Loader';
 import { StripePaymentBox } from '@/features/checkout/StripePaymentBox';
@@ -13,15 +21,18 @@ import { PortalShell, usePortal } from '@/features/portal/PortalShell';
 import {
   createOrderFromQuote,
   createPaymentIntent,
+  fetchAddonCatalog,
   getPaymentConfig,
   getQuote,
+  setQuoteAddons,
 } from '@/lib/domain-api';
 
 function CheckoutContent() {
   const router = useRouter();
   const params = useParams<{ quoteId: string }>();
   const quoteId = params.quoteId;
-  const { user, refreshNotifications } = usePortal();
+  const { user, refreshNotifications, notify } = usePortal();
+  const displayCurrency = user.defaultCurrency ?? 'USD';
 
   const [quote, setQuote] = useState<QuoteDto | null>(null);
   const [loading, setLoading] = useState(true);
@@ -39,6 +50,44 @@ function CheckoutContent() {
   const [clientSecret, setClientSecret] = useState<string | null>(null);
   const [intentLoading, setIntentLoading] = useState(false);
   const [intentError, setIntentError] = useState<string | null>(null);
+  const [addonCatalog, setAddonCatalog] = useState<AddonCatalogItemDto[]>([]);
+  const [repricing, setRepricing] = useState(false);
+  const [transferAuthCode, setTransferAuthCode] = useState('');
+
+  useEffect(() => {
+    try {
+      const saved = sessionStorage.getItem(`transfer-auth:${quoteId}`);
+      if (saved) setTransferAuthCode(saved);
+    } catch {
+      /* ignore */
+    }
+  }, [quoteId]);
+
+  useEffect(() => {
+    let active = true;
+    fetchAddonCatalog()
+      .then((rows) => {
+        if (active) setAddonCatalog(rows);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  async function toggleAddon(key: AddonKey, next: boolean) {
+    if (!quote) return;
+    const current = quote.addons.map((a) => a.addonKey);
+    const selected = next ? [...new Set([...current, key])] : current.filter((k) => k !== key);
+    setRepricing(true);
+    try {
+      setQuote(await setQuoteAddons(quote.quoteId, selected));
+    } catch (err) {
+      notify({ type: 'error', message: err instanceof Error ? err.message : 'Unable to update add-ons' });
+    } finally {
+      setRepricing(false);
+    }
+  }
 
   const idempotencyKeyRef = useRef(
     `ord-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
@@ -81,7 +130,7 @@ function CheckoutContent() {
         if (!cfg.configured) return;
         const intent = await createPaymentIntent({
           quoteIds: [quote.quoteId],
-          savePaymentMethod: autoRenew,
+          savePaymentMethod: quote.operation !== 'ADDON' && autoRenew,
         });
         if (!active) return;
         setClientSecret(intent.clientSecret);
@@ -120,6 +169,12 @@ function CheckoutContent() {
       return;
     }
 
+    const isTransfer = quote.operation === 'TRANSFER';
+    if (isTransfer && transferAuthCode.trim().length < 4) {
+      setSubmitError('Enter the EPP / authorization code from your current registrar.');
+      return;
+    }
+
     setSubmitting(true);
     try {
       let paymentIntentId: string | undefined;
@@ -134,11 +189,18 @@ function CheckoutContent() {
         {
           quoteId: quote.quoteId,
           acceptedTerms: true,
-          autoRenew,
+          autoRenew: quote.operation !== 'ADDON' && autoRenew,
           paymentIntentId,
+          selectedAddons: isTransfer ? [] : quote.addons.map((a) => a.addonKey),
+          ...(isTransfer ? { authCode: transferAuthCode.trim() } : {}),
         },
         idempotencyKeyRef.current,
       );
+      try {
+        sessionStorage.removeItem(`transfer-auth:${quote.quoteId}`);
+      } catch {
+        /* ignore */
+      }
       await refreshNotifications();
       router.push(`/billing/orders/${order.orderId}`);
     } catch (err) {
@@ -174,6 +236,9 @@ function CheckoutContent() {
 
   const mm = String(Math.floor(secondsLeft / 60)).padStart(2, '0');
   const ss = String(secondsLeft % 60).padStart(2, '0');
+  const addonOnly = quote.operation === 'ADDON';
+  const isTransfer = quote.operation === 'TRANSFER';
+  const domainSubtotal = quote.totalMinor - quote.addonsTotalMinor;
 
   return (
     <div className="mx-auto max-w-[780px] space-y-6">
@@ -216,19 +281,74 @@ function CheckoutContent() {
                 {quote.displayName}
               </h2>
               <p className="mt-1 text-[13px] text-[#525252]">
-                Term: {quote.years} {quote.years === 1 ? 'year' : 'years'} · Domain {quote.operation === 'RENEW' ? 'Renewal' : 'Registration'}
+                {addonOnly
+                  ? 'Add-on services for your domain · 1 year'
+                  : isTransfer
+                    ? 'Domain Transfer · includes a 1-year extension'
+                    : `Term: ${quote.years} ${quote.years === 1 ? 'year' : 'years'} · Domain ${quote.operation === 'RENEW' ? 'Renewal' : 'Registration'}`}
               </p>
+              {isTransfer && (
+                <p className="mt-1 text-[12.5px] text-[#4d7c0f]">
+                  Charged once the registry accepts the request; refunded automatically if the transfer fails.
+                </p>
+              )}
             </div>
             <div className="text-right">
               <div className="text-[12px] text-[#737373]">Total due today</div>
               <div className="font-[family-name:var(--font-mono)] text-[24px] font-semibold tabular-nums text-[#171717]">
-                {formatMoneyMinor(quote.totalMinor, quote.currency)}
+                {formatDisplayMoneyMinor(quote.totalMinor, quote.currency, displayCurrency)}
               </div>
-              <div className="text-[12px] text-[#525252]">
-                Current renewal: {formatMoneyMinor(quote.renewalMinor, quote.currency)} / year
-              </div>
+              {displayCurrency !== 'USD' && (
+                <div className="text-[12px] font-medium text-[#4d7c0f]">
+                  Billed in USD: {formatMoneyMinor(quote.totalMinor, quote.currency)}
+                </div>
+              )}
+              {!addonOnly && (
+                <div className="text-[12px] text-[#525252]">
+                  Current renewal: {formatDisplayMoneyMinor(quote.renewalMinor, quote.currency, displayCurrency)} / year
+                </div>
+              )}
             </div>
           </div>
+
+          <dl className="mt-4 space-y-1.5 text-[13px]">
+            {!addonOnly && (
+              <div className="flex justify-between gap-2">
+                <dt className="font-mono text-[#525252]">
+                  {quote.displayName} ({quote.years}y)
+                </dt>
+                <dd className="font-mono tabular-nums text-[#171717]">
+                  {formatDisplayMoneyMinor(domainSubtotal, quote.currency, displayCurrency)}
+                </dd>
+              </div>
+            )}
+            <AddonLines lines={quote.addons} currency={quote.currency} displayCurrency={displayCurrency} />
+          </dl>
+
+          {isTransfer && !expired && (
+            <div className="mt-4 max-w-[420px]">
+              <Input
+                label="EPP / Authorization Code"
+                placeholder="Auth code from your current registrar"
+                required
+                value={transferAuthCode}
+                onChange={(e) => setTransferAuthCode(e.target.value)}
+              />
+            </div>
+          )}
+
+          {!expired && !isTransfer && (
+            <div className="-mx-6 mt-4">
+              <AddonPicker
+                catalog={addonOnly ? addonCatalog.filter((a) => a.retailMinor > 0) : addonCatalog}
+                selected={quote.addons.map((a) => a.addonKey)}
+                onToggle={(key, next) => void toggleAddon(key, next)}
+                displayCurrency={displayCurrency}
+                busy={repricing || submitting}
+                domainLabel={quote.domainName}
+              />
+            </div>
+          )}
 
           <div className="mt-4 grid grid-cols-1 gap-4 text-[13px] sm:grid-cols-2">
             <div className="rounded-[8px] border border-[#eeeeee] bg-[#fafafa] p-3.5">
@@ -273,6 +393,7 @@ function CheckoutContent() {
               </span>
             </label>
 
+            {!addonOnly && (
             <label className="flex cursor-pointer items-start gap-2.5 select-none">
               <span className="relative mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center">
                 <input
@@ -289,6 +410,7 @@ function CheckoutContent() {
                 Enable optional auto-renewal before expiration (can be changed anytime).
               </span>
             </label>
+            )}
           </div>
 
           {submitError && (
@@ -321,7 +443,7 @@ function CheckoutContent() {
             <Button
               type="submit"
               variant="primary"
-              disabled={expired}
+              disabled={expired || repricing || intentLoading}
               loading={submitting}
               loadingText="Submitting order"
               className="h-10 px-5 text-[13.5px]"

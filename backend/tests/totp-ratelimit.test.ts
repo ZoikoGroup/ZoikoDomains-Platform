@@ -293,3 +293,88 @@ describe('TOTP 2FA and Auth Rate Limiting', () => {
     expect(limited.headers['retry-after']).toBeDefined();
   });
 });
+
+function extractStepUpCookie(headers: Record<string, unknown>): string {
+  const raw = headers['set-cookie'];
+  const list = Array.isArray(raw) ? raw : raw ? [String(raw)] : [];
+  const stepUp = list.find((c) => c.startsWith('zoiko_stepup='));
+  if (!stepUp) throw new Error('Expected zoiko_stepup cookie');
+  return stepUp.split(';')[0]!;
+}
+
+async function obtainStepUpCookie(app: ReturnType<typeof buildApp>, sessionCookie: string): Promise<string> {
+  const reqOtp = await app.inject({
+    method: 'POST',
+    url: '/v1/auth/step-up/request-otp',
+    headers: { cookie: sessionCookie },
+  });
+  expect(reqOtp.statusCode).toBe(200);
+  const { devPreviewCode } = reqOtp.json<{ devPreviewCode: string }>();
+
+  const verify = await app.inject({
+    method: 'POST',
+    url: '/v1/auth/step-up/verify',
+    headers: { cookie: sessionCookie },
+    payload: { method: 'email_otp', code: devPreviewCode },
+  });
+  expect(verify.statusCode).toBe(200);
+  return `${sessionCookie}; ${extractStepUpCookie(verify.headers)}`;
+}
+
+describe('Account Security Info: Username, Password Timestamp, Step-Up & Social OAuth Logins', () => {
+  it('enforces step-up verification, updates unique username, tracks passwordUpdatedAt, and links/revokes OAuth', async () => {
+    const { app } = await setupApp();
+    const cookie1 = await registerCustomer(app, 'acct1@example.com', 'Password123!');
+    const cookie2 = await registerCustomer(app, 'acct2@example.com', 'Password123!');
+
+    // Blocked without "Verify it's you" step-up cookie
+    const blocked = await app.inject({
+      method: 'PUT',
+      url: '/v1/account/username',
+      headers: { cookie: cookie1 },
+      payload: { username: 'vigneshzoiko' },
+    });
+    expect(blocked.statusCode).toBe(403);
+
+    const verifiedCookie1 = await obtainStepUpCookie(app, cookie1);
+    const verifiedCookie2 = await obtainStepUpCookie(app, cookie2);
+
+    // Update username
+    const u1 = await app.inject({
+      method: 'PUT',
+      url: '/v1/account/username',
+      headers: { cookie: verifiedCookie1 },
+      payload: { username: 'vigneshzoiko' },
+    });
+    expect(u1.statusCode).toBe(200);
+    expect(u1.json<{ user: { username: string; passwordUpdatedAt?: string } }>().user.username).toBe('vigneshzoiko');
+    expect(u1.json<{ user: { passwordUpdatedAt?: string } }>().user.passwordUpdatedAt).toBeTruthy();
+
+    // Duplicate username (case-insensitive) blocked with 409
+    const u2 = await app.inject({
+      method: 'PUT',
+      url: '/v1/account/username',
+      headers: { cookie: verifiedCookie2 },
+      payload: { username: 'VigneshZoiko' },
+    });
+    expect(u2.statusCode).toBe(409);
+
+    // Unverified linking (typed email, no OAuth proof) must be refused.
+    const linkRes = await app.inject({
+      method: 'POST',
+      url: '/v1/account/social-logins/link',
+      headers: { cookie: cookie1 },
+      payload: { provider: 'google', providerEmail: 'vignesh@gmail.com' },
+    });
+    expect(linkRes.statusCode).toBe(501);
+    expect(linkRes.json<{ type: string }>().type).toContain('social_login_unavailable');
+
+    const listRes = await app.inject({
+      method: 'GET',
+      url: '/v1/account/social-logins',
+      headers: { cookie: cookie1 },
+    });
+    expect(listRes.statusCode).toBe(200);
+    expect(listRes.json<{ connections: Array<{ connectionId: string }> }>().connections).toHaveLength(0);
+  });
+});

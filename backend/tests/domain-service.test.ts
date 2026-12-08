@@ -172,7 +172,7 @@ describe('DomainService.register', () => {
     expect(order.paymentState).toBe('AUTHORIZED');
     expect(order.fulfillmentState).toBe('UNKNOWN');
 
-    await ctx.service.reconcile('t1', operation.operationId);
+    await ctx.service.reconcile('t1', operation!.operationId);
     const updatedOrder = await ctx.service.getOrder('t1', order.orderId);
     expect(updatedOrder.paymentState).toBe('CAPTURED');
     expect(updatedOrder.fulfillmentState).toBe('CONFIRMED');

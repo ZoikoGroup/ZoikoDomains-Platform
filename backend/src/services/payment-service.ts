@@ -17,6 +17,8 @@ export interface StripeWebhookEvent {
   id: string;
   type: string;
   paymentIntentId?: string;
+  /** charge.refunded only: whole charge refunded. */
+  refundedFully?: boolean;
 }
 
 export interface StripeReceiptInfo {
@@ -37,11 +39,35 @@ export interface StripeGateway {
     savePaymentMethod: boolean;
     metadata: Record<string, string>;
   }): Promise<{ id: string; clientSecret: string }>;
+  /**
+   * Authorize (not capture) a saved card without the customer present, e.g. for auto-renewal.
+   * Must throw OffSessionPaymentError when the card is declined or needs authentication.
+   */
+  createOffSessionAuthorization?(input: {
+    amountMinor: number;
+    currency: string;
+    customerId: string;
+    paymentMethodId: string;
+    metadata: Record<string, string>;
+    idempotencyKey: string;
+  }): Promise<StripeIntentSnapshot>;
   retrievePaymentIntent(id: string): Promise<StripeIntentSnapshot>;
   capturePaymentIntent(id: string, amountToCaptureMinor?: number): Promise<StripeIntentSnapshot>;
   cancelPaymentIntent(id: string): Promise<StripeIntentSnapshot>;
   retrieveReceipt?(paymentIntentId: string): Promise<StripeReceiptInfo | null>;
   constructWebhookEvent(rawBody: Buffer, signature: string, secret: string): StripeWebhookEvent;
+  /** Refund a captured PaymentIntent (whole amount when `amountMinor` is omitted). */
+  refundPaymentIntent(id: string, amountMinor?: number): Promise<void>;
+}
+
+/** A saved card could not be charged without the customer (declined, SCA required, detached...). */
+export class OffSessionPaymentError extends Error {
+  constructor(
+    message: string,
+    readonly code: string | null,
+  ) {
+    super(message);
+  }
 }
 
 export class RealStripeGateway implements StripeGateway {
@@ -80,6 +106,41 @@ export class RealStripeGateway implements StripeGateway {
       throw new ProblemError(502, 'PAYMENT_SETUP_FAILED', 'Payment provider did not return a client secret');
     }
     return { id: intent.id, clientSecret: intent.client_secret };
+  }
+
+  async createOffSessionAuthorization(input: {
+    amountMinor: number;
+    currency: string;
+    customerId: string;
+    paymentMethodId: string;
+    metadata: Record<string, string>;
+    idempotencyKey: string;
+  }): Promise<StripeIntentSnapshot> {
+    try {
+      const pi = await this.client.paymentIntents.create(
+        {
+          amount: input.amountMinor,
+          currency: input.currency.toLowerCase(),
+          customer: input.customerId,
+          payment_method: input.paymentMethodId,
+          off_session: true,
+          confirm: true,
+          capture_method: 'manual',
+          metadata: input.metadata,
+        },
+        { idempotencyKey: input.idempotencyKey },
+      );
+      return toSnapshot(pi);
+    } catch (err) {
+      if (err instanceof Stripe.errors.StripeCardError || err instanceof Stripe.errors.StripeInvalidRequestError) {
+        const pi = (err.raw as { payment_intent?: { id?: string } } | undefined)?.payment_intent;
+        if (pi?.id) {
+          await this.client.paymentIntents.cancel(pi.id).catch(() => undefined);
+        }
+        throw new OffSessionPaymentError(err.message, err.code ?? null);
+      }
+      throw err;
+    }
   }
 
   async retrievePaymentIntent(id: string): Promise<StripeIntentSnapshot> {
@@ -129,6 +190,10 @@ export class RealStripeGateway implements StripeGateway {
     };
   }
 
+  async refundPaymentIntent(id: string, amountMinor?: number): Promise<void> {
+    await this.client.refunds.create({ payment_intent: id, ...(amountMinor ? { amount: amountMinor } : {}) });
+  }
+
   constructWebhookEvent(rawBody: Buffer, signature: string, secret: string): StripeWebhookEvent {
     const event = this.client.webhooks.constructEvent(rawBody, signature, secret);
     let paymentIntentId: string | undefined;
@@ -140,7 +205,10 @@ export class RealStripeGateway implements StripeGateway {
     } else if (obj.payment_intent && typeof obj.payment_intent === 'object' && obj.payment_intent.id) {
       paymentIntentId = obj.payment_intent.id;
     }
-    return { id: event.id, type: event.type, paymentIntentId };
+    // charge.refunded: `refunded` is true only when the whole charge was refunded.
+    const refundedFully =
+      event.type === 'charge.refunded' ? Boolean((event.data.object as { refunded?: boolean }).refunded) : undefined;
+    return { id: event.id, type: event.type, paymentIntentId, refundedFully };
   }
 }
 
@@ -297,9 +365,63 @@ export class PaymentService {
     return { paymentMethodId: pi.paymentMethodId };
   }
 
+  /**
+   * Authorize the customer's saved card for quotes without them present (auto-renewal).
+   * The returned intent is in `requires_capture` and carries the same metadata as a
+   * checkout intent, so createOrderFromQuote verifies and captures it the normal way.
+   */
+  async authorizeOffSession(input: {
+    tenantId: string;
+    userId: string;
+    quoteIds: string[];
+    amountMinor: number;
+    currency: string;
+    paymentMethodId: string;
+    idempotencyKey: string;
+  }): Promise<{ ok: true; paymentIntentId: string } | { ok: false; reason: string; code: string | null }> {
+    if (!this.gateway?.createOffSessionAuthorization) {
+      return { ok: false, reason: 'Card payments are not configured', code: 'payments_not_configured' };
+    }
+    const user = await this.store.findUserById(input.userId);
+    if (!user?.stripeCustomerId) {
+      return { ok: false, reason: 'No saved billing profile for this account', code: 'no_customer' };
+    }
+    try {
+      const pi = await this.gateway.createOffSessionAuthorization({
+        amountMinor: input.amountMinor,
+        currency: input.currency,
+        customerId: user.stripeCustomerId,
+        paymentMethodId: input.paymentMethodId,
+        idempotencyKey: input.idempotencyKey,
+        metadata: {
+          tenantId: input.tenantId,
+          userId: input.userId,
+          quoteIds: input.quoteIds.join(','),
+          source: 'auto_renew',
+        },
+      });
+      if (pi.status !== 'requires_capture') {
+        await this.cancelIntent(pi.id);
+        return { ok: false, reason: `Card authorization not completed (status: ${pi.status})`, code: pi.status };
+      }
+      return { ok: true, paymentIntentId: pi.id };
+    } catch (err) {
+      if (err instanceof OffSessionPaymentError) {
+        return { ok: false, reason: err.message, code: err.code };
+      }
+      throw err;
+    }
+  }
+
   async captureIntent(paymentIntentId: string, amountMinor: number): Promise<void> {
     if (!this.gateway) return;
     await this.gateway.capturePaymentIntent(paymentIntentId, amountMinor);
+  }
+
+  /** Refund a captured payment (e.g. an inbound transfer that failed after it was charged). */
+  async refundIntent(paymentIntentId: string, amountMinor?: number): Promise<void> {
+    if (!this.gateway) return;
+    await this.gateway.refundPaymentIntent(paymentIntentId, amountMinor);
   }
 
   async cancelIntent(paymentIntentId: string): Promise<void> {
@@ -318,6 +440,11 @@ export class PaymentService {
     } catch {
       return null;
     }
+  }
+
+  /** True when a webhook signing secret is set (admin/status visibility). */
+  isWebhookConfigured(): boolean {
+    return Boolean(this.gateway && this.opts.webhookSecret);
   }
 
   async handleWebhook(rawBody: Buffer, signature: string): Promise<{ received: boolean; duplicate?: boolean }> {
@@ -362,6 +489,17 @@ export class PaymentService {
               // Non-blocking
             }
           }
+        } else if (event.type === 'charge.refunded' && event.refundedFully && order.paymentState === 'CAPTURED') {
+          // Refund issued (by us or from the Stripe dashboard): keep our records truthful.
+          await this.store.updateOrder(order.tenantId, order.orderId, { paymentState: 'REFUNDED' });
+          await this.store.createNotification({
+            tenantId: order.tenantId,
+            category: 'billing',
+            title: `Payment refunded: ${order.domainName}`,
+            detail: 'The payment for this order was refunded to your card. It can take 5-10 business days to appear.',
+            targetRoute: `/billing/orders/${order.orderId}`,
+            actionRequired: false,
+          });
         } else if (event.type === 'charge.dispute.created') {
           await this.store.createNotification({
             tenantId: order.tenantId,

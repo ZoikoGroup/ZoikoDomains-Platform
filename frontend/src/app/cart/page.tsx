@@ -13,12 +13,19 @@ import {
   Tag,
   Trash2,
 } from 'lucide-react';
-import { findTldPolicy, formatMoneyMinor } from '@zoiko/shared';
+import {
+  findTldPolicy,
+  formatDisplayMoneyMinor,
+  formatMoneyMinor,
+  type AddonCatalogItemDto,
+  type AddonKey,
+} from '@zoiko/shared';
+import { AddonPicker } from '@/features/checkout/AddonPicker';
 import { Button } from '@/components/ui/Button';
 import { Loader } from '@/components/ui/Loader';
 import { PurchaseStepper } from '@/features/dashboard/PurchaseStepper';
 import { RequirementsBadge } from '@/features/dashboard/RequirementsBadge';
-import { PortalShell } from '@/features/portal/PortalShell';
+import { PortalShell, usePortal } from '@/features/portal/PortalShell';
 import {
   clearCartDomains,
   getCartItems,
@@ -28,7 +35,7 @@ import {
   updateCartItem,
   type DomainCartItem,
 } from '@/lib/cart-store';
-import { createQuote } from '@/lib/domain-api';
+import { createQuote, fetchAddonCatalog } from '@/lib/domain-api';
 
 function formatRenewalMonthYear(years: number): string {
   const d = new Date();
@@ -84,7 +91,34 @@ function CartContent() {
     return subscribeCart(() => setItems(getCartItems()));
   }, []);
 
-  const totalsByCurrency = useMemo(() => summarizeCartByCurrency(items), [items]);
+  const [addonCatalog, setAddonCatalog] = useState<AddonCatalogItemDto[]>([]);
+  useEffect(() => {
+    let active = true;
+    fetchAddonCatalog()
+      .then((rows) => {
+        if (active) setAddonCatalog(rows);
+      })
+      .catch(() => {
+        // Add-ons are optional; the cart still works without the catalog.
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+  const addonPrices = useMemo(
+    () => Object.fromEntries(addonCatalog.map((a) => [a.addonKey, a.retailMinor])) as Partial<Record<AddonKey, number>>,
+    [addonCatalog],
+  );
+
+  const { user } = usePortal();
+  const displayCurrency = user.defaultCurrency ?? 'USD';
+  const totalsByCurrency = useMemo(() => summarizeCartByCurrency(items, addonPrices), [items, addonPrices]);
+
+  function toggleAddon(item: DomainCartItem, key: AddonKey, next: boolean) {
+    const current = item.selectedAddons ?? [];
+    const selectedAddons = next ? [...new Set([...current, key])] : current.filter((k) => k !== key);
+    setItems(updateCartItem(item.domainName, { selectedAddons }));
+  }
 
   async function handleContinueToCheckout() {
     if (items.length === 0) return;
@@ -97,6 +131,8 @@ function CartContent() {
             domainName: item.domainName,
             operation: 'REGISTER',
             years: item.years,
+            // Only add-ons that are still offered; the server re-prices and validates them.
+            selectedAddons: (item.selectedAddons ?? []).filter((k) => addonCatalog.some((a) => a.addonKey === k)),
           }),
         ),
       );
@@ -248,7 +284,7 @@ function CartContent() {
                           <p className="mt-2.5 text-[12.5px] text-[#525252]">
                             Renews {formatRenewalMonthYear(item.years)}
                             {policy && item.currency === 'USD'
-                              ? ` for ${formatMoneyMinor(policy.renewalMinor)}/yr`
+                              ? ` for ${formatDisplayMoneyMinor(policy.renewalMinor, 'USD', displayCurrency)}/yr`
                               : ''}
                           </p>
                         </div>
@@ -257,10 +293,10 @@ function CartContent() {
                       <div className="flex flex-col items-end justify-between gap-3">
                         <div className="text-right">
                           <div className="font-[family-name:var(--font-mono)] text-[19px] font-semibold tabular-nums text-[#4d7c0f]">
-                            {formatMoneyMinor(subtotal, item.currency)}
+                            {formatDisplayMoneyMinor(subtotal, item.currency, displayCurrency)}
                           </div>
                           <div className="text-[12px] text-[#737373]">
-                            {formatMoneyMinor(item.unitPriceMinor, item.currency)} / yr
+                            {formatDisplayMoneyMinor(item.unitPriceMinor, item.currency, displayCurrency)} / yr
                           </div>
                         </div>
                         <button
@@ -291,7 +327,7 @@ function CartContent() {
                           </div>
                           <ul className="mt-1.5 list-disc space-y-0.5 pl-4 text-[12.5px] text-[#525252]">
                             <li>Registrar transfer lock, DNSSEC, and authoritative DNS included.</li>
-                            <li>Eligible WHOIS registrant privacy protection at no extra charge.</li>
+                            <li>WHOIS privacy protection is free: select it under optional add-ons.</li>
                           </ul>
                         </div>
                       </div>
@@ -320,6 +356,14 @@ function CartContent() {
                       </div>
                     </div>
                   </div>
+
+                  <AddonPicker
+                    catalog={addonCatalog}
+                    selected={item.selectedAddons ?? []}
+                    onToggle={(key, next) => toggleAddon(item, key, next)}
+                    displayCurrency={displayCurrency}
+                    domainLabel={item.domainName}
+                  />
                 </div>
               );
             })}
@@ -338,10 +382,16 @@ function CartContent() {
               <span className="text-[16px] font-semibold text-[#171717]">Subtotal</span>
               <span className="font-[family-name:var(--font-mono)] text-[22px] font-semibold tabular-nums text-[#4d7c0f]">
                 {totalsByCurrency
-                  .map((t) => formatMoneyMinor(t.totalMinor, t.currency))
+                  .map((t) => formatDisplayMoneyMinor(t.totalMinor, t.currency, displayCurrency))
                   .join(' + ')}
               </span>
             </div>
+            {displayCurrency !== 'USD' && (
+              <p className="mt-1 text-[12px] font-medium text-[#525252]">
+                Final bill will be debited in USD (
+                {totalsByCurrency.map((t) => formatMoneyMinor(t.totalMinor, t.currency)).join(' + ')})
+              </p>
+            )}
             <p className="mt-1 text-[12px] text-[#737373]">
               Subtotal does not include applicable taxes and fees
             </p>

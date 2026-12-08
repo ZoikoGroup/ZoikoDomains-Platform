@@ -24,6 +24,13 @@ const schema = z.object({
   EMAIL_FROM: z.string().default('Zoiko Domains <no-reply@zoikodomains.com>'),
   EMAIL_REPLY_TO: z.string().email().default('support@zoikodomains.com'),
   APP_PUBLIC_URL: z.string().url().default('http://localhost:3001'),
+  // Background lifecycle jobs (auto-renew, reminders, reconciliation, transfer polling)
+  JOBS_ENABLED: z
+    .enum(['true', 'false'])
+    .default('true')
+    .transform((v) => v === 'true'),
+  JOBS_INTERVAL_SECONDS: z.coerce.number().int().min(30).default(300),
+  AUTO_RENEW_LEAD_DAYS: z.coerce.number().int().min(1).max(60).default(14),
 });
 
 const parsed = schema.safeParse(process.env);

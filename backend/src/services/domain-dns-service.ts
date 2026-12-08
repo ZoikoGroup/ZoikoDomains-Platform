@@ -10,18 +10,17 @@ import type {
   DomainActivityLogDto,
   DomainContactsDto,
   DomainRedirectDto,
-  DomainSslCertDto,
-  OrderSslInput,
-  TransferDomainInput,
+  OrderAddonDto,
   UpdateDnsRecordInput,
   UpdateDnssecInput,
   UpdateDomainContactsInput,
   UpdateNameserversInput,
 } from '@zoiko/shared';
-import type { RegistrarAdapter } from '../registrar/types.js';
-import type { DomainRecord, Store } from '../store/types.js';
+import { RegistrarError, type RegistrarAdapter } from '../registrar/types.js';
+import type { DomainRecord, Operation, Store } from '../store/types.js';
 import type { EmailService } from './email-service.js';
 import { ProblemError } from './errors.js';
+import { isPrivacyAllowed, privacyUnavailableReason, tldOf } from '../domain/addons.js';
 
 export const ZOIKO_DEFAULT_NAMESERVERS = ['ns1.zoikodomains.com', 'ns2.zoikodomains.com'];
 
@@ -31,7 +30,10 @@ export interface DomainManagementBundle {
   records: DnsRecordDto[];
   childNameservers: ChildNameserverDto[];
   redirects: DomainRedirectDto[];
-  sslCerts: DomainSslCertDto[];
+  addons: OrderAddonDto[];
+  /** False when the registry for this domain ending forbids WHOIS privacy. */
+  privacyAllowed: boolean;
+  privacyUnavailableReason: string | null;
   dnsHistory: DnsHistoryEntryDto[];
   activityLogs: DomainActivityLogDto[];
 }
@@ -127,7 +129,6 @@ export class DomainDnsService {
           contactVerificationStatus = live.contactVerificationStatus;
           const updated = await this.store.updateDomainSettings(tenantId, domainId, {
             registrarLock: live.locked,
-            autoRenew: live.autorenew,
             privacyEnabled: live.privacyEnabled,
             dnssecEnabled: live.dnssecEnabled,
             ...(live.nameservers.length >= 2 ? { nameservers: live.nameservers } : {}),
@@ -156,13 +157,14 @@ export class DomainDnsService {
       }
     }
 
-    const [records, childNameservers, redirects, sslCerts, dnsHistory, activityLogs] = await Promise.all([
+    const [records, childNameservers, redirects, addons, dnsHistory, activityLogs, privacyAllowed] = await Promise.all([
       this.store.listDnsRecords(tenantId, domainId),
       this.store.listChildNameservers(tenantId, domainId),
       this.store.listRedirects(tenantId, domainId),
-      this.store.listSslCerts(tenantId, domainId),
+      this.store.listDomainAddons(tenantId, domainId),
       this.store.listDnsHistory(tenantId, domainId, 50),
       this.store.listDomainActivityLogs(tenantId, domainId, 100),
+      isPrivacyAllowed(this.registrar, domain.nameALabel),
     ]);
     return {
       domain,
@@ -170,7 +172,9 @@ export class DomainDnsService {
       records,
       childNameservers,
       redirects,
-      sslCerts,
+      addons,
+      privacyAllowed: privacyAllowed !== false,
+      privacyUnavailableReason: privacyAllowed === false ? privacyUnavailableReason(tldOf(domain.nameALabel)) : null,
       dnsHistory,
       activityLogs,
     };
@@ -187,6 +191,11 @@ export class DomainDnsService {
     },
   ): Promise<DomainRecord> {
     const current = await this.requireDomain(actor.tenantId, domainId);
+    if (patch.privacyEnabled === true && !current.privacyEnabled) {
+      if ((await isPrivacyAllowed(this.registrar, current.nameALabel)) === false) {
+        throw new ProblemError(422, 'PRIVACY_NOT_SUPPORTED_FOR_TLD', privacyUnavailableReason(tldOf(current.nameALabel)));
+      }
+    }
     await this.syncDomainUpstreamSafely(current.nameALabel, {
       autorenew: patch.autoRenew,
       locked: patch.registrarLock,
@@ -296,14 +305,13 @@ export class DomainDnsService {
     });
 
     void this.emailService
-      ?.sendDnsOrSslNoticeEmail({
+      ?.sendDnsNoticeEmail({
         userId: actor.userId,
         to: actor.email,
         name: actor.displayName,
         domainName: updated.nameALabel,
         summary: `Nameservers updated for ${updated.nameALabel}.`,
         domainId,
-        eventKey: 'dns.zone_changed',
       })
       .catch(() => undefined);
 
@@ -552,14 +560,13 @@ export class DomainDnsService {
     });
 
     void this.emailService
-      ?.sendDnsOrSslNoticeEmail({
+      ?.sendDnsNoticeEmail({
         userId: actor.userId,
         to: actor.email,
         name: actor.displayName,
         domainName: domain.nameALabel,
         summary,
         domainId,
-        eventKey: 'dns.zone_changed',
       })
       .catch(() => undefined);
 
@@ -606,14 +613,13 @@ export class DomainDnsService {
     });
 
     void this.emailService
-      ?.sendDnsOrSslNoticeEmail({
+      ?.sendDnsNoticeEmail({
         userId: actor.userId,
         to: actor.email,
         name: actor.displayName,
         domainName: domain.nameALabel,
         summary,
         domainId,
-        eventKey: 'dns.zone_changed',
       })
       .catch(() => undefined);
 
@@ -738,75 +744,6 @@ export class DomainDnsService {
     });
   }
 
-  async orderSsl(actor: AuthUser, domainId: string, input: OrderSslInput): Promise<DomainSslCertDto> {
-    const domain = await this.requireDomain(actor.tenantId, domainId);
-    const commonName =
-      input.productCode === 'ZOIKO_DV_WILDCARD' ? `*.${domain.nameALabel}` : domain.nameALabel;
-    const productName =
-      input.productCode === 'ZOIKO_DV_WILDCARD'
-        ? 'Zoiko Wildcard DV SSL'
-        : 'Zoiko Essential DV SSL';
-
-    let externalRef: string | null = null;
-    let status: DomainSslCertDto['status'] = 'ACTIVE';
-    if (this.registrar.orderSslCertificate) {
-      try {
-        const res = await this.registrar.orderSslCertificate({
-          commonName,
-          productCode: input.productCode,
-        });
-        externalRef = res.externalRef;
-        status = res.status;
-      } catch (err) {
-        if (this.isLiveRegistrar()) {
-          throw this.toWhiteLabelError(err, 'Unable to provision SSL certificate');
-        }
-        externalRef = `zoiko-ssl:${domain.domainId}`;
-      }
-    }
-
-    const now = new Date();
-    const expires = new Date(now);
-    expires.setFullYear(expires.getFullYear() + 1);
-
-    const cert = await this.store.createSslCert({
-      tenantId: actor.tenantId,
-      domainId,
-      commonName,
-      productName,
-      status,
-      validationMethod: input.validationMethod,
-      externalRef,
-      issuedAt: status === 'ACTIVE' ? now.toISOString() : null,
-      expiresAt: expires.toISOString(),
-    });
-
-    await this.store.createDomainActivityLog({
-      tenantId: actor.tenantId,
-      domainId,
-      actorUserId: actor.userId,
-      actorEmail: actor.email,
-      category: 'SSL',
-      action: 'SSL_ORDERED',
-      summary: `Provisioned ${productName} for ${commonName} (${input.validationMethod} validation)`,
-      detail: { sslId: cert.sslId, commonName, productCode: input.productCode, status },
-    });
-
-    void this.emailService
-      ?.sendDnsOrSslNoticeEmail({
-        userId: actor.userId,
-        to: actor.email,
-        name: actor.displayName,
-        domainName: domain.nameALabel,
-        summary: `Provisioned ${productName} for ${commonName}.`,
-        domainId,
-        eventKey: 'ssl.provisioned',
-      })
-      .catch(() => undefined);
-
-    return cert;
-  }
-
   async listActivityLogs(tenantId: string, domainId: string): Promise<DomainActivityLogDto[]> {
     await this.requireDomain(tenantId, domainId);
     return this.store.listDomainActivityLogs(tenantId, domainId, 100);
@@ -850,85 +787,11 @@ export class DomainDnsService {
     return authCode;
   }
 
-  async transferDomainIn(actor: AuthUser, input: TransferDomainInput): Promise<{ domainName: string; status: string; externalRef: string }> {
-    const clean = input.domainName.trim().toLowerCase().replace(/\.$/, '');
-    let externalRef = `transfer:${clean}`;
-    let expiresAt: string | undefined;
-
-    if (this.registrar.transferDomain) {
-      try {
-        const res = await this.registrar.transferDomain({
-          domainName: clean,
-          authCode: input.authCode,
-          years: input.years,
-          autoRenew: input.autoRenew,
-        });
-        externalRef = res.externalRef;
-        expiresAt = res.expiresAt;
-      } catch (err) {
-        if (this.isLiveRegistrar()) {
-          throw this.toWhiteLabelError(err, 'Unable to initiate domain transfer');
-        }
-      }
-    }
-
-    const { op } = await this.store.createOperation({
-      tenantId: actor.tenantId,
-      idempotencyKey: `transfer:${clean}:${Date.now()}`,
-      requestHash: `transfer:${clean}`,
-      action: 'register',
-      nameALabel: clean,
-      accountId: this.registrar.accountId,
-      state: 'SUBMITTING',
-      years: input.years,
-      priceMinor: 0,
-      currency: 'USD',
-    });
-
-    const confirmed = await this.store.confirmRegistration(
-      {
-        operationId: op.operationId,
-        tenantId: actor.tenantId,
-        nameALabel: clean,
-        nameULabel: clean,
-        accountId: this.registrar.accountId,
-        sponsorId: this.registrar.sponsorId,
-        externalRef,
-        expiresAt,
-        source: 'inbound_transfer',
-        autoRenew: input.autoRenew,
-      },
-      op.version,
-    );
-
-    if (confirmed.domainId) {
-      await this.store.createDomainActivityLog({
-        tenantId: actor.tenantId,
-        domainId: confirmed.domainId,
-        actorUserId: actor.userId,
-        actorEmail: actor.email,
-        category: 'TRANSFER',
-        action: 'DOMAIN_TRANSFER_INITIATED',
-        summary: `Initiated inbound transfer for ${clean} (${input.years}y)`,
-        detail: { externalRef, years: input.years },
-      });
-    }
-
-    void this.emailService
-      ?.sendSecurityAlertEmail({
-        userId: actor.userId,
-        to: actor.email,
-        name: actor.displayName,
-        domainName: clean,
-        actionTitle: 'Inbound Domain Transfer Initiated',
-        summary: `An inbound transfer for ${clean} has been initiated (reference: ${externalRef}).`,
-        eventKey: 'domain.transfer_initiated',
-      })
-      .catch(() => undefined);
-
-    return { domainName: clean, status: 'INITIATED', externalRef };
-  }
-
+  /**
+   * Start an inbound transfer. The domain is NOT owned until the registrar reports it ACTIVE:
+   * the operation stays PENDING_EXTERNAL and the lifecycle job runner completes or fails it.
+   * The intent is persisted before the registrar call so a crash can be reconciled.
+   */
   async deleteDomain(actor: AuthUser, domainId: string): Promise<DomainRecord> {
     const domain = await this.requireDomain(actor.tenantId, domainId);
     if (domain.registrarLock) {

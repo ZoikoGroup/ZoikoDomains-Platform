@@ -6,6 +6,7 @@ import { CheckCheck } from 'lucide-react';
 import type { NotificationDto } from '@zoiko/shared';
 import { PortalShell, usePortal } from '@/features/portal/PortalShell';
 import { markAllNotificationsRead, markNotificationRead } from '@/lib/domain-api';
+import { timeAgo } from '@/lib/time-ago';
 
 function NotificationsContent() {
   const router = useRouter();
@@ -116,9 +117,13 @@ function NotificationsContent() {
                     <p className="mt-0.5 text-[13px] text-[#525252]">{item.detail}</p>
                   </div>
                 </div>
-                <span className="shrink-0 font-[family-name:var(--font-mono)] text-[11.5px] text-[#737373]">
-                  {new Date(item.createdAt).toLocaleString()}
-                </span>
+                <time
+                  dateTime={item.createdAt}
+                  title={new Date(item.createdAt).toLocaleString()}
+                  className="shrink-0 text-[11.5px] text-[#737373]"
+                >
+                  {timeAgo(item.createdAt)}
+                </time>
               </button>
             );
           })

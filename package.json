@@ -19,7 +19,8 @@
     "sandbox:smoke": "npm run sandbox:smoke --workspace=@zoiko/backend",
     "db:up": "docker compose -f database/docker-compose.yml up -d db",
     "db:down": "docker compose -f database/docker-compose.yml down",
-    "migrate": "npm run migrate --workspace=@zoiko/database"
+    "migrate": "npm run migrate --workspace=@zoiko/database",
+    "db:backup": "node database/scripts/backup.mjs"
   },
   "engines": {
     "node": ">=20"

@@ -1,4 +1,14 @@
-import type { PricingRoundingMode, TldPricingRuleDto } from '@zoiko/shared';
+import type {
+  AddonCatalogItemDto,
+  AddonKey,
+  AddonPricingRuleDto,
+  PricingRoundingMode,
+  QuoteAddonLineDto,
+  TldPricingRuleDto,
+  UpdateAddonPricingRuleInput,
+} from '@zoiko/shared';
+import type { AddonPricingRuleRecord } from '../domain/addons.js';
+import { ProblemError } from './errors.js';
 import type { AvailabilityResult } from '../registrar/types.js';
 import type { Store } from '../store/types.js';
 
@@ -67,6 +77,65 @@ export class PricingService {
     });
   }
 
+  // ------------------------------------------------------------ add-on services
+
+  /** Admin view: every rule with its computed retail price and margin. */
+  async listAddonRules(): Promise<AddonPricingRuleDto[]> {
+    return (await this.store.listAddonPricingRules()).map(toAddonRuleDto);
+  }
+
+  /** Public catalog: active add-ons, retail price only. */
+  async listAddonCatalog(): Promise<AddonCatalogItemDto[]> {
+    return (await this.store.listAddonPricingRules())
+      .filter((r) => r.active)
+      .map((r) => ({
+        addonKey: r.addonKey,
+        displayName: r.displayName,
+        description: r.description,
+        category: r.category,
+        retailMinor: calculateRetailMinor(r.wholesaleMinor, r),
+        currency: r.currency,
+      }));
+  }
+
+  /**
+   * Price the selected add-ons for a quote in `currency`. Unknown, inactive or
+   * other-currency add-ons are rejected so the customer is never charged for something
+   * that cannot be provisioned.
+   */
+  async priceAddons(keys: AddonKey[], currency: string): Promise<{ lines: QuoteAddonLineDto[]; totalMinor: number }> {
+    if (keys.length === 0) return { lines: [], totalMinor: 0 };
+    const rules = new Map((await this.store.listAddonPricingRules()).map((r) => [r.addonKey, r]));
+    const lines: QuoteAddonLineDto[] = [];
+    for (const key of keys) {
+      const rule = rules.get(key);
+      if (!rule || !rule.active) {
+        throw new ProblemError(422, 'ADDON_UNAVAILABLE', `The add-on "${key}" is not available right now`);
+      }
+      if (rule.currency.toUpperCase() !== currency.toUpperCase()) {
+        throw new ProblemError(422, 'ADDON_CURRENCY_MISMATCH', `${rule.displayName} cannot be billed in ${currency}`);
+      }
+      lines.push({
+        addonKey: rule.addonKey,
+        displayName: rule.displayName,
+        category: rule.category,
+        wholesaleMinor: rule.wholesaleMinor,
+        retailMinor: calculateRetailMinor(rule.wholesaleMinor, rule),
+      });
+    }
+    return { lines, totalMinor: lines.reduce((sum, l) => sum + l.retailMinor, 0) };
+  }
+
+  async updateAddonRule(
+    addonKey: AddonKey,
+    patch: UpdateAddonPricingRuleInput,
+    updatedBy: string,
+  ): Promise<AddonPricingRuleDto> {
+    const updated = await this.store.updateAddonPricingRule(addonKey, patch, updatedBy);
+    if (!updated) throw new ProblemError(404, 'ADDON_NOT_FOUND', `Unknown add-on ${addonKey}`);
+    return toAddonRuleDto(updated);
+  }
+
   async applyMarkupToAvailability(
     results: AvailabilityResult[],
   ): Promise<
@@ -105,4 +174,9 @@ export class PricingService {
       }),
     );
   }
+}
+
+function toAddonRuleDto(r: AddonPricingRuleRecord): AddonPricingRuleDto {
+  const retailMinor = calculateRetailMinor(r.wholesaleMinor, r);
+  return { ...r, retailMinor, marginMinor: retailMinor - r.wholesaleMinor };
 }

@@ -107,14 +107,13 @@ describe('EmailService & Preferences API', () => {
       expiresAt: null,
       domainId: 'dom-1',
     });
-    await emailService.sendDnsOrSslNoticeEmail({
+    await emailService.sendDnsNoticeEmail({
       userId: user.userId,
       to: user.email,
       name: user.displayName,
       domainName: 'bob.com',
       summary: 'Nameservers updated',
       domainId: 'dom-1',
-      eventKey: 'dns.zone_changed',
     });
 
     expect(transport.sent).toHaveLength(0);

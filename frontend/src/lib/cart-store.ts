@@ -1,5 +1,7 @@
 'use client';
 
+import type { AddonKey } from '@zoiko/shared';
+
 export interface DomainCartItem {
   domainName: string;
   displayName?: string;
@@ -8,6 +10,8 @@ export interface DomainCartItem {
   years: number;
   premium: boolean;
   autoRenew: boolean;
+  /** Optional add-on services chosen in the cart (priced server-side at quote time). */
+  selectedAddons?: AddonKey[];
 }
 
 const STORAGE_KEY = 'zoiko_domain_cart_v1';
@@ -68,7 +72,7 @@ export function removeFromCart(domainName: string): DomainCartItem[] {
 
 export function updateCartItem(
   domainName: string,
-  patch: Partial<Pick<DomainCartItem, 'years' | 'autoRenew'>>,
+  patch: Partial<Pick<DomainCartItem, 'years' | 'autoRenew' | 'selectedAddons'>>,
 ): DomainCartItem[] {
   const key = domainName.toLowerCase();
   const next = readStorage().map((x) =>
@@ -103,10 +107,18 @@ export function subscribeCart(listener: () => void): () => void {
   };
 }
 
-export function summarizeCartByCurrency(items: DomainCartItem[]): Array<{ currency: string; totalMinor: number }> {
+/**
+ * Cart estimate per currency. `addonPrices` maps add-on key to retail (USD); the binding
+ * price is always the server quote created at checkout.
+ */
+export function summarizeCartByCurrency(
+  items: DomainCartItem[],
+  addonPrices: Partial<Record<AddonKey, number>> = {},
+): Array<{ currency: string; totalMinor: number }> {
   const byCurrency = new Map<string, number>();
   for (const item of items) {
-    const subtotal = item.unitPriceMinor * item.years;
+    const addons = (item.selectedAddons ?? []).reduce((sum, k) => sum + (addonPrices[k] ?? 0), 0);
+    const subtotal = item.unitPriceMinor * item.years + addons;
     byCurrency.set(item.currency, (byCurrency.get(item.currency) ?? 0) + subtotal);
   }
   return [...byCurrency.entries()].map(([currency, totalMinor]) => ({ currency, totalMinor }));

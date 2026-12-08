@@ -12,17 +12,23 @@ import type {
   DomainActivityLogDto,
   DomainContactsDto,
   DomainRedirectDto,
-  DomainSslCertDto,
   EmailPreferencesDto,
   NotificationDto,
+  OAuthConnectionDto,
   OrderDto,
   OrderFulfillmentState,
   OrderPaymentState,
   PricingRoundingMode,
   QuoteDto,
+  SocialProvider,
   SupportTicketDto,
   TldPricingRuleDto,
   UpdateEmailPreferencesInput,
+  AddonKey,
+  OrderAddonDto,
+  OrderAddonStatus,
+  QuoteAddonLineDto,
+  UpdateAddonPricingRuleInput,
 } from '@zoiko/shared';
 import {
   OpenOperationConflict,
@@ -36,13 +42,17 @@ import {
   type NewQuoteInput,
   type Operation,
   type OperationState,
+  type AutoRenewAttempt,
   type RegistrarAccountRecord,
   type Store,
   type StoredOtpChallenge,
   type StoredTwoFactorChallenge,
   type StoredUser,
   type UpdateUserPatch,
+  type NewOrderAddonInput,
+  type OrderAddonPatch,
 } from './types.js';
+import { DEFAULT_ADDON_RULES, type AddonPricingRuleRecord } from '../domain/addons.js';
 
 const OPEN_STATES: OperationState[] = [
   'ACCEPTED', 'QUEUED', 'SUBMITTING', 'PENDING_EXTERNAL', 'UNKNOWN_OUTCOME', 'REVIEW_REQUIRED',
@@ -71,6 +81,10 @@ export class MemoryStore implements Store {
   >();
   readonly otpChallenges: StoredOtpChallenge[] = [];
   readonly twoFactorChallenges = new Map<string, StoredTwoFactorChallenge>();
+  readonly oauthConnections = new Map<
+    string,
+    OAuthConnectionDto & { userId: string; providerUserId: string; revokedAt: string | null }
+  >();
   readonly quotes = new Map<string, QuoteDto>();
   readonly orders = new Map<
     string,
@@ -95,7 +109,6 @@ export class MemoryStore implements Store {
   readonly dnsRecords = new Map<string, DnsRecordDto & { tenantId: string }>();
   readonly childNameservers = new Map<string, ChildNameserverDto & { tenantId: string }>();
   readonly redirects = new Map<string, DomainRedirectDto & { tenantId: string }>();
-  readonly sslCerts = new Map<string, DomainSslCertDto & { tenantId: string }>();
   readonly dnsHistory: Array<DnsHistoryEntryDto & { tenantId: string }> = [];
   readonly domainActivityLogs: Array<DomainActivityLogDto & { tenantId: string }> = [];
 
@@ -127,14 +140,22 @@ export class MemoryStore implements Store {
     const existing = await this.findOperationByKey(n.tenantId, n.idempotencyKey);
     if (existing) return { op: existing, created: false };
     for (const op of this.operations.values()) {
-      if (op.action === 'register' && op.nameALabel === n.nameALabel && OPEN_STATES.includes(op.state)) {
-        throw new OpenOperationConflict('Another registration for this name is in progress');
+      if (
+        (n.action === 'register' || n.action === 'transfer') &&
+        op.action === n.action &&
+        op.nameALabel === n.nameALabel &&
+        OPEN_STATES.includes(op.state)
+      ) {
+        throw new OpenOperationConflict(
+          `Another ${n.action === 'transfer' ? 'transfer' : 'registration'} for this name is in progress`,
+        );
       }
     }
     if (!this.accounts.has(n.accountId)) throw new Error(`Unknown account ${n.accountId}`);
     const now = new Date().toISOString();
     const op: Operation = {
       ...n,
+      autoRenew: Boolean(n.autoRenew),
       operationId: randomUUID(),
       domainId: n.domainId ?? null,
       externalRef: null,
@@ -157,6 +178,72 @@ export class MemoryStore implements Store {
       .filter((op) => op.tenantId === tenantId)
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
       .map((op) => ({ ...op }));
+  }
+
+  readonly expiryReminders = new Set<string>();
+  readonly verificationReminders = new Set<string>();
+
+  async claimVerificationReminder(domainId: string, key: string): Promise<boolean> {
+    const k = `${domainId}|${key}`;
+    if (this.verificationReminders.has(k)) return false;
+    this.verificationReminders.add(k);
+    return true;
+  }
+  readonly autoRenewAttempts: AutoRenewAttempt[] = [];
+
+  async listStaleOperations(input: {
+    states: OperationState[];
+    updatedBefore: string;
+    limit: number;
+  }): Promise<Operation[]> {
+    return [...this.operations.values()]
+      .filter((op) => input.states.includes(op.state) && op.updatedAt < input.updatedBefore)
+      .sort((a, b) => a.updatedAt.localeCompare(b.updatedAt))
+      .slice(0, input.limit)
+      .map((op) => ({ ...op }));
+  }
+
+  async listDomainsExpiringBefore(before: string, limit: number): Promise<DomainRecord[]> {
+    const cutoff = new Date(before).getTime();
+    return [...this.domains.values()]
+      .filter((d) => d.lifecycleState === 'ACTIVE' && d.expiresAt && new Date(d.expiresAt).getTime() < cutoff)
+      .sort((a, b) => new Date(a.expiresAt!).getTime() - new Date(b.expiresAt!).getTime())
+      .slice(0, limit)
+      .map((d) => ({ ...d }));
+  }
+
+  async claimExpiryReminder(domainId: string, expiresAt: string, daysBefore: number): Promise<boolean> {
+    const key = `${domainId}|${new Date(expiresAt).toISOString()}|${daysBefore}`;
+    if (this.expiryReminders.has(key)) return false;
+    this.expiryReminders.add(key);
+    return true;
+  }
+
+  async releaseExpiryReminder(domainId: string, expiresAt: string, daysBefore: number): Promise<void> {
+    this.expiryReminders.delete(`${domainId}|${new Date(expiresAt).toISOString()}|${daysBefore}`);
+  }
+
+  async recordAutoRenewAttempt(input: Omit<AutoRenewAttempt, 'attemptedAt'>): Promise<void> {
+    this.autoRenewAttempts.push({
+      ...input,
+      expiresAt: new Date(input.expiresAt).toISOString(),
+      attemptedAt: new Date().toISOString(),
+    });
+  }
+
+  async listAutoRenewAttempts(domainId: string, expiresAt: string): Promise<AutoRenewAttempt[]> {
+    const exp = new Date(expiresAt).toISOString();
+    return this.autoRenewAttempts
+      .filter((a) => a.domainId === domainId && a.expiresAt === exp)
+      .sort((a, b) => b.attemptedAt.localeCompare(a.attemptedAt))
+      .map((a) => ({ ...a }));
+  }
+
+  async findReusablePaymentMethod(tenantId: string): Promise<string | null> {
+    const paid = [...this.orders.values()]
+      .filter((o) => o.tenantId === tenantId && o.paymentState === 'CAPTURED' && o.stripePaymentMethodId)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    return paid[0]?.stripePaymentMethodId ?? null;
   }
 
   async updateOperation(
@@ -193,8 +280,8 @@ export class MemoryStore implements Store {
       epoch: 1,
       autoRenew: Boolean(c.autoRenew),
       registrarLock: true,
-      dnssecEnabled: true,
-      privacyEnabled: true,
+      dnssecEnabled: false,
+      privacyEnabled: false,
       nameservers: ['ns1.zoikodomains.com', 'ns2.zoikodomains.com'],
       contacts: {},
       dnssecDsRecords: [],
@@ -437,41 +524,6 @@ export class MemoryStore implements Store {
     return this.redirects.delete(redirectId);
   }
 
-  async listSslCerts(tenantId: string, domainId: string): Promise<DomainSslCertDto[]> {
-    return [...this.sslCerts.values()]
-      .filter((s) => s.tenantId === tenantId && s.domainId === domainId)
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-      .map(({ tenantId: _t, ...rest }) => ({ ...rest }));
-  }
-
-  async createSslCert(input: {
-    tenantId: string;
-    domainId: string;
-    commonName: string;
-    productName: string;
-    status: DomainSslCertDto['status'];
-    validationMethod: string;
-    externalRef?: string | null;
-    issuedAt?: string | null;
-    expiresAt?: string | null;
-  }): Promise<DomainSslCertDto> {
-    const item: DomainSslCertDto & { tenantId: string } = {
-      sslId: randomUUID(),
-      domainId: input.domainId,
-      tenantId: input.tenantId,
-      commonName: input.commonName,
-      productName: input.productName,
-      status: input.status,
-      validationMethod: input.validationMethod,
-      issuedAt: input.issuedAt ?? null,
-      expiresAt: input.expiresAt ?? null,
-      createdAt: new Date().toISOString(),
-    };
-    this.sslCerts.set(item.sslId, item);
-    const { tenantId: _t, ...pub } = item;
-    return { ...pub };
-  }
-
   async createDnsHistory(input: {
     tenantId: string;
     domainId: string;
@@ -573,6 +625,63 @@ export class MemoryStore implements Store {
     return null;
   }
 
+  async findUserByUsername(username: string): Promise<StoredUser | null> {
+    const clean = username.trim().toLowerCase();
+    for (const u of this.users.values()) {
+      if (u.username && u.username.toLowerCase() === clean) return { ...u };
+    }
+    return null;
+  }
+
+  async listOAuthConnections(userId: string): Promise<OAuthConnectionDto[]> {
+    return [...this.oauthConnections.values()]
+      .filter((c) => c.userId === userId && !c.revokedAt)
+      .sort((a, b) => b.connectedAt.localeCompare(a.connectedAt))
+      .map(({ userId: _u, providerUserId: _p, revokedAt: _r, ...dto }) => ({ ...dto }));
+  }
+
+  async upsertOAuthConnection(input: {
+    userId: string;
+    provider: SocialProvider;
+    providerUserId: string;
+    providerEmail: string;
+    displayName?: string | null;
+  }): Promise<OAuthConnectionDto> {
+    const now = new Date().toISOString();
+    for (const existing of this.oauthConnections.values()) {
+      if (existing.userId === input.userId && existing.provider === input.provider && !existing.revokedAt) {
+        existing.providerUserId = input.providerUserId;
+        existing.providerEmail = input.providerEmail.trim().toLowerCase();
+        existing.displayName = input.displayName ?? existing.displayName ?? null;
+        existing.lastUsedAt = now;
+        const { userId: _u, providerUserId: _p, revokedAt: _r, ...dto } = existing;
+        return { ...dto };
+      }
+    }
+    const connectionId = randomUUID();
+    const record = {
+      connectionId,
+      userId: input.userId,
+      provider: input.provider,
+      providerUserId: input.providerUserId,
+      providerEmail: input.providerEmail.trim().toLowerCase(),
+      displayName: input.displayName ?? null,
+      connectedAt: now,
+      lastUsedAt: now,
+      revokedAt: null,
+    };
+    this.oauthConnections.set(connectionId, record);
+    const { userId: _u, providerUserId: _p, revokedAt: _r, ...dto } = record;
+    return { ...dto };
+  }
+
+  async revokeOAuthConnection(userId: string, connectionId: string): Promise<boolean> {
+    const c = this.oauthConnections.get(connectionId);
+    if (!c || c.userId !== userId || c.revokedAt) return false;
+    c.revokedAt = new Date().toISOString();
+    return true;
+  }
+
   async createUser(input: CreateUserInput): Promise<StoredUser> {
     const email = input.email.trim().toLowerCase();
     if (await this.findUserByEmail(email)) {
@@ -601,6 +710,7 @@ export class MemoryStore implements Store {
       role: input.role ?? 'customer',
       twoFactorEnabled: Boolean(input.twoFactorEnabled),
       twoFactorMethod: input.twoFactorMethod,
+      passwordUpdatedAt: now,
       isFirstLogin: false,
       authProvider: 'zoiko-id-oidc',
       createdAt: now,
@@ -623,6 +733,10 @@ export class MemoryStore implements Store {
     if (patch.companyName !== undefined) u.companyName = patch.companyName;
     if (patch.country !== undefined) u.country = patch.country;
     if (patch.phone !== undefined) u.phone = patch.phone;
+    if (patch.secondaryPhone !== undefined) {
+      u.secondaryPhone = patch.secondaryPhone ?? undefined;
+    }
+    if (patch.defaultCurrency !== undefined) u.defaultCurrency = patch.defaultCurrency;
     if (patch.addressLine1 !== undefined) u.addressLine1 = patch.addressLine1;
     if (patch.city !== undefined) u.city = patch.city;
     if (patch.stateRegion !== undefined) u.stateRegion = patch.stateRegion;
@@ -636,6 +750,10 @@ export class MemoryStore implements Store {
     if (patch.role !== undefined) u.role = patch.role;
     if (patch.stripeCustomerId !== undefined) u.stripeCustomerId = patch.stripeCustomerId;
     if (patch.totpSecret !== undefined) u.totpSecret = patch.totpSecret ?? null;
+    if (patch.username !== undefined) u.username = patch.username ?? undefined;
+    if (patch.passwordUpdatedAt !== undefined) {
+      u.passwordUpdatedAt = patch.passwordUpdatedAt ?? undefined;
+    }
     u.updatedAt = new Date().toISOString();
     return { ...u };
   }
@@ -723,7 +841,7 @@ export class MemoryStore implements Store {
 
   async createOtpChallenge(input: {
     email: string;
-    purpose: 'signup_verify' | 'password_reset';
+    purpose: 'signup_verify' | 'password_reset' | 'step_up';
     codeHash: string;
     expiresAt: string;
   }): Promise<void> {
@@ -741,7 +859,7 @@ export class MemoryStore implements Store {
 
   async getLatestOtpChallenge(
     email: string,
-    purpose: 'signup_verify' | 'password_reset',
+    purpose: 'signup_verify' | 'password_reset' | 'step_up',
   ): Promise<StoredOtpChallenge | null> {
     const clean = email.trim().toLowerCase();
     for (let i = this.otpChallenges.length - 1; i >= 0; i--) {
@@ -819,6 +937,8 @@ export class MemoryStore implements Store {
       unitPriceMinor: input.unitPriceMinor,
       renewalMinor: input.renewalMinor,
       totalMinor: input.totalMinor,
+      addons: input.addons ?? [],
+      addonsTotalMinor: input.addonsTotalMinor ?? 0,
       wholesaleUnitMinor: input.wholesaleUnitMinor ?? null,
       commissionBps: input.commissionBps ?? null,
       currency: input.currency,
@@ -865,6 +985,7 @@ export class MemoryStore implements Store {
       domainName: input.domainName,
       years: input.years,
       totalMinor: input.totalMinor,
+      addonsTotalMinor: input.addonsTotalMinor ?? 0,
       wholesaleTotalMinor: input.wholesaleTotalMinor ?? null,
       commissionBps: input.commissionBps ?? null,
       currency: input.currency,
@@ -873,6 +994,7 @@ export class MemoryStore implements Store {
       fulfillmentState: input.fulfillmentState,
       operationId: null,
       domainId: null,
+      orderType: this.quotes.get(input.quoteId)?.operation,
       stripePaymentIntentId: input.stripePaymentIntentId ?? null,
       stripePaymentMethodId: input.stripePaymentMethodId ?? null,
       consentVersion: input.consentVersion,
@@ -1004,6 +1126,106 @@ export class MemoryStore implements Store {
     };
     this.pricingRules.set(tld, rule);
     return { ...rule };
+  }
+
+  readonly addonRules = new Map<AddonKey, AddonPricingRuleRecord>(
+    DEFAULT_ADDON_RULES.map((r) => [r.addonKey, { ...r }]),
+  );
+  readonly orderAddons = new Map<string, OrderAddonDto & { tenantId: string; externalRef: string | null }>();
+
+  async listAddonPricingRules(): Promise<AddonPricingRuleRecord[]> {
+    return [...this.addonRules.values()]
+      .sort((a, b) => a.category.localeCompare(b.category) || a.addonKey.localeCompare(b.addonKey))
+      .map((r) => ({ ...r }));
+  }
+
+  async updateAddonPricingRule(
+    addonKey: AddonKey,
+    patch: UpdateAddonPricingRuleInput,
+    _updatedBy: string,
+  ): Promise<AddonPricingRuleRecord | null> {
+    const rule = this.addonRules.get(addonKey);
+    if (!rule) return null;
+    if (patch.wholesaleMinor !== undefined) rule.wholesaleMinor = patch.wholesaleMinor;
+    rule.commissionBps = patch.commissionBps;
+    rule.minMarginMinor = patch.minMarginMinor;
+    rule.roundingMode = patch.roundingMode;
+    rule.active = patch.active;
+    rule.updatedAt = new Date().toISOString();
+    return { ...rule };
+  }
+
+  async setQuoteAddons(
+    tenantId: string,
+    quoteId: string,
+    addons: QuoteAddonLineDto[],
+    addonsTotalMinor: number,
+    totalMinor: number,
+  ): Promise<QuoteDto | null> {
+    const q = this.quotes.get(quoteId);
+    if (!q || q.tenantId !== tenantId || q.consumedAt || new Date(q.expiresAt).getTime() <= Date.now()) return null;
+    q.addons = addons.map((a) => ({ ...a }));
+    q.addonsTotalMinor = addonsTotalMinor;
+    q.totalMinor = totalMinor;
+    return { ...q, addons: q.addons.map((a) => ({ ...a })) };
+  }
+
+  async createOrderAddons(rows: NewOrderAddonInput[]): Promise<OrderAddonDto[]> {
+    const out: OrderAddonDto[] = [];
+    for (const row of rows) {
+      const existing = [...this.orderAddons.values()].find(
+        (a) => a.orderId === row.orderId && a.addonKey === row.addonKey,
+      );
+      if (existing) {
+        out.push(stripAddon(existing));
+        continue;
+      }
+      const now = new Date().toISOString();
+      const rec = {
+        orderAddonId: randomUUID(),
+        orderId: row.orderId,
+        tenantId: row.tenantId,
+        domainId: row.domainId,
+        domainName: row.domainALabel,
+        addonKey: row.addonKey,
+        displayName: row.displayName,
+        category: row.category,
+        status: 'PENDING' as const,
+        retailMinor: row.retailMinor,
+        currency: row.currency,
+        failureReason: null,
+        externalRef: null,
+        createdAt: now,
+        updatedAt: now,
+      };
+      this.orderAddons.set(rec.orderAddonId, rec);
+      out.push(stripAddon(rec));
+    }
+    return out;
+  }
+
+  async listOrderAddons(tenantId: string, orderId: string): Promise<OrderAddonDto[]> {
+    return [...this.orderAddons.values()]
+      .filter((a) => a.tenantId === tenantId && a.orderId === orderId)
+      .map(stripAddon);
+  }
+
+  async listDomainAddons(tenantId: string, domainId: string): Promise<OrderAddonDto[]> {
+    return [...this.orderAddons.values()]
+      .filter((a) => a.tenantId === tenantId && a.domainId === domainId)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .map(stripAddon);
+  }
+
+  async updateOrderAddon(tenantId: string, orderAddonId: string, patch: OrderAddonPatch): Promise<OrderAddonDto | null> {
+    const a = this.orderAddons.get(orderAddonId);
+    if (!a || a.tenantId !== tenantId) return null;
+    if (patch.status !== undefined) a.status = patch.status;
+    if (patch.domainId !== undefined) a.domainId = patch.domainId;
+    if (patch.externalRef !== undefined && patch.externalRef !== null) a.externalRef = patch.externalRef;
+    if (patch.failureReason !== undefined) a.failureReason = patch.failureReason;
+    a.updatedAt = new Date().toISOString();
+    return stripAddon(a);
   }
 
   async listAllOrders(limit = 100): Promise<OrderDto[]> {
@@ -1168,5 +1390,10 @@ function stripOrderKey(
   o: OrderDto & { idempotencyKey: string; stripePaymentMethodId?: string | null },
 ): OrderDto {
   const { idempotencyKey: _ignored, stripePaymentMethodId: _pm, ...rest } = o;
+  return { ...rest };
+}
+
+function stripAddon(a: OrderAddonDto & { tenantId: string; externalRef: string | null }): OrderAddonDto {
+  const { tenantId: _t, externalRef: _e, ...rest } = a;
   return { ...rest };
 }

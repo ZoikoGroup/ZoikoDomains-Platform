@@ -1,4 +1,5 @@
 'use client';
+import { timeAgo } from '@/lib/time-ago';
 
 import React, {
   createContext,
@@ -925,6 +926,13 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
                                   <p className="mt-0.5 text-[12px] leading-[17px] text-[#525252]">
                                     {item.detail}
                                   </p>
+                                  <time
+                                    dateTime={item.createdAt}
+                                    title={new Date(item.createdAt).toLocaleString()}
+                                    className="mt-1 block text-[11px] text-[#a3a3a3]"
+                                  >
+                                    {timeAgo(item.createdAt)}
+                                  </time>
                                 </div>
                               </button>
                               <button

@@ -32,11 +32,12 @@ import {
   fetchCatalogTlds,
   type AvailabilityResultDto,
 } from '@/lib/domain-api';
+import { usePortal } from '@/features/portal/PortalShell';
 import {
   EXTENSION_CATEGORIES,
   EXTENSIONS_CATALOG,
   findTldPolicy,
-  formatMoneyMinor,
+  formatDisplayMoneyMinor,
   type DomainExtension,
   type ExtensionCategory,
 } from '@zoiko/shared';
@@ -184,11 +185,29 @@ function buildSearchPlan(
   };
 }
 
+const IDEA_PREFIXES = ['get', 'try', 'my', 'the', 'go'];
+const IDEA_SUFFIXES = ['hq', 'app', 'online', 'hub', 'now'];
+
+/** Name variations on one TLD, used when the searched name is taken. */
+export function buildNameIdeas(brand: string, tld: string): string[] {
+  const out: string[] = [];
+  for (const p of IDEA_PREFIXES) out.push(`${p}${brand}${tld}`);
+  for (const x of IDEA_SUFFIXES) out.push(`${brand}${x}${tld}`);
+  // Labels are capped at 63 characters.
+  return out.filter((n) => n.length - tld.length <= 63);
+}
+
 interface ExtensionCatalogProps {
   launchQuery?: { query: string; nonce: number } | null;
 }
 
 export function ExtensionCatalog({ launchQuery }: ExtensionCatalogProps) {
+  const { user } = usePortal();
+  const displayCurrency = user.defaultCurrency ?? 'USD';
+  const formatPrice = (amountMinor: number, sourceCurrency = 'USD') =>
+    formatDisplayMoneyMinor(amountMinor, sourceCurrency, displayCurrency);
+  const formatTerm = (term: string) =>
+    displayCurrency === 'USD' ? term : term.replace(/^USD\b/, displayCurrency);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   const [catalog, setCatalog] = useState<DomainExtension[]>(EXTENSIONS_CATALOG);
@@ -210,6 +229,7 @@ export function ExtensionCatalog({ launchQuery }: ExtensionCatalogProps) {
   const [searchError, setSearchError] = useState<string | null>(null);
   const [resultFilter, setResultFilter] = useState<ResultFilter>('all');
   const [cartItems, setCartItems] = useState<DomainCartItem[]>([]);
+  const [ideas, setIdeas] = useState<AvailabilityResultDto[]>([]);
 
   // Details policy modal
   const [detailsExt, setDetailsExt] = useState<DomainExtension | null>(null);
@@ -275,10 +295,20 @@ export function ExtensionCatalog({ launchQuery }: ExtensionCatalogProps) {
     setResultFilter('all');
     setSearchError(null);
     setChecking(true);
+    setIdeas([]);
 
     try {
       const res = await checkDomainAvailability(plan.allNames);
       setResults(res.results);
+      // Exact name taken: suggest available variations on the same extension.
+      const primary = plan.exactNames[0] ?? `${plan.brandLabel}.com`;
+      const primaryResult = res.results.find((r) => r.domainName.toLowerCase() === primary.toLowerCase());
+      if (primaryResult && !primaryResult.available) {
+        const tld = primary.slice(primary.indexOf('.'));
+        void checkDomainAvailability(buildNameIdeas(plan.brandLabel, tld))
+          .then((r) => setIdeas(r.results.filter((x) => x.available && x.purchasePrice)))
+          .catch(() => setIdeas([]));
+      }
     } catch (err) {
       setResults([]);
       setSearchError(err instanceof Error ? err.message : 'Unable to check domain availability');
@@ -292,6 +322,7 @@ export function ExtensionCatalog({ launchQuery }: ExtensionCatalogProps) {
     setExtFilter('');
     setActiveSearch(null);
     setResults([]);
+    setIdeas([]);
     setSearchError(null);
     setResultFilter('all');
   }
@@ -568,12 +599,12 @@ export function ExtensionCatalog({ launchQuery }: ExtensionCatalogProps) {
                           <>
                             <div className="text-left sm:text-right">
                               <div className="text-[22px] font-semibold tabular-nums leading-tight text-[#171717]">
-                                {formatMoneyMinor(estTotal, item.purchasePrice.currency)}
+                                {formatPrice(estTotal, item.purchasePrice.currency)}
                               </div>
                               <div className="text-[12px] text-[#525252]">
                                 for {minYears} {minYears === 1 ? 'year' : 'years'}
                                 {policy && item.purchasePrice.currency === 'USD'
-                                  ? ` · renews ${formatMoneyMinor(policy.renewalMinor)}/yr`
+                                  ? ` · renews ${formatPrice(policy.renewalMinor)}/yr`
                                   : ''}
                               </div>
                             </div>
@@ -608,6 +639,43 @@ export function ExtensionCatalog({ launchQuery }: ExtensionCatalogProps) {
                   </div>
                 );
               })}
+            </div>
+          )}
+
+          {/* Name ideas when the searched name is taken */}
+          {!checking && ideas.length > 0 && (
+            <div className="rounded-[12px] border border-[#e5e5e5] bg-white p-5 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+              <h3 className="flex items-center gap-1.5 text-[14.5px] font-semibold text-[#171717]">
+                <Sparkles className="h-4 w-4 text-[#65a30d]" />
+                Name ideas that are available
+              </h3>
+              <div className="mt-3 grid gap-2 sm:grid-cols-2">
+                {ideas.map((item) => (
+                  <div
+                    key={item.domainName}
+                    className="flex items-center justify-between gap-3 rounded-[8px] border border-[#eeeeee] px-3.5 py-2.5"
+                  >
+                    <div>
+                      <div className="font-[family-name:var(--font-mono)] text-[14px] font-semibold text-[#171717]">
+                        {item.displayName ?? item.domainName}
+                      </div>
+                      <div className="text-[12px] text-[#525252]">
+                        {formatPrice(item.purchasePrice!.amountMinor, item.purchasePrice!.currency)} first year
+                      </div>
+                    </div>
+                    {cartNameSet.has(item.domainName.toLowerCase()) ? (
+                      <Link href="/cart" className="text-[12.5px] font-medium text-[#4d7c0f] hover:underline">
+                        In cart
+                      </Link>
+                    ) : (
+                      <Button type="button" variant="secondary" onClick={() => handleAddToCart(item)}>
+                        <ShoppingCart className="h-3.5 w-3.5" strokeWidth={1.75} />
+                        Add
+                      </Button>
+                    )}
+                  </div>
+                ))}
+              </div>
             </div>
           )}
 
@@ -713,7 +781,7 @@ export function ExtensionCatalog({ launchQuery }: ExtensionCatalogProps) {
                             <>
                               <div className="text-right">
                                 <div className="text-[15px] font-semibold tabular-nums text-[#171717]">
-                                  {formatMoneyMinor(estTotal, item.purchasePrice.currency)}
+                                  {formatPrice(estTotal, item.purchasePrice.currency)}
                                 </div>
                                 <div className="text-[11px] text-[#737373]">
                                   {minYears} {minYears === 1 ? 'yr' : 'yrs'}
@@ -888,10 +956,10 @@ export function ExtensionCatalog({ launchQuery }: ExtensionCatalogProps) {
                     Registration
                   </span>
                   <div className="font-[family-name:var(--font-sans)] text-[16px] font-semibold tabular-nums leading-tight text-[#171717]">
-                    {formatMoneyMinor(ext.registrationMinor)}
+                    {formatPrice(ext.registrationMinor)}
                   </div>
                   <div className="mt-0.5 text-[12px] leading-[16px] text-[#737373]">
-                    {ext.registrationTerm}
+                    {formatTerm(ext.registrationTerm)}
                   </div>
                   {ext.registrationNote && (
                     <div className="mt-0.5 text-[11.5px] italic leading-[15px] text-[#737373]">
@@ -906,10 +974,10 @@ export function ExtensionCatalog({ launchQuery }: ExtensionCatalogProps) {
                     Renewal
                   </span>
                   <div className="text-[16px] font-semibold tabular-nums leading-tight text-[#171717]">
-                    {formatMoneyMinor(ext.renewalMinor)}
+                    {formatPrice(ext.renewalMinor)}
                   </div>
                   <div className="mt-0.5 text-[12px] leading-[16px] text-[#737373]">
-                    {ext.renewalTerm}
+                    {formatTerm(ext.renewalTerm)}
                   </div>
                 </div>
 
@@ -919,10 +987,10 @@ export function ExtensionCatalog({ launchQuery }: ExtensionCatalogProps) {
                     Transfer
                   </span>
                   <div className="text-[16px] font-semibold tabular-nums leading-tight text-[#171717]">
-                    {ext.transferMinor === 0 ? 'Free' : formatMoneyMinor(ext.transferMinor)}
+                    {ext.transferMinor === 0 ? 'Free' : formatPrice(ext.transferMinor)}
                   </div>
                   <div className="mt-0.5 text-[12px] leading-[16px] text-[#737373]">
-                    {ext.transferTerm}
+                    {formatTerm(ext.transferTerm)}
                   </div>
                 </div>
 
@@ -999,19 +1067,19 @@ export function ExtensionCatalog({ launchQuery }: ExtensionCatalogProps) {
               <div>
                 <dt className="text-[11px] font-medium uppercase text-[#737373]">Registration</dt>
                 <dd className="mt-1 text-[15px] font-semibold tabular-nums text-[#171717]">
-                  {formatMoneyMinor(detailsExt.registrationMinor)}
+                  {formatPrice(detailsExt.registrationMinor)}
                 </dd>
               </div>
               <div>
                 <dt className="text-[11px] font-medium uppercase text-[#737373]">Renewal</dt>
                 <dd className="mt-1 text-[15px] font-semibold tabular-nums text-[#171717]">
-                  {formatMoneyMinor(detailsExt.renewalMinor)}
+                  {formatPrice(detailsExt.renewalMinor)}
                 </dd>
               </div>
               <div>
                 <dt className="text-[11px] font-medium uppercase text-[#737373]">Transfer</dt>
                 <dd className="mt-1 text-[15px] font-semibold tabular-nums text-[#171717]">
-                  {detailsExt.transferMinor === 0 ? 'Free' : formatMoneyMinor(detailsExt.transferMinor)}
+                  {detailsExt.transferMinor === 0 ? 'Free' : formatPrice(detailsExt.transferMinor)}
                 </dd>
               </div>
             </dl>

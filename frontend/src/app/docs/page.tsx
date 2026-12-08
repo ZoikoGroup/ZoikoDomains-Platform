@@ -90,12 +90,12 @@ const DOC_SECTIONS: DocSection[] = [
     category: 'DNS & Websites',
     title: 'DNS Records, Nameservers & DNSSEC',
     summary:
-      'Full DNS zone control including records, custom nameservers, child nameservers, DNSSEC, SSL certificates, and immutable audit logs.',
+      'Full DNS zone control including records, custom nameservers, child nameservers, DNSSEC, and immutable audit logs.',
     icon: Server,
     highlights: [
       'Create, edit, delete, reset, and restore DNS zone records directly from DNS & Security.',
       'Switch between Zoiko authoritative nameservers and custom third-party nameservers.',
-      'Enable DNSSEC and provision SSL certificates for your domains, with every change recorded in an immutable activity log.',
+      'Enable DNSSEC for your domains, with every change recorded in an immutable activity log.',
     ],
     table: {
       headers: ['Record Type', 'Typical Use'],
@@ -148,7 +148,7 @@ const DOC_SECTIONS: DocSection[] = [
     highlights: [
       'Change your password anytime from Account → Security (reusing your current password is blocked, and other active sessions are signed out automatically).',
       'Inspect every signed-in device—including browser/OS name, login timestamp, location, and IP—and revoke individual sessions remotely.',
-      'Critical security OTPs, billing receipts, and domain expiry/transfer alerts are Always On; optional registration, DNS/SSL, and product alerts can be toggled under Notification Preferences.',
+      'Critical security OTPs, billing receipts, and domain expiry/transfer alerts are Always On; optional registration, DNS, and product alerts can be toggled under Notification Preferences.',
     ],
     cta: { label: 'Open Account Security', href: '/account?tab=security' },
   },
@@ -309,7 +309,7 @@ export default function DocsPage() {
                 {[
                   'CORE Registrar Transfer Lock',
                   '2-Provider Authoritative DNS',
-                  'DNSSEC & SSL Management',
+                  'DNSSEC Management',
                   'Authorize-First Stripe Protection',
                   'Downloadable Official PDF Receipts',
                 ].map((feature) => (

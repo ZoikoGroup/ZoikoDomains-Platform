@@ -11,7 +11,7 @@ import {
   RotateCcw,
   ShieldCheck,
 } from 'lucide-react';
-import { formatMoneyMinor, type OrderDto } from '@zoiko/shared';
+import { formatDisplayMoneyMinor, formatMoneyMinor, type OrderDto } from '@zoiko/shared';
 import { Loader } from '@/components/ui/Loader';
 import { PortalShell, usePortal } from '@/features/portal/PortalShell';
 import { getPaymentConfig, listOrders } from '@/lib/domain-api';
@@ -35,7 +35,7 @@ function OrdersContent() {
   const activeTab = parseBillingTab(searchParams.get('tab'));
 
   const { user } = usePortal();
-
+  const displayCurrency = user.defaultCurrency ?? 'USD';
   const [orders, setOrders] = useState<OrderDto[]>([]);
   const [stripeConfigured, setStripeConfigured] = useState<boolean | null>(null);
   const [loading, setLoading] = useState(true);
@@ -189,7 +189,9 @@ function OrdersContent() {
                               ? 'Not charged'
                               : order.paymentState === 'FAILED'
                                 ? 'Declined'
-                                : 'Processing'}
+                                : order.paymentState === 'REFUNDED'
+                                  ? 'Refunded'
+                                  : 'Processing'}
                         </span>
                       </td>
                       <td className="py-3 pr-4">
@@ -210,7 +212,12 @@ function OrdersContent() {
                         </span>
                       </td>
                       <td className="py-3 pr-4 font-[family-name:var(--font-mono)] tabular-nums text-[#171717]">
-                        {formatMoneyMinor(order.totalMinor, order.currency)}
+                        {formatDisplayMoneyMinor(order.totalMinor, order.currency, displayCurrency)}
+                        {displayCurrency !== 'USD' && order.currency === 'USD' && (
+                          <span className="ml-1.5 text-[11.5px] text-[#737373]">
+                            ({formatMoneyMinor(order.totalMinor, order.currency)})
+                          </span>
+                        )}
                       </td>
                       <td className="py-3 pr-4 font-[family-name:var(--font-mono)] text-[12px] text-[#737373]">
                         {new Date(order.createdAt).toLocaleDateString()}
@@ -391,7 +398,12 @@ function OrdersContent() {
                         </span>
                       </td>
                       <td className="py-3 pr-4 font-[family-name:var(--font-mono)] tabular-nums text-[#171717]">
-                        {formatMoneyMinor(order.totalMinor, order.currency)}
+                        {formatDisplayMoneyMinor(order.totalMinor, order.currency, displayCurrency)}
+                        {displayCurrency !== 'USD' && order.currency === 'USD' && (
+                          <span className="ml-1.5 text-[11.5px] text-[#737373]">
+                            ({formatMoneyMinor(order.totalMinor, order.currency)})
+                          </span>
+                        )}
                       </td>
                       <td className="py-3 pr-4 font-[family-name:var(--font-mono)] text-[12px] text-[#737373]">
                         {new Date(order.createdAt).toLocaleDateString()}
