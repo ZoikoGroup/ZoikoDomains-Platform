@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import { IBM_Plex_Sans, IBM_Plex_Mono } from 'next/font/google';
 import { DocumentTitle } from '@/components/DocumentTitle';
+import { ThemeProvider } from '@/components/ThemeProvider';
 import './globals.css';
 
 const plexSans = IBM_Plex_Sans({
@@ -28,10 +29,17 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" className={`${plexSans.variable} ${plexMono.variable}`}>
+    <html lang="en" suppressHydrationWarning className={`${plexSans.variable} ${plexMono.variable}`}>
       <body className="min-h-screen bg-[#fafafa] font-[family-name:var(--font-sans)] text-[#171717] antialiased selection:bg-[#111111] selection:text-white">
-        <DocumentTitle />
-        {children}
+        <script
+          dangerouslySetInnerHTML={{
+            __html: `(function(){try{var t=localStorage.getItem('zoiko-theme');if(t==='dark'){document.documentElement.classList.add('dark');document.documentElement.style.colorScheme='dark';}}catch(e){}})();`,
+          }}
+        />
+        <ThemeProvider>
+          <DocumentTitle />
+          {children}
+        </ThemeProvider>
       </body>
     </html>
   );

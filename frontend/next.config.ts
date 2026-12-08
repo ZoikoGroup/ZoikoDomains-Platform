@@ -1,7 +1,12 @@
 import type { NextConfig } from 'next';
 
 const nextConfig: NextConfig = {
+  compress: true,
+  poweredByHeader: false,
   transpilePackages: ['@zoiko/shared'],
+  experimental: {
+    optimizePackageImports: ['lucide-react', '@zoiko/shared'],
+  },
   async headers() {
     return [
       {

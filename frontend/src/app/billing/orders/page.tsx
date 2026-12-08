@@ -1,28 +1,59 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, useEffect, useState } from 'react';
 import Link from 'next/link';
-import { ArrowRight } from 'lucide-react';
+import { useRouter, useSearchParams } from 'next/navigation';
+import {
+  ArrowRight,
+  Building2,
+  CreditCard,
+  Receipt,
+  RotateCcw,
+  ShieldCheck,
+} from 'lucide-react';
 import { formatDisplayMoneyMinor, formatMoneyMinor, type OrderDto } from '@zoiko/shared';
-import { PortalShell, usePortal } from '@/features/portal/PortalShell';
 import { Loader } from '@/components/ui/Loader';
-import { listOrders } from '@/lib/domain-api';
+import { PortalShell, usePortal } from '@/features/portal/PortalShell';
+import { getPaymentConfig, listOrders } from '@/lib/domain-api';
+
+type BillingTab = 'orders' | 'payment-methods' | 'tax-details' | 'refunds';
+
+function parseBillingTab(value: string | null): BillingTab {
+  if (
+    value === 'payment-methods' ||
+    value === 'tax-details' ||
+    value === 'refunds'
+  ) {
+    return value;
+  }
+  return 'orders';
+}
 
 function OrdersContent() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const activeTab = parseBillingTab(searchParams.get('tab'));
+
   const { user } = usePortal();
   const displayCurrency = user.defaultCurrency ?? 'USD';
   const [orders, setOrders] = useState<OrderDto[]>([]);
+  const [stripeConfigured, setStripeConfigured] = useState<boolean | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
-    void listOrders()
-      .then((rows) => {
-        if (active) setOrders(rows);
+    void Promise.all([
+      listOrders(),
+      getPaymentConfig().catch(() => ({ configured: false, publishableKey: null })),
+    ])
+      .then(([rows, cfg]) => {
+        if (!active) return;
+        setOrders(rows);
+        setStripeConfigured(cfg.configured);
       })
       .catch((err) => {
-        if (active) setError(err instanceof Error ? err.message : 'Unable to load orders');
+        if (active) setError(err instanceof Error ? err.message : 'Unable to load billing data');
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -32,15 +63,25 @@ function OrdersContent() {
     };
   }, []);
 
+  function selectTab(tab: BillingTab) {
+    router.replace(tab === 'orders' ? '/billing/orders' : `/billing/orders?tab=${tab}`, {
+      scroll: false,
+    });
+  }
+
+  const releasedOrders = orders.filter(
+    (o) => o.paymentState === 'VOIDED' || o.paymentState === 'FAILED',
+  );
+
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#e5e5e5] pb-3.5">
+      <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-[20px] font-semibold tracking-[-0.015em] text-[#171717]">
             Billing &amp; orders
           </h1>
           <p className="mt-0.5 text-[13px] text-[#525252]">
-            View your domain order history, payment status, and registration status
+            View domain order history, payment methods, billing details, and released authorizations
           </p>
         </div>
         <Link
@@ -51,6 +92,41 @@ function OrdersContent() {
         </Link>
       </div>
 
+      {/* Sub-navigation Tabs */}
+      <nav aria-label="Billing sections" className="border-b border-[#e5e5e5]">
+        <div className="-mb-px flex flex-wrap gap-2">
+          {[
+            { id: 'orders' as const, label: 'Orders & Invoices', icon: Receipt },
+            { id: 'payment-methods' as const, label: 'Payment Methods', icon: CreditCard },
+            { id: 'tax-details' as const, label: 'Billing & Tax Details', icon: Building2 },
+            { id: 'refunds' as const, label: 'Refunds & Credits', icon: RotateCcw },
+          ].map((tab) => {
+            const Icon = tab.icon;
+            const isActive = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={isActive}
+                onClick={() => selectTab(tab.id)}
+                className={`inline-flex items-center gap-2 border-b-2 px-3 py-2.5 text-[13.5px] font-medium transition-colors cursor-pointer ${
+                  isActive
+                    ? 'border-[#181a15] text-[#171717]'
+                    : 'border-transparent text-[#737373] hover:border-[#d4d4d8] hover:text-[#171717]'
+                }`}
+              >
+                <Icon
+                  className={`h-4 w-4 ${isActive ? 'text-[#4d7c0f]' : 'text-[#737373]'}`}
+                  strokeWidth={1.9}
+                />
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+
       {error && (
         <div
           role="alert"
@@ -60,105 +136,293 @@ function OrdersContent() {
         </div>
       )}
 
-      <section className="rounded-[12px] border border-[#e5e5e5] bg-white p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
-        {loading ? (
-          <Loader />
-        ) : orders.length === 0 ? (
-          <div className="py-10 text-center">
-            <p className="text-[14px] text-[#525252]">No domain orders placed yet.</p>
+      {activeTab === 'orders' && (
+        <section className="rounded-[12px] border border-[#e5e5e5] bg-white p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+          {loading ? (
+            <Loader />
+          ) : orders.length === 0 ? (
+            <div className="py-10 text-center">
+              <p className="text-[14px] text-[#525252]">No domain orders placed yet.</p>
+              <Link
+                href="/domains/search"
+                className="mt-2 inline-block text-[13px] font-medium text-[#4d7c0f] underline underline-offset-4"
+              >
+                Search extensions to create a quote
+              </Link>
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-left text-[13px]">
+                <thead>
+                  <tr className="border-b border-[#eeeeee] text-[11px] font-semibold uppercase tracking-[0.06em] text-[#6b7280]">
+                    <th className="py-2.5 pr-4">Domain</th>
+                    <th className="py-2.5 pr-4">Term</th>
+                    <th className="py-2.5 pr-4">Payment</th>
+                    <th className="py-2.5 pr-4">Domain status</th>
+                    <th className="py-2.5 pr-4">Total</th>
+                    <th className="py-2.5 pr-4">Date</th>
+                    <th className="py-2.5 text-right">Details</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {orders.map((order) => (
+                    <tr key={order.orderId} className="border-b border-[#f4f4f5] last:border-0">
+                      <td className="py-3 pr-4 font-[family-name:var(--font-mono)] font-medium text-[#171717]">
+                        {order.domainName}
+                      </td>
+                      <td className="py-3 pr-4 text-[#525252]">
+                        {order.years} {order.years === 1 ? 'yr' : 'yrs'}
+                      </td>
+                      <td className="py-3 pr-4">
+                        <span
+                          className={`inline-flex rounded-full px-2.5 py-0.5 text-[11.5px] font-medium ${
+                            order.paymentState === 'CAPTURED'
+                              ? 'bg-[#ecfccb] text-[#4d7c0f]'
+                              : order.paymentState === 'VOIDED' || order.paymentState === 'FAILED'
+                                ? 'bg-[#fef3f2] text-[#dc2626]'
+                                : 'bg-[#fef3e2] text-[#9a5b13]'
+                          }`}
+                        >
+                          {order.paymentState === 'CAPTURED'
+                            ? 'Paid'
+                            : order.paymentState === 'VOIDED'
+                              ? 'Not charged'
+                              : order.paymentState === 'FAILED'
+                                ? 'Declined'
+                                : 'Processing'}
+                        </span>
+                      </td>
+                      <td className="py-3 pr-4">
+                        <span
+                          className={`inline-flex rounded-full px-2.5 py-0.5 text-[11.5px] font-medium ${
+                            order.fulfillmentState === 'CONFIRMED'
+                              ? 'bg-[#ecfccb] text-[#4d7c0f]'
+                              : order.fulfillmentState === 'FAILED'
+                                ? 'bg-[#fef3f2] text-[#dc2626]'
+                                : 'bg-[#fef3e2] text-[#9a5b13]'
+                          }`}
+                        >
+                          {order.fulfillmentState === 'CONFIRMED'
+                            ? 'Active'
+                            : order.fulfillmentState === 'FAILED'
+                              ? 'Unavailable'
+                              : 'Pending'}
+                        </span>
+                      </td>
+                      <td className="py-3 pr-4 font-[family-name:var(--font-mono)] tabular-nums text-[#171717]">
+                        {formatDisplayMoneyMinor(order.totalMinor, order.currency, displayCurrency)}
+                        {displayCurrency !== 'USD' && order.currency === 'USD' && (
+                          <span className="ml-1.5 text-[11.5px] text-[#737373]">
+                            ({formatMoneyMinor(order.totalMinor, order.currency)})
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-3 pr-4 font-[family-name:var(--font-mono)] text-[12px] text-[#737373]">
+                        {new Date(order.createdAt).toLocaleDateString()}
+                      </td>
+                      <td className="py-3 text-right">
+                        <Link
+                          href={`/billing/orders/${order.orderId}`}
+                          className="inline-flex items-center gap-1 text-[13px] font-medium text-[#4d7c0f] hover:underline"
+                        >
+                          View
+                          <ArrowRight className="h-3.5 w-3.5" strokeWidth={2} />
+                        </Link>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      )}
+
+      {activeTab === 'payment-methods' && (
+        <section className="rounded-[12px] border border-[#e5e5e5] bg-white p-6 space-y-4 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#eeeeee] pb-4">
+            <div className="flex items-center gap-2.5">
+              <CreditCard className="h-4 w-4 text-[#4d7c0f]" strokeWidth={2} />
+              <div>
+                <h2 className="text-[16px] font-semibold text-[#171717]">Payment Methods</h2>
+                <p className="text-[12.5px] text-[#737373]">
+                  Powered by Stripe · Payment methods are tokenized securely without storing raw card numbers.
+                </p>
+              </div>
+            </div>
+            <span
+              className={`rounded-full px-3 py-1 font-[family-name:var(--font-mono)] text-[11.5px] font-medium ${
+                stripeConfigured
+                  ? 'bg-[#ecfccb] text-[#4d7c0f]'
+                  : 'bg-[#fef3e2] text-[#9a5b13]'
+              }`}
+            >
+              {stripeConfigured ? 'Stripe Connected' : 'Sandbox Test Mode'}
+            </span>
+          </div>
+
+          <div className="rounded-[10px] border border-[#eeeeee] bg-[#fafafa] p-4 text-[13px] text-[#525252]">
+            <div className="flex items-start gap-2.5">
+              <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#4d7c0f]" strokeWidth={2} />
+              <div>
+                <p className="font-medium text-[#171717]">
+                  Authorize-first protection for domain registrations
+                </p>
+                <p className="mt-1">
+                  Cards are authorized during checkout and only captured after the registry confirms
+                  your domain. When automatic renewal is enabled on a domain, your authorized
+                  Stripe payment method is used to keep registrations active.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3 pt-1">
+            <Link
+              href="/renewals?tab=auto"
+              className="inline-flex h-9 items-center rounded-[8px] border border-[#e5e5e5] bg-white px-4 text-[13px] font-medium text-[#171717] hover:bg-[#f4f4f5]"
+            >
+              Manage Auto-Renewal Domains
+            </Link>
             <Link
               href="/domains/search"
-              className="mt-2 inline-block text-[13px] font-medium text-[#4d7c0f] underline underline-offset-4"
+              className="inline-flex h-9 items-center rounded-[8px] bg-[#D8EC36] px-4 text-[13px] font-semibold text-[#181a15] hover:bg-[#cbe028]"
             >
-              Search extensions to create a quote
+              Register a Domain
             </Link>
           </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-left text-[13px]">
-              <thead>
-                <tr className="border-b border-[#eeeeee] text-[11px] font-semibold uppercase tracking-[0.06em] text-[#6b7280]">
-                  <th className="py-2.5 pr-4">Domain</th>
-                  <th className="py-2.5 pr-4">Term</th>
-                  <th className="py-2.5 pr-4">Payment</th>
-                  <th className="py-2.5 pr-4">Domain status</th>
-                  <th className="py-2.5 pr-4">Total</th>
-                  <th className="py-2.5 pr-4">Date</th>
-                  <th className="py-2.5 text-right">Details</th>
-                </tr>
-              </thead>
-              <tbody>
-                {orders.map((order) => (
-                  <tr key={order.orderId} className="border-b border-[#f4f4f5] last:border-0">
-                    <td className="py-3 pr-4 font-[family-name:var(--font-mono)] font-medium text-[#171717]">
-                      {order.domainName}
-                    </td>
-                    <td className="py-3 pr-4 text-[#525252]">
-                      {order.years} {order.years === 1 ? 'yr' : 'yrs'}
-                    </td>
-                    <td className="py-3 pr-4">
-                      <span
-                        className={`inline-flex rounded-full px-2.5 py-0.5 text-[11.5px] font-medium ${
-                          order.paymentState === 'CAPTURED'
-                            ? 'bg-[#ecfccb] text-[#4d7c0f]'
-                            : order.paymentState === 'VOIDED' || order.paymentState === 'FAILED'
-                              ? 'bg-[#fef3f2] text-[#dc2626]'
-                              : 'bg-[#fef3e2] text-[#9a5b13]'
-                        }`}
-                      >
-                        {order.paymentState === 'CAPTURED'
-                          ? 'Paid'
-                          : order.paymentState === 'VOIDED'
-                            ? 'Not charged'
-                            : order.paymentState === 'FAILED'
-                              ? 'Declined'
-                              : 'Processing'}
-                      </span>
-                    </td>
-                    <td className="py-3 pr-4">
-                      <span
-                        className={`inline-flex rounded-full px-2.5 py-0.5 text-[11.5px] font-medium ${
-                          order.fulfillmentState === 'CONFIRMED'
-                            ? 'bg-[#ecfccb] text-[#4d7c0f]'
-                            : order.fulfillmentState === 'FAILED'
-                              ? 'bg-[#fef3f2] text-[#dc2626]'
-                              : 'bg-[#fef3e2] text-[#9a5b13]'
-                        }`}
-                      >
-                        {order.fulfillmentState === 'CONFIRMED'
-                          ? 'Active'
-                          : order.fulfillmentState === 'FAILED'
-                            ? 'Unavailable'
-                            : 'Pending'}
-                      </span>
-                    </td>
-                    <td className="py-3 pr-4 font-[family-name:var(--font-mono)] tabular-nums text-[#171717]">
-                      {formatDisplayMoneyMinor(order.totalMinor, order.currency, displayCurrency)}
-                      {displayCurrency !== 'USD' && order.currency === 'USD' && (
-                        <span className="ml-1.5 text-[11.5px] text-[#737373]">
-                          ({formatMoneyMinor(order.totalMinor, order.currency)})
-                        </span>
-                      )}
-                    </td>
-                    <td className="py-3 pr-4 font-[family-name:var(--font-mono)] text-[12px] text-[#737373]">
-                      {new Date(order.createdAt).toLocaleDateString()}
-                    </td>
-                    <td className="py-3 text-right">
-                      <Link
-                        href={`/billing/orders/${order.orderId}`}
-                        className="inline-flex items-center gap-1 text-[13px] font-medium text-[#4d7c0f] hover:underline"
-                      >
-                        View
-                        <ArrowRight className="h-3.5 w-3.5" strokeWidth={2} />
-                      </Link>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+        </section>
+      )}
+
+      {activeTab === 'tax-details' && (
+        <section className="rounded-[12px] border border-[#e5e5e5] bg-white p-6 space-y-5 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#eeeeee] pb-4">
+            <div>
+              <h2 className="text-[16px] font-semibold text-[#171717]">Billing &amp; Tax Details</h2>
+              <p className="text-[12.5px] text-[#737373]">
+                Legal entity and address details used on domain invoices and PDF receipts.
+              </p>
+            </div>
+            <Link
+              href="/account?tab=profile"
+              className="inline-flex h-9 items-center rounded-[8px] border border-[#e5e5e5] bg-white px-3.5 text-[13px] font-medium text-[#171717] hover:bg-[#f4f4f5]"
+            >
+              Edit Billing Profile
+            </Link>
           </div>
-        )}
-      </section>
+
+          <dl className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
+            <div>
+              <dt className="text-[12px] text-[#737373]">Billing contact</dt>
+              <dd className="mt-1 text-[14px] font-medium text-[#171717]">{user.displayName}</dd>
+            </div>
+            <div>
+              <dt className="text-[12px] text-[#737373]">Billing email</dt>
+              <dd className="mt-1 font-[family-name:var(--font-mono)] text-[13px] text-[#171717]">
+                {user.email}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-[12px] text-[#737373]">Customer ID</dt>
+              <dd className="mt-1 font-[family-name:var(--font-mono)] text-[13px] font-medium text-[#171717]">
+                {user.customerId ?? '—'}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-[12px] text-[#737373]">Account classification</dt>
+              <dd className="mt-1 text-[13.5px] capitalize text-[#171717]">
+                {user.accountType ?? 'Personal'}
+                {user.companyName ? ` · ${user.companyName}` : ''}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-[12px] text-[#737373]">Country / Phone</dt>
+              <dd className="mt-1 font-[family-name:var(--font-mono)] text-[13px] text-[#171717]">
+                {user.country ?? 'US'}
+                {user.phone ? ` · ${user.phone}` : ''}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-[12px] text-[#737373]">Billing address</dt>
+              <dd className="mt-1 text-[13.5px] text-[#171717]">
+                {user.addressLine1
+                  ? `${user.addressLine1}, ${user.city ?? ''}${user.stateRegion ? ` ${user.stateRegion}` : ''} ${user.postalCode ?? ''}`
+                  : 'On file'}
+              </dd>
+            </div>
+          </dl>
+        </section>
+      )}
+
+      {activeTab === 'refunds' && (
+        <section className="rounded-[12px] border border-[#e5e5e5] bg-white p-6 space-y-4 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+          <div className="border-b border-[#eeeeee] pb-3">
+            <h2 className="text-[16px] font-semibold text-[#171717]">Refunds &amp; Released Holds</h2>
+            <p className="mt-0.5 text-[12.5px] text-[#737373]">
+              Completed domain registrations are final. If a registry check fails, your payment hold is released automatically.
+            </p>
+          </div>
+
+          {loading ? (
+            <Loader />
+          ) : releasedOrders.length === 0 ? (
+            <div className="py-8 text-center">
+              <p className="text-[14px] font-medium text-[#171717]">No voided or refunded orders.</p>
+              <p className="mt-1 text-[13px] text-[#737373]">
+                Any released payment authorizations or declined orders will appear here.
+              </p>
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-left text-[13px]">
+                <thead>
+                  <tr className="border-b border-[#eeeeee] text-[11px] font-semibold uppercase tracking-[0.06em] text-[#6b7280]">
+                    <th className="py-2.5 pr-4">Domain</th>
+                    <th className="py-2.5 pr-4">Status</th>
+                    <th className="py-2.5 pr-4">Amount</th>
+                    <th className="py-2.5 pr-4">Date</th>
+                    <th className="py-2.5 text-right">Details</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {releasedOrders.map((order) => (
+                    <tr key={order.orderId} className="border-b border-[#f4f4f5] last:border-0">
+                      <td className="py-3 pr-4 font-[family-name:var(--font-mono)] font-medium text-[#171717]">
+                        {order.domainName}
+                      </td>
+                      <td className="py-3 pr-4">
+                        <span className="inline-flex rounded-full bg-[#fef3f2] px-2.5 py-0.5 text-[11.5px] font-medium text-[#dc2626]">
+                          {order.paymentState === 'VOIDED' ? 'Hold released (Not charged)' : 'Declined'}
+                        </span>
+                      </td>
+                      <td className="py-3 pr-4 font-[family-name:var(--font-mono)] tabular-nums text-[#171717]">
+                        {formatDisplayMoneyMinor(order.totalMinor, order.currency, displayCurrency)}
+                        {displayCurrency !== 'USD' && order.currency === 'USD' && (
+                          <span className="ml-1.5 text-[11.5px] text-[#737373]">
+                            ({formatMoneyMinor(order.totalMinor, order.currency)})
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-3 pr-4 font-[family-name:var(--font-mono)] text-[12px] text-[#737373]">
+                        {new Date(order.createdAt).toLocaleDateString()}
+                      </td>
+                      <td className="py-3 text-right">
+                        <Link
+                          href={`/billing/orders/${order.orderId}`}
+                          className="inline-flex items-center gap-1 text-[13px] font-medium text-[#4d7c0f] hover:underline"
+                        >
+                          View
+                          <ArrowRight className="h-3.5 w-3.5" strokeWidth={2} />
+                        </Link>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      )}
     </div>
   );
 }
@@ -166,7 +430,9 @@ function OrdersContent() {
 export default function OrdersPage() {
   return (
     <PortalShell>
-      <OrdersContent />
+      <Suspense fallback={<Loader />}>
+        <OrdersContent />
+      </Suspense>
     </PortalShell>
   );
 }

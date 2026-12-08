@@ -13,7 +13,16 @@ async function proxyRequest(
   const targetUrl = `${BACKEND_ORIGIN.replace(/\/$/, '')}/v1/${path.join('/')}${req.nextUrl.search}`;
 
   const headers: Record<string, string> = {};
-  const forwardHeaders = ['cookie', 'idempotency-key', 'content-type'];
+  const forwardHeaders = [
+    'cookie',
+    'idempotency-key',
+    'content-type',
+    'user-agent',
+    'x-forwarded-for',
+    'cf-ipcountry',
+    'x-vercel-ip-city',
+    'x-vercel-ip-country',
+  ];
   for (const name of forwardHeaders) {
     const val = req.headers.get(name);
     if (val) headers[name] = val;
@@ -86,6 +95,20 @@ export async function POST(
 }
 
 export async function PATCH(
+  req: NextRequest,
+  context: { params: Promise<{ path: string[] }> },
+) {
+  return proxyRequest(req, context);
+}
+
+export async function PUT(
+  req: NextRequest,
+  context: { params: Promise<{ path: string[] }> },
+) {
+  return proxyRequest(req, context);
+}
+
+export async function DELETE(
   req: NextRequest,
   context: { params: Promise<{ path: string[] }> },
 ) {

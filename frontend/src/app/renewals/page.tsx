@@ -3,7 +3,7 @@
 import React, { Suspense, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { RefreshCw, RotateCw } from 'lucide-react';
+import { AlertTriangle, History, RefreshCw, RotateCw } from 'lucide-react';
 import { formatDisplayMoneyMinor } from '@zoiko/shared';
 import { Button } from '@/components/ui/Button';
 import { Loader } from '@/components/ui/Loader';
@@ -17,8 +17,14 @@ import {
   type ManagedDomainDto,
   type OperationDto,
 } from '@/lib/domain-api';
+import { restoreManagedDomain } from '@/lib/domain-dns-api';
 
-type RenewalsTab = 'upcoming' | 'auto';
+type RenewalsTab = 'upcoming' | 'expired' | 'auto' | 'history';
+
+function parseRenewalsTab(value: string | null): RenewalsTab {
+  if (value === 'expired' || value === 'auto' || value === 'history') return value;
+  return 'upcoming';
+}
 
 function ToggleSwitch({
   checked,
@@ -55,7 +61,7 @@ function ToggleSwitch({
 function RenewalsContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const activeTab: RenewalsTab = searchParams.get('tab') === 'auto' ? 'auto' : 'upcoming';
+  const activeTab = parseRenewalsTab(searchParams.get('tab'));
 
   const { user, refreshNotifications, notify } = usePortal();
   const displayCurrency = user.defaultCurrency ?? 'USD';
@@ -65,6 +71,7 @@ function RenewalsContent() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [renewingDomainId, setRenewingDomainId] = useState<string | null>(null);
+  const [restoringDomainId, setRestoringDomainId] = useState<string | null>(null);
   const [togglingDomainId, setTogglingDomainId] = useState<string | null>(null);
   const [reconcilingId, setReconcilingId] = useState<string | null>(null);
 
@@ -90,7 +97,7 @@ function RenewalsContent() {
   }, []);
 
   function selectTab(tab: RenewalsTab) {
-    router.replace(tab === 'auto' ? '/renewals?tab=auto' : '/renewals', { scroll: false });
+    router.replace(tab === 'upcoming' ? '/renewals' : `/renewals?tab=${tab}`, { scroll: false });
   }
 
   async function handleRenewDomain(domain: ManagedDomainDto) {
@@ -107,6 +114,25 @@ function RenewalsContent() {
       setError(err instanceof Error ? err.message : 'Unable to start renewal quote');
     } finally {
       setRenewingDomainId(null);
+    }
+  }
+
+  async function handleRestoreDomain(domain: ManagedDomainDto) {
+    setRestoringDomainId(domain.domainId);
+    setError(null);
+    try {
+      await restoreManagedDomain(domain.domainId);
+      notify({
+        type: 'success',
+        message: `${domain.nameULabel} restored to ACTIVE.`,
+      });
+      await Promise.all([refresh(), refreshNotifications()]);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to restore domain';
+      setError(msg);
+      notify({ type: 'error', message: msg });
+    } finally {
+      setRestoringDomainId(null);
     }
   }
 
@@ -147,6 +173,16 @@ function RenewalsContent() {
     }
   }
 
+  const nowMs = Date.now();
+  const expiredDomains = domains.filter(
+    (d) =>
+      d.lifecycleState === 'DELETED' ||
+      (d.expiresAt !== null && new Date(d.expiresAt).getTime() <= nowMs),
+  );
+  const renewalOps = operations.filter(
+    (op) => op.action === 'renew' || String(op.action).toLowerCase() === 'restore',
+  );
+
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-4">
@@ -155,7 +191,7 @@ function RenewalsContent() {
             Renewals &amp; recovery
           </h1>
           <p className="mt-0.5 text-[13px] text-[#525252]">
-            Manage upcoming domain expirations, automatic renewals, and registrar operations
+            Manage upcoming domain expirations, expired domain recovery, automatic renewals, and renewal history
           </p>
         </div>
         <button
@@ -173,7 +209,9 @@ function RenewalsContent() {
         <div className="-mb-px flex flex-wrap gap-2">
           {[
             { id: 'upcoming' as const, label: 'Upcoming Renewals', icon: RotateCw },
+            { id: 'expired' as const, label: `Expired Domains (${expiredDomains.length})`, icon: AlertTriangle },
             { id: 'auto' as const, label: 'Auto-Renewal', icon: RefreshCw },
+            { id: 'history' as const, label: 'Renewal History', icon: History },
           ].map((tab) => {
             const Icon = tab.icon;
             const isActive = activeTab === tab.id;
@@ -210,7 +248,85 @@ function RenewalsContent() {
         </div>
       )}
 
-      {activeTab === 'auto' ? (
+      {activeTab === 'expired' && (
+        <section className="rounded-[12px] border border-[#e5e5e5] bg-white p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+          <div className="border-b border-[#eeeeee] pb-3">
+            <h2 className="text-[16px] font-semibold text-[#171717]">Expired &amp; Recoverable Domains</h2>
+            <p className="mt-0.5 text-[12.5px] text-[#737373]">
+              Restore deleted domains in redemption or renew expired registrations before permanent release.
+            </p>
+          </div>
+          {loading ? (
+            <Loader />
+          ) : expiredDomains.length === 0 ? (
+            <div className="py-10 text-center">
+              <p className="text-[14px] font-medium text-[#171717]">No expired or deleted domains.</p>
+              <p className="mt-1 text-[13px] text-[#737373]">
+                All domains in your workspace are currently active and within their registration term.
+              </p>
+            </div>
+          ) : (
+            <div className="mt-4 overflow-x-auto">
+              <table className="w-full border-collapse text-left text-[13px]">
+                <thead>
+                  <tr className="border-b border-[#eeeeee] text-[11px] font-semibold uppercase tracking-[0.06em] text-[#6b7280]">
+                    <th className="py-2.5 pr-4">Domain</th>
+                    <th className="py-2.5 pr-4">Lifecycle state</th>
+                    <th className="py-2.5 pr-4">Expiration date</th>
+                    <th className="py-2.5 text-right">Recovery action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {expiredDomains.map((d) => (
+                    <tr key={d.domainId} className="border-b border-[#f4f4f5] last:border-0">
+                      <td className="py-3.5 pr-4 font-[family-name:var(--font-mono)] font-medium text-[#171717]">
+                        <Link href={`/domains/${d.domainId}`} className="hover:underline">
+                          {d.nameULabel}
+                        </Link>
+                      </td>
+                      <td className="py-3.5 pr-4">
+                        <span className="inline-flex rounded-full bg-[#fef2f2] px-2.5 py-0.5 text-[12px] font-medium text-[#dc2626]">
+                          {d.lifecycleState}
+                        </span>
+                      </td>
+                      <td className="py-3.5 pr-4 font-[family-name:var(--font-mono)] text-[12.5px] text-[#525252]">
+                        {d.expiresAt ? new Date(d.expiresAt).toLocaleDateString() : '—'}
+                      </td>
+                      <td className="py-3.5 text-right">
+                        {d.lifecycleState === 'DELETED' ? (
+                          <Button
+                            type="button"
+                            variant="primary"
+                            loading={restoringDomainId === d.domainId}
+                            loadingText="Restoring"
+                            onClick={() => void handleRestoreDomain(d)}
+                            className="h-8 px-3 text-[12px]"
+                          >
+                            Restore Domain
+                          </Button>
+                        ) : (
+                          <Button
+                            type="button"
+                            variant="primary"
+                            loading={renewingDomainId === d.domainId}
+                            loadingText="Quoting"
+                            onClick={() => void handleRenewDomain(d)}
+                            className="h-8 px-3 text-[12px]"
+                          >
+                            Renew 1 year
+                          </Button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      )}
+
+      {activeTab === 'auto' && (
         <section className="rounded-[12px] border border-[#e5e5e5] bg-white p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
           <div className="border-b border-[#eeeeee] pb-3">
             <h2 className="text-[16px] font-semibold text-[#171717]">Auto-Renewal Settings</h2>
@@ -281,7 +397,91 @@ function RenewalsContent() {
             </div>
           )}
         </section>
-      ) : (
+      )}
+
+      {activeTab === 'history' && (
+        <section className="rounded-[12px] border border-[#e5e5e5] bg-white p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+          <div className="border-b border-[#eeeeee] pb-3">
+            <h2 className="text-[16px] font-semibold text-[#171717]">Renewal &amp; Recovery History</h2>
+            <p className="mt-0.5 text-[12.5px] text-[#737373]">
+              Completed and pending domain renewal and redemption restore operations.
+            </p>
+          </div>
+          {loading ? (
+            <Loader />
+          ) : renewalOps.length === 0 ? (
+            <p className="py-10 text-center text-[13.5px] text-[#737373]">
+              No renewal or domain recovery operations recorded yet.
+            </p>
+          ) : (
+            <div className="mt-4 overflow-x-auto">
+              <table className="w-full border-collapse text-left text-[13px]">
+                <thead>
+                  <tr className="border-b border-[#eeeeee] text-[11px] font-semibold uppercase tracking-[0.06em] text-[#6b7280]">
+                    <th className="py-2.5 pr-4">Domain</th>
+                    <th className="py-2.5 pr-4">Action</th>
+                    <th className="py-2.5 pr-4">Term</th>
+                    <th className="py-2.5 pr-4">State</th>
+                    <th className="py-2.5 pr-4">Price</th>
+                    <th className="py-2.5 pr-4">Date</th>
+                    <th className="py-2.5 text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {renewalOps.map((op) => (
+                    <tr key={op.id} className="border-b border-[#f4f4f5] last:border-0">
+                      <td className="py-3 pr-4 font-[family-name:var(--font-mono)] font-medium text-[#171717]">
+                        {op.domainName}
+                      </td>
+                      <td className="py-3 pr-4 font-[family-name:var(--font-mono)] uppercase text-[12px] text-[#525252]">
+                        {op.action}
+                      </td>
+                      <td className="py-3 pr-4 text-[#525252]">
+                        {op.years} {op.years === 1 ? 'yr' : 'yrs'}
+                      </td>
+                      <td className="py-3 pr-4">
+                        <span
+                          className={`inline-flex rounded-full px-2.5 py-0.5 text-[12px] font-medium ${
+                            op.state === 'CONFIRMED'
+                              ? 'bg-[#ecfccb] text-[#4d7c0f]'
+                              : op.state === 'REJECTED'
+                                ? 'bg-[#fef3f2] text-[#dc2626]'
+                                : 'bg-[#fef3e2] text-[#9a5b13]'
+                          }`}
+                        >
+                          {op.state}
+                        </span>
+                      </td>
+                      <td className="py-3 pr-4 font-[family-name:var(--font-mono)] tabular-nums text-[#171717]">
+                        {formatDisplayMoneyMinor(op.price.amountMinor, op.price.currency, displayCurrency)}
+                      </td>
+                      <td className="py-3 pr-4 font-[family-name:var(--font-mono)] text-[12px] text-[#737373]">
+                        {new Date(op.createdAt).toLocaleDateString()}
+                      </td>
+                      <td className="py-3 text-right">
+                        {op.nextAction === 'RECONCILE' && (
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            loading={reconcilingId === op.id}
+                            loadingText="Checking"
+                            onClick={() => void handleReconcile(op.id)}
+                            className="h-8 px-3 text-[12px]"
+                          >
+                            Reconcile
+                          </Button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      )}
+
+      {activeTab === 'upcoming' && (
         <>
           {/* Upcoming Renewals */}
           <section className="rounded-[12px] border border-[#e5e5e5] bg-white p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
