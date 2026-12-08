@@ -23,6 +23,7 @@ const EXACT_TITLES: Record<string, string> = {
   '/account': 'Account',
   '/notifications': 'Notifications',
   '/docs': 'Documentation',
+  '/email-preview': 'Email Templates',
   '/support': 'Help & Support',
   '/status': 'Service Status',
   '/admin': 'Admin Console',

@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import { IBM_Plex_Sans, IBM_Plex_Mono } from 'next/font/google';
 import { DocumentTitle } from '@/components/DocumentTitle';
+import { SiteTickerBanner } from '@/components/SiteTickerBanner';
 import { ThemeProvider } from '@/components/ThemeProvider';
 import './globals.css';
 
@@ -38,6 +39,7 @@ export default function RootLayout({
         />
         <ThemeProvider>
           <DocumentTitle />
+          <SiteTickerBanner />
           {children}
         </ThemeProvider>
       </body>

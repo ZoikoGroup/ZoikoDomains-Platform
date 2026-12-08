@@ -6,17 +6,28 @@ export type EmailEventKey =
   | 'auth.password_reset_otp'
   | 'auth.password_changed'
   | 'auth.admin_login_alert'
+  | 'auth.customer_login_alert'
+  | 'security.totp_updated'
+  | 'security.session_revoked'
+  | 'account.profile_updated'
   | 'billing.order_receipt'
   | 'billing.payment_voided'
   | 'billing.renewal_receipt'
+  | 'billing.refund_issued'
+  | 'billing.autorenew_payment_failed'
   | 'domain.registered'
   | 'domain.expiring_reminder'
   | 'domain.registrant_verification'
   | 'domain.transfer_initiated'
   | 'domain.deleted_restored'
   | 'security.domain_unlocked'
+  | 'security.domain_locked'
   | 'security.auth_code_viewed'
   | 'security.ownership_changed'
+  | 'registrant.annual_whois_reminder'
+  | 'support.ticket_created'
+  | 'support.ticket_updated'
+  | 'incident.notice'
   | 'dns.zone_changed'
   | 'product.updates';
 
@@ -25,16 +36,27 @@ const MANDATORY_EVENTS = new Set<EmailEventKey>([
   'auth.password_reset_otp',
   'auth.password_changed',
   'auth.admin_login_alert',
+  'auth.customer_login_alert',
+  'security.totp_updated',
+  'security.session_revoked',
+  'account.profile_updated',
   'billing.order_receipt',
   'billing.payment_voided',
   'billing.renewal_receipt',
+  'billing.refund_issued',
+  'billing.autorenew_payment_failed',
   'domain.expiring_reminder',
   'domain.registrant_verification',
   'domain.transfer_initiated',
   'domain.deleted_restored',
   'security.domain_unlocked',
+  'security.domain_locked',
   'security.auth_code_viewed',
   'security.ownership_changed',
+  'registrant.annual_whois_reminder',
+  'support.ticket_created',
+  'support.ticket_updated',
+  'incident.notice',
 ]);
 
 export type EmailLayoutKind = 'L1' | 'L2' | 'L3' | 'L4' | 'L5' | 'L6';
@@ -326,6 +348,18 @@ export class EmailService {
         if (input.throwOnFailure) {
           throw new Error(result.error);
         }
+        await this.store
+          .enqueueEmailOutbox({
+            userId: input.userId ?? null,
+            recipient: input.to,
+            eventKey: input.eventKey,
+            subject: input.subject,
+            html: input.html,
+            text: input.text,
+            lastError: result.error,
+            nextAttemptAt: new Date(Date.now() + 2 * 60_000).toISOString(),
+          })
+          .catch(() => undefined);
         return;
       }
 
@@ -354,7 +388,89 @@ export class EmailService {
       if (input.throwOnFailure) {
         throw err;
       }
+      await this.store
+        .enqueueEmailOutbox({
+          userId: input.userId ?? null,
+          recipient: input.to,
+          eventKey: input.eventKey,
+          subject: input.subject,
+          html: input.html,
+          text: input.text,
+          lastError: msg,
+          nextAttemptAt: new Date(Date.now() + 2 * 60_000).toISOString(),
+        })
+        .catch(() => undefined);
     }
+  }
+
+  /**
+   * Drains due pending items from `email_outbox` with exponential backoff and dead-lettering
+   * once `maxAttempts` is reached.
+   */
+  async processOutbox(
+    now: Date = new Date(),
+    limit = 25,
+  ): Promise<{ sent: number; retried: number; deadLettered: number }> {
+    if (!this.transport) return { sent: 0, retried: 0, deadLettered: 0 };
+    const due = await this.store.listDueEmailOutbox(now.toISOString(), limit);
+    let sent = 0;
+    let retried = 0;
+    let deadLettered = 0;
+
+    for (const item of due) {
+      try {
+        const result = await this.transport.send({
+          from: this.from,
+          to: item.recipient,
+          replyTo: this.replyTo,
+          subject: item.subject,
+          html: item.html,
+          text: item.text,
+        });
+        if (!result.error) {
+          await this.store.markEmailOutboxSent(item.outboxId);
+          await this.store
+            .recordEmailDelivery({
+              userId: item.userId,
+              recipient: item.recipient,
+              eventKey: item.eventKey,
+              subject: item.subject,
+              status: 'SENT',
+              providerId: result.id,
+            })
+            .catch(() => undefined);
+          sent++;
+          continue;
+        }
+        const nextAttempts = item.attempts + 1;
+        const isDead = nextAttempts >= item.maxAttempts;
+        const backoffMs = Math.min(60, Math.pow(2, nextAttempts)) * 60_000;
+        await this.store.rescheduleEmailOutbox({
+          outboxId: item.outboxId,
+          attempts: nextAttempts,
+          nextAttemptAt: new Date(now.getTime() + backoffMs).toISOString(),
+          lastError: result.error,
+          deadLetter: isDead,
+        });
+        if (isDead) deadLettered++;
+        else retried++;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unknown email error';
+        const nextAttempts = item.attempts + 1;
+        const isDead = nextAttempts >= item.maxAttempts;
+        const backoffMs = Math.min(60, Math.pow(2, nextAttempts)) * 60_000;
+        await this.store.rescheduleEmailOutbox({
+          outboxId: item.outboxId,
+          attempts: nextAttempts,
+          nextAttemptAt: new Date(now.getTime() + backoffMs).toISOString(),
+          lastError: msg,
+          deadLetter: isDead,
+        });
+        if (isDead) deadLettered++;
+        else retried++;
+      }
+    }
+    return { sent, retried, deadLettered };
   }
 
   async sendOtpEmail(input: {
@@ -416,19 +532,19 @@ export class EmailService {
   }): Promise<void> {
     const subject = 'Your Zoiko Domains password was changed';
     const bodyHtml = `<p style="margin:0 0 12px;">Hi ${esc(input.name || 'there')},</p>
-      <p style="margin:0;">Your Zoiko Domains account password has been updated. All active sessions have been signed out for your protection.</p>`;
+      <p style="margin:0;">Your Zoiko Domains account password has been updated. All other active sessions have been signed out for your protection.</p>`;
 
     const html = this.renderZoikoEmailLayout({
       layout: 'L4',
       preheader: 'Your Zoiko Domains account password has been updated.',
       heading: 'Password updated',
       bodyHtml,
-      ctaLabel: 'Sign in to Zoiko Domains',
-      ctaUrl: `${this.appUrl}/login`,
-      securityNotice: 'If you did not make this change, contact support@zoikodomains.com immediately.',
+      ctaLabel: 'Review activity',
+      ctaUrl: `${this.appUrl}/account?tab=security`,
+      securityNotice: 'If this was not you, open your account directly and secure it immediately.',
     });
 
-    const text = `Hi ${input.name || 'there'},\n\nYour Zoiko Domains account password has been updated. If you did not make this change, contact support@zoikodomains.com immediately.`;
+    const text = `Hi ${input.name || 'there'},\n\nYour Zoiko Domains account password has been updated. Review activity at ${this.appUrl}/account?tab=security.`;
 
     await this.dispatch({
       userId: input.userId ?? null,
@@ -444,29 +560,187 @@ export class EmailService {
     to: string;
     name: string;
     timestamp: string;
+    deviceName?: string;
+    location?: string;
     userId?: string;
   }): Promise<void> {
     const subject = 'Admin sign-in alert — Zoiko Domains';
+    const maskedDevice = input.deviceName || 'Recognized browser';
+    const maskedLoc = input.location || 'Protected location';
     const bodyHtml = `<p style="margin:0 0 12px;">Hi ${esc(input.name || 'Admin')},</p>
-      <p style="margin:0;">An administrator sign-in was recorded on your Zoiko Domains account at <strong>${esc(input.timestamp)}</strong>.</p>`;
+      <p style="margin:0;">An administrator sign-in was recorded on your Zoiko Domains account. If this was not you, open your account directly and revoke sessions immediately.</p>`;
 
     const html = this.renderZoikoEmailLayout({
       layout: 'L4',
-      preheader: `An administrator sign-in was recorded at ${input.timestamp}.`,
+      preheader: `Administrator sign-in recorded from ${maskedDevice}.`,
       heading: 'Administrator sign-in alert',
       bodyHtml,
-      details: [{ label: 'Time', value: input.timestamp, mono: true }],
+      details: [
+        { label: 'Time', value: input.timestamp, mono: true },
+        { label: 'Device', value: maskedDevice },
+        { label: 'Location', value: maskedLoc },
+      ],
       ctaLabel: 'Review activity',
-      ctaUrl: `${this.appUrl}/admin`,
-      securityNotice: 'If this sign-in was unexpected, revoke sessions and rotate credentials immediately.',
+      ctaUrl: `${this.appUrl}/account?tab=security`,
+      securityNotice: 'If this was not you, open your account directly and revoke active sessions.',
     });
 
-    const text = `Hi ${input.name || 'Admin'},\n\nAn administrator sign-in was recorded at ${input.timestamp}.`;
+    const text = `Hi ${input.name || 'Admin'},\n\nAn administrator sign-in was recorded at ${input.timestamp} from ${maskedDevice} (${maskedLoc}).`;
 
     await this.dispatch({
       userId: input.userId ?? null,
       to: input.to,
       eventKey: 'auth.admin_login_alert',
+      subject,
+      html,
+      text,
+    });
+  }
+
+  async sendCustomerLoginAlertEmail(input: {
+    to: string;
+    name: string;
+    timestamp: string;
+    deviceName?: string;
+    location?: string;
+    userId?: string;
+  }): Promise<void> {
+    const maskedDevice = input.deviceName || 'Web Browser';
+    const maskedLoc = input.location || 'Location unavailable';
+    const subject = 'New device sign-in — Zoiko Domains';
+    const bodyHtml = `<p style="margin:0 0 12px;">Hi ${esc(input.name || 'there')},</p>
+      <p style="margin:0;">A new sign-in was recorded on your Zoiko Domains account. If this was not you, open your account directly and secure it.</p>`;
+
+    const html = this.renderZoikoEmailLayout({
+      layout: 'L4',
+      preheader: `New sign-in from ${maskedDevice} (${maskedLoc}).`,
+      heading: 'New device sign-in',
+      bodyHtml,
+      details: [
+        { label: 'Time', value: input.timestamp, mono: true },
+        { label: 'Device', value: maskedDevice },
+        { label: 'Location', value: maskedLoc },
+      ],
+      ctaLabel: 'Review activity',
+      ctaUrl: `${this.appUrl}/account?tab=security`,
+      securityNotice: 'If this was not you, open your account directly and change your password.',
+    });
+
+    const text = `New sign-in on Zoiko Domains at ${input.timestamp} from ${maskedDevice} (${maskedLoc}). Review activity at ${this.appUrl}/account?tab=security.`;
+
+    await this.dispatch({
+      userId: input.userId ?? null,
+      to: input.to,
+      eventKey: 'auth.customer_login_alert',
+      subject,
+      html,
+      text,
+    });
+  }
+
+  async sendTotpStatusEmail(input: {
+    to: string;
+    name: string;
+    enabled: boolean;
+    timestamp: string;
+    userId?: string;
+  }): Promise<void> {
+    const statusText = input.enabled ? 'enabled' : 'disabled';
+    const subject = `Two-factor authentication ${statusText} — Zoiko Domains`;
+    const bodyHtml = `<p style="margin:0 0 12px;">Hi ${esc(input.name || 'there')},</p>
+      <p style="margin:0;">Authenticator app two-factor authentication was <strong>${esc(statusText)}</strong> on your Zoiko Domains account.</p>`;
+
+    const html = this.renderZoikoEmailLayout({
+      layout: 'L4',
+      preheader: `Two-factor authentication was ${statusText} on your account.`,
+      heading: `Two-factor authentication ${statusText}`,
+      bodyHtml,
+      details: [
+        { label: 'Method', value: 'Authenticator App (TOTP)' },
+        { label: 'Status', value: input.enabled ? 'Enabled' : 'Disabled' },
+        { label: 'Time', value: input.timestamp, mono: true },
+      ],
+      ctaLabel: 'Review activity',
+      ctaUrl: `${this.appUrl}/account?tab=security`,
+      securityNotice: 'If this was not you, open your account directly and secure it immediately.',
+    });
+
+    const text = `Two-factor authentication was ${statusText} on your Zoiko Domains account at ${input.timestamp}. Review activity at ${this.appUrl}/account?tab=security.`;
+
+    await this.dispatch({
+      userId: input.userId ?? null,
+      to: input.to,
+      eventKey: 'security.totp_updated',
+      subject,
+      html,
+      text,
+    });
+  }
+
+  async sendSessionRevokedEmail(input: {
+    to: string;
+    name: string;
+    deviceName: string;
+    timestamp: string;
+    userId?: string;
+  }): Promise<void> {
+    const subject = 'Device session signed out — Zoiko Domains';
+    const bodyHtml = `<p style="margin:0 0 12px;">Hi ${esc(input.name || 'there')},</p>
+      <p style="margin:0;">A signed-in session was revoked from your account security settings.</p>`;
+
+    const html = this.renderZoikoEmailLayout({
+      layout: 'L4',
+      preheader: `Session revoked for ${input.deviceName}.`,
+      heading: 'Device session signed out',
+      bodyHtml,
+      details: [
+        { label: 'Device', value: input.deviceName },
+        { label: 'Time', value: input.timestamp, mono: true },
+      ],
+      ctaLabel: 'Review activity',
+      ctaUrl: `${this.appUrl}/account?tab=security`,
+      securityNotice: 'If this was not you, open your account directly and update your password.',
+    });
+
+    const text = `A device session (${input.deviceName}) was signed out at ${input.timestamp}. Review activity at ${this.appUrl}/account?tab=security.`;
+
+    await this.dispatch({
+      userId: input.userId ?? null,
+      to: input.to,
+      eventKey: 'security.session_revoked',
+      subject,
+      html,
+      text,
+    });
+  }
+
+  async sendProfileUpdatedEmail(input: {
+    to: string;
+    name: string;
+    timestamp: string;
+    userId?: string;
+  }): Promise<void> {
+    const subject = 'Account profile details updated — Zoiko Domains';
+    const bodyHtml = `<p style="margin:0 0 12px;">Hi ${esc(input.name || 'there')},</p>
+      <p style="margin:0;">Your Zoiko Domains account contact and billing profile details were updated.</p>`;
+
+    const html = this.renderZoikoEmailLayout({
+      layout: 'L4',
+      preheader: 'Your Zoiko Domains profile details were updated.',
+      heading: 'Account profile updated',
+      bodyHtml,
+      details: [{ label: 'Time', value: input.timestamp, mono: true }],
+      ctaLabel: 'Review activity',
+      ctaUrl: `${this.appUrl}/account?tab=profile`,
+      securityNotice: 'If this was not you, open your account directly and secure it immediately.',
+    });
+
+    const text = `Your Zoiko Domains profile details were updated at ${input.timestamp}. Review at ${this.appUrl}/account?tab=profile.`;
+
+    await this.dispatch({
+      userId: input.userId ?? null,
+      to: input.to,
+      eventKey: 'account.profile_updated',
       subject,
       html,
       text,
@@ -485,21 +759,21 @@ export class EmailService {
   }): Promise<void> {
     const subject = `Receipt for ${input.domainName} — Zoiko Domains`;
     const bodyHtml = `<p style="margin:0 0 12px;">Hi ${esc(input.name || 'there')},</p>
-      <p style="margin:0 0 14px;">Thank you for your order with Zoiko Domains. Here are your receipt details:</p>
-      <table role="presentation" width="100%" cellspacing="0" cellpadding="6" style="border:1px solid #e5e5e5;border-radius:6px;font-size:13px;">
-        <tr><td style="color:#737373;">Domain</td><td align="right" style="font-weight:600;">${esc(input.domainName)}</td></tr>
-        <tr><td style="color:#737373;">Term</td><td align="right">${esc(String(input.years))} year(s)</td></tr>
-        <tr><td style="color:#737373;">Total paid</td><td align="right" style="font-weight:600;">${esc(input.totalFormatted)}</td></tr>
-        <tr><td style="color:#737373;">Payment status</td><td align="right">${esc(input.paymentStatus)}</td></tr>
-        <tr><td style="color:#737373;">Order ID</td><td align="right" style="font-family:ui-monospace,monospace;">${esc(input.orderId)}</td></tr>
-      </table>`;
+      <p style="margin:0;">Thank you for your order with Zoiko Domains. You can view your order and download a PDF receipt anytime.</p>`;
 
     const html = this.renderZoikoEmailLayout({
       layout: 'L2',
       preheader: `Thank you for your order for ${input.domainName}.`,
       heading: 'Order receipt',
       bodyHtml,
-      ctaLabel: 'View Order',
+      details: [
+        { label: 'Domain', value: input.domainName, mono: true },
+        { label: 'Term', value: `${input.years} year(s)` },
+        { label: 'Total paid', value: input.totalFormatted, mono: true },
+        { label: 'Payment status', value: input.paymentStatus },
+        { label: 'Order ID', value: input.orderId, mono: true },
+      ],
+      ctaLabel: 'View Order & PDF Receipt',
       ctaUrl: `${this.appUrl}/billing/orders/${input.orderId}`,
     });
 
@@ -527,21 +801,21 @@ export class EmailService {
   }): Promise<void> {
     const subject = `Renewal receipt for ${input.domainName} — Zoiko Domains`;
     const bodyHtml = `<p style="margin:0 0 12px;">Hi ${esc(input.name || 'there')},</p>
-      <p style="margin:0 0 14px;">Your domain renewal has been confirmed. Receipt details:</p>
-      <table role="presentation" width="100%" cellspacing="0" cellpadding="6" style="border:1px solid #e5e5e5;border-radius:6px;font-size:13px;">
-        <tr><td style="color:#737373;">Domain</td><td align="right" style="font-weight:600;">${esc(input.domainName)}</td></tr>
-        <tr><td style="color:#737373;">Renewed for</td><td align="right">${esc(String(input.years))} year(s)</td></tr>
-        <tr><td style="color:#737373;">Total paid</td><td align="right" style="font-weight:600;">${esc(input.totalFormatted)}</td></tr>
-        <tr><td style="color:#737373;">Payment status</td><td align="right">${esc(input.paymentStatus)}</td></tr>
-        <tr><td style="color:#737373;">Order ID</td><td align="right" style="font-family:ui-monospace,monospace;">${esc(input.orderId)}</td></tr>
-      </table>`;
+      <p style="margin:0;">Your domain renewal has been confirmed. You can view your invoice and download a PDF receipt below.</p>`;
 
     const html = this.renderZoikoEmailLayout({
       layout: 'L2',
       preheader: `Your domain renewal for ${input.domainName} has been confirmed.`,
       heading: 'Domain renewal receipt',
       bodyHtml,
-      ctaLabel: 'View Order',
+      details: [
+        { label: 'Domain', value: input.domainName, mono: true },
+        { label: 'Renewed for', value: `${input.years} year(s)` },
+        { label: 'Total paid', value: input.totalFormatted, mono: true },
+        { label: 'Payment status', value: input.paymentStatus },
+        { label: 'Order ID', value: input.orderId, mono: true },
+      ],
+      ctaLabel: 'View Order & PDF Receipt',
       ctaUrl: `${this.appUrl}/billing/orders/${input.orderId}`,
     });
 
@@ -562,20 +836,27 @@ export class EmailService {
     name: string;
     domainName: string;
     reason: string;
+    orderId?: string;
     userId?: string;
   }): Promise<void> {
     const subject = `Payment update for ${input.domainName} — Zoiko Domains`;
     const bodyHtml = `<p style="margin:0 0 12px;">Hi ${esc(input.name || 'there')},</p>
-      <p style="margin:0;">We could not complete the order for <strong>${esc(input.domainName)}</strong>. Any pending authorization hold has been released.</p>
-      <p style="margin:12px 0 0;font-size:13px;color:#525252;">Reason: ${esc(input.reason)}</p>`;
+      <p style="margin:0;">We could not complete the order for <strong>${esc(input.domainName)}</strong>. Any pending authorization hold has been released.</p>`;
 
     const html = this.renderZoikoEmailLayout({
       layout: 'L2',
       preheader: `Any pending authorization hold for ${input.domainName} has been released.`,
       heading: 'Payment hold released',
       bodyHtml,
-      ctaLabel: 'View Billing & Orders',
-      ctaUrl: `${this.appUrl}/billing/orders`,
+      details: [
+        { label: 'Domain', value: input.domainName, mono: true },
+        { label: 'Payment status', value: 'Hold released (Not charged)' },
+        { label: 'Reason', value: input.reason },
+      ],
+      ctaLabel: 'View Refunds & Credits',
+      ctaUrl: input.orderId
+        ? `${this.appUrl}/billing/orders/${input.orderId}`
+        : `${this.appUrl}/billing/orders?tab=refunds`,
     });
 
     const text = `We could not complete the order for ${input.domainName}. Any pending authorization hold has been released.\nReason: ${input.reason}`;
@@ -584,6 +865,87 @@ export class EmailService {
       userId: input.userId ?? null,
       to: input.to,
       eventKey: 'billing.payment_voided',
+      subject,
+      html,
+      text,
+    });
+  }
+
+  async sendRefundIssuedEmail(input: {
+    to: string;
+    name: string;
+    domainName: string;
+    totalFormatted: string;
+    orderId: string;
+    reason?: string;
+    userId?: string;
+  }): Promise<void> {
+    const subject = `Refund issued for ${input.domainName} — Zoiko Domains`;
+    const bodyHtml = `<p style="margin:0 0 12px;">Hi ${esc(input.name || 'there')},</p>
+      <p style="margin:0;">A refund has been issued to your original payment method. Please allow 5–10 business days for it to appear on your statement.</p>`;
+
+    const html = this.renderZoikoEmailLayout({
+      layout: 'L2',
+      preheader: `Refund issued for ${input.domainName} (${input.totalFormatted}).`,
+      heading: 'Payment refunded',
+      bodyHtml,
+      details: [
+        { label: 'Domain', value: input.domainName, mono: true },
+        { label: 'Refund amount', value: input.totalFormatted, mono: true },
+        { label: 'Order ID', value: input.orderId, mono: true },
+        ...(input.reason ? [{ label: 'Reason', value: input.reason }] : []),
+      ],
+      ctaLabel: 'View Order',
+      ctaUrl: `${this.appUrl}/billing/orders/${input.orderId}`,
+    });
+
+    const text = `Refund issued for ${input.domainName} (${input.totalFormatted}). Order ID: ${input.orderId}.`;
+
+    await this.dispatch({
+      userId: input.userId ?? null,
+      to: input.to,
+      eventKey: 'billing.refund_issued',
+      subject,
+      html,
+      text,
+    });
+  }
+
+  async sendAutoRenewPaymentFailedEmail(input: {
+    to: string;
+    name: string;
+    domainName: string;
+    expiresAt: string;
+    detail: string;
+    domainId: string;
+    userId?: string;
+  }): Promise<void> {
+    const expiryDate = new Date(input.expiresAt).toDateString();
+    const subject = `Action required: Automatic renewal failed for ${input.domainName}`;
+    const bodyHtml = `<p style="margin:0 0 12px;">Hi ${esc(input.name || 'there')},</p>
+      <p style="margin:0;">We could not complete automatic renewal for <strong>${esc(input.domainName)}</strong>. Update your payment method or renew manually before expiration to keep your domain active.</p>`;
+
+    const html = this.renderZoikoEmailLayout({
+      layout: 'L1',
+      preheader: `Automatic renewal failed for ${input.domainName}. Renew manually before ${expiryDate}.`,
+      heading: 'Auto-renewal payment failed',
+      bodyHtml,
+      details: [
+        { label: 'Domain', value: input.domainName, mono: true },
+        { label: 'Expiration date', value: expiryDate },
+        { label: 'Issue', value: input.detail },
+      ],
+      ctaLabel: 'Review Payment & Renewals',
+      ctaUrl: `${this.appUrl}/renewals`,
+      securityNotice: 'If your domain is not renewed before its expiration date, website and email services may be interrupted.',
+    });
+
+    const text = `Automatic renewal failed for ${input.domainName} (${input.detail}). Renew manually before ${expiryDate} at ${this.appUrl}/renewals.`;
+
+    await this.dispatch({
+      userId: input.userId ?? null,
+      to: input.to,
+      eventKey: 'billing.autorenew_payment_failed',
       subject,
       html,
       text,
@@ -635,6 +997,7 @@ export class EmailService {
     domainId?: string;
     eventKey?:
       | 'security.domain_unlocked'
+      | 'security.domain_locked'
       | 'security.auth_code_viewed'
       | 'security.ownership_changed'
       | 'domain.transfer_initiated'
@@ -720,14 +1083,14 @@ export class EmailService {
     const when = input.deadline ? ` by <strong>${esc(new Date(input.deadline).toDateString())}</strong>` : '';
     const bodyHtml = `<p style="margin:0 0 12px;">Hi ${esc(input.name || 'there')},</p>
       <p style="margin:0 0 12px;">ICANN rules require the owner of <strong>${esc(input.domainName)}</strong> to confirm their email address${when}. ${input.failed ? 'The deadline has passed, so the registry may suspend the domain until it is verified.' : 'If it is not verified in time, the registry suspends the domain and its website and email stop working.'}</p>
-      <p style="margin:0;">Look for an email titled "verify your email address" from our registrar partner (check spam), and click the link inside. Contact support if you cannot find it.</p>`;
+      <p style="margin:0;">Look for an email titled "verify your email address" from Zoiko Domains (no-reply@zoikodomains.com) (check spam), and click the link inside. Contact support if you cannot find it.</p>`;
     const html = this.renderZoikoEmailLayout({
       heading: 'Verify your domain contact email',
       bodyHtml,
       ctaLabel: 'View domains',
       ctaUrl: `${this.appUrl}/domains`,
     });
-    const text = `Verify the contact email for ${input.domainName}${input.deadline ? ` by ${input.deadline}` : ''} or the registry may suspend it. Look for the verification email from our registrar partner.`;
+    const text = `Verify the contact email for ${input.domainName}${input.deadline ? ` by ${input.deadline}` : ''} or the registry may suspend it. Look for the verification email from Zoiko Domains (no-reply@zoikodomains.com).`;
     await this.dispatch({
       userId: input.userId ?? null,
       to: input.to,
@@ -746,26 +1109,57 @@ export class EmailService {
     daysLeft: number;
     domainId: string;
     userId?: string;
+    renewalQuoteFormatted?: string;
+    autoRenewEnabled?: boolean;
+    milestoneLabel?: string;
   }): Promise<void> {
-    const subject = `Action required: ${input.domainName} expires in ${input.daysLeft} day(s)`;
-    const bodyHtml = `<p style="margin:0 0 12px;">Hi ${esc(input.name || 'there')},</p>
+    const expired = input.daysLeft < 0;
+    const daysPast = Math.abs(input.daysLeft);
+    const subject = expired
+      ? `Urgent: ${input.domainName} expired ${daysPast} day(s) ago`
+      : input.daysLeft === 0
+        ? `Action required: ${input.domainName} expires today`
+        : `Action required: ${input.domainName} expires in ${input.daysLeft} day(s)`;
+
+    const heading = expired
+      ? input.milestoneLabel ?? 'Domain expired — renewal required'
+      : 'Domain renewal reminder';
+
+    const bodyHtml = expired
+      ? `<p style="margin:0 0 12px;">Hi ${esc(input.name || 'there')},</p>
+      <p style="margin:0;">Your domain <strong>${esc(input.domainName)}</strong> expired on <strong>${esc(new Date(input.expiresAt).toDateString())}</strong> (${esc(String(daysPast))} day(s) ago). Renew or contact support immediately before the redemption cutoff.</p>`
+      : `<p style="margin:0 0 12px;">Hi ${esc(input.name || 'there')},</p>
       <p style="margin:0;">Your domain <strong>${esc(input.domainName)}</strong> is scheduled to expire on <strong>${esc(new Date(input.expiresAt).toDateString())}</strong> (${esc(String(input.daysLeft))} day(s) remaining).</p>`;
+
+    const details: Array<{ label: string; value: string; mono?: boolean }> = [
+      { label: 'Domain', value: input.domainName, mono: true },
+      { label: 'Expiration date', value: new Date(input.expiresAt).toDateString() },
+      expired
+        ? { label: 'Status', value: `Expired (${daysPast} day(s) past)` }
+        : { label: 'Days remaining', value: String(input.daysLeft) },
+    ];
+    if (input.renewalQuoteFormatted) {
+      details.push({ label: 'Current renewal quote', value: input.renewalQuoteFormatted, mono: true });
+    }
+    if (input.autoRenewEnabled !== undefined) {
+      details.push({ label: 'Auto-renew', value: input.autoRenewEnabled ? 'Enabled' : 'Disabled' });
+    }
 
     const html = this.renderZoikoEmailLayout({
       layout: 'L3',
-      preheader: `${input.domainName} expires in ${input.daysLeft} day(s).`,
-      heading: 'Domain renewal reminder',
+      preheader: expired
+        ? `${input.domainName} expired ${daysPast} day(s) ago.`
+        : `${input.domainName} expires in ${input.daysLeft} day(s).`,
+      heading,
       bodyHtml,
-      details: [
-        { label: 'Domain', value: input.domainName, mono: true },
-        { label: 'Expiration date', value: new Date(input.expiresAt).toDateString() },
-        { label: 'Days remaining', value: String(input.daysLeft) },
-      ],
+      details,
       ctaLabel: 'Review renewal',
       ctaUrl: `${this.appUrl}/renewals`,
     });
 
-    const text = `${input.domainName} expires on ${input.expiresAt} (${input.daysLeft} day(s) remaining). Visit ${this.appUrl}/renewals to renew.`;
+    const text = expired
+      ? `${input.domainName} expired on ${input.expiresAt} (${daysPast} day(s) ago). Visit ${this.appUrl}/renewals to renew.`
+      : `${input.domainName} expires on ${input.expiresAt} (${input.daysLeft} day(s) remaining). Visit ${this.appUrl}/renewals to renew.`;
 
     await this.dispatch({
       userId: input.userId ?? null,
@@ -775,5 +1169,276 @@ export class EmailService {
       html,
       text,
     });
+  }
+
+  /** Annual ICANN WDRP reminder for the registrant to verify WHOIS contact details. */
+  async sendAnnualWhoisReminderEmail(input: {
+    to: string;
+    name: string;
+    domainName: string;
+    registrantEmail: string;
+    domainId: string;
+    userId?: string;
+  }): Promise<void> {
+    const subject = `Annual WHOIS contact reminder for ${input.domainName}`;
+    const bodyHtml = `<p style="margin:0 0 12px;">Hi ${esc(input.name || 'there')},</p>
+      <p style="margin:0;">ICANN requires domain registrants to review their WHOIS contact information each year. Please verify that the contact details for <strong>${esc(input.domainName)}</strong> are accurate and up to date.</p>`;
+
+    const html = this.renderEmailLayout({
+      layout: 'L1',
+      preheader: `Annual reminder to review WHOIS contact details for ${input.domainName}.`,
+      heading: 'Annual WHOIS contact review',
+      bodyHtml,
+      details: [
+        { label: 'Domain', value: input.domainName, mono: true },
+        { label: 'Registrant email', value: input.registrantEmail, mono: true },
+      ],
+      ctaLabel: 'Review domain contacts',
+      ctaUrl: `${this.appUrl}/domains/${encodeURIComponent(input.domainId)}`,
+    });
+
+    const text = `Annual WHOIS reminder for ${input.domainName} (registrant: ${input.registrantEmail}). Review contacts at ${this.appUrl}/domains/${input.domainId}.`;
+
+    await this.dispatch({
+      userId: input.userId ?? null,
+      to: input.to,
+      eventKey: 'registrant.annual_whois_reminder',
+      subject,
+      html,
+      text,
+    });
+  }
+
+  /** Confirmation sent when a customer submits a support or abuse ticket (L2). */
+  async sendSupportTicketReceivedEmail(input: {
+    to: string;
+    name: string;
+    reference: string;
+    category: string;
+    domainName?: string | null;
+    subject: string;
+    userId?: string;
+  }): Promise<void> {
+    const isAbuse = input.category === 'abuse';
+    const emailSubject = isAbuse
+      ? `Abuse report received (${input.reference}) — Zoiko Domains`
+      : `Support request received (${input.reference}) — Zoiko Domains`;
+
+    const bodyHtml = `<p style="margin:0 0 12px;">Hi ${esc(input.name || 'there')},</p>
+      <p style="margin:0;">We have received your ${isAbuse ? 'abuse report' : 'support request'} and our team will review it shortly. Use reference <strong>${esc(input.reference)}</strong> in any follow-up.</p>`;
+
+    const details: Array<{ label: string; value: string; mono?: boolean }> = [
+      { label: 'Reference', value: input.reference, mono: true },
+      { label: 'Category', value: input.category },
+      ...(input.domainName ? [{ label: 'Domain', value: input.domainName, mono: true }] : []),
+      { label: 'Subject', value: input.subject },
+      { label: 'Status', value: 'OPEN' },
+    ];
+
+    const html = this.renderZoikoEmailLayout({
+      layout: 'L2',
+      preheader: `${isAbuse ? 'Abuse report' : 'Support request'} ${input.reference} received.`,
+      heading: isAbuse ? 'Abuse report received' : 'Support request received',
+      bodyHtml,
+      details,
+      ctaLabel: 'View support requests',
+      ctaUrl: `${this.appUrl}/support?tab=requests`,
+    });
+
+    const text = `${isAbuse ? 'Abuse report' : 'Support request'} ${input.reference} received (${input.category}): ${input.subject}. View at ${this.appUrl}/support?tab=requests.`;
+
+    await this.dispatch({
+      userId: input.userId ?? null,
+      to: input.to,
+      eventKey: 'support.ticket_created',
+      subject: emailSubject,
+      html,
+      text,
+    });
+  }
+
+  /** Incident, legal, or support ticket resolution notice using L6 layout. */
+  async sendIncidentOrTicketNoticeEmail(input: {
+    to: string;
+    name: string;
+    eventKey: 'support.ticket_updated' | 'incident.notice';
+    subject: string;
+    heading: string;
+    summary: string;
+    serviceLabel: string;
+    reference: string;
+    status?: string;
+    deadline?: string | null;
+    ctaLabel?: string;
+    ctaUrl?: string;
+    userId?: string;
+  }): Promise<void> {
+    const bodyHtml = `<p style="margin:0 0 12px;">Hi ${esc(input.name || 'there')},</p>
+      <p style="margin:0;">${esc(input.summary)}</p>`;
+
+    const details: Array<{ label: string; value: string; mono?: boolean }> = [
+      { label: 'Service / Topic', value: input.serviceLabel },
+      { label: 'Reference', value: input.reference, mono: true },
+    ];
+    if (input.status) {
+      details.push({ label: 'Status', value: input.status });
+    }
+    if (input.deadline) {
+      details.push({ label: 'Deadline', value: input.deadline, mono: true });
+    }
+
+    const ctaUrl = input.ctaUrl ?? `${this.appUrl}/support?tab=requests`;
+    const html = this.renderZoikoEmailLayout({
+      layout: 'L6',
+      preheader: input.summary,
+      heading: input.heading,
+      bodyHtml,
+      details,
+      ctaLabel: input.ctaLabel ?? 'View notice',
+      ctaUrl,
+    });
+
+    const text = `${input.heading} (${input.reference}): ${input.summary}${input.status ? ` Status: ${input.status}.` : ''} ${ctaUrl}`;
+
+    await this.dispatch({
+      userId: input.userId ?? null,
+      to: input.to,
+      eventKey: input.eventKey,
+      subject: input.subject,
+      html,
+      text,
+    });
+  }
+
+  getTemplatePreviews(): Array<{
+    id: EmailLayoutKind;
+    name: string;
+    subject: string;
+    html: string;
+  }> {
+    return [
+      {
+        id: 'L1',
+        name: 'L1 · Action required',
+        subject: 'Verify your Zoiko Domains account',
+        html: this.renderEmailLayout({
+          layout: 'L1',
+          preheader: 'Confirm your email address before the verification code expires.',
+          heading: 'Verify your email address',
+          bodyHtml: `<p style="margin:0 0 12px;">Hello,</p>
+            <p style="margin:0 0 16px;">Enter this 6-digit verification code to finish setting up your Zoiko Domains account:</p>
+            <div style="padding:14px 18px;background:#f4f4f5;border:1px solid #e5e5e5;border-radius:8px;text-align:center;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:26px;font-weight:700;letter-spacing:6px;color:#252820;">482910</div>`,
+          details: [{ label: 'Expires in', value: '10 minutes' }],
+          ctaLabel: 'Verify email',
+          ctaUrl: `${this.appUrl}/signup`,
+          securityNotice: "If you didn't request this, ignore this email.",
+          noticeId: 'ZD-PREVIEW-L1',
+        }),
+      },
+      {
+        id: 'L2',
+        name: 'L2 · Transaction confirmation',
+        subject: 'example.com is now registered — Zoiko Domains',
+        html: this.renderEmailLayout({
+          layout: 'L2',
+          preheader: 'Registration is confirmed for example.com.',
+          heading: 'Your domain is registered',
+          bodyHtml: `<p style="margin:0 0 12px;">Hello,</p>
+            <p style="margin:0;">Registration is confirmed. Your domain is now active in your Zoiko Domains portfolio.</p>`,
+          details: [
+            { label: 'Domain', value: 'example.com', mono: true },
+            { label: 'Term', value: '1 year' },
+            { label: 'Total paid', value: '$14.99', mono: true },
+            { label: 'Payment status', value: 'CAPTURED' },
+          ],
+          ctaLabel: 'Manage domain',
+          ctaUrl: `${this.appUrl}/domains`,
+          noticeId: 'ZD-PREVIEW-L2',
+        }),
+      },
+      {
+        id: 'L3',
+        name: 'L3 · Renewal / expiry warning',
+        subject: 'Action required: example.com expires in 7 day(s)',
+        html: this.renderEmailLayout({
+          layout: 'L3',
+          preheader: 'example.com expires in 7 day(s).',
+          heading: 'Domain renewal reminder',
+          bodyHtml: `<p style="margin:0 0 12px;">Hello,</p>
+            <p style="margin:0;">Your domain <strong>example.com</strong> is approaching expiration. Review your renewal settings to keep your domain active.</p>`,
+          details: [
+            { label: 'Domain', value: 'example.com', mono: true },
+            { label: 'Expiration date', value: 'Dec 15, 2027' },
+            { label: 'Current renewal quote', value: '$16.99 / yr', mono: true },
+            { label: 'Auto-renew', value: 'Enabled' },
+          ],
+          ctaLabel: 'Review renewal',
+          ctaUrl: `${this.appUrl}/renewals`,
+          noticeId: 'ZD-PREVIEW-L3',
+        }),
+      },
+      {
+        id: 'L4',
+        name: 'L4 · Security alert',
+        subject: 'Security alert: New device sign-in',
+        html: this.renderEmailLayout({
+          layout: 'L4',
+          preheader: 'A new sign-in was recorded on your Zoiko Domains account.',
+          heading: 'New device sign-in detected',
+          bodyHtml: `<p style="margin:0 0 12px;">Hello,</p>
+            <p style="margin:0;">A sign-in was recorded on your Zoiko Domains account. If this was not you, open your account directly and revoke active sessions.</p>`,
+          details: [
+            { label: 'Device', value: 'Chrome on Windows' },
+            { label: 'Location', value: 'Hyderabad, IN' },
+            { label: 'Time', value: 'Dec 8, 2026, 14:05 UTC', mono: true },
+          ],
+          ctaLabel: 'Review activity',
+          ctaUrl: `${this.appUrl}/account?tab=security`,
+          securityNotice: 'If this was not you, change your password and lock your domains immediately.',
+          noticeId: 'ZD-PREVIEW-L4',
+        }),
+      },
+      {
+        id: 'L5',
+        name: 'L5 · Portfolio digest',
+        subject: 'Your Zoiko Domains portfolio summary — December 2026',
+        html: this.renderEmailLayout({
+          layout: 'L5',
+          preheader: 'Monthly summary of active domains and upcoming renewals.',
+          heading: 'Your portfolio report',
+          bodyHtml: `<p style="margin:0 0 12px;">Hello,</p>
+            <p style="margin:0;">Here is a summary of your workspace domains and upcoming renewal deadlines.</p>`,
+          details: [
+            { label: 'Active domains', value: '12' },
+            { label: 'Auto-renew enabled', value: '11' },
+            { label: 'Upcoming renewals (30d)', value: '1' },
+          ],
+          ctaLabel: 'View report',
+          ctaUrl: `${this.appUrl}/overview`,
+          noticeId: 'ZD-PREVIEW-L5',
+          isOptional: true,
+        }),
+      },
+      {
+        id: 'L6',
+        name: 'L6 · Incident / legal notice',
+        subject: 'Important update: Scheduled registry maintenance',
+        html: this.renderEmailLayout({
+          layout: 'L6',
+          preheader: 'Scheduled maintenance notice for .com/.net registry operations.',
+          heading: 'Important update',
+          bodyHtml: `<p style="margin:0 0 12px;">Hello,</p>
+            <p style="margin:0;">Planned upstream registry maintenance is scheduled. Active DNS resolution will not be interrupted; domain registrations and updates may experience brief delays during the window.</p>`,
+          details: [
+            { label: 'Service', value: 'Registry Provisioning' },
+            { label: 'Reference', value: 'INC-2026-1208', mono: true },
+            { label: 'Window', value: 'Dec 10, 2026, 02:00–03:00 UTC' },
+          ],
+          ctaLabel: 'View status',
+          ctaUrl: `${this.appUrl}/status`,
+          noticeId: 'ZD-PREVIEW-L6',
+        }),
+      },
+    ];
   }
 }

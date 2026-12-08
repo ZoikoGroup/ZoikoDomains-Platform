@@ -26,7 +26,7 @@ export interface LifecycleJobOptions {
 
 export const DEFAULT_LIFECYCLE_OPTIONS: LifecycleJobOptions = {
   autoRenewLeadDays: 14,
-  reminderDays: [60, 30, 7, 1, 0],
+  reminderDays: [60, 30, 7, 1, 0, -1, -25],
   maxAutoRenewAttempts: 3,
   autoRenewRetryMs: DAY_MS,
   reconcileAfterMs: 2 * 60 * 1000,
@@ -45,6 +45,8 @@ export interface JobRunSummary {
   verificationReminders: number;
   /** Checkout authorizations settled before Stripe would expire them. */
   paymentsSettled: number;
+  /** Outbox retry emails successfully delivered. */
+  emailsRetried: number;
   errors: string[];
 }
 
@@ -83,6 +85,7 @@ export class LifecycleJobs {
       expirySynced: 0,
       verificationReminders: 0,
       paymentsSettled: 0,
+      emailsRetried: 0,
       errors: [],
     };
     const step = async (name: string, fn: () => Promise<void>) => {
@@ -102,6 +105,10 @@ export class LifecycleJobs {
     await step('registrant-verification', () => this.remindRegistrantVerification(summary));
     await step('settle-payments', async () => {
       summary.paymentsSettled = await this.domains.settleStaleAuthorizations(this.now().getTime());
+    });
+    await step('email-outbox', async () => {
+      const out = await this.email?.processOutbox(this.now());
+      if (out) summary.emailsRetried = out.sent;
     });
     return summary;
   }
@@ -153,20 +160,43 @@ export class LifecycleJobs {
     const owner = await this.store.findOwnerEmailByTenant(op.tenantId);
     if (!owner || !this.email) return;
     const completed = op.state === 'CONFIRMED';
+    const actionTitle = completed ? 'Domain Transfer Completed' : 'Domain Transfer Failed';
+    const summary = completed
+      ? `${op.nameALabel} has been transferred into your Zoiko Domains account.`
+      : `The transfer of ${op.nameALabel} did not complete: ${op.reason ?? 'refused by the current registrar'}.`;
+
     await this.email
       .sendSecurityAlertEmail({
         userId: owner.userId,
         to: owner.email,
         name: owner.displayName,
         domainName: op.nameALabel,
-        actionTitle: completed ? 'Domain Transfer Completed' : 'Domain Transfer Failed',
-        summary: completed
-          ? `${op.nameALabel} has been transferred into your Zoiko Domains account.`
-          : `The transfer of ${op.nameALabel} did not complete: ${op.reason ?? 'refused by the current registrar'}.`,
+        actionTitle,
+        summary,
         domainId: op.domainId ?? undefined,
         eventKey: 'domain.transfer_initiated',
       })
       .catch((err: unknown) => this.log.warn(`[lifecycle] transfer email failed: ${String(err)}`));
+
+    if (op.domainId) {
+      const domain = await this.store.getDomain(op.tenantId, op.domainId);
+      const reg = domain?.contacts?.registrant;
+      const regEmail = reg?.email?.trim();
+      if (regEmail && regEmail.toLowerCase() !== owner.email.trim().toLowerCase()) {
+        const regName = [reg?.firstName, reg?.lastName].filter(Boolean).join(' ').trim() || 'Domain Registrant';
+        await this.email
+          .sendSecurityAlertEmail({
+            to: regEmail,
+            name: regName,
+            domainName: op.nameALabel,
+            actionTitle,
+            summary,
+            domainId: op.domainId,
+            eventKey: 'domain.transfer_initiated',
+          })
+          .catch((err: unknown) => this.log.warn(`[lifecycle] registrant transfer email failed: ${String(err)}`));
+      }
+    }
   }
 
   // ---------------------------------------------------------------- 3. auto-renew
@@ -308,14 +338,14 @@ export class LifecycleJobs {
     });
     if (!this.email) return;
     await this.email
-      .sendExpiryReminderEmail({
+      .sendAutoRenewPaymentFailedEmail({
         to: owner.email,
         name: owner.displayName,
         userId: owner.userId,
         domainName: domain.nameULabel,
         domainId: domain.domainId,
         expiresAt: domain.expiresAt!,
-        daysLeft: this.daysLeft(domain.expiresAt!),
+        detail,
       })
       .catch((err: unknown) => this.log.warn(`[lifecycle] auto-renew email failed: ${String(err)}`));
   }
@@ -331,8 +361,8 @@ export class LifecycleJobs {
     for (const domain of domains) {
       const expiresAt = domain.expiresAt!;
       const daysLeft = this.daysLeft(expiresAt);
-      // Long-expired domains are handled by the expiry sync, not re-reminded forever.
-      if (daysLeft < 0) continue;
+      // Long-expired domains past the grace window are handled by the expiry sync, not re-reminded forever.
+      if (daysLeft < -this.opts.expiredAfterDays) continue;
       // Auto-renew customers only hear from us if automatic renewal has failed.
       if (domain.autoRenew) {
         const attempts = await this.store.listAutoRenewAttempts(domain.domainId, expiresAt);
@@ -347,14 +377,44 @@ export class LifecycleJobs {
       const owner = await this.store.findOwnerEmailByTenant(domain.tenantId);
       if (!owner) continue;
       try {
+        let renewalQuoteFormatted: string | undefined;
+        try {
+          const quote = await this.domains.createQuote({
+            tenantId: domain.tenantId,
+            userId: owner.userId,
+            domainName: domain.nameALabel,
+            operation: 'RENEW',
+            years: 1,
+          });
+          renewalQuoteFormatted =
+            new Intl.NumberFormat('en-US', { style: 'currency', currency: quote.currency }).format(
+              quote.totalMinor / 100,
+            ) + ' / yr';
+        } catch {
+          // Live quote unavailable (e.g. registrar unreachable): still dispatch the reminder without a price.
+        }
+
+        const milestoneLabel =
+          threshold <= -25
+            ? 'Redemption cutoff warning'
+            : threshold < 0
+              ? 'Domain expired — renewal required'
+              : undefined;
+        const title =
+          daysLeft < 0
+            ? `${domain.nameULabel} expired ${Math.abs(daysLeft)} day${Math.abs(daysLeft) === 1 ? '' : 's'} ago`
+            : daysLeft === 0
+              ? `${domain.nameULabel} expires today`
+              : `${domain.nameULabel} expires in ${daysLeft} day${daysLeft === 1 ? '' : 's'}`;
+
         await this.store.createNotification({
           tenantId: domain.tenantId,
           category: 'renewal',
-          title:
-            daysLeft === 0
-              ? `${domain.nameULabel} expires today`
-              : `${domain.nameULabel} expires in ${daysLeft} day${daysLeft === 1 ? '' : 's'}`,
-          detail: `Renew before ${new Date(expiresAt).toDateString()} to keep the domain and its services running.`,
+          title,
+          detail:
+            daysLeft < 0
+              ? 'Renew immediately before the redemption cutoff to avoid losing this domain.'
+              : `Renew before ${new Date(expiresAt).toDateString()} to keep the domain and its services running.`,
           targetRoute: '/renewals',
           actionRequired: true,
         });
@@ -366,6 +426,9 @@ export class LifecycleJobs {
           domainId: domain.domainId,
           expiresAt,
           daysLeft,
+          renewalQuoteFormatted,
+          autoRenewEnabled: domain.autoRenew,
+          milestoneLabel,
         });
         summary.remindersSent++;
       } catch (err) {
@@ -442,8 +505,8 @@ export class LifecycleJobs {
           ? `${domain.nameULabel}: contact email not verified - domain may be suspended`
           : `Verify the contact email for ${domain.nameULabel}`,
         detail: v.deadline
-          ? `ICANN requires the registrant email to be confirmed by ${new Date(v.deadline).toDateString()}. Click the link in the verification email from our registrar partner.`
-          : 'ICANN requires the registrant email to be confirmed. Click the link in the verification email from our registrar partner.',
+          ? `ICANN requires the registrant email to be confirmed by ${new Date(v.deadline).toDateString()}. Click the link in the verification email from Zoiko Domains (no-reply@zoikodomains.com).`
+          : 'ICANN requires the registrant email to be confirmed. Click the link in the verification email from Zoiko Domains (no-reply@zoikodomains.com).',
         targetRoute: `/domains/${domain.domainId}`,
         actionRequired: true,
       });

@@ -1,8 +1,11 @@
 import type pg from 'pg';
 import type {
   AdminAuditLogDto,
+  AdminReportsDto,
   AuthUser,
   ChildNameserverDto,
+  CouponDto,
+  CreateCouponInput,
   CreateSupportTicketInput,
   DnsHistoryEntryDto,
   DnsRecordDto,
@@ -12,6 +15,7 @@ import type {
   DomainActivityLogDto,
   DomainContactsDto,
   DomainRedirectDto,
+  EmailDeliveryHistoryItemDto,
   EmailPreferencesDto,
   NotificationDto,
   OAuthConnectionDto,
@@ -20,10 +24,13 @@ import type {
   OrderPaymentState,
   PricingRoundingMode,
   QuoteDto,
+  SiteTickerDto,
   SocialProvider,
   SupportTicketDto,
   TldPricingRuleDto,
+  UpdateCouponInput,
   UpdateEmailPreferencesInput,
+  UpdateSiteTickerInput,
   AddonKey,
   OrderAddonDto,
   OrderAddonStatus,
@@ -36,6 +43,7 @@ import {
   type ConfirmRenewal,
   type CreateUserInput,
   type DomainRecord,
+  type EmailOutboxItem,
   type NewNotificationInput,
   type NewOperation,
   type NewOrderInput,
@@ -61,14 +69,15 @@ const OP_COLUMNS = `operation_id, tenant_id, idempotency_key, request_hash, acti
 
 const USER_COLUMNS = `user_id, tenant_id, customer_id, email, username, password_hash, password_updated_at, display_name, first_name, last_name,
   account_type, company_name, country, phone, secondary_phone, default_currency, address_line1, city, state_region, postal_code,
-  email_verified, onboarding_completed, two_factor_enabled, two_factor_method, totp_secret, role, stripe_customer_id, created_at, updated_at`;
+  email_verified, onboarding_completed, two_factor_enabled, two_factor_method, totp_secret, role, stripe_customer_id, registrar_contact_handle, created_at, updated_at`;
 
 const QUOTE_COLUMNS = `quote_id, tenant_id, user_id, domain_alabel, domain_ulabel, tld, operation, years,
   unit_price_minor, renewal_minor, total_minor, wholesale_unit_minor, commission_bps, currency, premium, sponsor_id, quote_hash, expires_at,
   consumed_at, created_at, addons, addons_total_minor`;
 
 const ORDER_COLUMNS = `order_id, tenant_id, user_id, quote_id, idempotency_key, payment_state, fulfillment_state,
-  operation_id, domain_id, domain_alabel, years, total_minor, addons_total_minor, wholesale_total_minor, commission_bps, currency, auto_renew,
+  operation_id, domain_id, domain_alabel, years, total_minor, addons_total_minor, coupon_code, discount_minor,
+  wholesale_total_minor, commission_bps, currency, auto_renew,
   stripe_payment_intent_id, stripe_payment_method_id, consent_version, accepted_at, created_at, updated_at,
   (SELECT q.operation FROM quotes q WHERE q.quote_id = orders.quote_id) AS order_type`;
 
@@ -165,7 +174,7 @@ export class PostgresStore implements Store {
   async listDomainsExpiringBefore(before: string, limit: number): Promise<DomainRecord[]> {
     const r = await this.pool.query(
       `SELECT d.domain_id, d.tenant_id, d.name_alabel, d.name_ulabel, d.lifecycle_state, d.expires_at,
-              d.auto_renew, d.registrar_lock, d.dnssec_enabled, d.privacy_enabled,
+              d.auto_renew, d.registrar_lock, d.transfer_lock_until, d.dnssec_enabled, d.privacy_enabled,
               d.nameservers, d.contacts, d.dnssec_ds_records,
               h.sponsor_id, h.account_id, cs.epoch
        FROM domains d
@@ -319,7 +328,7 @@ export class PostgresStore implements Store {
   async listDomains(tenantId: string): Promise<DomainRecord[]> {
     const r = await this.pool.query(
       `SELECT d.domain_id, d.tenant_id, d.name_alabel, d.name_ulabel, d.lifecycle_state, d.expires_at,
-              d.auto_renew, d.registrar_lock, d.dnssec_enabled, d.privacy_enabled,
+              d.auto_renew, d.registrar_lock, d.transfer_lock_until, d.dnssec_enabled, d.privacy_enabled,
               d.nameservers, d.contacts, d.dnssec_ds_records,
               h.sponsor_id, h.account_id, cs.epoch
        FROM domains d
@@ -334,7 +343,7 @@ export class PostgresStore implements Store {
   async getDomain(tenantId: string, domainId: string): Promise<DomainRecord | null> {
     const r = await this.pool.query(
       `SELECT d.domain_id, d.tenant_id, d.name_alabel, d.name_ulabel, d.lifecycle_state, d.expires_at,
-              d.auto_renew, d.registrar_lock, d.dnssec_enabled, d.privacy_enabled,
+              d.auto_renew, d.registrar_lock, d.transfer_lock_until, d.dnssec_enabled, d.privacy_enabled,
               d.nameservers, d.contacts, d.dnssec_ds_records,
               h.sponsor_id, h.account_id, cs.epoch
        FROM domains d
@@ -352,6 +361,7 @@ export class PostgresStore implements Store {
     patch: {
       autoRenew?: boolean;
       registrarLock?: boolean;
+      transferLockUntil?: string | null;
       dnssecEnabled?: boolean;
       privacyEnabled?: boolean;
       nameservers?: string[];
@@ -365,6 +375,7 @@ export class PostgresStore implements Store {
       `UPDATE domains
        SET auto_renew = COALESCE($3, auto_renew),
            registrar_lock = COALESCE($4, registrar_lock),
+           transfer_lock_until = COALESCE($12, transfer_lock_until),
            dnssec_enabled = COALESCE($5, dnssec_enabled),
            privacy_enabled = COALESCE($6, privacy_enabled),
            nameservers = COALESCE($7::jsonb, nameservers),
@@ -387,6 +398,7 @@ export class PostgresStore implements Store {
         patch.dnssecDsRecords ? JSON.stringify(patch.dnssecDsRecords) : null,
         patch.lifecycleState ?? null,
         patch.expiresAt ?? null,
+        patch.transferLockUntil ?? null,
       ],
     );
     if (!r.rows[0]) return null;
@@ -861,6 +873,7 @@ export class PostgresStore implements Store {
          default_currency = $24,
          username = $25,
          password_updated_at = $26,
+         registrar_contact_handle = $27,
          updated_at = now()
        WHERE user_id = $1
        RETURNING ${USER_COLUMNS}`,
@@ -891,6 +904,7 @@ export class PostgresStore implements Store {
         patch.defaultCurrency ?? current.defaultCurrency ?? 'USD',
         patch.username === null ? null : (patch.username ?? current.username ?? null),
         patch.passwordUpdatedAt === null ? null : (patch.passwordUpdatedAt ?? current.passwordUpdatedAt ?? null),
+        patch.registrarContactHandle === null ? null : (patch.registrarContactHandle ?? current.registrarContactHandle ?? null),
       ],
     );
     return mapUser(r.rows[0]!);
@@ -1164,8 +1178,8 @@ export class PostgresStore implements Store {
       `INSERT INTO orders (
          tenant_id, user_id, quote_id, idempotency_key, payment_state, fulfillment_state,
          domain_alabel, years, total_minor, wholesale_total_minor, commission_bps, currency, auto_renew,
-         stripe_payment_intent_id, stripe_payment_method_id, consent_version, addons_total_minor
-       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
+         stripe_payment_intent_id, stripe_payment_method_id, consent_version, addons_total_minor, coupon_code, discount_minor
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
        ON CONFLICT (tenant_id, idempotency_key) DO NOTHING
        RETURNING ${ORDER_COLUMNS}`,
       [
@@ -1186,6 +1200,8 @@ export class PostgresStore implements Store {
         input.stripePaymentMethodId ?? null,
         input.consentVersion,
         input.addonsTotalMinor ?? 0,
+        input.couponCode ?? null,
+        input.discountMinor ?? 0,
       ],
     );
     if (r.rows[0]) return { order: mapOrder(r.rows[0]), created: true };
@@ -1454,7 +1470,7 @@ export class PostgresStore implements Store {
   async listAllDomains(limit = 100): Promise<DomainRecord[]> {
     const r = await this.pool.query(
       `SELECT d.domain_id, d.tenant_id, d.name_alabel, d.name_ulabel, d.lifecycle_state, d.expires_at,
-              d.auto_renew, d.registrar_lock, d.dnssec_enabled, d.privacy_enabled,
+              d.auto_renew, d.registrar_lock, d.transfer_lock_until, d.dnssec_enabled, d.privacy_enabled,
               d.nameservers, d.contacts, d.dnssec_ds_records,
               h.sponsor_id, h.account_id, cs.epoch
        FROM domains d
@@ -1477,6 +1493,7 @@ export class PostgresStore implements Store {
       const {
         passwordHash: _pw,
         stripeCustomerId: _sc,
+        registrarContactHandle: _rch,
         totpSecret,
         createdAt: _c,
         updatedAt: _u,
@@ -1593,6 +1610,120 @@ export class PostgresStore implements Store {
     );
   }
 
+  async listEmailDeliveries(userId: string, limit = 50): Promise<EmailDeliveryHistoryItemDto[]> {
+    const r = await this.pool.query(
+      `SELECT delivery_id, recipient, event_key, subject, status, created_at
+       FROM email_delivery_logs
+       WHERE user_id = $1
+       ORDER BY created_at DESC
+       LIMIT $2`,
+      [userId, limit],
+    );
+    return r.rows.map((row: Record<string, unknown>) => ({
+      deliveryId: String(row.delivery_id),
+      recipient: String(row.recipient),
+      eventKey: String(row.event_key),
+      subject: String(row.subject),
+      status: row.status as EmailDeliveryHistoryItemDto['status'],
+      createdAt: new Date(row.created_at as string).toISOString(),
+    }));
+  }
+
+  async enqueueEmailOutbox(input: {
+    userId?: string | null;
+    recipient: string;
+    eventKey: string;
+    subject: string;
+    html: string;
+    text: string;
+    lastError?: string | null;
+    nextAttemptAt?: string;
+    maxAttempts?: number;
+  }): Promise<EmailOutboxItem> {
+    const r = await this.pool.query(
+      `INSERT INTO email_outbox (user_id, recipient, event_key, subject, html, text, attempts, max_attempts, next_attempt_at, last_error)
+       VALUES ($1, $2, $3, $4, $5, $6, 1, $7, $8, $9)
+       RETURNING outbox_id, user_id, recipient, event_key, subject, html, text, status, attempts, max_attempts, next_attempt_at, last_error`,
+      [
+        input.userId ?? null,
+        input.recipient,
+        input.eventKey,
+        input.subject,
+        input.html,
+        input.text,
+        input.maxAttempts ?? 5,
+        input.nextAttemptAt ?? new Date().toISOString(),
+        input.lastError ?? null,
+      ],
+    );
+    const row = r.rows[0] as Record<string, unknown>;
+    return {
+      outboxId: String(row.outbox_id),
+      userId: row.user_id ? String(row.user_id) : null,
+      recipient: String(row.recipient),
+      eventKey: String(row.event_key),
+      subject: String(row.subject),
+      html: String(row.html),
+      text: String(row.text),
+      status: row.status as EmailOutboxItem['status'],
+      attempts: Number(row.attempts),
+      maxAttempts: Number(row.max_attempts),
+      nextAttemptAt: new Date(row.next_attempt_at as string).toISOString(),
+      lastError: row.last_error ? String(row.last_error) : null,
+    };
+  }
+
+  async listDueEmailOutbox(nowIso: string, limit = 25): Promise<EmailOutboxItem[]> {
+    const r = await this.pool.query(
+      `SELECT outbox_id, user_id, recipient, event_key, subject, html, text, status, attempts, max_attempts, next_attempt_at, last_error
+       FROM email_outbox
+       WHERE status = 'PENDING' AND next_attempt_at <= $1
+       ORDER BY next_attempt_at ASC
+       LIMIT $2`,
+      [nowIso, limit],
+    );
+    return r.rows.map((row: Record<string, unknown>) => ({
+      outboxId: String(row.outbox_id),
+      userId: row.user_id ? String(row.user_id) : null,
+      recipient: String(row.recipient),
+      eventKey: String(row.event_key),
+      subject: String(row.subject),
+      html: String(row.html),
+      text: String(row.text),
+      status: row.status as EmailOutboxItem['status'],
+      attempts: Number(row.attempts),
+      maxAttempts: Number(row.max_attempts),
+      nextAttemptAt: new Date(row.next_attempt_at as string).toISOString(),
+      lastError: row.last_error ? String(row.last_error) : null,
+    }));
+  }
+
+  async markEmailOutboxSent(outboxId: string): Promise<void> {
+    await this.pool.query(
+      `UPDATE email_outbox SET status = 'SENT', updated_at = now() WHERE outbox_id = $1`,
+      [outboxId],
+    );
+  }
+
+  async rescheduleEmailOutbox(input: {
+    outboxId: string;
+    attempts: number;
+    nextAttemptAt: string;
+    lastError: string;
+    deadLetter: boolean;
+  }): Promise<void> {
+    await this.pool.query(
+      `UPDATE email_outbox
+       SET attempts = $2,
+           next_attempt_at = $3,
+           last_error = $4,
+           status = CASE WHEN $5 THEN 'DEAD_LETTER' ELSE 'PENDING' END,
+           updated_at = now()
+       WHERE outbox_id = $1`,
+      [input.outboxId, input.attempts, input.nextAttemptAt, input.lastError, input.deadLetter],
+    );
+  }
+
   async findOwnerEmailByTenant(
     tenantId: string,
   ): Promise<{ userId: string; email: string; displayName: string } | null> {
@@ -1666,6 +1797,353 @@ export class PostgresStore implements Store {
       createdAt: new Date(row.created_at as string).toISOString(),
     }));
   }
+
+  async listAllSupportTickets(limit = 100): Promise<SupportTicketDto[]> {
+    const r = await this.pool.query(
+      `SELECT ticket_id, reference, category, domain_name, subject, message, status, created_at
+       FROM support_tickets
+       ORDER BY created_at DESC
+       LIMIT $1`,
+      [limit],
+    );
+    return r.rows.map((row: Record<string, unknown>) => ({
+      ticketId: String(row.ticket_id),
+      reference: String(row.reference),
+      category: String(row.category),
+      domainName: row.domain_name ? String(row.domain_name) : null,
+      subject: String(row.subject),
+      message: String(row.message),
+      status: (row.status as SupportTicketDto['status']) ?? 'OPEN',
+      createdAt: new Date(row.created_at as string).toISOString(),
+    }));
+  }
+
+  async updateSupportTicketStatus(
+    ticketId: string,
+    status: SupportTicketDto['status'],
+  ): Promise<(SupportTicketDto & { tenantId: string; userId: string }) | null> {
+    const r = await this.pool.query(
+      `UPDATE support_tickets
+       SET status = $2
+       WHERE ticket_id = $1
+       RETURNING ticket_id, tenant_id, user_id, reference, category, domain_name, subject, message, status, created_at`,
+      [ticketId, status],
+    );
+    const row = r.rows[0] as Record<string, unknown> | undefined;
+    if (!row) return null;
+    return {
+      ticketId: String(row.ticket_id),
+      tenantId: String(row.tenant_id),
+      userId: String(row.user_id),
+      reference: String(row.reference),
+      category: String(row.category),
+      domainName: row.domain_name ? String(row.domain_name) : null,
+      subject: String(row.subject),
+      message: String(row.message),
+      status: (row.status as SupportTicketDto['status']) ?? 'OPEN',
+      createdAt: new Date(row.created_at as string).toISOString(),
+    };
+  }
+
+  async listCoupons(): Promise<CouponDto[]> {
+    const r = await this.pool.query(
+      `SELECT coupon_id, code, discount_type, discount_value, currency, min_order_minor, max_discount_minor,
+              max_redemptions, redemption_count, expires_at, active, created_at, updated_at
+       FROM coupons
+       ORDER BY created_at DESC`,
+    );
+    return r.rows.map((row: Record<string, unknown>) => mapCoupon(row));
+  }
+
+  async getCouponByCode(code: string): Promise<CouponDto | null> {
+    const r = await this.pool.query(
+      `SELECT coupon_id, code, discount_type, discount_value, currency, min_order_minor, max_discount_minor,
+              max_redemptions, redemption_count, expires_at, active, created_at, updated_at
+       FROM coupons
+       WHERE upper(code) = $1
+       LIMIT 1`,
+      [code.trim().toUpperCase()],
+    );
+    return r.rows[0] ? mapCoupon(r.rows[0] as Record<string, unknown>) : null;
+  }
+
+  async createCoupon(input: CreateCouponInput & { createdByUserId?: string | null }): Promise<CouponDto> {
+    const normalized = input.code.trim().toUpperCase();
+    const r = await this.pool.query(
+      `INSERT INTO coupons (code, discount_type, discount_value, currency, min_order_minor, max_discount_minor, max_redemptions, expires_at, active, created_by_user_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+       RETURNING coupon_id, code, discount_type, discount_value, currency, min_order_minor, max_discount_minor,
+                 max_redemptions, redemption_count, expires_at, active, created_at, updated_at`,
+      [
+        normalized,
+        input.discountType,
+        input.discountValue,
+        input.discountType === 'FIXED' ? (input.currency ?? 'USD').toUpperCase() : null,
+        input.minOrderMinor ?? 0,
+        input.discountType === 'PERCENT' ? (input.maxDiscountMinor ?? null) : null,
+        input.maxRedemptions ?? null,
+        input.expiresAt ?? null,
+        input.active ?? true,
+        input.createdByUserId ?? null,
+      ],
+    );
+    return mapCoupon(r.rows[0] as Record<string, unknown>);
+  }
+
+  async updateCoupon(couponId: string, patch: UpdateCouponInput): Promise<CouponDto | null> {
+    const fields: string[] = [];
+    const values: unknown[] = [couponId];
+    if (patch.active !== undefined) {
+      values.push(patch.active);
+      fields.push(`active = $${values.length}`);
+    }
+    if (patch.maxDiscountMinor !== undefined) {
+      values.push(patch.maxDiscountMinor);
+      fields.push(`max_discount_minor = $${values.length}`);
+    }
+    if (patch.maxRedemptions !== undefined) {
+      values.push(patch.maxRedemptions);
+      fields.push(`max_redemptions = $${values.length}`);
+    }
+    if (patch.expiresAt !== undefined) {
+      values.push(patch.expiresAt);
+      fields.push(`expires_at = $${values.length}`);
+    }
+    if (fields.length === 0) {
+      const existing = await this.pool.query(
+        `SELECT coupon_id, code, discount_type, discount_value, currency, min_order_minor, max_discount_minor,
+                max_redemptions, redemption_count, expires_at, active, created_at, updated_at
+         FROM coupons WHERE coupon_id = $1`,
+        [couponId],
+      );
+      return existing.rows[0] ? mapCoupon(existing.rows[0] as Record<string, unknown>) : null;
+    }
+    fields.push('updated_at = now()');
+    const r = await this.pool.query(
+      `UPDATE coupons SET ${fields.join(', ')}
+       WHERE coupon_id = $1
+       RETURNING coupon_id, code, discount_type, discount_value, currency, min_order_minor, max_discount_minor,
+                 max_redemptions, redemption_count, expires_at, active, created_at, updated_at`,
+      values,
+    );
+    return r.rows[0] ? mapCoupon(r.rows[0] as Record<string, unknown>) : null;
+  }
+
+  async incrementCouponRedemption(code: string): Promise<boolean> {
+    const r = await this.pool.query(
+      `UPDATE coupons
+       SET redemption_count = redemption_count + 1, updated_at = now()
+       WHERE upper(code) = $1
+         AND active = true
+         AND (max_redemptions IS NULL OR redemption_count < max_redemptions)`,
+      [code.trim().toUpperCase()],
+    );
+    return (r.rowCount ?? 0) > 0;
+  }
+
+  async getSiteTicker(): Promise<SiteTickerDto> {
+    const r = await this.pool.query(
+      `SELECT enabled, message, messages, expires_at, updated_at FROM site_ticker WHERE id = 1`,
+    );
+    const row = r.rows[0] as Record<string, unknown> | undefined;
+    if (!row) {
+      return { enabled: false, message: '', messages: [], expiresAt: null, updatedAt: new Date().toISOString() };
+    }
+    const rawMsgs = Array.isArray(row.messages)
+      ? (row.messages as unknown[]).map((m) => String(m).trim()).filter(Boolean)
+      : [];
+    const fallbackMsg = String(row.message ?? '').trim();
+    const messages = rawMsgs.length > 0 ? rawMsgs : fallbackMsg ? [fallbackMsg] : [];
+    return {
+      enabled: Boolean(row.enabled),
+      message: messages[0] ?? '',
+      messages,
+      expiresAt: row.expires_at ? new Date(row.expires_at as string).toISOString() : null,
+      updatedAt: new Date(row.updated_at as string).toISOString(),
+    };
+  }
+
+  async upsertSiteTicker(input: UpdateSiteTickerInput): Promise<SiteTickerDto> {
+    const messages = (input.messages ?? (input.message ? [input.message] : []))
+      .map((m) => m.trim())
+      .filter(Boolean);
+    const firstMessage = messages[0] ?? '';
+    const r = await this.pool.query(
+      `INSERT INTO site_ticker (id, enabled, message, messages, expires_at, updated_at)
+       VALUES (1, $1, $2, $3::jsonb, $4, now())
+       ON CONFLICT (id) DO UPDATE SET
+         enabled = EXCLUDED.enabled,
+         message = EXCLUDED.message,
+         messages = EXCLUDED.messages,
+         expires_at = EXCLUDED.expires_at,
+         updated_at = now()
+       RETURNING enabled, message, messages, expires_at, updated_at`,
+      [input.enabled, firstMessage, JSON.stringify(messages), input.expiresAt ?? null],
+    );
+    const row = r.rows[0] as Record<string, unknown>;
+    const savedMsgs = Array.isArray(row.messages)
+      ? (row.messages as unknown[]).map((m) => String(m).trim()).filter(Boolean)
+      : [];
+    return {
+      enabled: Boolean(row.enabled),
+      message: savedMsgs[0] ?? String(row.message ?? ''),
+      messages: savedMsgs,
+      expiresAt: row.expires_at ? new Date(row.expires_at as string).toISOString() : null,
+      updatedAt: new Date(row.updated_at as string).toISOString(),
+    };
+  }
+
+  async getAdminReports(days = 30): Promise<AdminReportsDto> {
+    const windowDays = Math.max(1, Math.min(365, Math.round(days)));
+
+    const [summaryRes, timeRes, domainsRes, renewalOrdersRes, tldOrdersRes, tldDomainsRes] =
+      await Promise.all([
+        this.pool.query(
+          `SELECT
+             COALESCE(SUM(total_minor) FILTER (WHERE payment_state = 'CAPTURED'), 0)::bigint AS rev,
+             COALESCE(SUM(COALESCE(wholesale_total_minor, 0)) FILTER (WHERE payment_state = 'CAPTURED'), 0)::bigint AS wh,
+             COUNT(*) FILTER (WHERE payment_state = 'CAPTURED')::int AS cap_cnt,
+             COUNT(*) FILTER (WHERE payment_state = 'REFUNDED')::int AS ref_cnt
+           FROM orders`,
+        ),
+        this.pool.query(
+          `SELECT
+             to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day,
+             COALESCE(SUM(total_minor), 0)::bigint AS rev,
+             COALESCE(SUM(COALESCE(wholesale_total_minor, 0)), 0)::bigint AS wh,
+             COUNT(*)::int AS cnt
+           FROM orders
+           WHERE payment_state = 'CAPTURED'
+             AND created_at >= now() - ($1::int || ' days')::interval
+           GROUP BY 1
+           ORDER BY 1 ASC`,
+          [windowDays],
+        ),
+        this.pool.query(
+          `SELECT
+             COUNT(*) FILTER (WHERE lifecycle_state = 'ACTIVE')::int AS active_cnt,
+             COUNT(*) FILTER (WHERE lifecycle_state = 'EXPIRED')::int AS expired_cnt,
+             COUNT(*) FILTER (WHERE lifecycle_state = 'ACTIVE' AND auto_renew = true)::int AS autorenew_cnt
+           FROM domains`,
+        ),
+        this.pool.query(
+          `SELECT
+             COUNT(*)::int AS cnt,
+             COALESCE(SUM(o.total_minor), 0)::bigint AS rev
+           FROM orders o
+           JOIN quotes q ON q.quote_id = o.quote_id
+           WHERE o.payment_state = 'CAPTURED' AND q.operation = 'RENEW'`,
+        ),
+        this.pool.query(
+          `SELECT
+             '.' || split_part(lower(domain_alabel), '.', 2) AS tld,
+             COUNT(*)::int AS cnt,
+             COALESCE(SUM(total_minor), 0)::bigint AS rev,
+             COALESCE(SUM(total_minor - COALESCE(wholesale_total_minor, 0)), 0)::bigint AS margin
+           FROM orders
+           WHERE payment_state = 'CAPTURED' AND position('.' in domain_alabel) > 0
+           GROUP BY 1`,
+        ),
+        this.pool.query(
+          `SELECT
+             '.' || split_part(lower(name_alabel), '.', 2) AS tld,
+             COUNT(*)::int AS cnt
+           FROM domains
+           WHERE lifecycle_state = 'ACTIVE' AND position('.' in name_alabel) > 0
+           GROUP BY 1`,
+        ),
+      ]);
+
+    const s = summaryRes.rows[0] ?? {};
+    const totalRevenueMinor = Number(s.rev ?? 0);
+    const totalWholesaleMinor = Number(s.wh ?? 0);
+
+    const d = domainsRes.rows[0] ?? {};
+    const activeDomains = Number(d.active_cnt ?? 0);
+    const expiredDomains = Number(d.expired_cnt ?? 0);
+    const autoRenewEnabledCount = Number(d.autorenew_cnt ?? 0);
+    const autoRenewRatePct =
+      activeDomains > 0 ? Math.round((autoRenewEnabledCount / activeDomains) * 1000) / 10 : 0;
+    const retainedDenom = activeDomains + expiredDomains;
+    const retainedRatePct =
+      retainedDenom > 0 ? Math.round((activeDomains / retainedDenom) * 1000) / 10 : 100;
+
+    const rOrd = renewalOrdersRes.rows[0] ?? {};
+    const tldMap = new Map<
+      string,
+      { tld: string; domainCount: number; ordersCount: number; revenueMinor: number; marginMinor: number }
+    >();
+    const ensureTld = (tld: string) => {
+      let row = tldMap.get(tld);
+      if (!row) {
+        row = { tld, domainCount: 0, ordersCount: 0, revenueMinor: 0, marginMinor: 0 };
+        tldMap.set(tld, row);
+      }
+      return row;
+    };
+    for (const row of tldOrdersRes.rows) {
+      const t = ensureTld(String(row.tld));
+      t.ordersCount = Number(row.cnt ?? 0);
+      t.revenueMinor = Number(row.rev ?? 0);
+      t.marginMinor = Number(row.margin ?? 0);
+    }
+    for (const row of tldDomainsRes.rows) {
+      ensureTld(String(row.tld)).domainCount = Number(row.cnt ?? 0);
+    }
+
+    return {
+      days: windowDays,
+      currency: 'USD',
+      summary: {
+        totalRevenueMinor,
+        totalWholesaleMinor,
+        totalMarginMinor: totalRevenueMinor - totalWholesaleMinor,
+        capturedOrdersCount: Number(s.cap_cnt ?? 0),
+        refundedOrdersCount: Number(s.ref_cnt ?? 0),
+      },
+      renewalStats: {
+        activeDomains,
+        expiredDomains,
+        autoRenewEnabledCount,
+        autoRenewRatePct,
+        retainedRatePct,
+        renewalOrdersCount: Number(rOrd.cnt ?? 0),
+        renewalRevenueMinor: Number(rOrd.rev ?? 0),
+      },
+      revenueOverTime: timeRes.rows.map((row: Record<string, unknown>) => {
+        const rev = Number(row.rev ?? 0);
+        const wh = Number(row.wh ?? 0);
+        return {
+          date: String(row.day),
+          revenueMinor: rev,
+          wholesaleMinor: wh,
+          marginMinor: rev - wh,
+          ordersCount: Number(row.cnt ?? 0),
+        };
+      }),
+      topTlds: [...tldMap.values()]
+        .sort((a, b) => b.revenueMinor - a.revenueMinor || b.domainCount - a.domainCount)
+        .slice(0, 10),
+    };
+  }
+}
+
+function mapCoupon(row: Record<string, unknown>): CouponDto {
+  return {
+    couponId: String(row.coupon_id),
+    code: String(row.code),
+    discountType: row.discount_type as CouponDto['discountType'],
+    discountValue: Number(row.discount_value),
+    currency: row.currency ? String(row.currency) : null,
+    minOrderMinor: Number(row.min_order_minor ?? 0),
+    maxDiscountMinor: row.max_discount_minor !== null && row.max_discount_minor !== undefined ? Number(row.max_discount_minor) : null,
+    maxRedemptions: row.max_redemptions !== null && row.max_redemptions !== undefined ? Number(row.max_redemptions) : null,
+    redemptionCount: Number(row.redemption_count ?? 0),
+    expiresAt: row.expires_at ? new Date(row.expires_at as string).toISOString() : null,
+    active: Boolean(row.active),
+    createdAt: new Date(row.created_at as string).toISOString(),
+    updatedAt: new Date(row.updated_at as string).toISOString(),
+  };
 }
 
 function mapOp(row: Record<string, unknown>): Operation {
@@ -1704,6 +2182,7 @@ function mapDomain(row: Record<string, unknown>): DomainRecord {
     epoch: row.epoch != null ? Number(row.epoch) : null,
     autoRenew: Boolean(row.auto_renew),
     registrarLock: Boolean(row.registrar_lock),
+    transferLockUntil: row.transfer_lock_until ? new Date(row.transfer_lock_until as string).toISOString() : null,
     dnssecEnabled: Boolean(row.dnssec_enabled),
     privacyEnabled: Boolean(row.privacy_enabled),
     nameservers: Array.isArray(row.nameservers)
@@ -1806,6 +2285,7 @@ function mapUser(row: Record<string, unknown>): StoredUser {
     totpSecret: (row.totp_secret as string | null) ?? null,
     role: ((row.role as string | undefined) === 'admin' ? 'admin' : 'customer'),
     stripeCustomerId: (row.stripe_customer_id as string | null) ?? null,
+    registrarContactHandle: (row.registrar_contact_handle as string | null) ?? null,
     isFirstLogin: false,
     authProvider: 'zoiko-id-oidc',
     createdAt: new Date(row.created_at as string).toISOString(),
@@ -1884,6 +2364,8 @@ function mapOrder(row: Record<string, unknown>): OrderDto {
     years: Number(row.years),
     totalMinor: Number(row.total_minor),
     addonsTotalMinor: Number(row.addons_total_minor ?? 0),
+    couponCode: (row.coupon_code as string | null) ?? null,
+    discountMinor: Number(row.discount_minor ?? 0),
     wholesaleTotalMinor: row.wholesale_total_minor !== null && row.wholesale_total_minor !== undefined ? Number(row.wholesale_total_minor) : null,
     commissionBps: row.commission_bps !== null && row.commission_bps !== undefined ? Number(row.commission_bps) : null,
     currency: String(row.currency),

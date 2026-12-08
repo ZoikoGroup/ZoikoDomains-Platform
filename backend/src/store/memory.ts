@@ -1,8 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import type {
   AdminAuditLogDto,
+  AdminReportRevenuePointDto,
+  AdminReportsDto,
+  AdminReportTopTldDto,
   AuthUser,
   ChildNameserverDto,
+  CouponDto,
+  CreateCouponInput,
   CreateSupportTicketInput,
   DnsHistoryEntryDto,
   DnsRecordDto,
@@ -12,6 +17,7 @@ import type {
   DomainActivityLogDto,
   DomainContactsDto,
   DomainRedirectDto,
+  EmailDeliveryHistoryItemDto,
   EmailPreferencesDto,
   NotificationDto,
   OAuthConnectionDto,
@@ -20,10 +26,13 @@ import type {
   OrderPaymentState,
   PricingRoundingMode,
   QuoteDto,
+  SiteTickerDto,
   SocialProvider,
   SupportTicketDto,
   TldPricingRuleDto,
+  UpdateCouponInput,
   UpdateEmailPreferencesInput,
+  UpdateSiteTickerInput,
   AddonKey,
   OrderAddonDto,
   OrderAddonStatus,
@@ -36,6 +45,7 @@ import {
   type ConfirmRenewal,
   type CreateUserInput,
   type DomainRecord,
+  type EmailOutboxItem,
   type NewNotificationInput,
   type NewOperation,
   type NewOrderInput,
@@ -91,7 +101,16 @@ export class MemoryStore implements Store {
     OrderDto & { idempotencyKey: string; stripePaymentMethodId?: string | null }
   >();
   readonly notifications = new Map<string, NotificationDto>();
-  readonly supportTickets: Array<SupportTicketDto & { userId: string }> = [];
+  readonly supportTickets: Array<SupportTicketDto & { tenantId: string; userId: string }> = [];
+  readonly emailOutbox: EmailOutboxItem[] = [];
+  readonly coupons = new Map<string, CouponDto>();
+  private siteTicker: SiteTickerDto = {
+    enabled: false,
+    message: '',
+    messages: [],
+    expiresAt: null,
+    updatedAt: new Date().toISOString(),
+  };
   readonly pricingRules = new Map<string, TldPricingRuleDto>();
   readonly auditLogs: AdminAuditLogDto[] = [];
   readonly emailPreferences = new Map<string, EmailPreferencesDto>();
@@ -280,6 +299,7 @@ export class MemoryStore implements Store {
       epoch: 1,
       autoRenew: Boolean(c.autoRenew),
       registrarLock: true,
+      transferLockUntil: null,
       dnssecEnabled: false,
       privacyEnabled: false,
       nameservers: ['ns1.zoikodomains.com', 'ns2.zoikodomains.com'],
@@ -326,6 +346,7 @@ export class MemoryStore implements Store {
     patch: {
       autoRenew?: boolean;
       registrarLock?: boolean;
+      transferLockUntil?: string | null;
       dnssecEnabled?: boolean;
       privacyEnabled?: boolean;
       nameservers?: string[];
@@ -339,6 +360,7 @@ export class MemoryStore implements Store {
     if (!d || d.tenantId !== tenantId) return null;
     if (patch.autoRenew !== undefined) d.autoRenew = patch.autoRenew;
     if (patch.registrarLock !== undefined) d.registrarLock = patch.registrarLock;
+    if (patch.transferLockUntil !== undefined) d.transferLockUntil = patch.transferLockUntil;
     if (patch.dnssecEnabled !== undefined) d.dnssecEnabled = patch.dnssecEnabled;
     if (patch.privacyEnabled !== undefined) d.privacyEnabled = patch.privacyEnabled;
     if (patch.nameservers !== undefined) d.nameservers = [...patch.nameservers];
@@ -749,6 +771,9 @@ export class MemoryStore implements Store {
     }
     if (patch.role !== undefined) u.role = patch.role;
     if (patch.stripeCustomerId !== undefined) u.stripeCustomerId = patch.stripeCustomerId;
+    if (patch.registrarContactHandle !== undefined) {
+      u.registrarContactHandle = patch.registrarContactHandle;
+    }
     if (patch.totpSecret !== undefined) u.totpSecret = patch.totpSecret ?? null;
     if (patch.username !== undefined) u.username = patch.username ?? undefined;
     if (patch.passwordUpdatedAt !== undefined) {
@@ -986,6 +1011,8 @@ export class MemoryStore implements Store {
       years: input.years,
       totalMinor: input.totalMinor,
       addonsTotalMinor: input.addonsTotalMinor ?? 0,
+      couponCode: input.couponCode ?? null,
+      discountMinor: input.discountMinor ?? 0,
       wholesaleTotalMinor: input.wholesaleTotalMinor ?? null,
       commissionBps: input.commissionBps ?? null,
       currency: input.currency,
@@ -1250,6 +1277,7 @@ export class MemoryStore implements Store {
         const {
           passwordHash: _pw,
           stripeCustomerId: _sc,
+          registrarContactHandle: _rch,
           totpSecret,
           createdAt: _c,
           updatedAt: _u,
@@ -1337,6 +1365,76 @@ export class MemoryStore implements Store {
     });
   }
 
+  async listEmailDeliveries(userId: string, limit = 50): Promise<EmailDeliveryHistoryItemDto[]> {
+    return this.emailDeliveryLogs
+      .filter((d) => d.userId === userId)
+      .slice(0, limit)
+      .map((d) => ({
+        deliveryId: d.deliveryId,
+        recipient: d.recipient,
+        eventKey: d.eventKey,
+        subject: d.subject,
+        status: d.status,
+        createdAt: d.createdAt,
+      }));
+  }
+
+  async enqueueEmailOutbox(input: {
+    userId?: string | null;
+    recipient: string;
+    eventKey: string;
+    subject: string;
+    html: string;
+    text: string;
+    lastError?: string | null;
+    nextAttemptAt?: string;
+    maxAttempts?: number;
+  }): Promise<EmailOutboxItem> {
+    const item: EmailOutboxItem = {
+      outboxId: randomUUID(),
+      userId: input.userId ?? null,
+      recipient: input.recipient,
+      eventKey: input.eventKey,
+      subject: input.subject,
+      html: input.html,
+      text: input.text,
+      status: 'PENDING',
+      attempts: 1,
+      maxAttempts: input.maxAttempts ?? 5,
+      nextAttemptAt: input.nextAttemptAt ?? new Date().toISOString(),
+      lastError: input.lastError ?? null,
+    };
+    this.emailOutbox.push(item);
+    return { ...item };
+  }
+
+  async listDueEmailOutbox(nowIso: string, limit = 25): Promise<EmailOutboxItem[]> {
+    return this.emailOutbox
+      .filter((i) => i.status === 'PENDING' && i.nextAttemptAt <= nowIso)
+      .slice(0, limit)
+      .map((i) => ({ ...i }));
+  }
+
+  async markEmailOutboxSent(outboxId: string): Promise<void> {
+    const item = this.emailOutbox.find((i) => i.outboxId === outboxId);
+    if (item) item.status = 'SENT';
+  }
+
+  async rescheduleEmailOutbox(input: {
+    outboxId: string;
+    attempts: number;
+    nextAttemptAt: string;
+    lastError: string;
+    deadLetter: boolean;
+  }): Promise<void> {
+    const item = this.emailOutbox.find((i) => i.outboxId === input.outboxId);
+    if (!item) return;
+    item.attempts = input.attempts;
+    item.nextAttemptAt = input.nextAttemptAt;
+    item.lastError = input.lastError;
+    if (input.deadLetter) item.status = 'DEAD_LETTER';
+  }
+
   async findOwnerEmailByTenant(
     tenantId: string,
   ): Promise<{ userId: string; email: string; displayName: string } | null> {
@@ -1349,14 +1447,15 @@ export class MemoryStore implements Store {
   }
 
   async createSupportTicket(
-    _tenantId: string,
+    tenantId: string,
     userId: string,
     input: CreateSupportTicketInput,
   ): Promise<SupportTicketDto> {
     const ticketId = randomUUID();
     const reference = `ZD-SUP-${ticketId.slice(0, 6).toUpperCase()}`;
-    const ticket: SupportTicketDto & { userId: string } = {
+    const ticket: SupportTicketDto & { tenantId: string; userId: string } = {
       ticketId,
+      tenantId,
       userId,
       reference,
       category: input.category,
@@ -1367,14 +1466,221 @@ export class MemoryStore implements Store {
       createdAt: new Date().toISOString(),
     };
     this.supportTickets.unshift(ticket);
-    const { userId: _ignored, ...dto } = ticket;
+    const { tenantId: _t, userId: _ignored, ...dto } = ticket;
     return dto;
   }
 
   async listSupportTickets(userId: string): Promise<SupportTicketDto[]> {
     return this.supportTickets
       .filter((t) => t.userId === userId)
-      .map(({ userId: _ignored, ...dto }) => ({ ...dto }));
+      .map(({ tenantId: _t, userId: _ignored, ...dto }) => ({ ...dto }));
+  }
+
+  async listAllSupportTickets(limit = 100): Promise<SupportTicketDto[]> {
+    return this.supportTickets
+      .slice(0, limit)
+      .map(({ tenantId: _t, userId: _ignored, ...dto }) => ({ ...dto }));
+  }
+
+  async updateSupportTicketStatus(
+    ticketId: string,
+    status: SupportTicketDto['status'],
+  ): Promise<(SupportTicketDto & { tenantId: string; userId: string }) | null> {
+    const ticket = this.supportTickets.find((t) => t.ticketId === ticketId);
+    if (!ticket) return null;
+    ticket.status = status;
+    return { ...ticket };
+  }
+
+  async listCoupons(): Promise<CouponDto[]> {
+    return [...this.coupons.values()]
+      .map((c) => ({ ...c }))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
+  async getCouponByCode(code: string): Promise<CouponDto | null> {
+    const normalized = code.trim().toUpperCase();
+    for (const c of this.coupons.values()) {
+      if (c.code === normalized) return { ...c };
+    }
+    return null;
+  }
+
+  async createCoupon(input: CreateCouponInput & { createdByUserId?: string | null }): Promise<CouponDto> {
+    const normalized = input.code.trim().toUpperCase();
+    if (await this.getCouponByCode(normalized)) {
+      throw new Error(`Coupon ${normalized} already exists`);
+    }
+    const now = new Date().toISOString();
+    const coupon: CouponDto = {
+      couponId: randomUUID(),
+      code: normalized,
+      discountType: input.discountType,
+      discountValue: input.discountValue,
+      currency: input.discountType === 'FIXED' ? (input.currency ?? 'USD').toUpperCase() : null,
+      minOrderMinor: input.minOrderMinor ?? 0,
+      maxDiscountMinor: input.discountType === 'PERCENT' ? (input.maxDiscountMinor ?? null) : null,
+      maxRedemptions: input.maxRedemptions ?? null,
+      redemptionCount: 0,
+      expiresAt: input.expiresAt ?? null,
+      active: input.active ?? true,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.coupons.set(coupon.couponId, coupon);
+    return { ...coupon };
+  }
+
+  async updateCoupon(couponId: string, patch: UpdateCouponInput): Promise<CouponDto | null> {
+    const existing = this.coupons.get(couponId);
+    if (!existing) return null;
+    if (patch.active !== undefined) existing.active = patch.active;
+    if (patch.maxDiscountMinor !== undefined) existing.maxDiscountMinor = patch.maxDiscountMinor;
+    if (patch.maxRedemptions !== undefined) existing.maxRedemptions = patch.maxRedemptions;
+    if (patch.expiresAt !== undefined) existing.expiresAt = patch.expiresAt;
+    existing.updatedAt = new Date().toISOString();
+    return { ...existing };
+  }
+
+  async incrementCouponRedemption(code: string): Promise<boolean> {
+    const normalized = code.trim().toUpperCase();
+    for (const c of this.coupons.values()) {
+      if (c.code !== normalized) continue;
+      if (!c.active) return false;
+      if (c.maxRedemptions !== null && c.redemptionCount >= c.maxRedemptions) return false;
+      c.redemptionCount += 1;
+      c.updatedAt = new Date().toISOString();
+      return true;
+    }
+    return false;
+  }
+
+  async getSiteTicker(): Promise<SiteTickerDto> {
+    return { ...this.siteTicker, messages: [...this.siteTicker.messages] };
+  }
+
+  async upsertSiteTicker(input: UpdateSiteTickerInput): Promise<SiteTickerDto> {
+    const messages = (input.messages ?? (input.message ? [input.message] : []))
+      .map((m) => m.trim())
+      .filter(Boolean);
+    this.siteTicker = {
+      enabled: input.enabled,
+      message: messages[0] ?? '',
+      messages,
+      expiresAt: input.expiresAt ?? null,
+      updatedAt: new Date().toISOString(),
+    };
+    return { ...this.siteTicker, messages: [...this.siteTicker.messages] };
+  }
+
+  async getAdminReports(days = 30): Promise<AdminReportsDto> {
+    const windowDays = Math.max(1, Math.min(365, Math.round(days)));
+    const cutoffMs = Date.now() - windowDays * 24 * 60 * 60 * 1000;
+    const allOrders = [...this.orders.values()];
+    const allDomains = [...this.domains.values()];
+
+    let totalRevenueMinor = 0;
+    let totalWholesaleMinor = 0;
+    let capturedOrdersCount = 0;
+    let refundedOrdersCount = 0;
+    let renewalOrdersCount = 0;
+    let renewalRevenueMinor = 0;
+
+    const byDate = new Map<string, AdminReportRevenuePointDto>();
+    const byTld = new Map<string, AdminReportTopTldDto>();
+    const ensureTld = (tld: string) => {
+      let row = byTld.get(tld);
+      if (!row) {
+        row = { tld, domainCount: 0, ordersCount: 0, revenueMinor: 0, marginMinor: 0 };
+        byTld.set(tld, row);
+      }
+      return row;
+    };
+
+    for (const o of allOrders) {
+      if (o.paymentState === 'REFUNDED') refundedOrdersCount++;
+      if (o.paymentState !== 'CAPTURED') continue;
+      capturedOrdersCount++;
+      const wholesale = o.wholesaleTotalMinor ?? 0;
+      const margin = o.totalMinor - wholesale;
+      totalRevenueMinor += o.totalMinor;
+      totalWholesaleMinor += wholesale;
+
+      if (o.orderType === 'RENEW') {
+        renewalOrdersCount++;
+        renewalRevenueMinor += o.totalMinor;
+      }
+
+      const createdMs = new Date(o.createdAt).getTime();
+      if (createdMs >= cutoffMs) {
+        const day = o.createdAt.slice(0, 10);
+        const point = byDate.get(day) ?? {
+          date: day,
+          revenueMinor: 0,
+          wholesaleMinor: 0,
+          marginMinor: 0,
+          ordersCount: 0,
+        };
+        point.revenueMinor += o.totalMinor;
+        point.wholesaleMinor += wholesale;
+        point.marginMinor += margin;
+        point.ordersCount += 1;
+        byDate.set(day, point);
+      }
+
+      const dotIdx = o.domainName.indexOf('.');
+      const tld = dotIdx >= 0 ? o.domainName.slice(dotIdx).toLowerCase() : o.domainName.toLowerCase();
+      const tRow = ensureTld(tld);
+      tRow.ordersCount += 1;
+      tRow.revenueMinor += o.totalMinor;
+      tRow.marginMinor += margin;
+    }
+
+    let activeDomains = 0;
+    let expiredDomains = 0;
+    let autoRenewEnabledCount = 0;
+    for (const d of allDomains) {
+      if (d.lifecycleState === 'ACTIVE') {
+        activeDomains++;
+        if (d.autoRenew) autoRenewEnabledCount++;
+        const dotIdx = d.nameALabel.indexOf('.');
+        const tld = dotIdx >= 0 ? d.nameALabel.slice(dotIdx).toLowerCase() : d.nameALabel.toLowerCase();
+        ensureTld(tld).domainCount += 1;
+      } else if (d.lifecycleState === 'EXPIRED') {
+        expiredDomains++;
+      }
+    }
+
+    const autoRenewRatePct =
+      activeDomains > 0 ? Math.round((autoRenewEnabledCount / activeDomains) * 1000) / 10 : 0;
+    const retainedDenom = activeDomains + expiredDomains;
+    const retainedRatePct =
+      retainedDenom > 0 ? Math.round((activeDomains / retainedDenom) * 1000) / 10 : 100;
+
+    return {
+      days: windowDays,
+      currency: 'USD',
+      summary: {
+        totalRevenueMinor,
+        totalWholesaleMinor,
+        totalMarginMinor: totalRevenueMinor - totalWholesaleMinor,
+        capturedOrdersCount,
+        refundedOrdersCount,
+      },
+      renewalStats: {
+        activeDomains,
+        expiredDomains,
+        autoRenewEnabledCount,
+        autoRenewRatePct,
+        retainedRatePct,
+        renewalOrdersCount,
+        renewalRevenueMinor,
+      },
+      revenueOverTime: [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date)),
+      topTlds: [...byTld.values()]
+        .sort((a, b) => b.revenueMinor - a.revenueMinor || b.domainCount - a.domainCount)
+        .slice(0, 10),
+    };
   }
 
   private mustGet(operationId: string, expectedVersion: number): Operation {

@@ -886,6 +886,15 @@ export interface EmailPreferencesDto {
   updatedAt: string;
 }
 
+export interface EmailDeliveryHistoryItemDto {
+  deliveryId: string;
+  recipient: string;
+  eventKey: string;
+  subject: string;
+  status: 'SENT' | 'SKIPPED_OPT_OUT' | 'DEV_NOOP' | 'FAILED';
+  createdAt: string;
+}
+
 export const UpdateEmailPreferencesSchema = z.object({
   domainRegistrationOn: z.boolean(),
   dnsAndSslAlertsOn: z.boolean(),
@@ -1025,9 +1034,11 @@ export interface OrderDto {
   quoteId: string;
   domainName: string;
   years: number;
-  /** Domain subtotal + add-ons as quoted. */
+  /** Domain subtotal + add-ons as quoted (minus any coupon discount). */
   totalMinor: number;
   addonsTotalMinor: number;
+  couponCode?: string | null;
+  discountMinor?: number;
   wholesaleTotalMinor?: number | null;
   commissionBps?: number | null;
   currency: string;
@@ -1075,6 +1086,8 @@ export const CreateOrderRequestSchema = z.object({
   paymentIntentId: z.string().min(1).optional(),
   /** Optional confirmation of the add-ons the customer saw; must match the quote. */
   selectedAddons: SelectedAddonsSchema.optional(),
+  couponCode: z.string().trim().min(3).max(32).optional(),
+  couponCodes: z.array(z.string().trim().min(3).max(32)).max(10).optional(),
   /** EPP authorization code; required for TRANSFER quotes. Sent to the registrar, never stored. */
   authCode: z.string().trim().min(4, 'EPP / Authorization code is required').max(128).optional(),
 });
@@ -1084,6 +1097,8 @@ export type CreateOrderRequest = z.infer<typeof CreateOrderRequestSchema>;
 export const CreatePaymentIntentRequestSchema = z.object({
   quoteIds: z.array(z.string().uuid('Invalid quote identifier')).min(1).max(20),
   savePaymentMethod: z.boolean().default(false),
+  couponCode: z.string().trim().min(3).max(32).optional(),
+  couponCodes: z.array(z.string().trim().min(3).max(32)).max(10).optional(),
 });
 
 export type CreatePaymentIntentRequest = z.infer<typeof CreatePaymentIntentRequestSchema>;
@@ -1103,7 +1118,158 @@ export const BatchCheckoutRequestSchema = z.object({
     error: 'Accept the registration agreement and non-refundable terms to continue',
   }),
   paymentIntentId: z.string().min(1).optional(),
+  couponCode: z.string().trim().min(3).max(32).optional(),
+  couponCodes: z.array(z.string().trim().min(3).max(32)).max(10).optional(),
 });
+
+export type CouponDiscountType = 'PERCENT' | 'FIXED';
+
+export interface CouponDto {
+  couponId: string;
+  code: string;
+  discountType: CouponDiscountType;
+  discountValue: number;
+  currency: string | null;
+  minOrderMinor: number;
+  maxDiscountMinor: number | null;
+  maxRedemptions: number | null;
+  redemptionCount: number;
+  expiresAt: string | null;
+  active: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export const CreateCouponSchema = z
+  .object({
+    code: z
+      .string()
+      .trim()
+      .toUpperCase()
+      .regex(/^[A-Z0-9_-]{3,32}$/, 'Code must be 3-32 letters, numbers, hyphens, or underscores'),
+    discountType: z.enum(['PERCENT', 'FIXED']),
+    discountValue: z.number().int().min(1),
+    currency: z.string().trim().toUpperCase().length(3).optional(),
+    minOrderMinor: z.number().int().min(0).default(0),
+    maxDiscountMinor: z.number().int().min(1).nullable().optional(),
+    maxRedemptions: z.number().int().min(1).nullable().optional(),
+    expiresAt: z.string().datetime().nullable().optional(),
+    active: z.boolean().default(true),
+  })
+  .refine((v) => (v.discountType === 'PERCENT' ? v.discountValue <= 100 : true), {
+    message: 'Percentage discount cannot exceed 100%',
+  });
+export type CreateCouponInput = z.infer<typeof CreateCouponSchema>;
+
+export const UpdateCouponSchema = z.object({
+  active: z.boolean().optional(),
+  maxDiscountMinor: z.number().int().min(1).nullable().optional(),
+  maxRedemptions: z.number().int().min(1).nullable().optional(),
+  expiresAt: z.string().datetime().nullable().optional(),
+});
+export type UpdateCouponInput = z.infer<typeof UpdateCouponSchema>;
+
+export const ValidateCouponRequestSchema = z
+  .object({
+    code: z.string().trim().min(3).max(32).optional(),
+    codes: z.array(z.string().trim().min(3).max(32)).min(1).max(10).optional(),
+    quoteIds: z.array(z.string().uuid('Invalid quote identifier')).min(1).max(20).optional(),
+    totalMinor: z.number().int().min(0).optional(),
+    currency: z.string().trim().toUpperCase().length(3).optional(),
+  })
+  .refine((v) => Boolean(v.code || (v.codes && v.codes.length > 0)), {
+    message: 'Provide at least one coupon code',
+  })
+  .refine((v) => Boolean((v.quoteIds && v.quoteIds.length > 0) || v.totalMinor !== undefined), {
+    message: 'Provide quoteIds or totalMinor',
+  });
+export type ValidateCouponRequest = z.infer<typeof ValidateCouponRequestSchema>;
+
+export interface AppliedCouponLineDto {
+  code: string;
+  discountType: CouponDiscountType;
+  discountValue: number;
+  discountMinor: number;
+}
+
+export interface CouponValidationResultDto {
+  valid: true;
+  code: string;
+  codes: string[];
+  applied: AppliedCouponLineDto[];
+  discountType: CouponDiscountType;
+  discountValue: number;
+  originalTotalMinor: number;
+  discountMinor: number;
+  finalTotalMinor: number;
+  currency: string;
+}
+
+export interface SiteTickerDto {
+  enabled: boolean;
+  message: string;
+  messages: string[];
+  expiresAt: string | null;
+  updatedAt: string;
+}
+
+export const UpdateSiteTickerSchema = z
+  .object({
+    enabled: z.boolean(),
+    message: z.string().trim().max(300).optional(),
+    messages: z.array(z.string().trim().min(1).max(300)).max(20).optional(),
+    expiresAt: z.string().datetime().nullable().optional(),
+  })
+  .refine(
+    (v) => {
+      if (!v.enabled) return true;
+      const list = (v.messages ?? []).map((m) => m.trim()).filter(Boolean);
+      return list.length > 0 || Boolean(v.message?.trim());
+    },
+    {
+      message: 'Enter at least one ticker message before enabling it',
+    },
+  );
+export type UpdateSiteTickerInput = z.infer<typeof UpdateSiteTickerSchema>;
+
+export interface AdminReportRevenuePointDto {
+  date: string;
+  revenueMinor: number;
+  wholesaleMinor: number;
+  marginMinor: number;
+  ordersCount: number;
+}
+
+export interface AdminReportTopTldDto {
+  tld: string;
+  domainCount: number;
+  ordersCount: number;
+  revenueMinor: number;
+  marginMinor: number;
+}
+
+export interface AdminReportsDto {
+  days: number;
+  currency: string;
+  summary: {
+    totalRevenueMinor: number;
+    totalWholesaleMinor: number;
+    totalMarginMinor: number;
+    capturedOrdersCount: number;
+    refundedOrdersCount: number;
+  };
+  renewalStats: {
+    activeDomains: number;
+    expiredDomains: number;
+    autoRenewEnabledCount: number;
+    autoRenewRatePct: number;
+    retainedRatePct: number;
+    renewalOrdersCount: number;
+    renewalRevenueMinor: number;
+  };
+  revenueOverTime: AdminReportRevenuePointDto[];
+  topTlds: AdminReportTopTldDto[];
+}
 
 export type PricingRoundingMode = 'EXACT' | 'CEIL_99';
 
