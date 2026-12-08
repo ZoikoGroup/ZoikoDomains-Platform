@@ -36,6 +36,36 @@ const MANDATORY_EVENTS = new Set<EmailEventKey>([
   'security.ownership_changed',
 ]);
 
+export type EmailLayoutKind = 'L1' | 'L2' | 'L3' | 'L4' | 'L5' | 'L6';
+
+const LAYOUT_BADGES: Record<EmailLayoutKind, { label: string; bg: string; color: string }> = {
+  L1: { label: 'Action required', bg: '#fef3c7', color: '#92400e' },
+  L2: { label: 'Transaction confirmation', bg: '#ecfccb', color: '#3f6212' },
+  L3: { label: 'Renewal / expiry warning', bg: '#fef3c7', color: '#92400e' },
+  L4: { label: 'Security alert', bg: '#fee2e2', color: '#991b1b' },
+  L5: { label: 'Portfolio digest', bg: '#f4f4f5', color: '#252820' },
+  L6: { label: 'Important update', bg: '#f4f4f5', color: '#252820' },
+};
+
+export interface EmailDetailRow {
+  label: string;
+  value: string;
+  mono?: boolean;
+}
+
+export interface EmailLayoutInput {
+  layout?: EmailLayoutKind;
+  preheader?: string;
+  heading: string;
+  bodyHtml: string;
+  details?: EmailDetailRow[];
+  ctaLabel?: string;
+  ctaUrl?: string;
+  securityNotice?: string;
+  noticeId?: string;
+  isOptional?: boolean;
+}
+
 export interface EmailSendPayload {
   from: string;
   to: string;
@@ -130,59 +160,94 @@ export class EmailService {
     return true;
   }
 
-  private renderZoikoEmailLayout(input: {
-    heading: string;
-    bodyHtml: string;
-    ctaLabel?: string;
-    ctaUrl?: string;
-    securityNotice?: string;
-    isOptional?: boolean;
-  }): string {
+  renderEmailLayout(input: EmailLayoutInput): string {
+    const layout: EmailLayoutKind = input.layout ?? 'L2';
+    const badge = LAYOUT_BADGES[layout];
+    const noticeId =
+      input.noticeId ??
+      `ZD-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+
+    const preheaderBlock = input.preheader
+      ? `<div style="display:none;max-height:0;overflow:hidden;opacity:0;color:transparent;mso-hide:all;">${esc(input.preheader)}</div>`
+      : '';
+
+    const detailRows =
+      input.details && input.details.length > 0
+        ? `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:18px 0 0;border:1px solid #e5e5e5;border-radius:8px;background:#fafafa;border-collapse:separate;">
+             ${input.details
+               .map(
+                 (row, idx) => `<tr>
+                   <td style="padding:10px 14px;font-size:13px;color:#525252;${idx > 0 ? 'border-top:1px solid #eeeeee;' : ''}">${esc(row.label)}</td>
+                   <td align="right" style="padding:10px 14px;font-size:13px;font-weight:600;color:#252820;${row.mono ? 'font-family:ui-monospace,SFMono-Regular,Menlo,monospace;' : ''}${idx > 0 ? 'border-top:1px solid #eeeeee;' : ''}">${esc(row.value)}</td>
+                 </tr>`,
+               )
+               .join('')}
+           </table>`
+        : '';
+
     const ctaBlock =
       input.ctaLabel && input.ctaUrl
-        ? `<p style="margin:24px 0 0;">
-             <a href="${esc(input.ctaUrl)}" style="display:inline-block;background:#0a7c78;color:#ffffff;text-decoration:none;font-weight:600;font-size:14px;padding:11px 20px;border-radius:6px;">
-               ${esc(input.ctaLabel)}
-             </a>
-           </p>`
+        ? `<table role="presentation" cellspacing="0" cellpadding="0" style="margin:24px 0 0;">
+             <tr>
+               <td align="center" style="background:#D8EC36;border-radius:8px;">
+                 <a href="${esc(input.ctaUrl)}" style="display:inline-block;min-height:44px;line-height:44px;padding:0 22px;font-size:14px;font-weight:700;color:#252820;text-decoration:none;">
+                   ${esc(input.ctaLabel)}
+                 </a>
+               </td>
+             </tr>
+           </table>`
         : '';
 
     const noticeBlock = input.securityNotice
-      ? `<p style="margin:20px 0 0;padding:12px 14px;background:#f4f4f5;border-radius:6px;font-size:12.5px;line-height:18px;color:#525252;">
+      ? `<p style="margin:20px 0 0;padding:12px 14px;background:#f4f4f5;border:1px solid #e5e5e5;border-radius:8px;font-size:13px;line-height:19px;color:#525252;">
            ${esc(input.securityNotice)}
          </p>`
       : '';
 
     const prefsLink = input.isOptional
-      ? ` &middot; <a href="${esc(`${this.appUrl}/account`)}" style="color:#0a7c78;text-decoration:underline;">Manage email preferences</a>`
+      ? ` &middot; <a href="${esc(`${this.appUrl}/account?tab=notifications`)}" style="color:#3f6212;text-decoration:underline;">Manage email preferences</a>`
       : '';
 
     return `<!DOCTYPE html>
 <html lang="en">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
-<body style="margin:0;padding:0;background:#f4f4f5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#171717;">
-  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="padding:28px 16px;">
+<body style="margin:0;padding:0;background:#f4f5f4;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#252820;">
+  ${preheaderBlock}
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="padding:24px 16px;">
     <tr>
       <td align="center">
-        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:560px;background:#ffffff;border:1px solid #e5e5e5;border-radius:10px;overflow:hidden;">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:600px;background:#ffffff;border:1px solid #e5e5e5;border-radius:10px;overflow:hidden;">
           <tr>
-            <td style="background:#181a15;padding:18px 24px;border-bottom:3px solid #0a7c78;">
-              <span style="font-size:16px;font-weight:700;color:#ffffff;letter-spacing:-0.01em;">Zoiko Domains</span>
+            <td style="background:#252820;padding:18px 24px;border-bottom:3px solid #D8EC36;">
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
+                <tr>
+                  <td style="font-size:17px;font-weight:700;color:#ffffff;letter-spacing:-0.01em;">
+                    <span style="color:#D8EC36;">://</span> Zoiko Domains
+                  </td>
+                  <td align="right">
+                    <span style="display:inline-block;padding:4px 10px;border-radius:999px;background:${badge.bg};color:${badge.color};font-size:11px;font-weight:700;">
+                      ${esc(badge.label)}
+                    </span>
+                  </td>
+                </tr>
+              </table>
             </td>
           </tr>
           <tr>
             <td style="padding:26px 24px;">
-              <h1 style="margin:0 0 14px;font-size:20px;line-height:26px;font-weight:600;color:#171717;">${esc(input.heading)}</h1>
-              <div style="font-size:14px;line-height:21px;color:#3f3f46;">
+              <h1 style="margin:0 0 14px;font-size:24px;line-height:30px;font-weight:600;color:#252820;">${esc(input.heading)}</h1>
+              <div style="font-size:16px;line-height:24px;color:#3f3f46;">
                 ${input.bodyHtml}
               </div>
+              ${detailRows}
               ${ctaBlock}
               ${noticeBlock}
             </td>
           </tr>
           <tr>
             <td style="padding:16px 24px;border-top:1px solid #eeeeee;background:#fafafa;font-size:12px;line-height:18px;color:#737373;">
-              Managed by Zoiko Domains${prefsLink}
+              <div>Open ${esc(this.appUrl)} directly if unsure &middot; <a href="${esc(`${this.appUrl}/support`)}" style="color:#3f6212;text-decoration:underline;">Help</a> &middot; Notice ID: <span style="font-family:ui-monospace,monospace;">${esc(noticeId)}</span></div>
+              <div style="margin-top:4px;">Zoiko Domains, a brand of Zoiko Tech Inc.${prefsLink}</div>
             </td>
           </tr>
         </table>
@@ -191,6 +256,10 @@ export class EmailService {
   </table>
 </body>
 </html>`;
+  }
+
+  private renderZoikoEmailLayout(input: EmailLayoutInput): string {
+    return this.renderEmailLayout(input);
   }
 
   private async dispatch(input: {
@@ -312,6 +381,8 @@ export class EmailService {
       <p style="margin:14px 0 0;font-size:13px;color:#525252;">This code expires in 10 minutes.</p>`;
 
     const html = this.renderZoikoEmailLayout({
+      layout: 'L1',
+      preheader: actionLine,
       heading,
       bodyHtml,
       securityNotice: "If you didn't request this, ignore this email.",
@@ -340,6 +411,8 @@ export class EmailService {
       <p style="margin:0;">Your Zoiko Domains account password has been updated. All active sessions have been signed out for your protection.</p>`;
 
     const html = this.renderZoikoEmailLayout({
+      layout: 'L4',
+      preheader: 'Your Zoiko Domains account password has been updated.',
       heading: 'Password updated',
       bodyHtml,
       ctaLabel: 'Sign in to Zoiko Domains',
@@ -370,9 +443,12 @@ export class EmailService {
       <p style="margin:0;">An administrator sign-in was recorded on your Zoiko Domains account at <strong>${esc(input.timestamp)}</strong>.</p>`;
 
     const html = this.renderZoikoEmailLayout({
+      layout: 'L4',
+      preheader: `An administrator sign-in was recorded at ${input.timestamp}.`,
       heading: 'Administrator sign-in alert',
       bodyHtml,
-      ctaLabel: 'Open Admin Console',
+      details: [{ label: 'Time', value: input.timestamp, mono: true }],
+      ctaLabel: 'Review activity',
       ctaUrl: `${this.appUrl}/admin`,
       securityNotice: 'If this sign-in was unexpected, revoke sessions and rotate credentials immediately.',
     });
@@ -411,6 +487,8 @@ export class EmailService {
       </table>`;
 
     const html = this.renderZoikoEmailLayout({
+      layout: 'L2',
+      preheader: `Thank you for your order for ${input.domainName}.`,
       heading: 'Order receipt',
       bodyHtml,
       ctaLabel: 'View Order',
@@ -451,6 +529,8 @@ export class EmailService {
       </table>`;
 
     const html = this.renderZoikoEmailLayout({
+      layout: 'L2',
+      preheader: `Your domain renewal for ${input.domainName} has been confirmed.`,
       heading: 'Domain renewal receipt',
       bodyHtml,
       ctaLabel: 'View Order',
@@ -482,6 +562,8 @@ export class EmailService {
       <p style="margin:12px 0 0;font-size:13px;color:#525252;">Reason: ${esc(input.reason)}</p>`;
 
     const html = this.renderZoikoEmailLayout({
+      layout: 'L2',
+      preheader: `Any pending authorization hold for ${input.domainName} has been released.`,
       heading: 'Payment hold released',
       bodyHtml,
       ctaLabel: 'View Billing & Orders',
@@ -515,6 +597,8 @@ export class EmailService {
       <p style="margin:10px 0 0;font-size:13px;color:#525252;">Expiration date: <strong>${esc(expiryText)}</strong></p>`;
 
     const html = this.renderZoikoEmailLayout({
+      layout: 'L2',
+      preheader: `${input.domainName} is now active in your Zoiko Domains portfolio.`,
       heading: 'Domain registered',
       bodyHtml,
       ctaLabel: 'Manage Domain',
@@ -557,6 +641,8 @@ export class EmailService {
       </p>`;
 
     const html = this.renderZoikoEmailLayout({
+      layout: 'L4',
+      preheader: `Security alert for ${input.domainName}: ${input.actionTitle}.`,
       heading: input.actionTitle,
       bodyHtml,
       ctaLabel: input.domainId ? 'Review Domain Security' : 'Open My Domains',
@@ -595,10 +681,12 @@ export class EmailService {
       <p style="margin:0;">${esc(input.summary)}</p>`;
 
     const html = this.renderZoikoEmailLayout({
+      layout: 'L2',
+      preheader: input.summary,
       heading: eventKey === 'ssl.provisioned' ? 'SSL certificate update' : 'DNS settings updated',
       bodyHtml,
       ctaLabel: 'View DNS & Security',
-      ctaUrl: `${this.appUrl}/dns-security?domain=${encodeURIComponent(input.domainId)}`,
+      ctaUrl: `${this.appUrl}/dns-security?domainId=${encodeURIComponent(input.domainId)}`,
       isOptional: true,
     });
 
@@ -628,9 +716,16 @@ export class EmailService {
       <p style="margin:0;">Your domain <strong>${esc(input.domainName)}</strong> is scheduled to expire on <strong>${esc(new Date(input.expiresAt).toDateString())}</strong> (${esc(String(input.daysLeft))} day(s) remaining).</p>`;
 
     const html = this.renderZoikoEmailLayout({
+      layout: 'L3',
+      preheader: `${input.domainName} expires in ${input.daysLeft} day(s).`,
       heading: 'Domain renewal reminder',
       bodyHtml,
-      ctaLabel: 'Review Renewals',
+      details: [
+        { label: 'Domain', value: input.domainName, mono: true },
+        { label: 'Expiration date', value: new Date(input.expiresAt).toDateString() },
+        { label: 'Days remaining', value: String(input.daysLeft) },
+      ],
+      ctaLabel: 'Review renewal',
       ctaUrl: `${this.appUrl}/renewals`,
     });
 
