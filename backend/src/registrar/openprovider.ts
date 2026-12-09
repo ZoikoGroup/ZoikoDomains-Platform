@@ -17,6 +17,7 @@ import {
   type RegistrarDomainStatus,
   type ResellerStats,
   type RegistrantVerification,
+  type ContactExtensionData,
 } from './types.js';
 
 export interface OpenproviderOptions {
@@ -233,6 +234,9 @@ export class OpenproviderAdapter implements RegistrarAdapter {
     };
     if (avail.premium) {
       payload.accept_premium_fee = fromMinorUnits(avail.purchasePrice.amountMinor);
+    }
+    if (req.domainAdditionalData && Object.keys(req.domainAdditionalData).length > 0) {
+      payload.additional_data = req.domainAdditionalData;
     }
 
     const data = await this.call<OpDomain>('POST', '/domains', payload);
@@ -538,11 +542,23 @@ export class OpenproviderAdapter implements RegistrarAdapter {
     return raw?.auth_code ?? null;
   }
 
+  async getCreatePrice(domainName: string): Promise<Money | null> {
+    return this.priceFor(domainName, 'create', 10_000);
+  }
+
   async getTransferPrice(domainName: string): Promise<Money | null> {
+    return this.priceFor(domainName, 'transfer');
+  }
+
+  /** Price-list lookup only: fast and independent of the registry being reachable. */
+  private async priceFor(domainName: string, operation: 'create' | 'transfer', timeoutMs?: number): Promise<Money | null> {
     const { name, extension } = splitDomain(domainName);
     const data = await this.call<{ price?: { product?: OpMoney; reseller?: OpMoney } }>(
       'GET',
-      `/domains/prices?domain.name=${encodeURIComponent(name)}&domain.extension=${encodeURIComponent(extension)}&operation=transfer&period=1`,
+      `/domains/prices?domain.name=${encodeURIComponent(name)}&domain.extension=${encodeURIComponent(extension)}&operation=${operation}&period=1`,
+      undefined,
+      false,
+      timeoutMs,
     );
     // reseller = what Openprovider charges us; product = list price (fallback only).
     const money = data.price?.reseller ?? data.price?.product;
@@ -591,12 +607,13 @@ export class OpenproviderAdapter implements RegistrarAdapter {
     return { expiresAt: normalizeOpDate(data.expiration_date) };
   }
 
-  async ensureCustomerHandle(contact: DomainContactDto): Promise<string> {
-    return this.createCustomerHandle(contact);
+  async ensureCustomerHandle(contact: DomainContactDto, extensionData?: ContactExtensionData[]): Promise<string> {
+    return this.createCustomerHandle(contact, extensionData);
   }
 
-  private async createCustomerHandle(c: DomainContactDto): Promise<string> {
+  private async createCustomerHandle(c: DomainContactDto, extensionData?: ContactExtensionData[]): Promise<string> {
     const data = await this.call<{ handle?: string }>('POST', '/customers', {
+      ...(extensionData && extensionData.length > 0 ? { extension_additional_data: extensionData } : {}),
       name: { first_name: c.firstName, last_name: c.lastName },
       company_name: c.organization || undefined,
       email: c.email,

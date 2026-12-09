@@ -13,9 +13,11 @@ import {
   type CouponValidationResultDto,
   type OrderDto,
   type QuoteDto,
+  type TaxSummaryDto,
 } from '@zoiko/shared';
 import { Input } from '@/components/ui/Input';
 import { AddonLines, AddonPicker } from '@/features/checkout/AddonPicker';
+import { RegistryDataForm, registryDataMissing } from '@/features/checkout/RegistryDataForm';
 import { Button } from '@/components/ui/Button';
 import { Loader } from '@/components/ui/Loader';
 import { StripePaymentBox } from '@/features/checkout/StripePaymentBox';
@@ -119,6 +121,8 @@ function MultiCheckoutInner() {
     publishableKey: string | null;
   }>({ configured: false, publishableKey: null });
   const [clientSecret, setClientSecret] = useState<string | null>(null);
+  // Tax from the card authorization (Stripe Tax): exactly what will be charged.
+  const [taxSummary, setTaxSummary] = useState<TaxSummaryDto | null>(null);
   const [intentLoading, setIntentLoading] = useState(false);
   const [intentError, setIntentError] = useState<string | null>(null);
   const [couponInput, setCouponInput] = useState('');
@@ -205,6 +209,7 @@ function MultiCheckoutInner() {
         });
         if (!active) return;
         setClientSecret(intent.clientSecret);
+        setTaxSummary(intent.tax ?? null);
       })
       .catch((err) => {
         if (!active) return;
@@ -251,6 +256,15 @@ function MultiCheckoutInner() {
       setSubmitError(msg);
       notify({ type: 'error', message: msg });
       agreementRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      return;
+    }
+
+    const registryProfile = user as unknown as import('@zoiko/shared').RegistrantProfile;
+    const needsRegistry = quotes.find((q) => registryDataMissing(q, registryProfile));
+    if (needsRegistry) {
+      const msg = `Complete the registry requirements for ${needsRegistry.displayName} before paying.`;
+      setSubmitError(msg);
+      notify({ type: 'error', message: msg });
       return;
     }
 
@@ -406,9 +420,12 @@ function MultiCheckoutInner() {
 
   const mm = String(Math.floor(secondsLeft / 60)).padStart(2, '0');
   const ss = String(secondsLeft % 60).padStart(2, '0');
-  const effectiveTotals = appliedCoupon
-    ? [{ currency: appliedCoupon.currency, totalMinor: appliedCoupon.finalTotalMinor }]
-    : totalsByCurrency;
+  const effectiveTotals = taxSummary
+    ? [{ currency: taxSummary.currency, totalMinor: taxSummary.totalMinor }]
+    : appliedCoupon
+      ? [{ currency: appliedCoupon.currency, totalMinor: appliedCoupon.finalTotalMinor }]
+      : totalsByCurrency;
+  const showTax = taxSummary?.mode === 'stripe';
   const formattedBilledTotal = effectiveTotals
     .map((t) => formatMoneyMinor(t.totalMinor, t.currency))
     .join(' + ');
@@ -531,11 +548,29 @@ function MultiCheckoutInner() {
                         {quote.addonsTotalMinor > 0 && (
                           <div className="text-[11.5px] text-[#737373]">incl. add-ons</div>
                         )}
+                        {quote.intro?.applied && (
+                          <div className="text-[11.5px] font-medium text-[#4d7c0f]">
+                            First year {formatDisplayMoneyMinor(quote.intro.firstYearMinor, quote.currency, displayCurrency)} (save{' '}
+                            {formatDisplayMoneyMinor(quote.intro.savingsMinor, quote.currency, displayCurrency)})
+                          </div>
+                        )}
+                        {quote.intro && !quote.intro.applied && (
+                          <div className="max-w-[220px] text-[11.5px] text-[#b45309]">
+                            Register for {quote.intro.requiredYears}+ years to get the first year for{' '}
+                            {formatDisplayMoneyMinor(quote.intro.firstYearMinor, quote.currency, displayCurrency)}
+                          </div>
+                        )}
                         <div className="text-[12px] text-[#737373]">
                           Renews {formatDisplayMoneyMinor(quote.renewalMinor, quote.currency, displayCurrency)}/yr
                         </div>
                       </div>
                     </div>
+                    <RegistryDataForm
+                      quote={quote}
+                      profile={user as unknown as import('@zoiko/shared').RegistrantProfile}
+                      disabled={expired || submitting}
+                      onSaved={(updated) => setQuotes((prev) => prev.map((q) => (q.quoteId === updated.quoteId ? updated : q)))}
+                    />
                     {!expired && quote.operation !== 'TRANSFER' && (
                       <div className="-mx-6 -mb-6 mt-4">
                         <AddonPicker
@@ -733,9 +768,51 @@ function MultiCheckoutInner() {
                     </span>
                   </div>
                 ))}
+                {appliedCoupon.limitedByPriceFloor && (
+                  <p className="text-[11.5px] text-[#737373]">
+                    Discount reduced to the lowest price we can offer for this order.
+                  </p>
+                )}
               </div>
             )}
           </div>
+
+          {showTax && taxSummary && (
+            <div className="mt-3 space-y-1 text-[13px] text-[#525252]">
+              <div className="flex justify-between">
+                <span>Subtotal</span>
+                <span className="font-mono tabular-nums">
+                  {formatDisplayMoneyMinor(taxSummary.subtotalMinor, taxSummary.currency, displayCurrency)}
+                </span>
+              </div>
+              {taxSummary.lines.filter((l) => l.amountMinor > 0).length > 0 ? (
+                taxSummary.lines
+                  .filter((l) => l.amountMinor > 0)
+                  .map((l, i) => (
+                    <div key={i} className="flex justify-between">
+                      <span>
+                        {l.displayName} {Number(l.percentage)}%{l.state ? ` (${l.state})` : ''}
+                      </span>
+                      <span className="font-mono tabular-nums">
+                        {formatDisplayMoneyMinor(l.amountMinor, taxSummary.currency, displayCurrency)}
+                      </span>
+                    </div>
+                  ))
+              ) : (
+                <div className="flex justify-between">
+                  <span>Tax</span>
+                  <span className="font-mono tabular-nums">
+                    {formatDisplayMoneyMinor(0, taxSummary.currency, displayCurrency)}
+                  </span>
+                </div>
+              )}
+              {taxSummary.reverseCharge && (
+                <p className="text-[11.5px] text-[#737373]">
+                  Reverse charge: VAT is not charged because {taxSummary.customerTaxId} is a registered business. You account for it.
+                </p>
+              )}
+            </div>
+          )}
 
           <div className="mt-4 flex items-baseline justify-between gap-3 border-t border-[#e5e5e5] pt-4">
             <span className="text-[16px] font-semibold text-[#171717]">Total due today</span>

@@ -16,6 +16,8 @@ import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { PasswordStrengthMeter } from '@/components/ui/PasswordStrengthMeter';
 import { authAdapter } from '@/lib/auth-adapter';
+import { detectVisitorCountry } from '@/lib/geo';
+import { COUNTRIES } from './countries';
 import { AuthCard } from './AuthCard';
 import {
   ContactProfileFields,
@@ -78,6 +80,26 @@ export function SignupFlow() {
   // Step 3 state (ICANN / registrar registrant & billing details)
   const [profile, setProfile] = useState<ContactProfileDraft>(INITIAL_CONTACT_PROFILE);
   const [step3Errors, setStep3Errors] = useState<Record<string, string>>({});
+
+  // Pre-select the visitor's country (from IP, else browser language); it also sets their
+  // default currency at signup. Never overrides anything the visitor already entered.
+  useEffect(() => {
+    let active = true;
+    void detectVisitorCountry().then((code) => {
+      const country = code ? COUNTRIES.find((c) => c.code === code) : undefined;
+      if (!active || !country) return;
+      setProfile((prev) => {
+        const untouched =
+          prev.country === INITIAL_CONTACT_PROFILE.country && !prev.phoneNumber && !prev.city && !prev.stateRegion && !prev.postalCode;
+        return untouched
+          ? { ...prev, country: country.code, dialCountryCode: country.code, phoneDialCode: country.dialCode }
+          : prev;
+      });
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Step 4 state (Email OTP)
   const [otpDigits, setOtpDigits] = useState<string[]>(['', '', '', '', '', '']);

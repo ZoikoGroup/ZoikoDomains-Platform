@@ -26,6 +26,9 @@ export default function PrivacyPage() {
             <Link href="/contact" className="hover:text-[#171717]">
               Contact
             </Link>
+            <Link href="/abuse" className="hover:text-[#171717]">
+              Report Abuse
+            </Link>
             <Link
               href="/login"
               className="rounded-[8px] bg-[#181a15] px-3.5 py-1.5 text-[12.5px] font-semibold text-[#D8EC36] hover:bg-[#2a2d24]"
@@ -46,7 +49,7 @@ export default function PrivacyPage() {
               Privacy Policy
             </h1>
             <p className="mt-1 text-[13px] text-[#737373]">
-              Effective Date: December 1, 2026 · Zoiko Tech Inc. (d/b/a Zoiko Domains)
+              Effective Date: December 1, 2026 · Last updated: December 9, 2026 · Zoiko Tech Inc. (d/b/a Zoiko Domains)
             </p>
           </div>
 
@@ -68,6 +71,25 @@ export default function PrivacyPage() {
                 raw credit or debit card numbers on our servers — we retain only tokenized Stripe references, card
                 brand/last-4 digits, and receipt numbers for billing history and PDF invoices.
               </p>
+              <p className="mt-2">
+                <strong>Saved cards.</strong> If you save a card, it is stored by Stripe on your Stripe customer
+                record, not by us. We keep only which card you chose for automatic renewals. You can remove a saved
+                card at any time in{' '}
+                <Link href="/billing/orders?tab=payment-methods" className="font-medium text-[#4d7c0f] hover:underline">
+                  Billing → Payment methods
+                </Link>
+                .
+              </p>
+              <p className="mt-2">
+                <strong>Tax.</strong> To charge the correct sales tax, VAT or GST we send your billing country and
+                address, and any business tax ID (VAT/GST number) you enter, to Stripe Tax for calculation. A valid
+                business tax ID may let us apply the reverse charge.
+              </p>
+              <p className="mt-2">
+                <strong>Invoices.</strong> We issue a numbered invoice for every paid order and a credit note for every
+                refund. Invoices record your name, billing address, tax ID and what you bought, and we keep them for as
+                long as tax and accounting law requires (generally up to 10 years), even after you close your account.
+              </p>
             </section>
 
             <section>
@@ -79,6 +101,13 @@ export default function PrivacyPage() {
                 email verification. Where supported by the registry, you may enable{' '}
                 <strong>WHOIS Privacy Protection (WPP)</strong> in your domain settings to mask personal contact
                 details from public WHOIS/RDAP lookups.
+              </p>
+              <p className="mt-2">
+                Some registries have their own eligibility rules. For <strong>.us</strong> we collect your connection
+                to the United States (nexus) and intended use; for <strong>.ca</strong> your Canadian legal type; and
+                for <strong>.eu</strong> your EU/EEA residence or EU citizenship. These answers, with your registrant
+                contact details, are passed through our registrar partner (Openprovider) to the registry concerned,
+                which may check them.
               </p>
             </section>
 
@@ -103,10 +132,31 @@ export default function PrivacyPage() {
                 </Link>
                 .
               </p>
+              <p className="mt-2">
+                Every optional email (such as product updates, registration and DNS change notices) has an
+                unsubscribe link, and supporting mail apps show a one-click unsubscribe button. Security, billing and
+                legally required notices (such as ICANN renewal reminders and receipts) cannot be turned off while you
+                have an account.
+              </p>
+            </section>
+
+            <section id="abuse-reports">
+              <h2 className="text-[16px] font-semibold text-[#171717]">6. Abuse Reports</h2>
+              <p className="mt-2">
+                Anyone can report abuse using our{' '}
+                <Link href="/abuse" className="font-medium text-[#4d7c0f] hover:underline">
+                  abuse report form
+                </Link>
+                . We use the reporter&apos;s name, email address, the report and its evidence links, and the IP address
+                it was sent from only to investigate the report, prevent misuse of the form, and meet our ICANN
+                obligations. We may share the report with the domain&apos;s registrant, registry, hosting provider or law
+                enforcement where needed to deal with the abuse, but we do not reveal the reporter&apos;s identity to the
+                registrant without consent unless the law requires it.
+              </p>
             </section>
 
             <section className="rounded-[10px] border border-[#e5e5e5] bg-[#fafafa] p-5">
-              <h2 className="text-[15px] font-semibold text-[#171717]">6. Privacy Contact</h2>
+              <h2 className="text-[15px] font-semibold text-[#171717]">7. Privacy Contact</h2>
               <p className="mt-1.5 text-[13.5px] text-[#525252]">
                 <strong>Zoiko Tech Inc.</strong> — Privacy &amp; Compliance
                 <br />
@@ -121,6 +171,15 @@ export default function PrivacyPage() {
                 >
                   support@zoikodomains.com
                 </a>
+                <br />
+                Abuse:{' '}
+                <a href="mailto:abuse@zoikodomains.com" className="font-medium text-[#4d7c0f] hover:underline">
+                  abuse@zoikodomains.com
+                </a>{' '}
+                or the{' '}
+                <Link href="/abuse" className="font-medium text-[#4d7c0f] hover:underline">
+                  report form
+                </Link>
               </p>
             </section>
           </div>

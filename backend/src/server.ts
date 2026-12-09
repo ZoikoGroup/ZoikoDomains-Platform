@@ -11,6 +11,8 @@ import { DomainService } from './services/domain-service.js';
 import { EmailService } from './services/email-service.js';
 import { LifecycleJobs, LifecycleJobScheduler } from './services/lifecycle-jobs.js';
 import { PaymentService, RealStripeGateway } from './services/payment-service.js';
+import { StripeTaxGateway, TaxService } from './services/tax-service.js';
+import { InvoiceService } from './services/invoice-service.js';
 import { PricingService } from './services/pricing-service.js';
 import { PostgresStore } from './store/postgres.js';
 
@@ -56,15 +58,25 @@ async function main(): Promise<void> {
     replyTo: config.EMAIL_REPLY_TO,
     appUrl: config.APP_PUBLIC_URL,
     strictOtp: !isLocalDevelopment,
+    // Unsubscribe links must keep working across restarts; required in production.
+    unsubscribeSecret: config.STEP_UP_SECRET,
   });
 
   const stripeGateway = config.STRIPE_SECRET_KEY
     ? new RealStripeGateway(config.STRIPE_SECRET_KEY)
     : null;
+  const taxService =
+    config.TAX_MODE === 'stripe' && config.STRIPE_SECRET_KEY
+      ? new TaxService(new StripeTaxGateway(config.STRIPE_SECRET_KEY), { taxCode: config.STRIPE_TAX_CODE })
+      : undefined;
+  if (config.TAX_MODE === 'stripe' && !taxService) {
+    console.warn('[tax] TAX_MODE=stripe needs STRIPE_SECRET_KEY; tax is not being charged.');
+  }
   const paymentService = new PaymentService(store, stripeGateway, {
     publishableKey: config.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY,
     webhookSecret: config.STRIPE_WEBHOOK_SECRET,
     emailService,
+    taxService,
   });
 
   const authService = new AuthService(
@@ -90,10 +102,20 @@ async function main(): Promise<void> {
     addonService,
   );
 
+  const seller = {
+    legalName: config.SELLER_LEGAL_NAME,
+    address: config.SELLER_ADDRESS ?? null,
+    taxIds: (config.SELLER_TAX_IDS ?? '').split(';').map((s) => s.trim()).filter(Boolean),
+  };
+  const invoiceService = new InvoiceService(store, seller);
   const app = buildApp(domainService, authService, {
     logger: true,
+    seller,
+    invoiceService,
+    abuseEmail: config.ABUSE_EMAIL,
     isProduction: config.NODE_ENV === 'production',
     trustProxy: config.TRUST_PROXY,
+    geoLocalDevLookup: isLocalDevelopment,
     paymentService,
     pricingService,
     domainDnsService,
@@ -125,6 +147,7 @@ async function main(): Promise<void> {
       { info: (m) => app.log.info(m), warn: (m) => app.log.warn(m), error: (m) => app.log.error(m) },
     );
     jobs.forwarding = forwardingService;
+    jobs.invoices = invoiceService;
     scheduler = new LifecycleJobScheduler(
       jobs,
       config.JOBS_INTERVAL_SECONDS * 1000,

@@ -29,7 +29,17 @@ import type {
   SiteTickerDto,
   SocialProvider,
   SupportTicketDto,
+  AbuseReportDto,
+  AbuseReportStatus,
+  CreateAbuseReportInput,
   TldPricingRuleDto,
+  IntroOfferDto,
+  RegistryData,
+  InvoiceDto,
+  InvoiceKind,
+  OrderTaxDto,
+  QuoteIntroDto,
+  UpsertIntroOfferInput,
   UpdateCouponInput,
   UpdateEmailPreferencesInput,
   UpdateSiteTickerInput,
@@ -64,6 +74,10 @@ import {
   type NewBulkJobInput,
   type BulkJobItemUpdate,
   summarizeBulkJob,
+  PaymentTaxRecord,
+  NewInvoiceInput,
+  formatInvoiceNumber,
+  abuseReference,
 } from './types.js';
 import type { BulkItemStatus, BulkJobDto, BulkJobItemDto, BulkJobKind } from '@zoiko/shared';
 import { DEFAULT_ADDON_RULES, type AddonPricingRuleRecord } from '../domain/addons.js';
@@ -813,6 +827,7 @@ export class MemoryStore implements Store {
     if (patch.lastName !== undefined) u.lastName = patch.lastName;
     if (patch.accountType !== undefined) u.accountType = patch.accountType;
     if (patch.companyName !== undefined) u.companyName = patch.companyName;
+    if (patch.taxId !== undefined) u.taxId = patch.taxId ?? undefined;
     if (patch.country !== undefined) u.country = patch.country;
     if (patch.phone !== undefined) u.phone = patch.phone;
     if (patch.secondaryPhone !== undefined) {
@@ -1032,9 +1047,17 @@ export class MemoryStore implements Store {
       expiresAt: input.expiresAt,
       consumedAt: null,
       createdAt: new Date().toISOString(),
+      intro: input.intro ?? null,
     };
     this.quotes.set(quote.quoteId, quote);
     return { ...quote };
+  }
+
+  async setQuoteRegistryData(tenantId: string, quoteId: string, data: RegistryData): Promise<QuoteDto | null> {
+    const q = this.quotes.get(quoteId);
+    if (!q || q.tenantId !== tenantId || q.consumedAt || Date.parse(q.expiresAt) <= Date.now()) return null;
+    q.registryData = { ...data };
+    return { ...q };
   }
 
   async getQuote(tenantId: string, quoteId: string): Promise<QuoteDto | null> {
@@ -1073,6 +1096,8 @@ export class MemoryStore implements Store {
       addonsTotalMinor: input.addonsTotalMinor ?? 0,
       couponCode: input.couponCode ?? null,
       discountMinor: input.discountMinor ?? 0,
+      taxMinor: input.taxMinor ?? 0,
+      tax: (input.tax ?? null) as OrderTaxDto | null,
       wholesaleTotalMinor: input.wholesaleTotalMinor ?? null,
       commissionBps: input.commissionBps ?? null,
       currency: input.currency,
@@ -1199,6 +1224,102 @@ export class MemoryStore implements Store {
     return [...this.pricingRules.values()]
       .sort((a, b) => (a.tld === '*' ? -1 : b.tld === '*' ? 1 : a.tld.localeCompare(b.tld)))
       .map((r) => ({ ...r }));
+  }
+
+  private introOffers = new Map<string, IntroOfferDto>();
+  private paymentTaxes = new Map<string, PaymentTaxRecord>();
+  private defaultPaymentMethods = new Map<string, string>();
+  private invoices: InvoiceDto[] = [];
+  private invoiceCounters = new Map<string, number>();
+
+  async issueInvoice(input: NewInvoiceInput): Promise<InvoiceDto> {
+    const existing = this.invoices.find((i) => i.orderId === input.orderId && i.kind === input.kind);
+    if (existing) return structuredClone(existing);
+    const now = new Date();
+    const year = now.getUTCFullYear();
+    const key = `${input.kind}:${year}`;
+    const next = (this.invoiceCounters.get(key) ?? 0) + 1;
+    this.invoiceCounters.set(key, next);
+    const inv: InvoiceDto = {
+      invoiceId: randomUUID(),
+      orderId: input.orderId,
+      kind: input.kind,
+      number: formatInvoiceNumber(input.kind, year, next),
+      issuedAt: now.toISOString(),
+      currency: input.currency,
+      subtotalMinor: input.subtotalMinor,
+      taxMinor: input.taxMinor,
+      totalMinor: input.totalMinor,
+      snapshot: structuredClone(input.snapshot),
+    };
+    this.invoices.push({ ...inv, tenantId: input.tenantId } as InvoiceDto & { tenantId: string });
+    return structuredClone(inv);
+  }
+
+  async getInvoice(tenantId: string, orderId: string, kind: InvoiceKind): Promise<InvoiceDto | null> {
+    const inv = this.invoices.find(
+      (i) => i.orderId === orderId && i.kind === kind && (i as InvoiceDto & { tenantId: string }).tenantId === tenantId,
+    );
+    if (!inv) return null;
+    const { tenantId: _t, ...rest } = inv as InvoiceDto & { tenantId: string };
+    return structuredClone(rest);
+  }
+
+  async listInvoicesForOrders(orderIds: string[]): Promise<InvoiceDto[]> {
+    return this.invoices
+      .filter((i) => orderIds.includes(i.orderId))
+      .map((i) => {
+        const { tenantId: _t, ...rest } = i as InvoiceDto & { tenantId: string };
+        return structuredClone(rest);
+      });
+  }
+
+  async getDefaultPaymentMethod(tenantId: string): Promise<string | null> {
+    return this.defaultPaymentMethods.get(tenantId) ?? null;
+  }
+
+  async setDefaultPaymentMethod(tenantId: string, paymentMethodId: string | null): Promise<void> {
+    if (paymentMethodId) this.defaultPaymentMethods.set(tenantId, paymentMethodId);
+    else this.defaultPaymentMethods.delete(tenantId);
+  }
+
+  async savePaymentTax(record: PaymentTaxRecord): Promise<void> {
+    this.paymentTaxes.set(record.paymentIntentId, structuredClone(record));
+  }
+
+  async getPaymentTax(paymentIntentId: string): Promise<PaymentTaxRecord | null> {
+    const r = this.paymentTaxes.get(paymentIntentId);
+    return r ? structuredClone(r) : null;
+  }
+
+  async setPaymentTaxTransaction(paymentIntentId: string, transactionId: string): Promise<void> {
+    const r = this.paymentTaxes.get(paymentIntentId);
+    if (r) r.transactionId = transactionId;
+  }
+
+  async listIntroOffers(): Promise<IntroOfferDto[]> {
+    return [...this.introOffers.values()].sort((a, b) => a.tld.localeCompare(b.tld)).map((o) => ({ ...o }));
+  }
+
+  async getIntroOffer(tld: string): Promise<IntroOfferDto | null> {
+    const o = this.introOffers.get(tld);
+    return o ? { ...o } : null;
+  }
+
+  async upsertIntroOffer(tld: string, input: UpsertIntroOfferInput, updatedBy: string): Promise<IntroOfferDto> {
+    const offer: IntroOfferDto = { tld, ...input, updatedBy, updatedAt: new Date().toISOString() };
+    this.introOffers.set(tld, offer);
+    return { ...offer };
+  }
+
+  async deleteIntroOffer(tld: string): Promise<boolean> {
+    return this.introOffers.delete(tld);
+  }
+
+  async countIntroRedemptions(tenantId: string, tld: string): Promise<number> {
+    return [...this.quotes.values()].filter(
+      (q) => q.tenantId === tenantId && q.tld === tld && q.consumedAt && q.intro?.applied,
+    ).length;
   }
 
   async upsertPricingRule(input: {
@@ -1564,6 +1685,45 @@ export class MemoryStore implements Store {
     if (!ticket) return null;
     ticket.status = status;
     return { ...ticket };
+  }
+
+  readonly abuseReports: AbuseReportDto[] = [];
+
+  async createAbuseReport(
+    input: Omit<CreateAbuseReportInput, 'website'> & { domainManaged: boolean; reporterIp: string | null },
+  ): Promise<AbuseReportDto> {
+    const now = new Date().toISOString();
+    const report: AbuseReportDto = {
+      reportId: randomUUID(),
+      reference: abuseReference(),
+      category: input.category,
+      domainName: input.domainName,
+      evidenceUrls: [...(input.evidenceUrls ?? [])],
+      description: input.description,
+      reporterName: input.reporterName?.trim() || null,
+      reporterEmail: input.reporterEmail,
+      reporterType: input.reporterType ?? 'public',
+      domainManaged: input.domainManaged,
+      status: 'OPEN',
+      adminNote: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.abuseReports.unshift(report);
+    return structuredClone(report);
+  }
+
+  async listAbuseReports(limit = 100): Promise<AbuseReportDto[]> {
+    return this.abuseReports.slice(0, limit).map((r) => structuredClone(r));
+  }
+
+  async updateAbuseReport(reportId: string, status: AbuseReportStatus, adminNote?: string | null): Promise<AbuseReportDto | null> {
+    const r = this.abuseReports.find((x) => x.reportId === reportId);
+    if (!r) return null;
+    r.status = status;
+    if (adminNote !== undefined) r.adminNote = adminNote;
+    r.updatedAt = new Date().toISOString();
+    return structuredClone(r);
   }
 
   async listCoupons(): Promise<CouponDto[]> {

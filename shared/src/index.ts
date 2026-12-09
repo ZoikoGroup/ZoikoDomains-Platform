@@ -697,8 +697,13 @@ export const UpdateProfileSchema = z
       .regex(/^(|\+?[0-9\s()-]{6,25})$/, 'Enter a valid secondary phone number')
       .optional(),
     defaultCurrency: z.enum(['USD', 'EUR', 'GBP', 'INR', 'CAD', 'AUD']).optional(),
+    taxId: z.string().trim().max(32).optional(),
   })
   .superRefine((val, ctx) => {
+    if (val.taxId) {
+      const taxIdError = validateTaxId(val.taxId, val.country);
+      if (taxIdError) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['taxId'], message: taxIdError });
+    }
     const localDigits = val.phoneNumber.replace(/\D/g, '');
     const bounds = getPhoneDigitBounds(val.phoneCountryCode ?? val.country, val.phoneDialCode);
     if (localDigits.length < bounds.min || localDigits.length > bounds.max) {
@@ -768,6 +773,8 @@ export interface AuthUser {
   lastName?: string;
   accountType?: 'personal' | 'business';
   companyName?: string;
+  /** VAT / GST / business tax ID, normalized (business accounts only). */
+  taxId?: string;
   country?: string;
   phone?: string;
   secondaryPhone?: string;
@@ -881,6 +888,62 @@ export interface SupportTicketDto {
   createdAt: string;
 }
 
+// ---------------------------------------------------------------------------
+// Public abuse reports (ICANN RAA 3.18): no account needed.
+// ---------------------------------------------------------------------------
+
+export const ABUSE_CATEGORIES = {
+  phishing: 'Phishing',
+  malware: 'Malware or malicious code',
+  spam: 'Spam',
+  fraud: 'Fraud or scam',
+  botnet: 'Botnet command and control',
+  trademark: 'Trademark or copyright infringement',
+  illegal_content: 'Other illegal content',
+  other: 'Something else',
+} as const;
+export type AbuseCategory = keyof typeof ABUSE_CATEGORIES;
+
+export const CreateAbuseReportSchema = z.object({
+  domainName: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .max(253)
+    .regex(/^(?=.{1,253}$)([a-z0-9-]{1,63}\.)+[a-z0-9-]{2,63}$/, 'Enter a domain name, like example.com'),
+  category: z.enum(Object.keys(ABUSE_CATEGORIES) as [AbuseCategory, ...AbuseCategory[]]),
+  description: z.string().trim().min(20, 'Describe the abuse (20+ characters)').max(5000),
+  evidenceUrls: z
+    .array(z.string().trim().url('Each evidence link must be a full URL').max(2000))
+    .max(10)
+    .default([]),
+  reporterName: z.string().trim().max(120).optional(),
+  reporterEmail: z.string().trim().email('Enter a valid email address').max(254),
+  reporterType: z.enum(['public', 'law_enforcement']).default('public'),
+  /** Honeypot: real people leave this empty. */
+  website: z.string().max(500).optional(),
+});
+export type CreateAbuseReportInput = z.infer<typeof CreateAbuseReportSchema>;
+
+export type AbuseReportStatus = 'OPEN' | 'IN_PROGRESS' | 'ACTIONED' | 'REJECTED';
+
+export interface AbuseReportDto {
+  reportId: string;
+  reference: string;
+  category: AbuseCategory;
+  domainName: string;
+  evidenceUrls: string[];
+  description: string;
+  reporterName: string | null;
+  reporterEmail: string;
+  reporterType: 'public' | 'law_enforcement';
+  domainManaged: boolean;
+  status: AbuseReportStatus;
+  adminNote: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface EmailPreferencesDto {
   mandatorySecurityAndBilling: true;
   domainRegistrationOn: boolean;
@@ -898,6 +961,16 @@ export interface EmailDeliveryHistoryItemDto {
   status: 'SENT' | 'SKIPPED_OPT_OUT' | 'DEV_NOOP' | 'FAILED';
   createdAt: string;
 }
+
+/** What an unsubscribe link turns off. Security, billing and legal notices are always sent. */
+export type UnsubscribeCategory = 'domain' | 'dns' | 'product' | 'all';
+
+export const UNSUBSCRIBE_CATEGORY_LABELS: Record<UnsubscribeCategory, string> = {
+  domain: 'domain registration confirmations',
+  dns: 'DNS & SSL change alerts',
+  product: 'product updates and offers',
+  all: 'all optional emails',
+};
 
 export const UpdateEmailPreferencesSchema = z.object({
   domainRegistrationOn: z.boolean(),
@@ -1028,7 +1101,49 @@ export interface QuoteDto {
   expiresAt: string;
   consumedAt: string | null;
   createdAt: string;
+  /** First-year intro price, when the TLD has an offer the customer qualifies for. */
+  intro?: QuoteIntroDto | null;
+  /** Registry eligibility answers (.us / .ca / .eu), set in the cart before payment. */
+  registryData?: RegistryData | null;
 }
+
+/**
+ * Intro offer on a quote. `applied` is true when the term is long enough and the first
+ * year is charged at `firstYearMinor`; otherwise `requiredYears` tells the cart how many
+ * years unlock it. Renewals are always at `renewalMinor`.
+ */
+export interface QuoteIntroDto {
+  applied: boolean;
+  firstYearMinor: number;
+  requiredYears: number;
+  savingsMinor: number;
+}
+
+export interface IntroOfferDto {
+  tld: string;
+  firstYearMinor: number;
+  currency: string;
+  /** Smallest term the admin wants; the system may require more to stay above cost. */
+  minYears: number;
+  newCustomersOnly: boolean;
+  startsAt: string | null;
+  endsAt: string | null;
+  active: boolean;
+  updatedBy: string | null;
+  updatedAt: string;
+}
+
+export const UpsertIntroOfferSchema = z.object({
+  firstYearMinor: z.number().int().min(0).max(1_000_000),
+  currency: z.string().regex(/^[A-Z]{3}$/).default('USD'),
+  minYears: z.number().int().min(1).max(10).default(1),
+  newCustomersOnly: z.boolean().default(true),
+  startsAt: z.string().datetime().nullable().default(null),
+  endsAt: z.string().datetime().nullable().default(null),
+  active: z.boolean().default(true),
+});
+
+export type UpsertIntroOfferInput = z.infer<typeof UpsertIntroOfferSchema>;
 
 export type OrderPaymentState = 'AUTHORIZED' | 'CAPTURED' | 'FAILED' | 'VOIDED' | 'REFUNDED';
 export type OrderFulfillmentState = 'PENDING' | 'CONFIRMED' | 'FAILED' | 'UNKNOWN';
@@ -1044,6 +1159,10 @@ export interface OrderDto {
   addonsTotalMinor: number;
   couponCode?: string | null;
   discountMinor?: number;
+  /** Tax charged on top of totalMinor (VAT/GST/sales tax). The card is charged totalMinor + taxMinor. */
+  taxMinor?: number;
+  /** Tax breakdown, customer tax ID and reverse-charge flag at the time of sale (for invoices). */
+  tax?: OrderTaxDto | null;
   wholesaleTotalMinor?: number | null;
   commissionBps?: number | null;
   currency: string;
@@ -1212,6 +1331,8 @@ export interface CouponValidationResultDto {
   discountMinor: number;
   finalTotalMinor: number;
   currency: string;
+  /** The discount was reduced so the order still covers its costs (margin guard). */
+  limitedByPriceFloor?: boolean;
 }
 
 export interface SiteTickerDto {
@@ -2106,6 +2227,28 @@ export const USD_DISPLAY_RATES: Record<string, number> = {
   AUD: 1.54,
 };
 
+export const DISPLAY_CURRENCIES = ['USD', 'EUR', 'GBP', 'INR', 'CAD', 'AUD'] as const;
+export type DisplayCurrency = (typeof DISPLAY_CURRENCIES)[number];
+
+/** Eurozone members and territories that use the euro. */
+const EURO_COUNTRIES = new Set([
+  'AT', 'BE', 'HR', 'CY', 'EE', 'FI', 'FR', 'DE', 'GR', 'IE', 'IT', 'LV', 'LT', 'LU', 'MT', 'NL', 'PT', 'SK', 'SI', 'ES',
+  'AD', 'MC', 'SM', 'VA', 'ME', 'XK', 'GF', 'GP', 'MQ', 'YT', 'RE', 'BL', 'MF', 'PM', 'AX',
+]);
+const COUNTRY_CURRENCY: Record<string, DisplayCurrency> = {
+  GB: 'GBP', IM: 'GBP', JE: 'GBP', GG: 'GBP',
+  IN: 'INR',
+  CA: 'CAD',
+  AU: 'AUD', NF: 'AUD', CX: 'AUD', CC: 'AUD',
+};
+
+/** Display currency for an ISO 3166-1 alpha-2 country; USD where we have no local currency. */
+export function currencyForCountry(country?: string | null): DisplayCurrency {
+  const cc = (country ?? '').trim().toUpperCase();
+  if (EURO_COUNTRIES.has(cc)) return 'EUR';
+  return COUNTRY_CURRENCY[cc] ?? 'USD';
+}
+
 export function formatMoneyMinor(amountMinor: number, currency = 'USD'): string {
   const value = (amountMinor / 100).toFixed(2);
   if (currency === 'USD') return `$${value}`;
@@ -2243,3 +2386,268 @@ export const SetParkingSchema = z.object({
   /** Replace existing website records (A/AAAA/CNAME) at @ and www. */
   replaceExisting: z.boolean().default(false),
 });
+
+// ---------------------------------------------------------------------------
+// Tax (VAT / GST / sales tax). Amounts are calculated by Stripe Tax on the final,
+// discounted price and added on top (tax-exclusive pricing).
+// ---------------------------------------------------------------------------
+
+const EU_VAT_PREFIX: Record<string, string> = {
+  AT: 'AT', BE: 'BE', BG: 'BG', HR: 'HR', CY: 'CY', CZ: 'CZ', DK: 'DK', EE: 'EE', FI: 'FI', FR: 'FR',
+  DE: 'DE', GR: 'EL', HU: 'HU', IE: 'IE', IT: 'IT', LV: 'LV', LT: 'LT', LU: 'LU', MT: 'MT', NL: 'NL',
+  PL: 'PL', PT: 'PT', RO: 'RO', SK: 'SK', SI: 'SI', ES: 'ES', SE: 'SE',
+};
+
+interface TaxIdRule {
+  /** Stripe tax ID type sent with the calculation (drives reverse charge / B2B rules). */
+  type: string;
+  label: string;
+  pattern: RegExp;
+  example: string;
+}
+
+const TAX_ID_RULES: Record<string, TaxIdRule> = {
+  GB: { type: 'gb_vat', label: 'VAT number', pattern: /^GB(\d{9}|\d{12})$/, example: 'GB123456789' },
+  IN: { type: 'in_gst', label: 'GSTIN', pattern: /^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/, example: '27AAPFU0939F1ZV' },
+  AU: { type: 'au_abn', label: 'ABN', pattern: /^\d{11}$/, example: '12345678912' },
+  NZ: { type: 'nz_gst', label: 'GST number', pattern: /^\d{8,9}$/, example: '123456789' },
+  CA: { type: 'ca_bn', label: 'Business number', pattern: /^\d{9}$/, example: '123456789' },
+  CH: { type: 'ch_vat', label: 'VAT number', pattern: /^CHE\d{9}(MWST|TVA|IVA)$/, example: 'CHE123456789MWST' },
+  NO: { type: 'no_vat', label: 'VAT number', pattern: /^\d{9}MVA$/, example: '123456789MVA' },
+  SG: { type: 'sg_gst', label: 'GST registration number', pattern: /^([A-Z]\d{8}[A-Z]|\d{9}[A-Z])$/, example: 'M12345678X' },
+  ZA: { type: 'za_vat', label: 'VAT number', pattern: /^4\d{9}$/, example: '4123456789' },
+  AE: { type: 'ae_trn', label: 'TRN', pattern: /^\d{15}$/, example: '123456789012345' },
+  SA: { type: 'sa_vat', label: 'VAT number', pattern: /^3\d{14}$/, example: '312345678901233' },
+  US: { type: 'us_ein', label: 'EIN', pattern: /^\d{9}$/, example: '123456789' },
+};
+
+/** Normalize a tax ID as typed (spaces, dots, dashes removed; upper case). */
+export function normalizeTaxId(raw: string): string {
+  return raw.replace(/[\s.\-]/g, '').toUpperCase();
+}
+
+/** The tax ID rule for a billing country, or null when we only store it for invoices. */
+export function taxIdRuleForCountry(country?: string | null): TaxIdRule | null {
+  const cc = (country ?? '').trim().toUpperCase();
+  const prefix = EU_VAT_PREFIX[cc];
+  if (prefix) {
+    return { type: 'eu_vat', label: 'VAT number', pattern: new RegExp(`^${prefix}[0-9A-Z]{8,12}$`), example: `${prefix}123456789` };
+  }
+  return TAX_ID_RULES[cc] ?? null;
+}
+
+/** Returns an error message, or null when the tax ID is acceptable for the country. */
+export function validateTaxId(raw: string, country?: string | null): string | null {
+  const value = normalizeTaxId(raw);
+  if (!value) return null;
+  if (value.length < 4 || value.length > 20 || !/^[0-9A-Z]+$/.test(value)) return 'Enter a valid tax ID';
+  const rule = taxIdRuleForCountry(country);
+  if (rule && !rule.pattern.test(value)) return `Enter a valid ${rule.label} (for example ${rule.example})`;
+  return null;
+}
+
+export interface TaxLineDto {
+  /** e.g. "VAT", "GST", "IGST", "Sales tax". */
+  displayName: string;
+  /** Percentage as a string, e.g. "20" or "18". */
+  percentage: string;
+  country: string | null;
+  state: string | null;
+  amountMinor: number;
+  taxableAmountMinor: number;
+  /** standard_rated, reverse_charge, not_collecting, zero_rated, ... */
+  taxabilityReason: string;
+}
+
+export type InvoiceKind = 'INVOICE' | 'CREDIT_NOTE';
+
+/** Everything printed on an invoice, frozen when it is issued. */
+export interface InvoiceSnapshot {
+  seller: { legalName: string; address: string | null; taxIds: string[] };
+  buyer: {
+    name: string;
+    companyName: string | null;
+    email: string;
+    addressLines: string[];
+    country: string | null;
+    taxId: string | null;
+  };
+  lines: Array<{ description: string; detail: string | null; amountMinor: number }>;
+  taxLines: Array<{ label: string; amountMinor: number }>;
+  reverseCharge: boolean;
+  orderReference: string;
+  paymentReference: string | null;
+  /** Credit notes: the invoice being credited. */
+  creditsInvoiceNumber: string | null;
+}
+
+export interface InvoiceDto {
+  invoiceId: string;
+  orderId: string;
+  kind: InvoiceKind;
+  number: string;
+  issuedAt: string;
+  currency: string;
+  subtotalMinor: number;
+  taxMinor: number;
+  totalMinor: number;
+  snapshot: InvoiceSnapshot;
+}
+
+/** A card saved on the customer's Stripe account (no card numbers ever reach our servers). */
+export interface SavedCardDto {
+  paymentMethodId: string;
+  brand: string;
+  last4: string;
+  expMonth: number;
+  expYear: number;
+  /** Used for automatic renewals. */
+  isDefault: boolean;
+}
+
+export interface OrderTaxDto {
+  lines: TaxLineDto[];
+  reverseCharge: boolean;
+  customerTaxId: string | null;
+  customerCountry: string | null;
+  calculationId: string | null;
+}
+
+export interface TaxSummaryDto {
+  /** stripe: calculated by Stripe Tax. off: tax collection is disabled. */
+  mode: 'stripe' | 'off';
+  subtotalMinor: number;
+  taxMinor: number;
+  totalMinor: number;
+  currency: string;
+  lines: TaxLineDto[];
+  /** B2B supply where the customer accounts for the tax (EU/UK VAT reverse charge). */
+  reverseCharge: boolean;
+  customerTaxId: string | null;
+}
+
+// ---------------------------------------------------------------------------
+// Registry eligibility (TLD-specific rules). Field names and codes verified against the
+// Openprovider API: .ca legal_type is domain data; .us nexus/purpose and .eu citizenship
+// are stored on the registrant contact; .de needs its DNS zone before registration.
+// ---------------------------------------------------------------------------
+
+export const US_NEXUS_CATEGORIES = {
+  C11: 'US citizen',
+  C12: 'US permanent resident',
+  C21: 'US organization (incorporated in the US)',
+  C31: 'Foreign organization that regularly does business in the US',
+  C32: 'Foreign organization with an office or property in the US',
+} as const;
+
+export const US_PURPOSES = {
+  P1: 'Business use for profit',
+  P2: 'Non-profit, club, association or religious organization',
+  P3: 'Personal use',
+  P4: 'Educational purposes',
+  P5: 'Government purposes',
+} as const;
+
+export const CA_LEGAL_TYPES = {
+  CCT: 'Canadian citizen',
+  RES: 'Permanent resident of Canada',
+  CCO: 'Corporation (Canada or a Canadian province or territory)',
+  PRT: 'Partnership registered in Canada',
+  TRD: 'Canadian trade union',
+  TRS: 'Trust established in Canada',
+  ASS: 'Canadian unincorporated association',
+  EDU: 'Canadian educational institution',
+  HOP: 'Canadian hospital',
+  LAM: 'Canadian library, archive or museum',
+  PLT: 'Canadian political party',
+  GOV: 'Government or government entity in Canada',
+  ABO: 'Aboriginal Peoples indigenous to Canada',
+  INB: 'Indian Band recognized by the Indian Act of Canada',
+  LGR: 'Legal representative of a Canadian citizen or permanent resident',
+  OMK: 'Official mark registered in Canada',
+  TDM: 'Trade-mark registered in Canada (by a non-Canadian owner)',
+  MAJ: 'His Majesty the King',
+} as const;
+
+const EU_MEMBER_STATES = new Set([
+  'AT', 'BE', 'BG', 'HR', 'CY', 'CZ', 'DK', 'EE', 'FI', 'FR', 'DE', 'GR', 'HU', 'IE', 'IT', 'LV', 'LT', 'LU',
+  'MT', 'NL', 'PL', 'PT', 'RO', 'SK', 'SI', 'ES', 'SE',
+]);
+/** .eu: residents of the EU and the EEA (Iceland, Liechtenstein, Norway) qualify. */
+const EU_EEA = new Set([...EU_MEMBER_STATES, 'IS', 'LI', 'NO']);
+
+export const RegistryDataSchema = z.object({
+  usNexusCategory: z.enum(Object.keys(US_NEXUS_CATEGORIES) as [keyof typeof US_NEXUS_CATEGORIES]).optional(),
+  usPurpose: z.enum(Object.keys(US_PURPOSES) as [keyof typeof US_PURPOSES]).optional(),
+  caLegalType: z.enum(Object.keys(CA_LEGAL_TYPES) as [keyof typeof CA_LEGAL_TYPES]).optional(),
+  /** .eu for individuals living outside the EU/EEA: country of EU citizenship. */
+  euCitizenship: z.string().trim().toUpperCase().length(2).optional(),
+});
+export type RegistryData = z.infer<typeof RegistryDataSchema>;
+
+export type RegistryRule = 'us' | 'ca' | 'eu' | 'de';
+
+/** Which registry rule applies to a domain (by its last label), if any. */
+export function registryRuleFor(domainOrTld: string): RegistryRule | null {
+  const last = domainOrTld.trim().toLowerCase().replace(/\.$/, '').split('.').pop() ?? '';
+  return last === 'us' || last === 'ca' || last === 'eu' || last === 'de' ? last : null;
+}
+
+/** Plain-language summary shown in search results and the cart. */
+export const REGISTRY_RULE_SUMMARY: Record<RegistryRule, string> = {
+  us: '.us requires a US connection (nexus) and the intended purpose.',
+  ca: '.ca requires Canadian presence: choose your legal type (e.g. Canadian citizen or corporation).',
+  eu: '.eu is only for residents of the EU/EEA, or EU citizens living abroad.',
+  de: '.de is registered with working nameservers; we set up DNS automatically.',
+};
+
+export interface RegistrantProfile {
+  country?: string | null;
+  accountType?: 'personal' | 'business' | null;
+  companyName?: string | null;
+}
+
+/**
+ * Problems that would make the registry reject this registrant, in plain language.
+ * An empty list means the registration can go ahead.
+ */
+export function checkRegistryEligibility(domain: string, profile: RegistrantProfile, data: RegistryData | null | undefined): string[] {
+  const rule = registryRuleFor(domain);
+  const country = (profile.country ?? '').trim().toUpperCase();
+  const business = profile.accountType === 'business';
+  const d = data ?? {};
+  const errors: string[] = [];
+  if (rule === 'us') {
+    if (!d.usNexusCategory) errors.push('Choose your connection to the United States (nexus) for .us.');
+    if (!d.usPurpose) errors.push('Choose how the .us domain will be used.');
+    if (d.usNexusCategory && ['C11', 'C12'].includes(d.usNexusCategory) && business) {
+      errors.push('A business account must use an organization nexus (C21, C31 or C32) for .us.');
+    }
+    if (d.usNexusCategory && ['C21', 'C31', 'C32'].includes(d.usNexusCategory) && !business) {
+      errors.push('Organization nexus categories need a business account with a company name.');
+    }
+  } else if (rule === 'ca') {
+    const t = d.caLegalType;
+    if (!t) {
+      errors.push('Choose your Canadian legal type for .ca.');
+    } else {
+      const individual = ['CCT', 'RES', 'ABO', 'LGR'].includes(t);
+      if (!individual && !(profile.companyName ?? '').trim()) {
+        errors.push(`${CA_LEGAL_TYPES[t]} needs a business account with the organization's legal name.`);
+      }
+      // Citizens may live abroad and trade-mark owners may be foreign; everyone else must be in Canada.
+      if (!['CCT', 'TDM'].includes(t) && country !== 'CA') {
+        errors.push('.ca requires a Canadian address for this legal type. Update your billing address or choose another domain.');
+      }
+    }
+  } else if (rule === 'eu') {
+    if (!EU_EEA.has(country)) {
+      if (business) {
+        errors.push('.eu is only available to organizations established in the EU or EEA.');
+      } else if (!d.euCitizenship || !EU_MEMBER_STATES.has(d.euCitizenship)) {
+        errors.push('.eu needs an address in the EU/EEA, or select the EU country you are a citizen of.');
+      }
+    }
+  }
+  return errors;
+}

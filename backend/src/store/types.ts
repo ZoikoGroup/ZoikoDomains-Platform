@@ -37,7 +37,19 @@ import type {
   SiteTickerDto,
   SocialProvider,
   SupportTicketDto,
+  AbuseReportDto,
+  AbuseReportStatus,
+  CreateAbuseReportInput,
   TldPricingRuleDto,
+  IntroOfferDto,
+  RegistryData,
+  InvoiceDto,
+  InvoiceKind,
+  InvoiceSnapshot,
+  OrderTaxDto,
+  TaxSummaryDto,
+  QuoteIntroDto,
+  UpsertIntroOfferInput,
   UpdateCouponInput,
   UpdateEmailPreferencesInput,
   UpdateSiteTickerInput,
@@ -177,6 +189,8 @@ export interface CreateUserInput {
 }
 
 export interface UpdateUserPatch {
+  /** null clears it (personal accounts). */
+  taxId?: string | null;
   passwordHash?: string;
   tenantId?: string;
   customerId?: string;
@@ -227,6 +241,42 @@ export interface StoredOtpChallenge {
   createdAt: string;
 }
 
+/** ZD-ABU-7K2Q9X: unguessable reference given to the reporter. */
+export function abuseReference(): string {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const bytes = crypto.getRandomValues(new Uint8Array(8));
+  return `ZD-ABU-${Array.from(bytes, (b) => alphabet[b % alphabet.length]).join('')}`;
+}
+
+/** INV-2026-000042 / CN-2026-000003 */
+export function formatInvoiceNumber(kind: InvoiceKind, year: number, n: number): string {
+  return `${kind === 'INVOICE' ? 'INV' : 'CN'}-${year}-${String(n).padStart(6, '0')}`;
+}
+
+export interface NewInvoiceInput {
+  tenantId: string;
+  orderId: string;
+  kind: InvoiceKind;
+  currency: string;
+  subtotalMinor: number;
+  taxMinor: number;
+  totalMinor: number;
+  snapshot: InvoiceSnapshot;
+}
+
+/** The tax calculated for one card authorization, split per quote. */
+export interface PaymentTaxRecord {
+  paymentIntentId: string;
+  tenantId: string;
+  calculationId: string | null;
+  currency: string;
+  subtotalMinor: number;
+  taxMinor: number;
+  perQuote: Record<string, { netMinor: number; taxMinor: number }>;
+  summary: TaxSummaryDto & { customerCountry: string | null };
+  transactionId: string | null;
+}
+
 export interface NewQuoteInput {
   tenantId: string;
   userId: string;
@@ -247,6 +297,7 @@ export interface NewQuoteInput {
   sponsorId: string;
   quoteHash: string;
   expiresAt: string;
+  intro?: QuoteIntroDto | null;
 }
 
 export interface NewOrderInput {
@@ -269,6 +320,8 @@ export interface NewOrderInput {
   stripePaymentMethodId?: string | null;
   couponCode?: string | null;
   discountMinor?: number;
+  taxMinor?: number;
+  tax?: OrderTaxDto | null;
 }
 
 export interface NewNotificationInput {
@@ -530,6 +583,8 @@ export interface Store {
   // Quotes & orders
   createQuote(input: NewQuoteInput): Promise<QuoteDto>;
   getQuote(tenantId: string, quoteId: string): Promise<QuoteDto | null>;
+  /** Save registry answers on an open (unconsumed, unexpired) quote. */
+  setQuoteRegistryData(tenantId: string, quoteId: string, data: RegistryData): Promise<QuoteDto | null>;
   consumeQuote(tenantId: string, quoteId: string): Promise<QuoteDto | null>;
   findOrderByKey(tenantId: string, idempotencyKey: string): Promise<OrderDto | null>;
   createOrder(input: NewOrderInput): Promise<{ order: OrderDto; created: boolean }>;
@@ -556,6 +611,25 @@ export interface Store {
 
   // Admin: pricing, oversight & audit log
   listPricingRules(): Promise<TldPricingRuleDto[]>;
+  listIntroOffers(): Promise<IntroOfferDto[]>;
+  savePaymentTax(record: PaymentTaxRecord): Promise<void>;
+  /**
+   * Issue the invoice / credit note for an order with the next gap-free number for its year.
+   * Idempotent: returns the existing document when one was already issued.
+   */
+  issueInvoice(input: NewInvoiceInput): Promise<InvoiceDto>;
+  getInvoice(tenantId: string, orderId: string, kind: InvoiceKind): Promise<InvoiceDto | null>;
+  listInvoicesForOrders(orderIds: string[]): Promise<InvoiceDto[]>;
+  /** Card chosen for automatic renewals (a Stripe PaymentMethod ID), or null. */
+  getDefaultPaymentMethod(tenantId: string): Promise<string | null>;
+  setDefaultPaymentMethod(tenantId: string, paymentMethodId: string | null): Promise<void>;
+  getPaymentTax(paymentIntentId: string): Promise<PaymentTaxRecord | null>;
+  setPaymentTaxTransaction(paymentIntentId: string, transactionId: string): Promise<void>;
+  getIntroOffer(tld: string): Promise<IntroOfferDto | null>;
+  upsertIntroOffer(tld: string, input: UpsertIntroOfferInput, updatedBy: string): Promise<IntroOfferDto>;
+  deleteIntroOffer(tld: string): Promise<boolean>;
+  /** Consumed quotes in this workspace for `tld` that had the intro price applied. */
+  countIntroRedemptions(tenantId: string, tld: string): Promise<number>;
   listAddonPricingRules(): Promise<AddonPricingRuleRecord[]>;
   updateAddonPricingRule(
     addonKey: AddonKey,
@@ -650,6 +724,13 @@ export interface Store {
     ticketId: string,
     status: SupportTicketDto['status'],
   ): Promise<(SupportTicketDto & { tenantId: string; userId: string }) | null>;
+
+  // Public abuse reports
+  createAbuseReport(
+    input: Omit<CreateAbuseReportInput, 'website'> & { domainManaged: boolean; reporterIp: string | null },
+  ): Promise<AbuseReportDto>;
+  listAbuseReports(limit?: number): Promise<AbuseReportDto[]>;
+  updateAbuseReport(reportId: string, status: AbuseReportStatus, adminNote?: string | null): Promise<AbuseReportDto | null>;
 
   // Coupons
   listCoupons(): Promise<CouponDto[]>;

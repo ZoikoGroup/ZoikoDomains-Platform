@@ -13,6 +13,8 @@ import type {
   TldPricingRuleDto,
   UpdateCouponInput,
   UpdateSiteTickerInput,
+  IntroOfferDto,
+  UpsertIntroOfferInput,
 } from '@zoiko/shared';
 import type { ManagedDomainDto, OperationDto } from './domain-api';
 
@@ -276,4 +278,67 @@ export async function deleteAdminTicker(): Promise<SiteTickerDto> {
 
 export async function fetchAdminReports(days = 30): Promise<AdminReportsDto> {
   return adminFetch<AdminReportsDto>(`/admin/reports?days=${days}`, {}, 'Unable to load reports');
+}
+
+export interface IntroOfferPreviewDto {
+  tld: string;
+  currency: string;
+  wholesaleUnitMinor: number;
+  retailUnitMinor: number;
+  /** Shortest term that stays above cost; null = no term up to 10 years does. */
+  requiredYears: number | null;
+  terms: Array<{ years: number; chargeMinor: number; floorMinor: number; marginMinor: number }>;
+}
+
+export async function fetchIntroOffers(): Promise<IntroOfferDto[]> {
+  const data = await adminFetch<{ offers: IntroOfferDto[] }>('/admin/intro-offers', {}, 'Unable to load intro offers');
+  return data.offers;
+}
+
+export async function previewIntroOffer(tld: string, firstYearMinor: number, minYears: number): Promise<IntroOfferPreviewDto> {
+  const qs = new URLSearchParams({ firstYearMinor: String(firstYearMinor), minYears: String(minYears) });
+  return adminFetch<IntroOfferPreviewDto>(
+    `/admin/intro-offers/${encodeURIComponent(tld)}/preview?${qs.toString()}`,
+    {},
+    'Unable to preview intro offer',
+  );
+}
+
+export async function saveIntroOffer(tld: string, input: Partial<UpsertIntroOfferInput> & { firstYearMinor: number }): Promise<IntroOfferDto> {
+  const data = await adminFetch<{ offer: IntroOfferDto }>(
+    `/admin/intro-offers/${encodeURIComponent(tld)}`,
+    { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) },
+    'Unable to save intro offer',
+  );
+  return data.offer;
+}
+
+export async function deleteIntroOffer(tld: string): Promise<void> {
+  await adminFetch<{ deleted: boolean }>(
+    `/admin/intro-offers/${encodeURIComponent(tld)}`,
+    { method: 'DELETE' },
+    'Unable to delete intro offer',
+  );
+}
+
+export async function fetchAbuseReports(): Promise<import('@zoiko/shared').AbuseReportDto[]> {
+  const data = await adminFetch<{ reports: import('@zoiko/shared').AbuseReportDto[] }>('/admin/abuse-reports', {}, 'Unable to load abuse reports');
+  return data.reports;
+}
+
+export async function updateAbuseReport(
+  reportId: string,
+  status: import('@zoiko/shared').AbuseReportStatus,
+  adminNote?: string,
+): Promise<import('@zoiko/shared').AbuseReportDto> {
+  const data = await adminFetch<{ report: import('@zoiko/shared').AbuseReportDto }>(
+    `/admin/abuse-reports/${encodeURIComponent(reportId)}`,
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(adminNote === undefined ? { status } : { status, adminNote: adminNote.trim() || null }),
+    },
+    'Unable to update abuse report',
+  );
+  return data.report;
 }

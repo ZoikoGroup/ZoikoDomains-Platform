@@ -1,7 +1,21 @@
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { Resend } from 'resend';
+import type { UnsubscribeCategory } from '@zoiko/shared';
 import type { Store } from '../store/types.js';
 
+/** Optional (marketing / non-essential) emails and the preference that turns each off. */
+const OPTIONAL_EVENT_CATEGORY: Partial<Record<EmailEventKey, Exclude<UnsubscribeCategory, 'all'>>> = {
+  'domain.registered': 'domain',
+  'dns.zone_changed': 'dns',
+  'product.updates': 'product',
+};
+
+/** Placeholder replaced per recipient with their signed unsubscribe link. */
+const UNSUBSCRIBE_PLACEHOLDER = '__ZD_UNSUBSCRIBE_URL__';
+
 export type EmailEventKey =
+  | 'abuse.report_received'
+  | 'abuse.report_alert'
   | 'auth.signup_otp'
   | 'auth.password_reset_otp'
   | 'auth.password_changed'
@@ -96,6 +110,8 @@ export interface EmailSendPayload {
   subject: string;
   html: string;
   text: string;
+  /** Extra headers, e.g. List-Unsubscribe / List-Unsubscribe-Post (RFC 8058). */
+  headers?: Record<string, string>;
 }
 
 export interface EmailTransport {
@@ -117,6 +133,7 @@ class ResendTransport implements EmailTransport {
       subject: payload.subject,
       html: payload.html,
       text: payload.text,
+      ...(payload.headers ? { headers: payload.headers } : {}),
     });
     if (error) {
       return { id: null, error: error.message };
@@ -141,6 +158,10 @@ export interface EmailServiceOptions {
   appUrl: string;
   strictOtp?: boolean;
   transport?: EmailTransport | null;
+  /** Signs unsubscribe links (32+ chars). Without it links only work until the server restarts. */
+  unsubscribeSecret?: string;
+  /** Public API base for the one-click POST, e.g. https://app.example.com/api/v1 */
+  apiPublicUrl?: string;
 }
 
 export class EmailService {
@@ -149,6 +170,8 @@ export class EmailService {
   private readonly replyTo: string;
   private readonly appUrl: string;
   private readonly strictOtp: boolean;
+  private readonly unsubscribeKey: Buffer;
+  private readonly apiPublicUrl: string;
 
   constructor(
     private readonly store: Store,
@@ -158,6 +181,10 @@ export class EmailService {
     this.replyTo = opts.replyTo;
     this.appUrl = opts.appUrl.replace(/\/$/, '');
     this.strictOtp = Boolean(opts.strictOtp);
+    this.unsubscribeKey = opts.unsubscribeSecret
+      ? createHmac('sha256', 'zoiko-unsubscribe').update(opts.unsubscribeSecret).digest()
+      : randomBytes(32);
+    this.apiPublicUrl = (opts.apiPublicUrl ?? `${this.appUrl}/api/v1`).replace(/\/$/, '');
     if (opts.transport !== undefined) {
       this.transport = opts.transport;
     } else if (opts.apiKey && opts.apiKey.trim().length > 0) {
@@ -169,6 +196,55 @@ export class EmailService {
 
   isConfigured(): boolean {
     return Boolean(this.transport);
+  }
+
+  // ------------------------------------------------------------------ unsubscribe
+
+  /** Signed, non-expiring token: <userId>.<category>.<hmac>. Only turns emails off. */
+  createUnsubscribeToken(userId: string, category: UnsubscribeCategory): string {
+    const body = `${Buffer.from(userId).toString('base64url')}.${category}`;
+    const mac = createHmac('sha256', this.unsubscribeKey).update(body).digest('base64url').slice(0, 32);
+    return `${body}.${mac}`;
+  }
+
+  verifyUnsubscribeToken(token: string): { userId: string; category: UnsubscribeCategory } | null {
+    const parts = token.split('.');
+    if (parts.length !== 3) return null;
+    const [uid, category, mac] = parts as [string, string, string];
+    if (!['domain', 'dns', 'product', 'all'].includes(category)) return null;
+    const expected = createHmac('sha256', this.unsubscribeKey).update(`${uid}.${category}`).digest('base64url').slice(0, 32);
+    const a = Buffer.from(mac);
+    const b = Buffer.from(expected);
+    if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
+    const userId = Buffer.from(uid, 'base64url').toString('utf8');
+    return userId ? { userId, category: category as UnsubscribeCategory } : null;
+  }
+
+  unsubscribeUrls(userId: string, category: UnsubscribeCategory): { page: string; oneClick: string } {
+    const token = encodeURIComponent(this.createUnsubscribeToken(userId, category));
+    return {
+      page: `${this.appUrl}/unsubscribe?token=${token}`,
+      oneClick: `${this.apiPublicUrl}/email/unsubscribe?token=${token}`,
+    };
+  }
+
+  /** Apply an unsubscribe. Security, billing and legal notices cannot be turned off. */
+  async unsubscribe(token: string, widenTo?: 'all'): Promise<{ category: UnsubscribeCategory } | null> {
+    const verified = this.verifyUnsubscribeToken(token);
+    if (!verified) return null;
+    // Any valid link of this person may widen to "all optional emails" (only ever turns mail off).
+    const parsed = widenTo ? { ...verified, category: widenTo } : verified;
+    const user = await this.store.findUserById(parsed.userId);
+    if (!user) return null;
+    const current = await this.store.getEmailPreferences(parsed.userId);
+    const all = parsed.category === 'all';
+    await this.store.upsertEmailPreferences(parsed.userId, {
+      domainRegistrationOn: all || parsed.category === 'domain' ? false : current.domainRegistrationOn,
+      dnsAndSslAlertsOn: all || parsed.category === 'dns' ? false : current.dnsAndSslAlertsOn,
+      productUpdatesOn: all || parsed.category === 'product' ? false : current.productUpdatesOn,
+      ...(current.loginAlertsOn !== undefined ? { loginAlertsOn: current.loginAlertsOn } : {}),
+    });
+    return { category: parsed.category };
   }
 
   private async shouldSend(userId: string | undefined, eventKey: EmailEventKey): Promise<boolean> {
@@ -228,7 +304,8 @@ export class EmailService {
       : '';
 
     const prefsLink = input.isOptional
-      ? ` &middot; <a href="${esc(`${this.appUrl}/account?tab=notifications`)}" style="color:#3f6212;text-decoration:underline;">Manage email preferences</a>`
+      ? ` &middot; <a href="${UNSUBSCRIBE_PLACEHOLDER}" style="color:#3f6212;text-decoration:underline;">Unsubscribe</a>` +
+        ` &middot; <a href="${esc(`${this.appUrl}/account?tab=notifications`)}" style="color:#3f6212;text-decoration:underline;">Manage email preferences</a>`
       : '';
 
     return `<!DOCTYPE html>
@@ -324,14 +401,33 @@ export class EmailService {
       return;
     }
 
+    // Optional emails carry a working unsubscribe link and the one-click header
+    // (CAN-SPAM / PECR, and Gmail/Yahoo bulk-sender rules).
+    const category = OPTIONAL_EVENT_CATEGORY[input.eventKey];
+    let html = input.html;
+    let text = input.text;
+    let headers: Record<string, string> | undefined;
+    if (category && input.userId) {
+      const urls = this.unsubscribeUrls(input.userId, category);
+      html = html.split(UNSUBSCRIBE_PLACEHOLDER).join(esc(urls.page));
+      text = `${text}\n\nUnsubscribe: ${urls.page}`;
+      headers = {
+        'List-Unsubscribe': `<${urls.oneClick}>, <mailto:${this.replyTo}?subject=unsubscribe>`,
+        'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+      };
+    } else {
+      html = html.split(UNSUBSCRIBE_PLACEHOLDER).join(esc(`${this.appUrl}/account?tab=notifications`));
+    }
+
     try {
       const result = await this.transport.send({
         from: this.from,
         to: input.to,
         replyTo: this.replyTo,
         subject: input.subject,
-        html: input.html,
-        text: input.text,
+        html,
+        text,
+        ...(headers ? { headers } : {}),
       });
 
       if (result.error) {
@@ -1260,6 +1356,81 @@ export class EmailService {
       subject: emailSubject,
       html,
       text,
+    });
+  }
+
+  /** Acknowledges a public abuse report to whoever sent it (no account needed). */
+  async sendAbuseReportAcknowledgement(input: {
+    to: string;
+    name: string | null;
+    reference: string;
+    domainName: string;
+    category: string;
+  }): Promise<void> {
+    const bodyHtml = `<p style="margin:0 0 12px;">Hi ${esc(input.name || 'there')},</p>
+      <p style="margin:0 0 12px;">Thank you for your report. Our abuse team reviews every report, and we may contact you if we need more information.</p>
+      <p style="margin:0;">Quote reference <strong>${esc(input.reference)}</strong> if you write to us about it.</p>`;
+    const html = this.renderZoikoEmailLayout({
+      layout: 'L2',
+      preheader: `Abuse report ${input.reference} received.`,
+      heading: 'Abuse report received',
+      bodyHtml,
+      details: [
+        { label: 'Reference', value: input.reference, mono: true },
+        { label: 'Domain', value: input.domainName, mono: true },
+        { label: 'Category', value: input.category },
+      ],
+      ctaLabel: 'Abuse policy',
+      ctaUrl: `${this.appUrl}/abuse`,
+    });
+    await this.dispatch({
+      userId: null,
+      to: input.to,
+      eventKey: 'abuse.report_received',
+      subject: `Abuse report received (${input.reference}) — Zoiko Domains`,
+      html,
+      text: `We received your abuse report ${input.reference} about ${input.domainName} (${input.category}). Our abuse team reviews every report.`,
+    });
+  }
+
+  /** Alerts the abuse team inbox about a new public report. */
+  async sendAbuseReportAlert(input: {
+    to: string;
+    reference: string;
+    domainName: string;
+    category: string;
+    reporterEmail: string;
+    reporterType: string;
+    domainManaged: boolean;
+    description: string;
+    evidenceUrls: string[];
+  }): Promise<void> {
+    const urgent = input.reporterType === 'law_enforcement';
+    const bodyHtml = `<p style="margin:0 0 12px;">${urgent ? '<strong>Law enforcement report: respond within 24 hours.</strong> ' : ''}A new abuse report was submitted.</p>
+      <p style="margin:0;white-space:pre-wrap;">${esc(input.description)}</p>`;
+    const html = this.renderZoikoEmailLayout({
+      layout: 'L2',
+      preheader: `${input.reference}: ${input.category} on ${input.domainName}`,
+      heading: urgent ? 'Urgent abuse report' : 'New abuse report',
+      bodyHtml,
+      details: [
+        { label: 'Reference', value: input.reference, mono: true },
+        { label: 'Domain', value: input.domainName, mono: true },
+        { label: 'Registered with us', value: input.domainManaged ? 'Yes' : 'No' },
+        { label: 'Category', value: input.category },
+        { label: 'Reporter', value: `${input.reporterEmail} (${input.reporterType})` },
+        ...input.evidenceUrls.map((u, i) => ({ label: `Evidence ${i + 1}`, value: u })),
+      ],
+      ctaLabel: 'Open abuse queue',
+      ctaUrl: `${this.appUrl}/admin?tab=abuse`,
+    });
+    await this.dispatch({
+      userId: null,
+      to: input.to,
+      eventKey: 'abuse.report_alert',
+      subject: `${urgent ? '[URGENT] ' : ''}Abuse report ${input.reference}: ${input.category} on ${input.domainName}`,
+      html,
+      text: `${input.reference}: ${input.category} on ${input.domainName} from ${input.reporterEmail} (${input.reporterType}). Managed by us: ${input.domainManaged ? 'yes' : 'no'}.\n\n${input.description}\n\n${input.evidenceUrls.join('\n')}`,
     });
   }
 

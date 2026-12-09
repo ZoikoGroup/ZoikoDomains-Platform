@@ -1,3 +1,4 @@
+import type { InvoiceService } from './invoice-service.js';
 import type { ForwardingService } from './forwarding-service.js';
 import type { RegistrarAdapter } from '../registrar/types.js';
 import type { DomainRecord, Operation, Store } from '../store/types.js';
@@ -50,6 +51,7 @@ export interface JobRunSummary {
   paymentsSettled: number;
   /** Outbox retry emails successfully delivered. */
   emailsRetried: number;
+  invoicesIssued?: number;
   errors: string[];
 }
 
@@ -81,6 +83,9 @@ export class LifecycleJobs {
     this.opts = { ...DEFAULT_LIFECYCLE_OPTIONS, ...opts };
   }
 
+  /** Set after construction: issues invoices / credit notes for paid and refunded orders. */
+  invoices?: InvoiceService;
+
   async runOnce(): Promise<JobRunSummary> {
     const summary: JobRunSummary = {
       reconciled: 0,
@@ -92,6 +97,7 @@ export class LifecycleJobs {
       domainsParked: 0,
       paymentsSettled: 0,
       emailsRetried: 0,
+      invoicesIssued: 0,
       errors: [],
     };
     const step = async (name: string, fn: () => Promise<void>) => {
@@ -114,6 +120,9 @@ export class LifecycleJobs {
     });
     await step('settle-payments', async () => {
       summary.paymentsSettled = await this.domains.settleStaleAuthorizations(this.now().getTime());
+    });
+    await step('invoices', async () => {
+      if (this.invoices) summary.invoicesIssued = await this.invoices.issueDue();
     });
     await step('email-outbox', async () => {
       const out = await this.email?.processOutbox(this.now());
@@ -271,7 +280,10 @@ export class LifecycleJobs {
         orderId,
       });
 
-    const paymentMethodId = await this.store.findReusablePaymentMethod(domain.tenantId);
+    // The card the customer chose under Billing > Payment methods (or the last one used).
+    const paymentMethodId = this.payments?.isConfigured()
+      ? await this.payments.autoRenewCard(domain.tenantId, owner.userId)
+      : null;
     if (!this.payments?.isConfigured() || !paymentMethodId) {
       await record('NO_PAYMENT_METHOD', paymentMethodId ? 'Payments not configured' : 'No saved card');
       await this.notifyAutoRenewProblem(domain, owner, 'No saved payment card is available for automatic renewal.');

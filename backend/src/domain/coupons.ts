@@ -40,6 +40,8 @@ export function calculateStackedCouponsDiscount(
   originalTotalMinor: number,
   currency: string,
   now: Date = new Date(),
+  /** Margin guard: the most these coupons may take off in total (see margin-guard.ts). */
+  maxTotalDiscountMinor?: number,
 ): CouponValidationResultDto {
   if (coupons.length === 0) {
     throw new ProblemError(400, 'COUPON_REQUIRED', 'Enter at least one coupon code');
@@ -47,6 +49,7 @@ export function calculateStackedCouponsDiscount(
   const normalizedCurrency = currency.toUpperCase();
   const seenCodes = new Set<string>();
   const applied: AppliedCouponLineDto[] = [];
+  let limitedByPriceFloor = false;
   let remainingTotalMinor = originalTotalMinor;
 
   for (const coupon of coupons) {
@@ -95,7 +98,15 @@ export function calculateStackedCouponsDiscount(
         ? Math.min(uncapped, coupon.maxDiscountMinor)
         : uncapped;
 
-    const itemDiscount = Math.max(0, Math.min(remainingTotalMinor, capped));
+    let itemDiscount = Math.max(0, Math.min(remainingTotalMinor, capped));
+    if (maxTotalDiscountMinor !== undefined) {
+      const usedSoFar = originalTotalMinor - remainingTotalMinor;
+      const allowance = Math.max(0, maxTotalDiscountMinor - usedSoFar);
+      if (itemDiscount > allowance) {
+        itemDiscount = allowance;
+        limitedByPriceFloor = true;
+      }
+    }
     remainingTotalMinor = Math.max(0, remainingTotalMinor - itemDiscount);
 
     applied.push({
@@ -120,7 +131,28 @@ export function calculateStackedCouponsDiscount(
     discountMinor: totalDiscountMinor,
     finalTotalMinor: remainingTotalMinor,
     currency: normalizedCurrency,
+    ...(limitedByPriceFloor ? { limitedByPriceFloor: true } : {}),
   };
+}
+
+/**
+ * Splits a discount across lines in proportion to each line's headroom above its margin
+ * floor, so no single line (each becomes its own order) is pushed below cost.
+ */
+export function allocateDiscountByHeadroom(headroomsMinor: number[], totalDiscountMinor: number): number[] {
+  const totalHeadroom = headroomsMinor.reduce((s, n) => s + Math.max(0, n), 0);
+  const discount = Math.min(Math.max(0, totalDiscountMinor), totalHeadroom);
+  if (discount === 0) return headroomsMinor.map(() => 0);
+  const shares = headroomsMinor.map((h) => Math.floor((Math.max(0, h) * discount) / totalHeadroom));
+  let left = discount - shares.reduce((s, n) => s + n, 0);
+  // Hand out rounding cents to lines that still have room.
+  for (let i = 0; left > 0 && i < shares.length; i++) {
+    const room = Math.max(0, headroomsMinor[i]!) - shares[i]!;
+    const add = Math.min(room, left);
+    shares[i] = shares[i]! + add;
+    left -= add;
+  }
+  return shares;
 }
 
 /**

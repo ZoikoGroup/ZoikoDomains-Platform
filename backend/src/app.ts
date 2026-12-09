@@ -1,4 +1,6 @@
 import { readFileSync } from 'node:fs';
+import { introRequiredYears, maxDiscountMinor, minimumChargeMinor } from './domain/margin-guard.js';
+import { resolveVisitorGeo } from './services/geo.js';
 import { DnsTemplateService } from './services/dns-template-service.js';
 import type { ForwardingService } from './services/forwarding-service.js';
 import { BulkService } from './services/bulk-service.js';
@@ -26,6 +28,9 @@ import {
   UpdateAddonPricingRuleSchema,
   UpdateCouponSchema,
   UpdateQuoteAddonsSchema,
+  RegistryDataSchema,
+  CreateAbuseReportSchema,
+  ABUSE_CATEGORIES,
   ValidateCouponRequestSchema,
   AddonKeySchema,
   OtpVerificationSchema,
@@ -44,6 +49,7 @@ import {
   VerifyStepUpSchema,
   VerifyTwoFactorLoginSchema,
   type AuthUser,
+  UpsertIntroOfferSchema,
 } from '@zoiko/shared';
 import { z } from 'zod';
 import type { RegistrarAdapter } from './registrar/types.js';
@@ -54,7 +60,8 @@ import type { DomainDnsService } from './services/domain-dns-service.js';
 import type { DomainService } from './services/domain-service.js';
 import type { EmailService } from './services/email-service.js';
 import type { PaymentService } from './services/payment-service.js';
-import type { PricingService } from './services/pricing-service.js';
+import { calculateRetailMinor, type PricingService } from './services/pricing-service.js';
+import type { InvoiceService } from './services/invoice-service.js';
 import type { Store } from './store/types.js';
 
 const SESSION_COOKIE = 'zoiko_session';
@@ -185,8 +192,16 @@ export function buildApp(
     forwardingService?: ForwardingService;
     /** Browser origins allowed to call the API with cookies (the web app). Others get no CORS and cannot change data. */
     allowedOrigins?: string[];
+    /** Local development: resolve the visitor country from this machine's own connection. */
+    geoLocalDevLookup?: boolean;
     /** Trusted proxy IPs/CIDRs for X-Forwarded-For (see TRUST_PROXY). */
     trustProxy?: string[];
+    /** Seller details printed on invoices. */
+    seller?: { legalName: string; address: string | null; taxIds: string[] };
+    /** Numbered PDF invoices and credit notes. */
+    invoiceService?: InvoiceService;
+    /** Inbox alerted about public abuse reports. */
+    abuseEmail?: string;
   } = {},
 ): FastifyInstance {
   const isProd = opts.isProduction ?? process.env.NODE_ENV === 'production';
@@ -243,6 +258,9 @@ export function buildApp(
     ) {
       return { bucket: `auth:${path}`, limit: 20, windowMs: 60_000 };
     }
+    if (path === '/v1/abuse-reports') {
+      return { bucket: 'abuse-reports', limit: 5, windowMs: 10 * 60_000 };
+    }
     if (path === '/v1/domains/availability') {
       return { bucket: 'availability', limit: 120, windowMs: 60_000 };
     }
@@ -277,7 +295,7 @@ export function buildApp(
     }
     // CSRF: a browser always sends Origin on cross-site writes. Refuse writes from any other
     // site. Stripe webhooks are server-to-server (no Origin) and are signature-checked.
-    if (origin && !trusted && !SAFE_METHODS.has(req.method) && !req.url.startsWith('/v1/webhooks/')) {
+    if (origin && !trusted && !SAFE_METHODS.has(req.method) && !req.url.startsWith('/v1/webhooks/') && !req.url.startsWith('/v1/email/unsubscribe')) {
       throw new ProblemError(403, 'ORIGIN_NOT_ALLOWED', 'This request came from a site that is not allowed to make changes');
     }
 
@@ -686,6 +704,12 @@ export function buildApp(
     return { ok: true };
   });
 
+  /** Visitor country and its display currency, used to pre-fill signup. Public, no personal data. */
+  app.get('/v1/geo', async (req, reply) => {
+    reply.header('Cache-Control', 'private, max-age=3600');
+    return resolveVisitorGeo(req.headers, { localDevLookup: Boolean(opts.geoLocalDevLookup) });
+  });
+
   app.get('/v1/auth/me', async (req) => {
     const token = readCookie(req, SESSION_COOKIE);
     const user = await authService.getSessionUser(token);
@@ -791,6 +815,51 @@ export function buildApp(
     }
     const deliveries = await adminStore.listEmailDeliveries(user.userId, 50);
     return { deliveries };
+  });
+
+  /**
+   * Public abuse report (ICANN RAA 3.18). No login: anyone can report a domain.
+   * Rate-limited per IP, with a honeypot field against bots.
+   */
+  app.post('/v1/abuse-reports', async (req, reply) => {
+    if (!adminStore) throw new ProblemError(503, 'STORE_UNAVAILABLE', 'Abuse reporting is unavailable');
+    const { website, ...input } = CreateAbuseReportSchema.parse(req.body);
+    if (website) {
+      // Bot filled the hidden field: pretend success, store nothing.
+      return reply.status(201).send({ reference: 'ZD-ABU-RECEIVED' });
+    }
+    let domainManaged = false;
+    try {
+      domainManaged = Boolean(await adminStore.findDomainByName(input.domainName));
+    } catch {
+      domainManaged = false;
+    }
+    const report = await adminStore.createAbuseReport({ ...input, domainManaged, reporterIp: req.ip ?? null });
+    void emailService
+      ?.sendAbuseReportAcknowledgement({
+        to: report.reporterEmail,
+        name: report.reporterName,
+        reference: report.reference,
+        domainName: report.domainName,
+        category: ABUSE_CATEGORIES[report.category],
+      })
+      .catch(() => undefined);
+    if (opts.abuseEmail) {
+      void emailService
+        ?.sendAbuseReportAlert({
+          to: opts.abuseEmail,
+          reference: report.reference,
+          domainName: report.domainName,
+          category: ABUSE_CATEGORIES[report.category],
+          reporterEmail: report.reporterEmail,
+          reporterType: report.reporterType,
+          domainManaged,
+          description: report.description,
+          evidenceUrls: report.evidenceUrls,
+        })
+        .catch(() => undefined);
+    }
+    return reply.status(201).send({ reference: report.reference });
   });
 
   app.get('/v1/support/tickets', async (req) => {
@@ -939,6 +1008,15 @@ export function buildApp(
     return { quote };
   });
 
+  /** Registry eligibility answers (.us nexus, .ca legal type, .eu citizenship) for one quote. */
+  app.put<{ Params: { id: string } }>('/v1/quotes/:id/registry-data', async (req) => {
+    const user = await requireSession(req);
+    const quoteId = uuidParamSchema.parse(req.params.id);
+    const body = RegistryDataSchema.parse(req.body);
+    const quote = await service.setQuoteRegistryData(user.tenantId, user.userId, quoteId, body);
+    return { quote };
+  });
+
   /** Which add-ons cannot be used with the given domains (comma-separated, max 50). */
   app.get<{ Querystring: { domains?: string } }>('/v1/catalog/addon-availability', async (req) => {
     const names = [...new Set(String(req.query.domains ?? '').split(',').map((d) => d.trim().toLowerCase()).filter(Boolean))];
@@ -986,6 +1064,7 @@ export function buildApp(
     const body = ValidateCouponRequestSchema.parse(req.body);
     let currency = (body.currency ?? 'USD').toUpperCase();
     let originalTotalMinor = body.totalMinor ?? 0;
+    let discountCeiling: number | undefined;
     if (body.quoteIds && body.quoteIds.length > 0) {
       const quotes = await Promise.all(body.quoteIds.map((id) => service.getQuote(user.tenantId, id)));
       const currencies = new Set(quotes.map((q) => q.currency.toUpperCase()));
@@ -994,11 +1073,12 @@ export function buildApp(
       }
       currency = quotes[0]!.currency.toUpperCase();
       originalTotalMinor = quotes.reduce((s, q) => s + q.totalMinor, 0);
+      discountCeiling = maxDiscountMinor(quotes);
     }
     const { calculateStackedCouponsDiscount, normalizeCouponList } = await import('./domain/coupons.js');
     const codes = normalizeCouponList(body.code, body.codes);
     const coupons = await Promise.all(codes.map((c) => adminStore.getCouponByCode(c)));
-    const result = calculateStackedCouponsDiscount(coupons, originalTotalMinor, currency);
+    const result = calculateStackedCouponsDiscount(coupons, originalTotalMinor, currency, undefined, discountCeiling);
     return { coupon: result };
   });
 
@@ -1016,6 +1096,80 @@ export function buildApp(
       couponCodes: body.couponCodes,
     });
     return reply.status(201).send(intent);
+  });
+
+  // --- Saved cards (Billing > Payment methods). Card data stays in Stripe. ---
+  const cardIdSchema = z.string().regex(/^pm_[A-Za-z0-9]{6,64}$/, 'Invalid card');
+  const requirePayments = () => {
+    if (!paymentService?.isConfigured()) {
+      throw new ProblemError(503, 'PAYMENTS_NOT_CONFIGURED', 'Card payments are not configured');
+    }
+    return paymentService;
+  };
+
+  app.get('/v1/billing/payment-methods', async (req) => {
+    const user = await requireSession(req);
+    return { cards: await requirePayments().listSavedCards(user) };
+  });
+
+  // Starts a Stripe SetupIntent; the browser confirms it with Stripe Elements (no charge).
+  app.post('/v1/billing/payment-methods/setup', async (req, reply) => {
+    const user = await requireSession(req);
+    return reply.status(201).send(await requirePayments().startAddCard(user));
+  });
+
+  app.post<{ Params: { id: string } }>('/v1/billing/payment-methods/:id/default', async (req) => {
+    const user = await requireSession(req);
+    await requirePayments().setDefaultCard(user, cardIdSchema.parse(req.params.id));
+    return { cards: await requirePayments().listSavedCards(user) };
+  });
+
+  // Removing a card can stop auto-renewals, so it needs a fresh verification (step-up).
+  app.delete<{ Params: { id: string } }>('/v1/billing/payment-methods/:id', async (req) => {
+    const user = await requireSession(req);
+    requireStepUp(req, user);
+    await requirePayments().removeCard(user, cardIdSchema.parse(req.params.id));
+    return { cards: await requirePayments().listSavedCards(user) };
+  });
+
+  // --- Email unsubscribe (public: works from the email without signing in) ---
+  // GET only reads the token (mail scanners pre-fetch links, so it must not change anything).
+  app.get<{ Querystring: { token?: string } }>('/v1/email/unsubscribe', async (req) => {
+    const emailService = opts.emailService;
+    const parsed = emailService && req.query.token ? emailService.verifyUnsubscribeToken(req.query.token) : null;
+    if (!parsed) throw new ProblemError(400, 'INVALID_UNSUBSCRIBE_LINK', 'This unsubscribe link is invalid. Manage emails from Account settings.');
+    return { category: parsed.category };
+  });
+
+  app.register(async (unsubScope) => {
+    // RFC 8058 one-click: mail providers POST "List-Unsubscribe=One-Click" as a form, without Origin.
+    unsubScope.addContentTypeParser('application/x-www-form-urlencoded', { parseAs: 'string' }, (_req, body, done) => {
+      done(null, Object.fromEntries(new URLSearchParams(String(body))));
+    });
+    unsubScope.post<{ Querystring: { token?: string; scope?: string }; Body: { token?: string } | undefined }>(
+      '/v1/email/unsubscribe',
+      async (req) => {
+        const emailService = opts.emailService;
+        const token = req.query.token ?? (req.body && typeof req.body === 'object' ? req.body.token : undefined);
+        const result =
+          emailService && token
+            ? await emailService.unsubscribe(String(token), req.query.scope === 'all' ? 'all' : undefined)
+            : null;
+        if (!result) throw new ProblemError(400, 'INVALID_UNSUBSCRIBE_LINK', 'This unsubscribe link is invalid. Manage emails from Account settings.');
+        return { unsubscribed: true, category: result.category };
+      },
+    );
+  });
+
+  // Tax shown at checkout before the card is authorized (same calculation the payment uses).
+  app.post('/v1/payments/tax-preview', async (req) => {
+    const user = await requireSession(req);
+    if (!paymentService) {
+      throw new ProblemError(503, 'PAYMENTS_NOT_CONFIGURED', 'Stripe payments are not configured');
+    }
+    const body = CreatePaymentIntentRequestSchema.parse(req.body);
+    const codes = [...(body.couponCodes ?? []), ...(body.couponCode ? [body.couponCode] : [])];
+    return { tax: await paymentService.previewTax({ user, quoteIds: body.quoteIds, couponCodes: codes }) };
   });
 
   app.register(async (webhookScope) => {
@@ -1154,8 +1308,35 @@ export function buildApp(
       paymentService ? paymentService.getOrderReceipt(order.stripePaymentIntentId) : null,
       service.listOrderAddons(user.tenantId, order.orderId),
     ]);
-    return { order, operation, stripeReceipt, addons };
+    const invoices = opts.invoiceService ? await opts.invoiceService.ensureForOrder(order) : { invoice: null, creditNote: null };
+    return {
+      order,
+      operation,
+      stripeReceipt,
+      addons,
+      seller: opts.seller ?? null,
+      invoice: invoices.invoice ? { number: invoices.invoice.number, issuedAt: invoices.invoice.issuedAt } : null,
+      creditNote: invoices.creditNote ? { number: invoices.creditNote.number, issuedAt: invoices.creditNote.issuedAt } : null,
+    };
   });
+
+  // Numbered PDF invoice / credit note. Tenant-scoped: getOrder only finds this workspace's orders.
+  for (const [path, kind] of [
+    ['invoice.pdf', 'INVOICE'],
+    ['credit-note.pdf', 'CREDIT_NOTE'],
+  ] as const) {
+    app.get<{ Params: { id: string } }>(`/v1/orders/:id/${path}`, async (req, reply) => {
+      const user = await requireSession(req);
+      if (!opts.invoiceService) throw new ProblemError(503, 'INVOICES_UNAVAILABLE', 'Invoices are not configured');
+      const order = await service.getOrder(user.tenantId, uuidParamSchema.parse(req.params.id));
+      const { filename, bytes } = await opts.invoiceService.pdfFor(order, kind);
+      return reply
+        .header('Content-Type', 'application/pdf')
+        .header('Content-Disposition', `attachment; filename="${filename}"`)
+        .header('Cache-Control', 'private, no-store')
+        .send(Buffer.from(bytes));
+    });
+  }
 
   // --- Authenticated Domains, Settings & Operations ---
   app.post('/v1/domains/registrations', async (req, reply) => {
@@ -1612,6 +1793,116 @@ export function buildApp(
     return { rule };
   });
 
+  // Smart intro offers: low first-year price, applied only when the term keeps the order
+  // above cost (see introRequiredYears in domain/margin-guard.ts).
+  const introTld = (raw: string) => {
+    const tld = tldParamSchema.parse(decodeURIComponent(raw)).toLowerCase().replace(/^\.+/, '');
+    if (tld === '*') throw new ProblemError(422, 'INVALID_TLD', 'Intro offers are set per TLD, not as a default');
+    return `.${tld}`;
+  };
+
+  app.get('/v1/admin/intro-offers', async (req) => {
+    await requireAdmin(req);
+    if (!adminStore) throw new ProblemError(503, 'PRICING_UNAVAILABLE', 'Pricing service is not configured');
+    return { offers: await adminStore.listIntroOffers() };
+  });
+
+  // Profitability preview: what each term would earn with this intro price, and the shortest
+  // term the system will accept (introRequiredYears). Prices come from the registrar now.
+  app.get<{ Params: { tld: string }; Querystring: { firstYearMinor?: string; minYears?: string } }>(
+    '/v1/admin/intro-offers/:tld/preview',
+    async (req) => {
+      await requireAdmin(req);
+      if (!registrar || !pricingService) {
+        throw new ProblemError(503, 'PRICING_UNAVAILABLE', 'Pricing service is not configured');
+      }
+      const tld = introTld(req.params.tld);
+      const q = z
+        .object({
+          firstYearMinor: z.coerce.number().int().min(0).max(1_000_000),
+          minYears: z.coerce.number().int().min(1).max(10).default(1),
+        })
+        .parse(req.query);
+      const probe = `zoiko-intro-check${tld}`;
+      // Price list first (fast); a full availability check waits on the registry, which for
+      // some ccTLDs (.ai, .in, ...) is slow or unreachable from the sandbox.
+      let price: { amountMinor: number; currency: string } | null | undefined;
+      try {
+        price = registrar.getCreatePrice
+          ? await registrar.getCreatePrice(probe)
+          : (await registrar.checkAvailability([probe]))[0]?.purchasePrice;
+      } catch {
+        throw new ProblemError(
+          503,
+          'REGISTRAR_UNAVAILABLE',
+          `Could not get the current ${tld} price from the registrar (it did not respond). Try again in a moment.`,
+        );
+      }
+      const wholesaleUnitMinor = price?.amountMinor;
+      if (wholesaleUnitMinor === undefined) {
+        throw new ProblemError(422, 'PRICE_UNAVAILABLE', `The registrar returned no price for ${tld}`);
+      }
+      const rule = await pricingService.resolveRuleForDomain(probe);
+      const retailUnitMinor = calculateRetailMinor(wholesaleUnitMinor, rule);
+      const requiredYears = introRequiredYears({
+        introFirstYearMinor: q.firstYearMinor,
+        retailUnitMinor,
+        wholesaleUnitMinor,
+        minYears: q.minYears,
+      });
+      const terms = Array.from({ length: 10 }, (_, i) => {
+        const years = i + 1;
+        const chargeMinor = q.firstYearMinor + retailUnitMinor * (years - 1);
+        const floorMinor = minimumChargeMinor(wholesaleUnitMinor * years, years);
+        return { years, chargeMinor, floorMinor, marginMinor: chargeMinor - floorMinor };
+      });
+      return {
+        tld,
+        currency: price?.currency ?? 'USD',
+        wholesaleUnitMinor,
+        retailUnitMinor,
+        requiredYears,
+        terms,
+      };
+    },
+  );
+
+  app.put<{ Params: { tld: string } }>('/v1/admin/intro-offers/:tld', async (req) => {
+    const admin = await requireAdmin(req);
+    if (!adminStore) throw new ProblemError(503, 'PRICING_UNAVAILABLE', 'Pricing service is not configured');
+    const tld = introTld(req.params.tld);
+    const body = UpsertIntroOfferSchema.parse(req.body);
+    if (body.startsAt && body.endsAt && Date.parse(body.endsAt) <= Date.parse(body.startsAt)) {
+      throw new ProblemError(422, 'INVALID_OFFER_WINDOW', 'The offer must end after it starts');
+    }
+    const offer = await adminStore.upsertIntroOffer(tld, body, admin.userId);
+    await adminStore.createAuditLog({
+      actorUserId: admin.userId,
+      actorEmail: admin.email,
+      action: 'INTRO_OFFER_UPDATED',
+      target: tld,
+      detail: { ...body },
+    });
+    return { offer };
+  });
+
+  app.delete<{ Params: { tld: string } }>('/v1/admin/intro-offers/:tld', async (req) => {
+    const admin = await requireAdmin(req);
+    if (!adminStore) throw new ProblemError(503, 'PRICING_UNAVAILABLE', 'Pricing service is not configured');
+    const tld = introTld(req.params.tld);
+    if (!(await adminStore.deleteIntroOffer(tld))) {
+      throw new ProblemError(404, 'INTRO_OFFER_NOT_FOUND', `No intro offer for ${tld}`);
+    }
+    await adminStore.createAuditLog({
+      actorUserId: admin.userId,
+      actorEmail: admin.email,
+      action: 'INTRO_OFFER_DELETED',
+      target: tld,
+      detail: {},
+    });
+    return { deleted: true };
+  });
+
   app.get('/v1/admin/addon-pricing', async (req) => {
     await requireAdmin(req);
     if (!pricingService) {
@@ -1689,7 +1980,7 @@ export function buildApp(
     });
     if (!claimed) throw new ProblemError(409, 'ORDER_NOT_REFUNDABLE', 'This order was already refunded or changed');
     try {
-      await paymentService.refundIntent(order.stripePaymentIntentId, order.totalMinor, `refund:${order.orderId}`);
+      await paymentService.refundIntent(order.stripePaymentIntentId, order.totalMinor + (order.taxMinor ?? 0), `refund:${order.orderId}`);
     } catch (err) {
       await adminStore.updateOrder(order.tenantId, order.orderId, { paymentState: 'CAPTURED', expectPaymentState: 'REFUNDED' });
       throw err;
@@ -1822,6 +2113,35 @@ export function buildApp(
       throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
     }
     return { logs: await adminStore.listAuditLogs(100) };
+  });
+
+  /** Admin abuse queue: open and law-enforcement reports first. */
+  app.get('/v1/admin/abuse-reports', async (req) => {
+    await requireAdmin(req);
+    if (!adminStore) throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
+    return { reports: await adminStore.listAbuseReports(200) };
+  });
+
+  app.patch<{ Params: { id: string } }>('/v1/admin/abuse-reports/:id', async (req) => {
+    const admin = await requireAdmin(req);
+    if (!adminStore) throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
+    const reportId = uuidParamSchema.parse(req.params.id);
+    const body = z
+      .object({
+        status: z.enum(['OPEN', 'IN_PROGRESS', 'ACTIONED', 'REJECTED']),
+        adminNote: z.string().trim().max(2000).nullable().optional(),
+      })
+      .parse(req.body);
+    const report = await adminStore.updateAbuseReport(reportId, body.status, body.adminNote);
+    if (!report) throw new ProblemError(404, 'ABUSE_REPORT_NOT_FOUND', 'Abuse report not found');
+    await adminStore.createAuditLog({
+      actorUserId: admin.userId,
+      actorEmail: admin.email,
+      action: 'ABUSE_REPORT_UPDATED',
+      target: report.reference,
+      detail: { status: body.status, domain: report.domainName },
+    });
+    return { report };
   });
 
   app.get('/v1/admin/support/tickets', async (req) => {

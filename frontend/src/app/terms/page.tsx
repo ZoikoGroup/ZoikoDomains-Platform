@@ -26,6 +26,9 @@ export default function TermsPage() {
             <Link href="/contact" className="hover:text-[#171717]">
               Contact
             </Link>
+            <Link href="/abuse" className="hover:text-[#171717]">
+              Report Abuse
+            </Link>
             <Link
               href="/login"
               className="rounded-[8px] bg-[#181a15] px-3.5 py-1.5 text-[12.5px] font-semibold text-[#D8EC36] hover:bg-[#2a2d24]"
@@ -46,7 +49,7 @@ export default function TermsPage() {
               Terms of Service
             </h1>
             <p className="mt-1 text-[13px] text-[#737373]">
-              Effective Date: December 1, 2026 · Operated by Zoiko Tech Inc. (d/b/a Zoiko Domains)
+              Effective Date: December 1, 2026 · Last updated: December 9, 2026 · Operated by Zoiko Tech Inc. (d/b/a Zoiko Domains)
             </p>
           </div>
 
@@ -87,6 +90,26 @@ export default function TermsPage() {
                 Stripe. Payments are authorized at checkout and captured only when domain registration or renewal
                 succeeds; if upstream provisioning fails, the authorization hold is voided automatically.
               </p>
+              <p className="mt-2">
+                <strong>Taxes.</strong> Sales tax, VAT or GST is added at checkout where it applies, based on your
+                billing address. If you are a business and give a valid tax ID, the reverse charge may apply and you
+                are responsible for accounting for the tax. You must keep your billing address and tax ID accurate.
+              </p>
+              <p className="mt-2">
+                <strong>Invoices.</strong> A numbered invoice is issued for each paid order and a credit note for each
+                refund. Both can be downloaded as PDFs from your order history.
+              </p>
+              <p className="mt-2">
+                <strong>Saved cards &amp; automatic renewal.</strong> You may save cards with Stripe. If you turn on
+                automatic renewal, you authorize us to charge your default saved card (or the card used for the
+                original purchase) for each renewal at the renewal price shown before it is due. You can turn off
+                automatic renewal or remove a card at any time in your billing settings.
+              </p>
+              <p className="mt-2">
+                <strong>Introductory prices.</strong> Introductory first-year prices apply once per account per domain
+                extension and may require a minimum multi-year term. Renewals are charged at the standard renewal
+                price.
+              </p>
             </section>
 
             <section>
@@ -98,6 +121,14 @@ export default function TermsPage() {
                 Under ICANN Registrar Accreditation Agreement (RAA) rules, you must complete email verification
                 within the required window. Failure to verify your registrant email or maintain accurate WHOIS data may
                 result in domain suspension until verified.
+              </p>
+              <p className="mt-2">
+                <strong>Registry eligibility.</strong> Some extensions have their own rules, which you must meet for as
+                long as you hold the domain: <strong>.us</strong> requires a genuine connection to the United States,
+                <strong> .ca</strong> requires Canadian presence (or a qualifying legal type), and <strong>.eu</strong>{' '}
+                is limited to residents of the EU/EEA and EU citizens. <strong>.de</strong> domains are registered with
+                working nameservers. The answers you give at checkout are sent to the registry, which may verify them
+                and may suspend or delete a domain if they are false.
               </p>
             </section>
 
@@ -121,6 +152,19 @@ export default function TermsPage() {
                 You may not use Zoiko Domains services, DNS zones, or URL forwarding for phishing, malware
                 distribution, spam, intellectual property infringement, or unlawful activity. We reserve the right to
                 suspend or lock domains subject to verified abuse reports, court orders, or registry directives.
+              </p>
+              <p className="mt-2">
+                Anyone can report abuse, without an account, using our{' '}
+                <Link href="/abuse" className="font-medium text-[#4d7c0f] hover:underline">
+                  abuse report form
+                </Link>{' '}
+                or by emailing{' '}
+                <a href="mailto:abuse@zoikodomains.com" className="font-medium text-[#4d7c0f] hover:underline">
+                  abuse@zoikodomains.com
+                </a>
+                . We acknowledge every report, investigate it, and review reports from law enforcement and consumer
+                protection agencies within 24 hours. Where abuse is confirmed we may contact you and suspend, lock,
+                redirect or delete the domain, without refund.
               </p>
             </section>
 
@@ -150,6 +194,11 @@ export default function TermsPage() {
                   className="font-medium text-[#4d7c0f] hover:underline"
                 >
                   support@zoikodomains.com
+                </a>
+                <br />
+                Abuse:{' '}
+                <a href="mailto:abuse@zoikodomains.com" className="font-medium text-[#4d7c0f] hover:underline">
+                  abuse@zoikodomains.com
                 </a>
               </p>
             </section>

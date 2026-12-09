@@ -433,6 +433,14 @@ describe('WHOIS privacy availability by domain ending', () => {
     const h = await harness();
     const u = await signUp(h, 'usowner@zoiko.test');
     const q = (await quote(h, u.cookie, { domainName: 'owned-shop.us' })).json().quote;
+    // .us without nexus answers is refused at checkout.
+    const blocked = await placeOrder(h, u.cookie, 'us-own-blocked', { quoteId: q.quoteId, paymentIntentId: 'pi_none' });
+    expect(JSON.stringify(blocked.json())).toContain('REGISTRY_DATA_REQUIRED');
+    const saved = await h.app.inject({
+      method: 'PUT', url: `/v1/quotes/${q.quoteId}/registry-data`, headers: { cookie: u.cookie },
+      payload: { usNexusCategory: 'C21', usPurpose: 'P1' },
+    });
+    expect(saved.statusCode).toBe(200);
     const pi = await authorize(h, u.cookie, [q.quoteId]);
     const domainId = (await placeOrder(h, u.cookie, 'us-own', { quoteId: q.quoteId, paymentIntentId: pi.paymentIntentId }))
       .json().order.domainId as string;

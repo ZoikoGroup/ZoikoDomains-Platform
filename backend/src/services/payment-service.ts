@@ -1,7 +1,19 @@
 import Stripe from 'stripe';
-import { formatMoneyMinor, type AuthUser } from '@zoiko/shared';
-import type { Store } from '../store/types.js';
-import { calculateStackedCouponsDiscount, normalizeCouponList } from '../domain/coupons.js';
+import {
+  formatMoneyMinor,
+  type AuthUser,
+  type OrderTaxDto,
+  type QuoteDto,
+  type SavedCardDto,
+  type TaxSummaryDto,
+} from '@zoiko/shared';
+import type { PaymentTaxRecord, Store } from '../store/types.js';
+import { allocateDiscountByHeadroom, calculateStackedCouponsDiscount, normalizeCouponList } from '../domain/coupons.js';
+import { maxDiscountMinor } from '../domain/margin-guard.js';
+import type { TaxCalculation, TaxCustomer, TaxService } from './tax-service.js';
+
+type NetLine = { reference: string; amountMinor: number };
+type TaxResult = { subtotalMinor: number; taxMinor: number; calc: TaxCalculation | null; customer: TaxCustomer | null };
 import type { EmailService } from './email-service.js';
 import { ProblemError } from './errors.js';
 
@@ -59,6 +71,13 @@ export interface StripeGateway {
   constructWebhookEvent(rawBody: Buffer, signature: string, secret: string): StripeWebhookEvent;
   /** Refund a captured PaymentIntent (whole amount when `amountMinor` is omitted). */
   refundPaymentIntent(id: string, amountMinor?: number, idempotencyKey?: string): Promise<void>;
+  // Saved cards (optional so test doubles need not implement them).
+  listCards?(customerId: string): Promise<Array<Omit<SavedCardDto, 'isDefault'>>>;
+  /** SetupIntent to save a card for later off-session use, without charging it. */
+  createSetupIntent?(customerId: string): Promise<{ id: string; clientSecret: string }>;
+  /** The Stripe customer a card belongs to (null when detached / unknown). */
+  getCardCustomer?(paymentMethodId: string): Promise<string | null>;
+  detachCard?(paymentMethodId: string): Promise<void>;
 }
 
 /** A saved card could not be charged without the customer (declined, SCA required, detached...). */
@@ -85,6 +104,44 @@ export class RealStripeGateway implements StripeGateway {
       metadata: { tenantId: input.tenantId },
     });
     return customer.id;
+  }
+
+  async listCards(customerId: string): Promise<Array<Omit<SavedCardDto, 'isDefault'>>> {
+    const list = await this.client.customers.listPaymentMethods(customerId, { type: 'card', limit: 20 });
+    return list.data
+      .filter((pm) => pm.card)
+      .map((pm) => ({
+        paymentMethodId: pm.id,
+        brand: pm.card!.brand,
+        last4: pm.card!.last4,
+        expMonth: pm.card!.exp_month,
+        expYear: pm.card!.exp_year,
+      }));
+  }
+
+  async createSetupIntent(customerId: string): Promise<{ id: string; clientSecret: string }> {
+    const si = await this.client.setupIntents.create({
+      customer: customerId,
+      usage: 'off_session',
+      automatic_payment_methods: { enabled: true, allow_redirects: 'never' },
+    });
+    if (!si.client_secret) {
+      throw new ProblemError(502, 'PAYMENT_SETUP_FAILED', 'Payment provider did not return a client secret');
+    }
+    return { id: si.id, clientSecret: si.client_secret };
+  }
+
+  async getCardCustomer(paymentMethodId: string): Promise<string | null> {
+    try {
+      const pm = await this.client.paymentMethods.retrieve(paymentMethodId);
+      return typeof pm.customer === 'string' ? pm.customer : (pm.customer?.id ?? null);
+    } catch {
+      return null;
+    }
+  }
+
+  async detachCard(paymentMethodId: string): Promise<void> {
+    await this.client.paymentMethods.detach(paymentMethodId);
   }
 
   async createPaymentIntent(input: {
@@ -235,8 +292,210 @@ export class PaymentService {
   constructor(
     private readonly store: Store,
     private readonly gateway: StripeGateway | null,
-    private readonly opts: { publishableKey?: string; webhookSecret?: string; emailService?: EmailService } = {},
+    private readonly opts: {
+      publishableKey?: string;
+      webhookSecret?: string;
+      emailService?: EmailService;
+      taxService?: TaxService;
+    } = {},
   ) {}
+
+  /** Billing details Stripe Tax needs, from the customer's profile. */
+  private async taxCustomer(userId: string): Promise<TaxCustomer> {
+    const u = await this.store.findUserById(userId);
+    const state = u?.stateRegion?.trim();
+    return {
+      country: u?.country?.trim().toUpperCase() || null,
+      postalCode: u?.postalCode?.trim() || null,
+      // Stripe expects a subdivision code (e.g. "CA", "MH"); free-text names are left out.
+      state: state && /^[A-Za-z0-9]{1,3}$/.test(state) ? state.toUpperCase() : null,
+      city: u?.city?.trim() || null,
+      line1: u?.addressLine1?.trim() || null,
+      taxId: u?.accountType === 'business' ? (u.taxId ?? null) : null,
+    };
+  }
+
+  /**
+   * Net amount per quote after coupons, exactly as checkout computes it: the discount is
+   * capped at the margin floor and split by each quote's headroom.
+   */
+  private async netPerQuote(quotes: QuoteDto[], codes: string[], currency: string) {
+    const originalTotalMinor = quotes.reduce((sum, q) => sum + q.totalMinor, 0);
+    let perQuoteDiscount = quotes.map(() => 0);
+    let discountMinor = 0;
+    let couponCode: string | null = null;
+    if (codes.length > 0) {
+      const coupons = await Promise.all(codes.map((c) => this.store.getCouponByCode(c)));
+      const headrooms = quotes.map((q) => maxDiscountMinor([q]));
+      const calc = calculateStackedCouponsDiscount(
+        coupons,
+        originalTotalMinor,
+        currency,
+        undefined,
+        headrooms.reduce((a, b) => a + b, 0),
+      );
+      discountMinor = calc.discountMinor;
+      couponCode = calc.code;
+      perQuoteDiscount = allocateDiscountByHeadroom(headrooms, calc.discountMinor);
+    }
+    const nets: NetLine[] = quotes.map((q, i) => ({
+      reference: q.quoteId,
+      amountMinor: Math.max(0, q.totalMinor - perQuoteDiscount[i]!),
+    }));
+    return { nets, discountMinor, couponCode };
+  }
+
+  private async taxFor(userId: string, currency: string, nets: NetLine[]): Promise<TaxResult> {
+    const subtotalMinor = nets.reduce((s, n) => s + n.amountMinor, 0);
+    if (!this.opts.taxService) return { subtotalMinor, taxMinor: 0, calc: null, customer: null };
+    const customer = await this.taxCustomer(userId);
+    const calc = await this.opts.taxService.calculate(currency, customer, nets);
+    return { subtotalMinor, taxMinor: calc.taxMinor, calc, customer };
+  }
+
+  private summarize(currency: string, t: TaxResult): TaxSummaryDto {
+    return {
+      mode: this.opts.taxService?.mode ?? 'off',
+      subtotalMinor: t.subtotalMinor,
+      taxMinor: t.taxMinor,
+      totalMinor: t.subtotalMinor + t.taxMinor,
+      currency,
+      lines: t.calc?.lines ?? [],
+      reverseCharge: t.calc?.reverseCharge ?? false,
+      customerTaxId: t.customer?.taxId ?? null,
+    };
+  }
+
+  /** Keep the calculation with the authorization; orders, captures and refunds read it. */
+  private async saveTax(paymentIntentId: string, tenantId: string, currency: string, nets: NetLine[], t: TaxResult) {
+    if (!this.opts.taxService) return;
+    await this.store.savePaymentTax({
+      paymentIntentId,
+      tenantId,
+      calculationId: t.calc?.calculationId ?? null,
+      currency,
+      subtotalMinor: t.subtotalMinor,
+      taxMinor: t.taxMinor,
+      perQuote: Object.fromEntries(
+        nets.map((n) => [n.reference, { netMinor: n.amountMinor, taxMinor: t.calc?.perLine[n.reference] ?? 0 }]),
+      ),
+      summary: { ...this.summarize(currency, t), customerCountry: t.customer?.country ?? null },
+      transactionId: null,
+    });
+  }
+
+  // ---------------------------------------------------------------- saved cards
+
+  private cardsGateway() {
+    const g = this.gateway;
+    if (!g?.listCards || !g.createSetupIntent || !g.getCardCustomer || !g.detachCard) {
+      throw new ProblemError(503, 'PAYMENTS_NOT_CONFIGURED', 'Card payments are not configured');
+    }
+    return g as Required<Pick<StripeGateway, 'listCards' | 'createSetupIntent' | 'getCardCustomer' | 'detachCard'>>;
+  }
+
+  /** The user's Stripe customer, created on first use. */
+  private async ensureCustomer(user: AuthUser): Promise<string> {
+    const stored = await this.store.findUserById(user.userId);
+    if (stored?.stripeCustomerId) return stored.stripeCustomerId;
+    const customerId = await this.gateway!.createCustomer({ email: user.email, name: user.displayName, tenantId: user.tenantId });
+    if (stored) await this.store.updateUser(stored.userId, { stripeCustomerId: customerId });
+    return customerId;
+  }
+
+  /**
+   * Cards are always checked against the signed-in user's own Stripe customer, so one
+   * account can never see, choose or remove another account's card (IDOR).
+   */
+  private async assertOwnCard(user: AuthUser, paymentMethodId: string): Promise<void> {
+    const stored = await this.store.findUserById(user.userId);
+    const owner = stored?.stripeCustomerId ? await this.cardsGateway().getCardCustomer(paymentMethodId) : null;
+    if (!owner || owner !== stored?.stripeCustomerId) {
+      throw new ProblemError(404, 'CARD_NOT_FOUND', 'Card not found');
+    }
+  }
+
+  async listSavedCards(user: AuthUser): Promise<SavedCardDto[]> {
+    const g = this.cardsGateway();
+    const stored = await this.store.findUserById(user.userId);
+    if (!stored?.stripeCustomerId) return [];
+    const cards = await g.listCards(stored.stripeCustomerId);
+    const chosen = await this.autoRenewCardFrom(user.tenantId, cards.map((c) => c.paymentMethodId));
+    return cards.map((c) => ({ ...c, isDefault: c.paymentMethodId === chosen }));
+  }
+
+  async startAddCard(user: AuthUser): Promise<{ clientSecret: string }> {
+    const g = this.cardsGateway();
+    const { clientSecret } = await g.createSetupIntent(await this.ensureCustomer(user));
+    return { clientSecret };
+  }
+
+  async setDefaultCard(user: AuthUser, paymentMethodId: string): Promise<void> {
+    await this.assertOwnCard(user, paymentMethodId);
+    await this.store.setDefaultPaymentMethod(user.tenantId, paymentMethodId);
+  }
+
+  async removeCard(user: AuthUser, paymentMethodId: string): Promise<void> {
+    await this.assertOwnCard(user, paymentMethodId);
+    await this.cardsGateway().detachCard(paymentMethodId);
+    if ((await this.store.getDefaultPaymentMethod(user.tenantId)) === paymentMethodId) {
+      await this.store.setDefaultPaymentMethod(user.tenantId, null);
+    }
+  }
+
+  /** Chosen card if it is still saved, else the card of the last paid order, else any saved card. */
+  private async autoRenewCardFrom(tenantId: string, saved: string[]): Promise<string | null> {
+    if (saved.length === 0) return null;
+    const chosen = await this.store.getDefaultPaymentMethod(tenantId);
+    if (chosen && saved.includes(chosen)) return chosen;
+    const recent = await this.store.findReusablePaymentMethod(tenantId);
+    if (recent && saved.includes(recent)) return recent;
+    return saved[0]!;
+  }
+
+  /** Card to use for an automatic renewal of this workspace's domains. */
+  async autoRenewCard(tenantId: string, ownerUserId: string): Promise<string | null> {
+    const g = this.gateway;
+    const owner = await this.store.findUserById(ownerUserId);
+    if (g?.listCards && owner?.stripeCustomerId) {
+      const cards = await g.listCards(owner.stripeCustomerId);
+      return this.autoRenewCardFrom(tenantId, cards.map((c) => c.paymentMethodId));
+    }
+    // Gateways without card listing (tests): fall back to the last paid order's card.
+    return (await this.store.getDefaultPaymentMethod(tenantId)) ?? this.store.findReusablePaymentMethod(tenantId);
+  }
+
+  /** Tax preview for the checkout page (the same numbers the card authorization uses). */
+  async previewTax(input: { user: AuthUser; quoteIds: string[]; couponCodes?: string[] }): Promise<TaxSummaryDto> {
+    const quotes = await Promise.all(
+      input.quoteIds.map(async (id) => {
+        const q = await this.store.getQuote(input.user.tenantId, id);
+        if (!q) throw new ProblemError(404, 'QUOTE_NOT_FOUND', 'One or more quotes were not found');
+        return q;
+      }),
+    );
+    const currency = quotes[0]?.currency.toUpperCase() ?? 'USD';
+    if (quotes.some((q) => q.currency.toUpperCase() !== currency)) {
+      throw new ProblemError(422, 'MIXED_CURRENCY_CHECKOUT', 'Domains in one checkout must share the same currency.');
+    }
+    const { nets } = await this.netPerQuote(quotes, normalizeCouponList(undefined, input.couponCodes), currency);
+    return this.summarize(currency, await this.taxFor(input.user.userId, currency, nets));
+  }
+
+  /** One order's share of the authorization's tax, plus what its invoice needs. */
+  orderTaxFrom(record: PaymentTaxRecord | null | undefined, quoteId: string): { taxMinor: number; tax: OrderTaxDto | null } {
+    if (!record) return { taxMinor: 0, tax: null };
+    return {
+      taxMinor: record.perQuote[quoteId]?.taxMinor ?? 0,
+      tax: {
+        lines: record.summary.lines,
+        reverseCharge: record.summary.reverseCharge,
+        customerTaxId: record.summary.customerTaxId,
+        customerCountry: record.summary.customerCountry,
+        calculationId: record.calculationId,
+      },
+    };
+  }
 
   isConfigured(): boolean {
     return this.gateway !== null;
@@ -262,6 +521,9 @@ export class PaymentService {
     currency: string;
     discountMinor?: number;
     couponCode?: string | null;
+    subtotalMinor: number;
+    taxMinor: number;
+    tax: TaxSummaryDto;
   }> {
     if (!this.gateway) {
       throw new ProblemError(
@@ -295,18 +557,10 @@ export class PaymentService {
     }
 
     const currency = quotes[0]!.currency.toUpperCase();
-    const originalTotalMinor = quotes.reduce((sum, q) => sum + q.totalMinor, 0);
-    let amountMinor = originalTotalMinor;
-    let discountMinor = 0;
-    let appliedCouponCode: string | null = null;
     const normalizedCodes = normalizeCouponList(input.couponCode, input.couponCodes);
-    if (normalizedCodes.length > 0) {
-      const coupons = await Promise.all(normalizedCodes.map((c) => this.store.getCouponByCode(c)));
-      const calc = calculateStackedCouponsDiscount(coupons, originalTotalMinor, currency);
-      amountMinor = calc.finalTotalMinor;
-      discountMinor = calc.discountMinor;
-      appliedCouponCode = calc.code;
-    }
+    const { nets, discountMinor, couponCode: appliedCouponCode } = await this.netPerQuote(quotes, normalizedCodes, currency);
+    const tax = await this.taxFor(input.user.userId, currency, nets);
+    const amountMinor = tax.subtotalMinor + tax.taxMinor;
     if (amountMinor <= 0) {
       throw new ProblemError(422, 'INVALID_PAYMENT_AMOUNT', 'Payment amount must be greater than zero');
     }
@@ -335,8 +589,11 @@ export class PaymentService {
         quoteIds: quotes.map((q) => q.quoteId).join(','),
         domains: quotes.map((q) => q.domainName).join(',').slice(0, 450),
         ...(appliedCouponCode ? { couponCode: appliedCouponCode, discountMinor: String(discountMinor) } : {}),
+        ...(tax.taxMinor > 0 ? { taxMinor: String(tax.taxMinor) } : {}),
+        ...(tax.calc?.calculationId ? { taxCalculationId: tax.calc.calculationId } : {}),
       },
     });
+    await this.saveTax(id, input.user.tenantId, currency, nets, tax);
 
     return {
       paymentIntentId: id,
@@ -345,6 +602,9 @@ export class PaymentService {
       currency,
       discountMinor,
       couponCode: appliedCouponCode,
+      subtotalMinor: tax.subtotalMinor,
+      taxMinor: tax.taxMinor,
+      tax: this.summarize(currency, tax),
     };
   }
 
@@ -354,7 +614,7 @@ export class PaymentService {
     requiredQuoteIds: string[];
     expectedTotalMinor: number;
     expectedCurrency: string;
-  }): Promise<{ paymentMethodId: string | null } | null> {
+  }): Promise<{ paymentMethodId: string | null; taxRecord: PaymentTaxRecord | null } | null> {
     if (!this.gateway) {
       return null;
     }
@@ -373,7 +633,13 @@ export class PaymentService {
         `Payment is not ready (status: ${pi.status}). Please confirm your card again.`,
       );
     }
-    if (pi.currency.toUpperCase() !== input.expectedCurrency.toUpperCase() || pi.amount < input.expectedTotalMinor) {
+    // expectedTotalMinor is before tax; the authorization must also cover these quotes' tax.
+    const taxRecord = await this.store.getPaymentTax(pi.id);
+    const expectedTaxMinor = input.requiredQuoteIds.reduce((s, q) => s + (taxRecord?.perQuote[q]?.taxMinor ?? 0), 0);
+    if (
+      pi.currency.toUpperCase() !== input.expectedCurrency.toUpperCase() ||
+      pi.amount < input.expectedTotalMinor + expectedTaxMinor
+    ) {
       throw new ProblemError(409, 'PAYMENT_AMOUNT_MISMATCH', 'Authorized amount does not match the current order total.');
     }
 
@@ -384,7 +650,7 @@ export class PaymentService {
       }
     }
 
-    return { paymentMethodId: pi.paymentMethodId };
+    return { paymentMethodId: pi.paymentMethodId, taxRecord };
   }
 
   /**
@@ -408,9 +674,17 @@ export class PaymentService {
     if (!user?.stripeCustomerId) {
       return { ok: false, reason: 'No saved billing profile for this account', code: 'no_customer' };
     }
+    // Auto-renewals are taxed like any other sale, at the customer's current address.
+    const nets: NetLine[] = input.quoteIds.map((q, i) => ({ reference: q, amountMinor: i === 0 ? input.amountMinor : 0 }));
+    let tax: TaxResult;
+    try {
+      tax = await this.taxFor(input.userId, input.currency, nets);
+    } catch (err) {
+      return { ok: false, reason: err instanceof Error ? err.message : 'Tax could not be calculated', code: 'tax_failed' };
+    }
     try {
       const pi = await this.gateway.createOffSessionAuthorization({
-        amountMinor: input.amountMinor,
+        amountMinor: input.amountMinor + tax.taxMinor,
         currency: input.currency,
         customerId: user.stripeCustomerId,
         paymentMethodId: input.paymentMethodId,
@@ -426,6 +700,7 @@ export class PaymentService {
         await this.cancelIntent(pi.id);
         return { ok: false, reason: `Card authorization not completed (status: ${pi.status})`, code: pi.status };
       }
+      await this.saveTax(pi.id, input.tenantId, input.currency, nets, tax);
       return { ok: true, paymentIntentId: pi.id };
     } catch (err) {
       if (err instanceof OffSessionPaymentError) {
@@ -435,9 +710,32 @@ export class PaymentService {
     }
   }
 
+  /** Capture `amountMinor` (tax included), then record the sale with Stripe Tax. */
   async captureIntent(paymentIntentId: string, amountMinor: number): Promise<void> {
     if (!this.gateway) return;
     await this.gateway.capturePaymentIntent(paymentIntentId, amountMinor);
+    await this.recordTaxSale(paymentIntentId, amountMinor);
+  }
+
+  /**
+   * Tax reporting is bookkeeping: a failure here must not fail a captured order. It is logged
+   * and can be replayed from payment_taxes rows whose transaction_id is still null.
+   */
+  private async recordTaxSale(paymentIntentId: string, capturedMinor: number): Promise<void> {
+    const tax = this.opts.taxService;
+    if (!tax) return;
+    try {
+      const rec = await this.store.getPaymentTax(paymentIntentId);
+      if (!rec?.calculationId || rec.transactionId) return;
+      const txId = await tax.recordSale(rec.calculationId, paymentIntentId);
+      if (!txId) return;
+      await this.store.setPaymentTaxTransaction(paymentIntentId, txId);
+      // Part of the order was not delivered (so not charged): report only what was sold.
+      const uncharged = rec.subtotalMinor + rec.taxMinor - capturedMinor;
+      if (uncharged > 0) await tax.reverseSale(txId, uncharged, `${paymentIntentId}:undelivered`);
+    } catch (err) {
+      console.error(`[tax] could not record sale for ${paymentIntentId}:`, err instanceof Error ? err.message : err);
+    }
   }
 
   /** Refund a captured payment (e.g. an inbound transfer that failed after it was charged). */
@@ -445,6 +743,16 @@ export class PaymentService {
   async refundIntent(paymentIntentId: string, amountMinor?: number, idempotencyKey?: string): Promise<void> {
     if (!this.gateway) return;
     await this.gateway.refundPaymentIntent(paymentIntentId, amountMinor, idempotencyKey);
+    const tax = this.opts.taxService;
+    if (!tax) return;
+    try {
+      const rec = await this.store.getPaymentTax(paymentIntentId);
+      if (!rec?.transactionId) return;
+      const gross = amountMinor ?? rec.subtotalMinor + rec.taxMinor;
+      await tax.reverseSale(rec.transactionId, gross, idempotencyKey ?? `${paymentIntentId}:refund`);
+    } catch (err) {
+      console.error(`[tax] could not reverse sale for ${paymentIntentId}:`, err instanceof Error ? err.message : err);
+    }
   }
 
   async cancelIntent(paymentIntentId: string): Promise<void> {
@@ -549,7 +857,7 @@ export class PaymentService {
                   to: owner.email,
                   name: owner.displayName,
                   domainName: order.domainName,
-                  totalFormatted: formatMoneyMinor(order.totalMinor, order.currency),
+                  totalFormatted: formatMoneyMinor(order.totalMinor + (order.taxMinor ?? 0), order.currency),
                   orderId: order.orderId,
                 });
               }

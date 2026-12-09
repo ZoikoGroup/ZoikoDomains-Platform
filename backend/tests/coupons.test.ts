@@ -15,6 +15,7 @@ import {
   type StripeWebhookEvent,
 } from '../src/services/payment-service.js';
 import { MemoryStore } from '../src/store/memory.js';
+import { PricingService } from '../src/services/pricing-service.js';
 
 class MockStripeGateway implements StripeGateway {
   captured: Array<{ id: string; amount?: number }> = [];
@@ -191,10 +192,13 @@ describe('Coupon Code System (Admin + Checkout)', () => {
       mode: 'SYNTHETIC',
       environment: 'TEST',
     });
-    const registrar = new FakeRegistrarAdapter({ priceMinor: 1000 });
+    // Wholesale $5.00 with a 100% markup gives a $10.00 retail price, leaving room for a
+    // 20% coupon above the margin floor ((500 + 170 + 30) / 0.971 = $7.21).
+    const registrar = new FakeRegistrarAdapter({ priceMinor: 500 });
+    await store.upsertPricingRule({ tld: '*', commissionBps: 10_000, minMarginMinor: 0, roundingMode: 'EXACT', active: true, updatedBy: 'test' });
     const stripe = new MockStripeGateway();
     const payments = new PaymentService(store, stripe);
-    const domains = new DomainService(store, registrar, payments);
+    const domains = new DomainService(store, registrar, payments, new PricingService(store));
     const auth = new AuthService(store, { exposeDevPreviewOtp: true });
     const app = buildApp(domains, auth, { store, registrar, paymentService: payments });
 

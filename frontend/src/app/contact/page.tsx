@@ -27,6 +27,9 @@ export default function ContactPage() {
             <Link href="/contact" className="text-[#171717] font-semibold">
               Contact
             </Link>
+            <Link href="/abuse" className="hover:text-[#171717]">
+              Report Abuse
+            </Link>
             <Link
               href="/login"
               className="rounded-[8px] bg-[#181a15] px-3.5 py-1.5 text-[12.5px] font-semibold text-[#D8EC36] hover:bg-[#2a2d24]"
@@ -80,6 +83,12 @@ export default function ContactPage() {
               >
                 abuse@zoikodomains.com
               </a>
+              <Link
+                href="/abuse"
+                className="mt-3 ml-4 inline-block text-[13px] font-semibold text-[#171717] underline hover:text-[#4d7c0f]"
+              >
+                Use the report form →
+              </Link>
             </div>
           </div>
 
