@@ -13,6 +13,7 @@ import {
   type OrderDto,
   type QuoteDto,
 } from '@zoiko/shared';
+import { Input } from '@/components/ui/Input';
 import { AddonLines, AddonPicker } from '@/features/checkout/AddonPicker';
 import { Button } from '@/components/ui/Button';
 import { Loader } from '@/components/ui/Loader';
@@ -34,6 +35,7 @@ function MultiCheckoutInner() {
   const router = useRouter();
   const params = useSearchParams();
   const rawQuotes = params.get('quotes') ?? '';
+  const bulkJobId = params.get('bulkJob') ?? undefined;
   const quoteIds = useMemo(
     () =>
       rawQuotes
@@ -58,6 +60,20 @@ function MultiCheckoutInner() {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [addonCatalog, setAddonCatalog] = useState<AddonCatalogItemDto[]>([]);
   const [repricingQuoteId, setRepricingQuoteId] = useState<string | null>(null);
+  const [authCodes, setAuthCodes] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    const saved: Record<string, string> = {};
+    for (const id of quoteIds) {
+      try {
+        const code = sessionStorage.getItem(`transfer-auth:${id}`);
+        if (code) saved[id] = code;
+      } catch {
+        /* ignore */
+      }
+    }
+    setAuthCodes((prev) => ({ ...saved, ...prev }));
+  }, [quoteIds]);
 
   useEffect(() => {
     let active = true;
@@ -211,6 +227,16 @@ function MultiCheckoutInner() {
       return;
     }
 
+    const missingCode = quotes.find(
+      (q) => q.operation === 'TRANSFER' && (authCodes[q.quoteId] ?? '').trim().length < 4,
+    );
+    if (missingCode) {
+      const msg = `Enter the authorization code for ${missingCode.displayName}.`;
+      setSubmitError(msg);
+      notify({ type: 'error', message: msg });
+      return;
+    }
+
     setSubmitting(true);
     try {
       let paymentIntentId: string | undefined;
@@ -226,15 +252,28 @@ function MultiCheckoutInner() {
           items: quotes.map((q) => ({
             quoteId: q.quoteId,
             autoRenew: Boolean(autoRenewByQuote[q.quoteId]),
-            selectedAddons: q.addons.map((a) => a.addonKey),
+            selectedAddons: q.operation === 'TRANSFER' ? [] : q.addons.map((a) => a.addonKey),
+            ...(q.operation === 'TRANSFER' ? { authCode: authCodes[q.quoteId]!.trim() } : {}),
           })),
           acceptedTerms: true,
           paymentIntentId,
+          ...(bulkJobId ? { bulkJobId } : {}),
         },
         checkoutKeyRef.current,
       );
 
       clearCartDomains(quotes.map((q) => q.domainName));
+      for (const q of quotes) {
+        try {
+          sessionStorage.removeItem(`transfer-auth:${q.quoteId}`);
+        } catch {
+          /* ignore */
+        }
+      }
+      if (bulkJobId) {
+        router.push(`/bulk?tab=history&job=${encodeURIComponent(bulkJobId)}`);
+        return;
+      }
       await refreshNotifications();
 
       if (created.length === 1 && created[0]) {
@@ -411,8 +450,23 @@ function MultiCheckoutInner() {
                             )}
                           </div>
                           <p className="mt-0.5 text-[12.5px] text-[#737373]">
-                            {tldLabel} · {quote.years} {quote.years === 1 ? 'Year' : 'Years'} · Domain Registration
+                            {quote.operation === 'TRANSFER'
+                              ? `${tldLabel} · Domain Transfer · includes 1-year extension`
+                              : `${tldLabel} · ${quote.years} ${quote.years === 1 ? 'Year' : 'Years'} · Domain Registration`}
                           </p>
+                          {quote.operation === 'TRANSFER' && (
+                            <div className="mt-2.5 max-w-[340px]">
+                              <Input
+                                label="EPP / Authorization Code"
+                                placeholder="From your current registrar"
+                                required
+                                value={authCodes[quote.quoteId] ?? ''}
+                                onChange={(e) =>
+                                  setAuthCodes((prev) => ({ ...prev, [quote.quoteId]: e.target.value }))
+                                }
+                              />
+                            </div>
+                          )}
                           <label className="mt-2.5 inline-flex cursor-pointer items-center gap-2 select-none">
                             <span className="relative flex h-4 w-4 shrink-0 items-center justify-center">
                               <input
@@ -451,7 +505,7 @@ function MultiCheckoutInner() {
                         </div>
                       </div>
                     </div>
-                    {!expired && (
+                    {!expired && quote.operation !== 'TRANSFER' && (
                       <div className="-mx-6 -mb-6 mt-4">
                         <AddonPicker
                           catalog={addonCatalog}

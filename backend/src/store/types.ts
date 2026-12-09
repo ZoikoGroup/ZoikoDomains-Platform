@@ -1,5 +1,10 @@
 import type { AddonPricingRuleRecord } from '../domain/addons.js';
 import type {
+  BulkItemStatus,
+  BulkJobDto,
+  BulkJobItemDto,
+  BulkJobKind,
+  BulkJobStatus,
   AddonKey,
   AdminAuditLogDto,
   OrderAddonDto,
@@ -321,6 +326,15 @@ export interface Store {
   listDomainsExpiringBefore(before: string, limit: number): Promise<DomainRecord[]>;
   /** Atomically claim a reminder slot. Returns false if it was already claimed. */
   claimExpiryReminder(domainId: string, expiresAt: string, daysBefore: number): Promise<boolean>;
+  /** null = never decided. */
+  getParking(tenantId: string, domainId: string): Promise<boolean | null>;
+  setParking(tenantId: string, domainId: string, enabled: boolean): Promise<void>;
+  /** Active or not, any tenant: used by the public forwarding server. */
+  findDomainByName(aLabel: string): Promise<DomainRecord | null>;
+  createBulkJob(input: NewBulkJobInput): Promise<BulkJobDto>;
+  updateBulkJobItems(tenantId: string, jobId: string, updates: BulkJobItemUpdate[]): Promise<void>;
+  getBulkJob(tenantId: string, jobId: string): Promise<BulkJobDto | null>;
+  listBulkJobs(tenantId: string, limit: number): Promise<BulkJobDto[]>;
   /** Claim a registrant-verification reminder slot; false if already sent. */
   claimVerificationReminder(domainId: string, key: string): Promise<boolean>;
   /** Undo a claim when the reminder could not be delivered, so the next run retries it. */
@@ -501,6 +515,8 @@ export interface Store {
       domainId?: string | null;
       stripePaymentIntentId?: string | null;
       stripePaymentMethodId?: string | null;
+      /** Compare-and-set: only update when the order is still in this payment state. */
+      expectPaymentState?: OrderPaymentState;
     },
   ): Promise<OrderDto | null>;
   listOrders(tenantId: string): Promise<OrderDto[]>;
@@ -508,6 +524,7 @@ export interface Store {
   findOrderByOperation(tenantId: string, operationId: string): Promise<OrderDto | null>;
   findOrdersByPaymentIntent(paymentIntentId: string): Promise<OrderDto[]>;
   recordStripeWebhookEvent(eventId: string, eventType: string): Promise<boolean>;
+  forgetStripeWebhookEvent(eventId: string): Promise<void>;
 
   // Admin: pricing, oversight & audit log
   listPricingRules(): Promise<TldPricingRuleDto[]>;
@@ -539,6 +556,7 @@ export interface Store {
     updatedBy: string;
   }): Promise<TldPricingRuleDto>;
   listAllOrders(limit?: number): Promise<OrderDto[]>;
+  findOrderByIdAdmin(orderId: string): Promise<OrderDto | null>;
   listAllDomains(limit?: number): Promise<DomainRecord[]>;
   listAllCustomers(limit?: number): Promise<AuthUser[]>;
   getOperationById(operationId: string): Promise<Operation | null>;
@@ -578,4 +596,45 @@ export interface Store {
     input: CreateSupportTicketInput,
   ): Promise<SupportTicketDto>;
   listSupportTickets(userId: string): Promise<SupportTicketDto[]>;
+}
+
+export interface NewBulkJobInput {
+  tenantId: string;
+  userId: string;
+  actorEmail: string;
+  kind: BulkJobKind;
+  summary: string;
+  items: Array<Omit<BulkJobItemDto, 'seq'>>;
+}
+
+export interface BulkJobItemUpdate {
+  seq: number;
+  status?: BulkItemStatus;
+  detail?: string;
+  orderId?: string | null;
+}
+
+/** Counts and overall status are always derived from the items, never stored twice. */
+export function summarizeBulkJob(
+  base: Omit<BulkJobDto, 'status' | 'total' | 'succeeded' | 'failed' | 'skipped' | 'pending'>,
+  items: BulkJobItemDto[],
+  includeItems: boolean,
+): BulkJobDto {
+  const count = (st: BulkItemStatus) => items.filter((i) => i.status === st).length;
+  const succeeded = count('SUCCEEDED');
+  const failed = count('FAILED');
+  const skipped = count('SKIPPED');
+  const pending = count('PENDING');
+  const status: BulkJobStatus =
+    pending > 0 ? 'RUNNING' : failed === 0 ? 'COMPLETED' : succeeded + skipped === 0 ? 'FAILED' : 'PARTIAL';
+  return {
+    ...base,
+    status,
+    total: items.length,
+    succeeded,
+    failed,
+    skipped,
+    pending,
+    ...(includeItems ? { items: [...items].sort((a, b) => a.seq - b.seq) } : {}),
+  };
 }

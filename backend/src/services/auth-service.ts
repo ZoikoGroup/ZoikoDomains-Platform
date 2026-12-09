@@ -38,10 +38,9 @@ const MAX_TWO_FACTOR_ATTEMPTS = 5;
 const SHORT_SESSION_SEC = 24 * 60 * 60;
 const REMEMBER_SESSION_SEC = 30 * 24 * 60 * 60;
 const STEP_UP_TTL_MS = 10 * 60 * 1000;
-const STEP_UP_SECRET =
-  process.env.STRIPE_WEBHOOK_SECRET ||
-  process.env.SESSION_SECRET ||
-  randomBytes(32).toString('hex');
+// Dedicated key for signing step-up tokens (never shared with Stripe). Production requires it
+// (see config.ts); locally a per-process key is fine: tokens just reset on restart.
+const STEP_UP_SECRET = process.env.STEP_UP_SECRET || randomBytes(32).toString('hex');
 
 export class AuthService {
   constructor(
@@ -190,6 +189,15 @@ export class AuthService {
     userId: string,
     input: { twoFactorEnabled: boolean; twoFactorMethod?: 'authenticator' | 'sms' },
   ): Promise<AuthUser> {
+    const current = await this.store.findUserById(userId);
+    if (!current) throw new ProblemError(404, 'USER_NOT_FOUND', 'User not found');
+    if (!input.twoFactorEnabled && current.role === 'admin') {
+      throw new ProblemError(403, 'ADMIN_2FA_REQUIRED', 'Administrator accounts cannot disable two-factor authentication');
+    }
+    if (!input.twoFactorEnabled && current.totpSecret) {
+      // Turning off an authenticator must go through /2fa/totp/disable, which checks a current code.
+      throw new ProblemError(409, 'TOTP_DISABLE_REQUIRES_CODE', 'Enter a code from your authenticator app to turn off two-factor authentication');
+    }
     const updated = await this.store.updateUser(userId, {
       onboardingCompleted: true,
       twoFactorEnabled: input.twoFactorEnabled,
@@ -243,7 +251,8 @@ export class AuthService {
     const email = parsed.email.trim().toLowerCase();
     const user = await this.store.findUserByEmail(email);
 
-    if (!user || !verifyPassword(parsed.password, user.passwordHash)) {
+    // Always run the hash, even for unknown emails, so response time does not reveal accounts.
+    if (!verifyPassword(parsed.password, user?.passwordHash ?? DUMMY_PASSWORD_HASH) || !user) {
       throw new ProblemError(401, 'INVALID_CREDENTIALS', 'Invalid email address or password');
     }
     if (user.role === 'admin') {
@@ -301,7 +310,8 @@ export class AuthService {
     const email = parsed.email.trim().toLowerCase();
     const user = await this.store.findUserByEmail(email);
 
-    if (!user || !verifyPassword(parsed.password, user.passwordHash)) {
+    // Always run the hash, even for unknown emails, so response time does not reveal accounts.
+    if (!verifyPassword(parsed.password, user?.passwordHash ?? DUMMY_PASSWORD_HASH) || !user) {
       throw new ProblemError(401, 'INVALID_CREDENTIALS', 'Invalid administrator email or password');
     }
     if (user.role !== 'admin') {
@@ -812,6 +822,9 @@ function hashPassword(password: string): string {
   const derived = scryptSync(password, salt, 64).toString('hex');
   return `scrypt$${salt}$${derived}`;
 }
+
+/** A real scrypt hash of a random password: verifying against it costs the same as a real account. */
+const DUMMY_PASSWORD_HASH = hashPassword(randomBytes(16).toString('hex'));
 
 function verifyPassword(password: string, stored: string): boolean {
   const parts = stored.split('$');

@@ -1,5 +1,7 @@
+import { buildForwardingApp } from './forwarding-app.js';
+import { ForwardingService } from './services/forwarding-service.js';
 import { buildApp } from './app.js';
-import { config } from './config.js';
+import { config, isLocalDevelopment } from './config.js';
 import { pool } from './db/pool.js';
 import { createRegistrar } from './registrar/index.js';
 import { AddonService } from './services/addon-service.js';
@@ -35,6 +37,10 @@ async function withAdvisoryLock(key: number, fn: () => Promise<void>): Promise<b
 async function main(): Promise<void> {
   const registrar = createRegistrar();
   const store = new PostgresStore(pool);
+  if (process.env.DATA_ENCRYPTION_KEY) {
+    const sealed = await store.sealPlaintextTotpSecrets();
+    if (sealed) console.log(`[security] encrypted ${sealed} stored authenticator secret(s)`);
+  }
 
   await store.ensureAccount({
     accountId: registrar.accountId,
@@ -49,7 +55,7 @@ async function main(): Promise<void> {
     from: config.EMAIL_FROM,
     replyTo: config.EMAIL_REPLY_TO,
     appUrl: config.APP_PUBLIC_URL,
-    strictOtp: config.NODE_ENV === 'production',
+    strictOtp: !isLocalDevelopment,
   });
 
   const stripeGateway = config.STRIPE_SECRET_KEY
@@ -63,11 +69,17 @@ async function main(): Promise<void> {
 
   const authService = new AuthService(
     store,
-    { exposeDevPreviewOtp: config.NODE_ENV !== 'production' },
+    { exposeDevPreviewOtp: isLocalDevelopment },
     emailService,
   );
   const pricingService = new PricingService(store);
-  const domainDnsService = new DomainDnsService(store, registrar, emailService);
+  const domainDnsService = new DomainDnsService(store, registrar, emailService, {
+    forwardingIpv4: config.FORWARDING_IPV4,
+  });
+  const forwardingService = new ForwardingService(store, domainDnsService, {
+    forwardingIpv4: config.FORWARDING_IPV4,
+    appUrl: config.APP_PUBLIC_URL,
+  });
   const addonService = new AddonService(store, domainDnsService);
   const domainService = new DomainService(
     store,
@@ -81,13 +93,24 @@ async function main(): Promise<void> {
   const app = buildApp(domainService, authService, {
     logger: true,
     isProduction: config.NODE_ENV === 'production',
+    trustProxy: config.TRUST_PROXY,
     paymentService,
     pricingService,
     domainDnsService,
     store,
     registrar,
+    forwardingService,
+    allowedOrigins: allowedOrigins(),
   });
   await app.listen({ port: config.PORT, host: config.HOST });
+
+  // Public server for forwarded / parked domains (own port; Caddy in front for HTTPS).
+  const forwardingApp = config.FORWARDING_PORT ? buildForwardingApp(forwardingService, { logger: true }) : null;
+  if (forwardingApp) {
+    // Only Caddy on this machine should reach it; the internet talks to Caddy.
+    await forwardingApp.listen({ port: config.FORWARDING_PORT!, host: config.FORWARDING_HOST });
+    if (!config.FORWARDING_IPV4) app.log.warn('[forwarding] FORWARDING_IPV4 not set: DNS is not pointed automatically');
+  }
 
   let scheduler: LifecycleJobScheduler | null = null;
   if (config.JOBS_ENABLED) {
@@ -100,6 +123,7 @@ async function main(): Promise<void> {
       { autoRenewLeadDays: config.AUTO_RENEW_LEAD_DAYS },
       { info: (m) => app.log.info(m), warn: (m) => app.log.warn(m), error: (m) => app.log.error(m) },
     );
+    jobs.forwarding = forwardingService;
     scheduler = new LifecycleJobScheduler(
       jobs,
       config.JOBS_INTERVAL_SECONDS * 1000,
@@ -112,6 +136,7 @@ async function main(): Promise<void> {
 
   const shutdown = async () => {
     await scheduler?.stop();
+    await forwardingApp?.close();
     await app.close();
     await pool.end();
   };
@@ -123,3 +148,15 @@ main().catch((err) => {
   console.error(err);
   process.exit(1);
 });
+
+/** The web app's own origin, any configured extras, and in development the usual local hosts. */
+function allowedOrigins(): string[] {
+  const list = [new URL(config.APP_PUBLIC_URL).origin];
+  for (const o of (config.CORS_ALLOWED_ORIGINS ?? '').split(',').map((x) => x.trim()).filter(Boolean)) {
+    list.push(new URL(o).origin);
+  }
+  if (isLocalDevelopment) {
+    for (const p of ['3000', '3001']) list.push(`http://localhost:${p}`, `http://127.0.0.1:${p}`);
+  }
+  return list;
+}

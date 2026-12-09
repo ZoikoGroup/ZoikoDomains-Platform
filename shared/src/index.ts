@@ -1,5 +1,8 @@
 import { z } from 'zod';
 
+/** Most domains one checkout / one card authorization can cover. */
+export const MAX_CHECKOUT_ITEMS = 50;
+
 /**
  * Shared authentication and onboarding contract schemas (Zoiko iD / OIDC ready).
  */
@@ -883,6 +886,7 @@ export interface EmailPreferencesDto {
   domainRegistrationOn: boolean;
   dnsAndSslAlertsOn: boolean;
   productUpdatesOn: boolean;
+  loginAlertsOn?: boolean;
   updatedAt: string;
 }
 
@@ -890,6 +894,7 @@ export const UpdateEmailPreferencesSchema = z.object({
   domainRegistrationOn: z.boolean(),
   dnsAndSslAlertsOn: z.boolean(),
   productUpdatesOn: z.boolean(),
+  loginAlertsOn: z.boolean().optional(),
 });
 export type UpdateEmailPreferencesInput = z.infer<typeof UpdateEmailPreferencesSchema>;
 
@@ -1082,7 +1087,7 @@ export const CreateOrderRequestSchema = z.object({
 export type CreateOrderRequest = z.infer<typeof CreateOrderRequestSchema>;
 
 export const CreatePaymentIntentRequestSchema = z.object({
-  quoteIds: z.array(z.string().uuid('Invalid quote identifier')).min(1).max(20),
+  quoteIds: z.array(z.string().uuid('Invalid quote identifier')).min(1).max(MAX_CHECKOUT_ITEMS),
   savePaymentMethod: z.boolean().default(false),
 });
 
@@ -1095,10 +1100,14 @@ export const BatchCheckoutRequestSchema = z.object({
         quoteId: z.string().uuid('Invalid quote identifier'),
         autoRenew: z.boolean().default(false),
         selectedAddons: SelectedAddonsSchema.optional(),
+        /** Required for TRANSFER quotes: EPP code from the current registrar. */
+        authCode: z.string().trim().min(4).max(128).optional(),
       }),
     )
     .min(1)
-    .max(20),
+    .max(MAX_CHECKOUT_ITEMS),
+  /** Bulk job this checkout fulfils, so its per-domain record is updated. */
+  bulkJobId: z.string().uuid().optional(),
   acceptedTerms: z.literal(true, {
     error: 'Accept the registration agreement and non-refundable terms to continue',
   }),
@@ -1268,11 +1277,36 @@ export const CreateRedirectSchema = z.object({
     .string()
     .trim()
     .url('Enter a valid URL starting with https:// or http://')
-    .refine((u) => /^https?:\/\//i.test(u), 'Only http:// and https:// URLs are allowed'),
+    .refine((u) => /^https?:\/\//i.test(u), 'Only http:// and https:// URLs are allowed')
+    .refine((u) => !/^https?:\/\/[^/?#]*@/i.test(u), 'The URL cannot contain a user name or password (user@host)')
+    .refine((u) => !isPrivateHost(u), 'Redirects to private or local network addresses are not allowed'),
   redirectType: z.coerce.number().int().refine((v) => v === 301 || v === 302, 'Use 301 or 302').default(301),
   forwardPath: z.boolean().default(true),
 });
 export type CreateRedirectInput = z.infer<typeof CreateRedirectSchema>;
+
+/** True for localhost and private/loopback/link-local IP literals (internal-network targets). */
+function isPrivateHost(url: string): boolean {
+  let host: string;
+  try {
+    host = new URL(url).hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  } catch {
+    return false;
+  }
+  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) return true;
+  const v4 = host.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
+  if (v4) {
+    const [a, b] = [Number(v4[1]), Number(v4[2])];
+    return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127);
+  }
+  return host === '::1' || host === '::' || /^f[cd]/.test(host) || /^fe[89ab]/.test(host);
+}
+
+export const SaveRedirectRequestSchema = CreateRedirectSchema.extend({
+  /** Replace existing website records at this host so the redirect can take effect. */
+  replaceExisting: z.boolean().default(false),
+});
 
 export interface DnsHistoryEntryDto {
   historyId: string;
@@ -1932,3 +1966,114 @@ export function formatDisplayMoneyMinor(
   const convertedMinor = Math.round(amountMinor * rate);
   return formatMoneyMinor(convertedMinor, target);
 }
+
+// ------------------------------------------------------------------ bulk tools
+
+export const BULK_SEARCH_MAX = 500;
+export const BULK_DNS_MAX_DOMAINS = 100;
+
+export type BulkJobKind = 'SEARCH' | 'REGISTER' | 'TRANSFER' | 'DNS';
+export type BulkItemStatus = 'PENDING' | 'SUCCEEDED' | 'FAILED' | 'SKIPPED';
+export type BulkJobStatus = 'RUNNING' | 'COMPLETED' | 'PARTIAL' | 'FAILED';
+
+export interface BulkJobItemDto {
+  seq: number;
+  /** Domain the line is about. */
+  subject: string;
+  status: BulkItemStatus;
+  detail: string;
+  quoteId: string | null;
+  orderId: string | null;
+  /** Retail price for search/quote lines (minor units). */
+  amountMinor: number | null;
+  currency: string | null;
+}
+
+export interface BulkJobDto {
+  jobId: string;
+  kind: BulkJobKind;
+  status: BulkJobStatus;
+  /** What was asked, e.g. "Add 2 DNS records". */
+  summary: string;
+  total: number;
+  succeeded: number;
+  failed: number;
+  skipped: number;
+  pending: number;
+  actorEmail: string;
+  createdAt: string;
+  items?: BulkJobItemDto[];
+}
+
+/** Lines of names: newline / comma / space separated. */
+export const BulkSearchRequestSchema = z.object({
+  names: z.array(z.string().trim().max(253)).min(1).max(BULK_SEARCH_MAX),
+});
+
+export const BulkQuoteRequestSchema = z.object({
+  operation: z.enum(['REGISTER', 'TRANSFER']),
+  years: z.coerce.number().int().min(1).max(10).default(1),
+  domainNames: z.array(z.string().trim().min(1).max(253)).min(1).max(MAX_CHECKOUT_ITEMS),
+});
+
+const BulkDnsRecordSchema = z.object({
+  type: z.enum(DNS_RECORD_TYPES),
+  name: z.string().trim().min(1).max(253),
+  value: z.string().trim().min(1).max(2000),
+  ttl: z.coerce.number().int().min(60).max(86400).default(3600),
+  priority: z.coerce.number().int().min(0).max(65535).nullable().optional(),
+});
+
+export const BulkDnsRequestSchema = z.discriminatedUnion('action', [
+  z.object({
+    action: z.literal('ADD_RECORDS'),
+    domainIds: z.array(z.string().uuid()).min(1).max(BULK_DNS_MAX_DOMAINS),
+    records: z.array(BulkDnsRecordSchema).min(1).max(20),
+  }),
+  z.object({
+    action: z.literal('REMOVE_RECORDS'),
+    domainIds: z.array(z.string().uuid()).min(1).max(BULK_DNS_MAX_DOMAINS),
+    /** Remove records with this type + host; value narrows it further when given. */
+    matches: z
+      .array(z.object({ type: z.enum(DNS_RECORD_TYPES), name: z.string().trim().min(1).max(253), value: z.string().trim().max(2000).optional() }))
+      .min(1)
+      .max(20),
+  }),
+  z.object({
+    action: z.literal('SET_NAMESERVERS'),
+    domainIds: z.array(z.string().uuid()).min(1).max(BULK_DNS_MAX_DOMAINS),
+    mode: z.enum(['ZOIKO_DEFAULT', 'CUSTOM']),
+    nameservers: z.array(z.string().trim().toLowerCase()).max(6).optional(),
+  }),
+]);
+export type BulkDnsRequest = z.infer<typeof BulkDnsRequestSchema>;
+
+// ------------------------------------------------------------------ forwarding & parking
+
+export interface ForwardingHostDto {
+  /** '@' or a subdomain label such as 'www'. */
+  host: string;
+  fqdn: string;
+  mode: 'REDIRECT' | 'PARKED';
+  target: string | null;
+  /** DNS for this host points at the forwarding server. */
+  dnsReady: boolean;
+}
+
+export interface ForwardingStatusDto {
+  /** The forwarding server has a public IP configured. */
+  configured: boolean;
+  forwardingIp: string | null;
+  /** DNS is hosted by us, so records can be set automatically. */
+  managedDns: boolean;
+  parkingEnabled: boolean;
+  hosts: ForwardingHostDto[];
+  /** What the owner must do by hand (custom nameservers), if anything. */
+  setupHint: string | null;
+}
+
+export const SetParkingSchema = z.object({
+  enabled: z.boolean(),
+  /** Replace existing website records (A/AAAA/CNAME) at @ and www. */
+  replaceExisting: z.boolean().default(false),
+});

@@ -373,6 +373,12 @@ export class EmailService {
     timestamp: string;
     userId?: string;
   }): Promise<void> {
+    if (input.userId) {
+      const prefs = await this.store.getEmailPreferences(input.userId).catch(() => null);
+      if (prefs && prefs.loginAlertsOn === false) {
+        return;
+      }
+    }
     const subject = 'Admin sign-in alert — Zoiko Domains';
     const bodyHtml = `<p style="margin:0 0 12px;">Hi ${esc(input.name || 'Admin')},</p>
       <p style="margin:0;">An administrator sign-in was recorded on your Zoiko Domains account at <strong>${esc(input.timestamp)}</strong>.</p>`;

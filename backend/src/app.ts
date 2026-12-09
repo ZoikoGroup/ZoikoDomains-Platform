@@ -1,6 +1,12 @@
 import { readFileSync } from 'node:fs';
+import { DnsTemplateService } from './services/dns-template-service.js';
+import type { ForwardingService } from './services/forwarding-service.js';
+import { BulkService } from './services/bulk-service.js';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import {
+  BulkDnsRequestSchema,
+  BulkQuoteRequestSchema,
+  BulkSearchRequestSchema,
   BatchCheckoutRequestSchema,
   ChangePasswordSchema,
   CreateChildNameserverSchema,
@@ -8,7 +14,8 @@ import {
   CreateOrderRequestSchema,
   CreatePaymentIntentRequestSchema,
   CreateQuoteRequestSchema,
-  CreateRedirectSchema,
+  SaveRedirectRequestSchema,
+  SetParkingSchema,
   CreateSupportTicketSchema,
   DisableTotpSchema,
   EnableTotpSchema,
@@ -169,6 +176,11 @@ export function buildApp(
     domainDnsService?: DomainDnsService;
     store?: Store;
     registrar?: RegistrarAdapter;
+    forwardingService?: ForwardingService;
+    /** Browser origins allowed to call the API with cookies (the web app). Others get no CORS and cannot change data. */
+    allowedOrigins?: string[];
+    /** Trusted proxy IPs/CIDRs for X-Forwarded-For (see TRUST_PROXY). */
+    trustProxy?: string[];
   } = {},
 ): FastifyInstance {
   const isProd = opts.isProduction ?? process.env.NODE_ENV === 'production';
@@ -177,14 +189,31 @@ export function buildApp(
   const domainDnsService = opts.domainDnsService;
   const adminStore = opts.store;
   const registrar = opts.registrar;
+  const forwarding = opts.forwardingService;
+  const allowedOrigins = new Set((opts.allowedOrigins ?? []).map((o) => o.replace(/\/$/, '').toLowerCase()));
+  const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+  const bulkService = opts.store ? new BulkService(opts.store, service, domainDnsService) : undefined;
+  const templates = opts.store && domainDnsService ? new DnsTemplateService(opts.store, domainDnsService) : undefined;
+  const requireTemplates = () => {
+    if (!templates) throw new ProblemError(503, 'DNS_UNAVAILABLE', 'DNS management not configured');
+    return templates;
+  };
+  const requireBulk = () => {
+    if (!bulkService) throw new ProblemError(503, 'BULK_UNAVAILABLE', 'Bulk tools are not configured');
+    return bulkService;
+  };
 
   const app = Fastify({
+    trustProxy: opts.trustProxy && opts.trustProxy.length ? opts.trustProxy : false,
     logger: opts.logger
       ? {
           redact: [
             'req.headers.authorization',
             'req.headers.cookie',
             'req.headers["idempotency-key"]',
+            // Never write credentials or one-time codes to logs, even inside error objects.
+            '*.password', '*.currentPassword', '*.newPassword', '*.authCode',
+            '*.totpSecret', '*.secret', '*.token', '*.stepUpToken', '*.challengeToken',
           ],
         }
       : false,
@@ -201,7 +230,7 @@ export function buildApp(
       path === '/v1/admin/auth/login' ||
       path === '/v1/admin/auth/login/verify-2fa' ||
       path === '/v1/auth/signup' ||
-      path === '/v1/auth/signup/verify-otp' ||
+      path.startsWith('/v1/auth/signup/') ||
       path.startsWith('/v1/auth/step-up/') ||
       path.startsWith('/v1/auth/password')
     ) {
@@ -219,22 +248,30 @@ export function buildApp(
     reply.header('Referrer-Policy', 'strict-origin-when-cross-origin');
     reply.header('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
     reply.header('X-XSS-Protection', '0');
+    // JSON API: nothing may be loaded or framed from its responses.
+    reply.header('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'");
+    reply.header('Cross-Origin-Resource-Policy', 'same-site');
     if (isProd) {
       reply.header('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
     }
 
-    const origin = req.headers.origin;
-    if (origin) {
-      reply.header('Access-Control-Allow-Origin', origin);
+    // CORS: only the web app's own origin may read responses with the user's cookies.
+    const origin = typeof req.headers.origin === 'string' ? req.headers.origin.replace(/\/$/, '').toLowerCase() : '';
+    const trusted = origin !== '' && allowedOrigins.has(origin);
+    reply.header('Vary', 'Origin');
+    if (trusted) {
+      reply.header('Access-Control-Allow-Origin', req.headers.origin as string);
       reply.header('Access-Control-Allow-Credentials', 'true');
-      reply.header('Vary', 'Origin');
-    } else {
-      reply.header('Access-Control-Allow-Origin', '*');
+      reply.header('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+      reply.header('Access-Control-Allow-Headers', 'Content-Type, Idempotency-Key');
     }
-    reply.header('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
-    reply.header('Access-Control-Allow-Headers', 'Content-Type, Idempotency-Key');
     if (req.method === 'OPTIONS') {
       return reply.code(204).send();
+    }
+    // CSRF: a browser always sends Origin on cross-site writes. Refuse writes from any other
+    // site. Stripe webhooks are server-to-server (no Origin) and are signature-checked.
+    if (origin && !trusted && !SAFE_METHODS.has(req.method) && !req.url.startsWith('/v1/webhooks/')) {
+      throw new ProblemError(403, 'ORIGIN_NOT_ALLOWED', 'This request came from a site that is not allowed to make changes');
     }
 
     const rule = getRateRule(req.url);
@@ -321,7 +358,8 @@ export function buildApp(
     if (user.role !== 'admin') {
       throw new ProblemError(403, 'ADMIN_REQUIRED', 'Administrator access is required');
     }
-    if (!user.twoFactorEnabled) {
+    // A paired authenticator is required, not just the flag: the flag alone is not a second factor.
+    if (!user.twoFactorEnabled || !user.totpConfigured) {
       throw new ProblemError(
         403,
         'ADMIN_2FA_REQUIRED',
@@ -596,6 +634,8 @@ export function buildApp(
 
   app.post('/v1/auth/signup/complete', async (req) => {
     const sessionUser = await requireSession(req, false);
+    // After onboarding this changes an existing security setting: prove it's the owner.
+    if (sessionUser.onboardingCompleted) requireStepUp(req, sessionUser);
     const parsed = completeTwoFactorBody.parse(req.body);
     const user = await authService.completeTwoFactorSetup(sessionUser.userId, parsed);
     return { user };
@@ -771,6 +811,8 @@ export function buildApp(
 
   app.post('/v1/account/2fa/totp/enable', async (req) => {
     const user = await requireSession(req);
+    // Pairing (or replacing) an authenticator decides who can sign in later: prove it's the owner.
+    requireStepUp(req, user);
     const body = EnableTotpSchema.parse(req.body);
     const updated = await authService.enableTotp(user.userId, body);
     return { user: updated };
@@ -883,7 +925,7 @@ export function buildApp(
 
   app.get<{ Params: { id: string } }>('/v1/quotes/:id', async (req) => {
     const user = await requireSession(req);
-    const quote = await service.getQuote(user.tenantId, req.params.id);
+    const quote = await service.getQuote(user.tenantId, uuidParamSchema.parse(req.params.id));
     return { quote };
   });
 
@@ -959,11 +1001,70 @@ export function buildApp(
       acceptedTerms: body.acceptedTerms,
       paymentIntentId: body.paymentIntentId,
     });
+    if (body.bulkJobId && bulkService) {
+      await bulkService
+        .recordCheckout(user.tenantId, body.bulkJobId, orders, body.items.map((i) => i.quoteId))
+        .catch((err) => req.log.error({ err }, 'bulk job checkout record failed'));
+    }
     const anyConfirmed = orders.some((o) => o.fulfillmentState === 'CONFIRMED');
     return reply.status(anyConfirmed ? 201 : 200).send({
       orders,
       operations: operations.map(publicOp),
     });
+  });
+
+  // --- Bulk tools ---
+  app.post('/v1/bulk/search', async (req, reply) => {
+    const user = await requireSession(req);
+    const body = BulkSearchRequestSchema.parse(req.body);
+    return reply.status(201).send({ job: await requireBulk().search(user, body.names) });
+  });
+
+  app.post('/v1/bulk/quotes', async (req, reply) => {
+    const user = await requireSession(req);
+    const body = BulkQuoteRequestSchema.parse(req.body);
+    return reply.status(201).send({ job: await requireBulk().quote(user, body) });
+  });
+
+  app.post('/v1/bulk/dns', async (req, reply) => {
+    const user = await requireSession(req);
+    const body = BulkDnsRequestSchema.parse(req.body);
+    return reply.status(201).send({ job: await requireBulk().dnsChange(user, body) });
+  });
+
+  app.get('/v1/bulk/jobs', async (req) => {
+    const user = await requireSession(req);
+    return { jobs: await requireBulk().listJobs(user.tenantId) };
+  });
+
+  app.get<{ Params: { id: string } }>('/v1/bulk/jobs/:id', async (req) => {
+    const user = await requireSession(req);
+    const jobId = uuidParamSchema.parse(req.params.id);
+    return { job: await requireBulk().getJob(user.tenantId, jobId) };
+  });
+
+  /** Download a job's per-domain record as CSV. */
+  app.get<{ Params: { id: string } }>('/v1/bulk/jobs/:id/export', async (req, reply) => {
+    const user = await requireSession(req);
+    const jobId = uuidParamSchema.parse(req.params.id);
+    const job = await requireBulk().getJob(user.tenantId, jobId);
+    const cell = (v: unknown) => {
+      let s = v === null || v === undefined ? '' : String(v);
+      // Spreadsheet formula injection guard (also when hidden behind leading whitespace/newlines).
+      if (/^[=+\-@\t\r\n]/.test(s) || /^[=+\-@]/.test(s.trimStart())) s = `'${s}`;
+      return `"${s.replace(/"/g, '""')}"`;
+    };
+    const rows = [
+      ['#', 'Domain', 'Status', 'Detail', 'Price', 'Currency', 'Order ID'],
+      ...(job.items ?? []).map((i) => [
+        i.seq, i.subject, i.status, i.detail,
+        i.amountMinor === null ? '' : (i.amountMinor / 100).toFixed(2), i.currency, i.orderId,
+      ]),
+    ];
+    const csv = rows.map((r) => r.map(cell).join(',')).join('\r\n');
+    reply.header('Content-Type', 'text/csv; charset=utf-8');
+    reply.header('Content-Disposition', `attachment; filename="bulk-${job.kind.toLowerCase()}-${job.createdAt.slice(0, 10)}-${job.jobId.slice(0, 8)}.csv"`);
+    return reply.send(csv);
   });
 
   app.get('/v1/orders', async (req) => {
@@ -973,7 +1074,7 @@ export function buildApp(
 
   app.get<{ Params: { id: string } }>('/v1/orders/:id', async (req) => {
     const user = await requireSession(req);
-    const order = await service.getOrder(user.tenantId, req.params.id);
+    const order = await service.getOrder(user.tenantId, uuidParamSchema.parse(req.params.id));
     const [operation, stripeReceipt, addons] = await Promise.all([
       order.operationId ? service.getOperation(user.tenantId, order.operationId).then(publicOp) : null,
       paymentService ? paymentService.getOrderReceipt(order.stripePaymentIntentId) : null,
@@ -1137,8 +1238,10 @@ export function buildApp(
     const user = await requireSession(req);
     if (!domainDnsService) throw new ProblemError(503, 'DNS_UNAVAILABLE', 'DNS management not configured');
     const domainId = uuidParamSchema.parse(req.params.id);
-    const body = CreateRedirectSchema.parse(req.body);
-    const redirect = await domainDnsService.upsertRedirect(user, domainId, body);
+    const body = SaveRedirectRequestSchema.parse(req.body);
+    const redirect = forwarding
+      ? await forwarding.saveRedirect(user, domainId, body)
+      : await domainDnsService.upsertRedirect(user, domainId, body);
     return reply.status(201).send({ redirect });
   });
 
@@ -1149,10 +1252,49 @@ export function buildApp(
       if (!domainDnsService) throw new ProblemError(503, 'DNS_UNAVAILABLE', 'DNS management not configured');
       const domainId = uuidParamSchema.parse(req.params.id);
       const redirectId = uuidParamSchema.parse(req.params.redirectId);
-      await domainDnsService.deleteRedirect(user, domainId, redirectId);
+      if (forwarding) await forwarding.deleteRedirect(user, domainId, redirectId);
+      else await domainDnsService.deleteRedirect(user, domainId, redirectId);
       return { ok: true };
     },
   );
+
+  // --- DNS templates (one-click setups) ---
+  app.get('/v1/dns/templates', async () => ({ templates: requireTemplates().list() }));
+
+  const templateBody = z.object({
+    params: z.record(z.string(), z.string().max(2000)).default({}),
+    replaceExisting: z.boolean().default(false),
+  });
+  const templateParams = z.object({ id: uuidParamSchema, templateId: z.string().regex(/^[a-z0-9-]{1,40}$/) });
+
+  app.post<{ Params: { id: string; templateId: string } }>('/v1/domains/:id/dns/templates/:templateId/preview', async (req) => {
+    const user = await requireSession(req);
+    const { id, templateId } = templateParams.parse(req.params);
+    const body = templateBody.parse(req.body ?? {});
+    return { preview: await requireTemplates().preview(user.tenantId, id, templateId, body.params) };
+  });
+
+  app.post<{ Params: { id: string; templateId: string } }>('/v1/domains/:id/dns/templates/:templateId/apply', async (req) => {
+    const user = await requireSession(req);
+    const { id, templateId } = templateParams.parse(req.params);
+    const body = templateBody.parse(req.body ?? {});
+    return { result: await requireTemplates().apply(user, id, templateId, body.params, body.replaceExisting) };
+  });
+
+  app.get<{ Params: { id: string } }>('/v1/domains/:id/forwarding', async (req) => {
+    const user = await requireSession(req);
+    if (!forwarding) throw new ProblemError(503, 'FORWARDING_UNAVAILABLE', 'URL forwarding is not configured');
+    const domainId = uuidParamSchema.parse(req.params.id);
+    return { forwarding: await forwarding.status(user.tenantId, domainId) };
+  });
+
+  app.put<{ Params: { id: string } }>('/v1/domains/:id/parking', async (req) => {
+    const user = await requireSession(req);
+    if (!forwarding) throw new ProblemError(503, 'FORWARDING_UNAVAILABLE', 'URL forwarding is not configured');
+    const domainId = uuidParamSchema.parse(req.params.id);
+    const body = SetParkingSchema.parse(req.body);
+    return { forwarding: await forwarding.setParking(user, domainId, body.enabled, body.replaceExisting) };
+  });
 
   app.get<{ Params: { id: string } }>('/v1/domains/:id/addons', async (req) => {
     const user = await requireSession(req);
@@ -1224,12 +1366,12 @@ export function buildApp(
 
   app.get<{ Params: { id: string } }>('/v1/operations/:id', async (req) => {
     const user = await requireSession(req);
-    return publicOp(await service.getOperation(user.tenantId, req.params.id));
+    return publicOp(await service.getOperation(user.tenantId, uuidParamSchema.parse(req.params.id)));
   });
 
   app.post<{ Params: { id: string } }>('/v1/operations/:id/reconcile', async (req) => {
     const user = await requireSession(req);
-    return publicOp(await service.reconcile(user.tenantId, req.params.id));
+    return publicOp(await service.reconcile(user.tenantId, uuidParamSchema.parse(req.params.id)));
   });
 
   // --- Authenticated Notifications ---
@@ -1240,7 +1382,7 @@ export function buildApp(
 
   app.post<{ Params: { id: string } }>('/v1/notifications/:id/read', async (req) => {
     const user = await requireSession(req);
-    const notification = await service.markNotificationRead(user.tenantId, req.params.id);
+    const notification = await service.markNotificationRead(user.tenantId, uuidParamSchema.parse(req.params.id));
     return { notification };
   });
 
@@ -1444,7 +1586,7 @@ export function buildApp(
     const body = z
       .object({ reason: z.string().trim().min(3).max(500) })
       .parse(req.body ?? {});
-    const order = (await adminStore.listAllOrders(5000)).find((o) => o.orderId === orderId);
+    const order = await adminStore.findOrderByIdAdmin(orderId);
     if (!order) throw new ProblemError(404, 'ORDER_NOT_FOUND', 'Order not found');
     if (order.paymentState !== 'CAPTURED') {
       throw new ProblemError(409, 'ORDER_NOT_REFUNDABLE', 'Only paid (captured) orders can be refunded');
@@ -1452,8 +1594,19 @@ export function buildApp(
     if (!order.stripePaymentIntentId || !paymentService?.isConfigured()) {
       throw new ProblemError(409, 'REFUND_UNAVAILABLE', 'This order has no Stripe payment to refund');
     }
-    await paymentService.refundIntent(order.stripePaymentIntentId, order.totalMinor);
-    await adminStore.updateOrder(order.tenantId, order.orderId, { paymentState: 'REFUNDED' });
+    // Claim the order first (CAPTURED -> REFUNDED in one conditional update): of two
+    // simultaneous refund requests only one wins, so the card is never refunded twice.
+    const claimed = await adminStore.updateOrder(order.tenantId, order.orderId, {
+      paymentState: 'REFUNDED',
+      expectPaymentState: 'CAPTURED',
+    });
+    if (!claimed) throw new ProblemError(409, 'ORDER_NOT_REFUNDABLE', 'This order was already refunded or changed');
+    try {
+      await paymentService.refundIntent(order.stripePaymentIntentId, order.totalMinor, `refund:${order.orderId}`);
+    } catch (err) {
+      await adminStore.updateOrder(order.tenantId, order.orderId, { paymentState: 'CAPTURED', expectPaymentState: 'REFUNDED' });
+      throw err;
+    }
     await adminStore
       .createNotification({
         tenantId: order.tenantId,

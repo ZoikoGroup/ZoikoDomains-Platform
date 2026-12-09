@@ -1,0 +1,28 @@
+# Caddy in front of the Zoiko forwarding server (URL forwarding + parked pages).
+#
+# Run on the machine whose public IPv4 is FORWARDING_IPV4, with ports 80 and 443 open.
+# Caddy obtains an HTTPS certificate for each customer hostname on its first visit,
+# but only after the forwarding server confirms (tls-check) that it serves that host.
+#
+#   caddy run --config deploy/Caddyfile.forwarding
+#
+# Backend env on the same machine:  FORWARDING_IPV4=<this public IP>  FORWARDING_PORT=3080
+
+{
+	on_demand_tls {
+		ask http://127.0.0.1:3080/_zoiko/tls-check
+	}
+}
+
+# Any hostname, HTTPS with on-demand certificates.
+https:// {
+	tls {
+		on_demand
+	}
+	reverse_proxy 127.0.0.1:3080
+}
+
+# Plain HTTP: serve directly too (redirect rules decide the destination scheme).
+http:// {
+	reverse_proxy 127.0.0.1:3080
+}

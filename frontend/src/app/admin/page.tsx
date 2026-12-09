@@ -153,12 +153,12 @@ function AdminConsoleContent() {
   }, [syncDrafts]);
 
   useEffect(() => {
-    if (user.role === 'admin' && user.twoFactorEnabled) {
+    if (user.role === 'admin' && user.twoFactorEnabled && user.totpConfigured) {
       void loadAll();
     } else {
       setLoading(false);
     }
-  }, [user.role, user.twoFactorEnabled, loadAll]);
+  }, [user.role, user.twoFactorEnabled, user.totpConfigured, loadAll]);
 
   const filteredCustomers = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -191,14 +191,20 @@ function AdminConsoleContent() {
     );
   }
 
-  if (!user.twoFactorEnabled) {
+  if (!user.twoFactorEnabled || !user.totpConfigured) {
     return (
       <div className="mx-auto max-w-2xl rounded-[10px] border border-[#fde68a] bg-[#fffbeb] p-8 text-center">
         <ShieldAlert className="mx-auto h-10 w-10 text-[#b45309]" />
         <h1 className="mt-3 text-[20px] font-semibold text-[#171717]">Two-factor authentication required</h1>
         <p className="mt-2 text-[14px] text-[#525252]">
-          Administrator endpoints require 2FA to be enabled on your account before viewing or editing pricing rules.
+          Administrator access needs an authenticator app paired with your account.
         </p>
+        <a
+          href="/account"
+          className="mt-4 inline-block rounded-[8px] bg-[#171717] px-4 py-2 text-[13px] font-medium text-white hover:bg-[#262626]"
+        >
+          Set up an authenticator app
+        </a>
       </div>
     );
   }

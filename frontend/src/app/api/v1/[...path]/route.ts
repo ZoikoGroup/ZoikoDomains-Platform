@@ -15,6 +15,8 @@ async function proxyRequest(
   const headers: Record<string, string> = {};
   const forwardHeaders = [
     'cookie',
+    // The backend uses Origin to refuse cross-site writes (CSRF), so pass the browser's value through.
+    'origin',
     'idempotency-key',
     'content-type',
     'user-agent',

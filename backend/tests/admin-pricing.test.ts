@@ -180,7 +180,7 @@ describe('Admin RBAC, Security & Dynamic Commission Pricing', () => {
     const adminNo2fa = await createVerifiedUser(app, 'admin-no2fa@zoiko.test', false);
     await store.updateUser(adminNo2fa.userId, { role: 'admin' });
     const admin2fa = await createVerifiedUser(app, 'admin@zoiko.test', true);
-    await store.updateUser(admin2fa.userId, { role: 'admin' });
+    await store.updateUser(admin2fa.userId, { role: 'admin', totpSecret: 'JBSWY3DPEHPK3PXPJBSWY3DP' });
 
     // Customer cannot access admin endpoints even with spoofed headers
     const custRes = await app.inject({
@@ -245,21 +245,28 @@ describe('Admin RBAC, Security & Dynamic Commission Pricing', () => {
     expect(adminCustLogin.json().title).toBe('USE_ADMIN_SIGNIN');
     expect(adminCustLogin.headers['set-cookie']).toBeUndefined();
 
-    // Admin login endpoint succeeds for 2FA-enabled admin
+    // Admin with a paired authenticator: the password alone only yields a TOTP challenge, no session
     const okAdminLogin = await app.inject({
       method: 'POST',
       url: '/v1/admin/auth/login',
       payload: { email: 'admin@zoiko.test', password: 'StrongPassword1!' },
     });
     expect(okAdminLogin.statusCode).toBe(200);
-    expect(okAdminLogin.json().user.role).toBe('admin');
-    expect(okAdminLogin.headers['set-cookie']).toBeDefined();
+    expect(okAdminLogin.json().requiresTwoFactor).toBe(true);
+    expect(okAdminLogin.headers['set-cookie']).toBeUndefined();
+
+    // An admin with only the 2FA flag (no authenticator) cannot use admin APIs
+    const flagOnly = await createVerifiedUser(app, 'admin-flagonly@zoiko.test', true);
+    await store.updateUser(flagOnly.userId, { role: 'admin' });
+    const flagOnlyRes = await app.inject({ method: 'GET', url: '/v1/admin/overview', headers: { cookie: flagOnly.cookie } });
+    expect(flagOnlyRes.statusCode).toBe(403);
+    expect(flagOnlyRes.json().title).toBe('ADMIN_2FA_REQUIRED');
   });
 
   it('recalculates retail automatically when wholesale changes ($10 -> $11 at 30%) and splits Stripe retail vs registrar wholesale', async () => {
     const { app, store, registrar, stripe, setWholesale } = await setupAdminTestHarness(1000);
     const admin = await createVerifiedUser(app, 'admin@zoiko.test', true);
-    await store.updateUser(admin.userId, { role: 'admin' });
+    await store.updateUser(admin.userId, { role: 'admin', totpSecret: 'JBSWY3DPEHPK3PXPJBSWY3DP' });
     const customer = await createVerifiedUser(app, 'buyer@zoiko.test', false);
 
     // Default 30% on $10.00 -> $13.00 (1300)

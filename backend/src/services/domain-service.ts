@@ -67,7 +67,7 @@ export interface BatchCheckoutInput {
   tenantId: string;
   userId: string;
   idempotencyKey: string;
-  items: Array<{ quoteId: string; autoRenew: boolean; selectedAddons?: AddonKey[] }>;
+  items: Array<{ quoteId: string; autoRenew: boolean; selectedAddons?: AddonKey[]; authCode?: string }>;
   acceptedTerms: boolean;
   paymentIntentId?: string;
 }
@@ -103,6 +103,12 @@ export class DomainService {
       ...ext,
       sponsorId: this.registrar.sponsorId,
     }));
+  }
+
+  /** Validate and normalize one domain name (throws a 422 ProblemError when invalid). */
+  normalizeDomainName(name: string): { aLabel: string; uLabel: string } {
+    const n = this.normalize(name);
+    return { aLabel: n.aLabel, uLabel: n.uLabel };
   }
 
   async checkAvailability(names: string[]): Promise<Array<AvailabilityResult & { displayName: string }>> {
@@ -799,10 +805,10 @@ export class DomainService {
         if (new Date(q.expiresAt).getTime() <= Date.now()) {
           throw new ProblemError(409, 'QUOTE_EXPIRED', `Price hold expired for ${q.displayName}. Request a fresh quote.`);
         }
-        if (q.operation === 'TRANSFER') {
-          throw new ProblemError(422, 'TRANSFER_CHECKOUT_SEPARATELY', `Check out the transfer of ${q.displayName} on its own`);
+        if (q.operation === 'TRANSFER' && !item.authCode?.trim()) {
+          throw new ProblemError(422, 'AUTH_CODE_REQUIRED', `Enter the authorization code for ${q.displayName}`);
         }
-        return { quote: q, autoRenew: item.autoRenew, selectedAddons: item.selectedAddons };
+        return { quote: q, autoRenew: item.autoRenew, selectedAddons: item.selectedAddons, authCode: item.authCode };
       }),
     );
 
@@ -828,7 +834,7 @@ export class DomainService {
     const operations: Operation[] = [];
 
     for (let i = 0; i < quotes.length; i++) {
-      const { quote, autoRenew, selectedAddons } = quotes[i]!;
+      const { quote, autoRenew, selectedAddons, authCode } = quotes[i]!;
       const itemKey = `${input.idempotencyKey}:${i}`;
       try {
         const res = await this.createOrderFromQuote({
@@ -842,6 +848,7 @@ export class DomainService {
           paymentMethodId: verifiedMethodId,
           deferPaymentSettlement: true,
           selectedAddons,
+          authCode,
         });
         orders.push(res.order);
         if (res.operation) operations.push(res.operation);
@@ -1239,14 +1246,36 @@ export class DomainService {
       let refunded = false;
       let paymentState: OrderPaymentState = order.paymentState === 'CAPTURED' ? 'REFUNDED' : 'VOIDED';
       if (payments && order.paymentState === 'CAPTURED') {
-        await this.paymentService!.refundIntent(pi!);
-        refunded = true;
-      } else if (payments && order.paymentState === 'AUTHORIZED') {
-        await this.paymentService!.cancelIntent(pi!);
+        // Claim before refunding so a concurrent admin refund or duplicate poll can't refund twice.
+        const claimed = await this.store.updateOrder(op.tenantId, order.orderId, {
+          paymentState: 'REFUNDED',
+          fulfillmentState: 'FAILED',
+          expectPaymentState: 'CAPTURED',
+        });
+        if (!claimed) return false;
+        try {
+          // Refund only this order's amount: the payment may also cover other domains.
+          await this.paymentService!.refundIntent(pi!, order.totalMinor, `refund:${order.orderId}`);
+        } catch (err) {
+          await this.store.updateOrder(op.tenantId, order.orderId, { paymentState: 'CAPTURED', expectPaymentState: 'REFUNDED' });
+          throw err;
+        }
+        return true;
       } else if (!payments) {
         paymentState = 'VOIDED';
       }
       await this.store.updateOrder(op.tenantId, order.orderId, { paymentState, fulfillmentState: 'FAILED' });
+      if (payments && order.paymentState === 'AUTHORIZED') {
+        // Not charged for this one. Release the hold only if no other order still needs it;
+        // otherwise settle the shared payment for whatever else was delivered.
+        const siblings = (await this.store.findOrdersByPaymentIntent(pi!)).filter(
+          (o) => o.tenantId === op.tenantId && o.orderId !== order.orderId,
+        );
+        if (siblings.some((o) => o.paymentState === 'AUTHORIZED')) await this.settlePayment(op.tenantId, pi!);
+        else if (!siblings.some((o) => o.paymentState === 'CAPTURED' || o.paymentState === 'REFUNDED')) {
+          await this.paymentService!.cancelIntent(pi!);
+        }
+      }
       return refunded;
     }
     return false;

@@ -8,6 +8,7 @@ import type {
   DomainActivityLogDto,
   DomainContactsDto,
   DomainRedirectDto,
+  ForwardingStatusDto,
   DnssecDsRecordDto,
   OrderAddonDto,
   TransferDomainInput,
@@ -42,6 +43,13 @@ const API_BASE = process.env.NEXT_PUBLIC_API_URL
   ? `${process.env.NEXT_PUBLIC_API_URL.replace(/\/$/, '')}/v1`
   : '/api/v1';
 
+/** API error that keeps the problem code (e.g. DNS_CONFLICT) so callers can react to it. */
+export class DnsApiError extends Error {
+  constructor(message: string, readonly code: string | null) {
+    super(message);
+  }
+}
+
 async function dnsFetch<T>(path: string, init: RequestInit = {}, fallback = 'Request failed'): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, {
     ...init,
@@ -50,13 +58,15 @@ async function dnsFetch<T>(path: string, init: RequestInit = {}, fallback = 'Req
   });
   if (!res.ok) {
     let message = fallback;
+    let code: string | null = null;
     try {
-      const body = (await res.json()) as { detail?: string; message?: string };
+      const body = (await res.json()) as { detail?: string; message?: string; title?: string };
       message = body.detail ?? body.message ?? fallback;
+      code = body.title ?? null;
     } catch {
       // keep fallback
     }
-    throw new Error(message);
+    throw new DnsApiError(message, code);
   }
   return (await res.json()) as T;
 }
@@ -204,7 +214,7 @@ export async function deleteChildNameserver(domainId: string, childNsId: string)
 
 export async function upsertDomainRedirect(
   domainId: string,
-  input: CreateRedirectInput,
+  input: CreateRedirectInput & { replaceExisting?: boolean },
 ): Promise<DomainRedirectDto> {
   const data = await dnsFetch<{ redirect: DomainRedirectDto }>(
     `/domains/${encodeURIComponent(domainId)}/redirects`,
@@ -259,4 +269,111 @@ export async function restoreManagedDomain(domainId: string): Promise<ExtendedMa
     'Unable to restore domain',
   );
   return data.domain;
+}
+
+export async function getForwardingStatus(domainId: string): Promise<ForwardingStatusDto> {
+  const data = await dnsFetch<{ forwarding: ForwardingStatusDto }>(
+    `/domains/${encodeURIComponent(domainId)}/forwarding`,
+    {},
+    'Unable to load forwarding status',
+  );
+  return data.forwarding;
+}
+
+export async function setDomainParking(
+  domainId: string,
+  enabled: boolean,
+  replaceExisting = false,
+): Promise<ForwardingStatusDto> {
+  const data = await dnsFetch<{ forwarding: ForwardingStatusDto }>(
+    `/domains/${encodeURIComponent(domainId)}/parking`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled, replaceExisting }),
+    },
+    'Unable to update parked page',
+  );
+  return data.forwarding;
+}
+
+/**
+ * Run a save that may need to replace existing website DNS records. On DNS_CONFLICT the
+ * owner is asked once; confirming retries with replaceExisting. Returns null if declined.
+ */
+export async function withReplaceConfirmation<T>(run: (replaceExisting: boolean) => Promise<T>): Promise<T | null> {
+  try {
+    return await run(false);
+  } catch (err) {
+    if (err instanceof DnsApiError && err.code === 'DNS_CONFLICT') {
+      if (!window.confirm(`${err.message}\n\nReplace it? The current website at this address will stop loading.`)) return null;
+      return run(true);
+    }
+    throw err;
+  }
+}
+
+// ------------------------------------------------------------------ DNS templates
+
+export interface DnsTemplateDto {
+  id: string;
+  name: string;
+  category: 'Email' | 'Website';
+  description: string;
+  docsUrl: string;
+  params: Array<{ key: string; label: string; placeholder: string; required: boolean; defaultValue?: string; help: string }>;
+}
+
+export interface DnsTemplateChangeDto {
+  action: 'ADD' | 'UPDATE' | 'REMOVE' | 'KEEP';
+  type: string;
+  name: string;
+  value: string;
+  priority: number | null;
+  previousValue?: string;
+  reason: string;
+}
+
+export interface DnsTemplatePreviewDto {
+  template: DnsTemplateDto;
+  changes: DnsTemplateChangeDto[];
+  redirectsRemoved: Array<{ redirectId: string; sourceHost: string; targetUrl: string }>;
+  parkingTurnedOff: boolean;
+  needsConfirmation: boolean;
+  externalNameservers: boolean;
+}
+
+export async function listDnsTemplates(): Promise<DnsTemplateDto[]> {
+  return (await dnsFetch<{ templates: DnsTemplateDto[] }>('/dns/templates', {}, 'Unable to load DNS templates')).templates;
+}
+
+export async function previewDnsTemplate(
+  domainId: string,
+  templateId: string,
+  params: Record<string, string>,
+): Promise<DnsTemplatePreviewDto> {
+  const data = await dnsFetch<{ preview: DnsTemplatePreviewDto }>(
+    `/domains/${encodeURIComponent(domainId)}/dns/templates/${encodeURIComponent(templateId)}/preview`,
+    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ params }) },
+    'Unable to preview DNS changes',
+  );
+  return data.preview;
+}
+
+export async function applyDnsTemplate(
+  domainId: string,
+  templateId: string,
+  params: Record<string, string>,
+  replaceExisting: boolean,
+): Promise<DnsTemplatePreviewDto> {
+  const data = await dnsFetch<{ result: DnsTemplatePreviewDto }>(
+    `/domains/${encodeURIComponent(domainId)}/dns/templates/${encodeURIComponent(templateId)}/apply`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ params, replaceExisting }),
+    },
+    'Unable to apply DNS template',
+  );
+  return data.result;
 }

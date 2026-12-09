@@ -182,7 +182,7 @@ describe('paid inbound transfers', () => {
 
     h.registrar.setStatus('fails-later.com', 'FAILED');
     await h.domains.reconcile(tenantId, placed.operation.id);
-    expect(h.stripe.refunds).toEqual([{ id: pi.paymentIntentId, amount: undefined }]);
+    expect(h.stripe.refunds).toEqual([{ id: pi.paymentIntentId, amount: TRANSFER_RETAIL }]);
     expect(await h.store.getOrder(tenantId, placed.order.orderId)).toMatchObject({ paymentState: 'REFUNDED', fulfillmentState: 'FAILED' });
     const notes = await h.store.listNotifications(tenantId);
     expect(notes.some((n) => n.title.startsWith('Transfer failed') && n.detail.includes('refunded'))).toBe(true);
@@ -201,7 +201,7 @@ describe('paid inbound transfers', () => {
     expect(h.stripe.canceled).toEqual([pi.paymentIntentId]);
   });
 
-  it('keeps transfers out of multi-domain checkout', async () => {
+  it('needs an auth code for every transfer in a multi-domain checkout', async () => {
     const h = await harness();
     const u = await signUp(h, 'mixed@zoiko.test');
     const t = (await quote(h, u.cookie, { domainName: 'move-me.com', operation: 'TRANSFER' })).json().quote;
@@ -212,7 +212,8 @@ describe('paid inbound transfers', () => {
       payload: { acceptedTerms: true, paymentIntentId: pi.paymentIntentId, items: [{ quoteId: t.quoteId }, { quoteId: r.quoteId }] },
     });
     expect(res.statusCode).toBe(422);
-    expect(res.json().title).toBe('TRANSFER_CHECKOUT_SEPARATELY');
+    expect(res.json().title).toBe('AUTH_CODE_REQUIRED');
+    expect(h.stripe.captured).toHaveLength(0);
   });
 });
 
@@ -281,6 +282,33 @@ describe('Stripe webhook refunds', () => {
     expect(res.statusCode).toBe(200);
     expect((await h.store.getOrder(tenantId, placed.order.orderId))!.paymentState).toBe('REFUNDED');
   });
+
+  it('an event that fails mid-processing is applied when Stripe retries it, and only once', async () => {
+    const h = await harness();
+    const u = await signUp(h, 'retry-wh@zoiko.test');
+    const q = (await quote(h, u.cookie, { domainName: 'retry-wh.com' })).json().quote;
+    const pi = await authorize(h, u.cookie, [q.quoteId]);
+    const placed = (await order(h, u.cookie, 'wh-2', { quoteId: q.quoteId, paymentIntentId: pi.paymentIntentId })).json();
+    const tenantId = await tenantOf(h, u.userId);
+    h.stripe.nextEvent = { id: 'evt_retry_1', type: 'charge.refunded', paymentIntentId: pi.paymentIntentId, refundedFully: true };
+    const send = () => h.app.inject({
+      method: 'POST', url: '/v1/webhooks/stripe',
+      headers: { 'stripe-signature': 'valid_sig', 'content-type': 'application/json' },
+      payload: JSON.stringify({ id: 'evt_retry_1' }),
+    });
+
+    const realUpdate = h.store.updateOrder.bind(h.store);
+    h.store.updateOrder = async () => { throw new Error('db blip'); };
+    expect((await send()).statusCode).toBe(500);
+    h.store.updateOrder = realUpdate;
+    expect((await h.store.getOrder(tenantId, placed.order.orderId))!.paymentState).toBe('CAPTURED');
+
+    expect((await send()).statusCode).toBe(200);
+    expect((await h.store.getOrder(tenantId, placed.order.orderId))!.paymentState).toBe('REFUNDED');
+    expect((await send()).json()).toMatchObject({ duplicate: true });
+    const notes = (await h.store.listNotifications(tenantId)).filter((n) => n.title.startsWith('Payment refunded'));
+    expect(notes).toHaveLength(1);
+  });
 });
 
 describe('new domain defaults', () => {
@@ -305,7 +333,7 @@ async function buyDomain(h: H, cookie: string, name: string, key: string) {
 
 async function adminCookie(h: H) {
   const a = await signUp(h, 'ops-admin@zoiko.test');
-  await h.store.updateUser(a.userId, { role: 'admin', twoFactorEnabled: true } as never);
+  await h.store.updateUser(a.userId, { role: 'admin', twoFactorEnabled: true, totpSecret: 'JBSWY3DPEHPK3PXPJBSWY3DP' } as never);
   return a.cookie;
 }
 
@@ -334,6 +362,39 @@ describe('admin refunds and reconciliation', () => {
       method: 'POST', url: `/v1/admin/orders/${placed.order.orderId}/refund`, headers: { cookie: admin }, payload: { reason: 'twice' },
     });
     expect(again.statusCode).toBe(409);
+  });
+
+  it('two simultaneous refunds of one order refund the card only once', async () => {
+    const h = await harness();
+    const u = await signUp(h, 'race-refund@zoiko.test');
+    const placed = await buyDomain(h, u.cookie, 'race-refund.com', 'rr-1');
+    const admin = await adminCookie(h);
+    const send = () => h.app.inject({
+      method: 'POST', url: `/v1/admin/orders/${placed.order.orderId}/refund`, headers: { cookie: admin }, payload: { reason: 'double click' },
+    });
+    const codes = (await Promise.all([send(), send(), send()])).map((r) => r.statusCode).sort();
+    expect(codes).toEqual([200, 409, 409]);
+    expect(h.stripe.refunds).toHaveLength(1);
+  });
+
+  it('a failed Stripe refund leaves the order refundable', async () => {
+    const h = await harness();
+    const u = await signUp(h, 'fail-refund@zoiko.test');
+    const placed = await buyDomain(h, u.cookie, 'fail-refund.com', 'fr-1');
+    const admin = await adminCookie(h);
+    const original = h.stripe.refundPaymentIntent.bind(h.stripe);
+    h.stripe.refundPaymentIntent = async () => { throw new Error('stripe down'); };
+    const failed = await h.app.inject({
+      method: 'POST', url: `/v1/admin/orders/${placed.order.orderId}/refund`, headers: { cookie: admin }, payload: { reason: 'try' },
+    });
+    expect(failed.statusCode).toBe(500);
+    const tenantId = await tenantOf(h, u.userId);
+    expect((await h.store.getOrder(tenantId, placed.order.orderId))!.paymentState).toBe('CAPTURED');
+    h.stripe.refundPaymentIntent = original;
+    const retry = await h.app.inject({
+      method: 'POST', url: `/v1/admin/orders/${placed.order.orderId}/refund`, headers: { cookie: admin }, payload: { reason: 'retry' },
+    });
+    expect(retry.statusCode).toBe(200);
   });
 
   it('flags domains active in the app but missing at the registrar, and survives a registrar outage', async () => {
@@ -381,5 +442,195 @@ describe('ICANN registrant verification reminders', () => {
     clock = new Date(clock.getTime() + 86_400_000);
     expect((await jobs.runOnce()).verificationReminders).toBe(0);
     expect(await count()).toBe(2);
+  });
+});
+
+// ------------------------------------------------------------------ bulk tools
+
+const bulk = (h: H, cookie: string, url: string, payload: Record<string, unknown>) =>
+  h.app.inject({ method: 'POST', url, headers: { cookie }, payload });
+
+type Job = {
+  jobId: string; kind: string; status: string; total: number; succeeded: number; failed: number; skipped: number; pending: number;
+  items: Array<{ seq: number; subject: string; status: string; detail: string; quoteId: string | null; orderId: string | null; amountMinor: number | null }>;
+};
+
+const getJob = async (h: H, cookie: string, jobId: string) =>
+  (await h.app.inject({ method: 'GET', url: `/v1/bulk/jobs/${jobId}`, headers: { cookie } })).json().job as Job;
+
+describe('bulk search', () => {
+  it('checks every line, records duplicates and bad lines, and keeps the job', async () => {
+    const h = await harness();
+    const u = await signUp(h, 'bulk-search@zoiko.test');
+    const res = await bulk(h, u.cookie, '/v1/bulk/search', {
+      names: ['Fresh-One.com, google.com', 'https://www.fresh-two.net/path', 'fresh-one.com', 'nodot', '-bad-.com'],
+    });
+    expect(res.statusCode).toBe(201);
+    const job = res.json().job as Job;
+    const by = (s: string) => job.items.find((i) => i.subject === s)!;
+    expect(job.kind).toBe('SEARCH');
+    expect(job.total).toBe(6);
+    expect(by('fresh-one.com')).toMatchObject({ status: 'SUCCEEDED', detail: 'Available', amountMinor: DOMAIN_RETAIL });
+    expect(by('google.com')).toMatchObject({ status: 'SUCCEEDED', detail: 'Taken' });
+    expect(by('fresh-two.net').status).toBe('SUCCEEDED');
+    expect(job.items.filter((i) => i.status === 'SKIPPED')).toHaveLength(1);
+    expect(by('nodot')).toMatchObject({ status: 'FAILED', detail: expect.stringContaining('nodot.com') });
+    expect(by('-bad-.com').status).toBe('FAILED');
+    expect(job.status).toBe('PARTIAL');
+
+    const list = (await h.app.inject({ method: 'GET', url: '/v1/bulk/jobs', headers: { cookie: u.cookie } })).json();
+    expect(list.jobs.map((j: Job) => j.jobId)).toEqual([job.jobId]);
+    const other = await signUp(h, 'bulk-other@zoiko.test');
+    const foreign = await h.app.inject({ method: 'GET', url: `/v1/bulk/jobs/${job.jobId}`, headers: { cookie: other.cookie } });
+    expect(foreign.statusCode).toBe(404);
+  });
+
+  it('rejects more than 500 names', async () => {
+    const h = await harness();
+    const u = await signUp(h, 'bulk-max@zoiko.test');
+    const res = await bulk(h, u.cookie, '/v1/bulk/search', { names: Array.from({ length: 501 }, (_, i) => `n${i}.com`) });
+    expect(res.statusCode).toBe(422);
+  });
+
+  it('counts names after splitting, so comma-packed lines cannot exceed the limit', async () => {
+    const h = await harness();
+    const u = await signUp(h, 'bulk-packed@zoiko.test');
+    const packed = Array.from({ length: 30 }, (_, l) => Array.from({ length: 24 }, (_, i) => `p${l}x${i}.io`).join(","));
+    const res = await bulk(h, u.cookie, '/v1/bulk/search', { names: packed });
+    expect(res.statusCode).toBe(422);
+    expect(res.json().title).toBe('TOO_MANY_DOMAINS');
+    const ok = await bulk(h, u.cookie, '/v1/bulk/search', { names: ['a1.io, a2.io; a3.io'] });
+    expect(ok.statusCode).toBe(201);
+  });
+});
+
+describe('bulk registration and transfer', () => {
+  it('registers many domains with ONE charge and records each outcome on the job', async () => {
+    const h = await harness();
+    const u = await signUp(h, 'bulk-reg@zoiko.test');
+    const job = (await bulk(h, u.cookie, '/v1/bulk/quotes', {
+      operation: 'REGISTER', years: 1, domainNames: ['bulk-a.com', 'bulk-b.com', 'google.com', 'bulk-a.com'],
+    })).json().job as Job;
+    expect(job.items.map((i) => i.status)).toEqual(['PENDING', 'PENDING', 'FAILED', 'SKIPPED']);
+    const quoteIds = job.items.filter((i) => i.quoteId).map((i) => i.quoteId!);
+    const pi = await authorize(h, u.cookie, quoteIds);
+    expect(pi.amountMinor).toBe(DOMAIN_RETAIL * 2);
+
+    const res = await h.app.inject({
+      method: 'POST', url: '/v1/orders/checkout', headers: { cookie: u.cookie, 'idempotency-key': 'bulk-reg-0001' },
+      payload: { acceptedTerms: true, paymentIntentId: pi.paymentIntentId, bulkJobId: job.jobId, items: quoteIds.map((quoteId) => ({ quoteId })) },
+    });
+    expect(res.statusCode).toBe(201);
+    expect(h.stripe.captured).toEqual([{ id: pi.paymentIntentId, amount: DOMAIN_RETAIL * 2 }]);
+
+    const after = await getJob(h, u.cookie, job.jobId);
+    expect(after.items.slice(0, 2)).toEqual([
+      expect.objectContaining({ status: 'SUCCEEDED', detail: 'Registered', orderId: expect.any(String) }),
+      expect.objectContaining({ status: 'SUCCEEDED', detail: 'Registered', orderId: expect.any(String) }),
+    ]);
+    expect(after).toMatchObject({ status: 'PARTIAL', succeeded: 2, failed: 1, skipped: 1, pending: 0 });
+
+    const csv = await h.app.inject({ method: 'GET', url: `/v1/bulk/jobs/${job.jobId}/export`, headers: { cookie: u.cookie } });
+    expect(csv.headers['content-type']).toContain('text/csv');
+    expect(csv.body.split('\r\n')).toHaveLength(5);
+    expect(csv.body).toContain('"bulk-a.com","SUCCEEDED","Registered"');
+  });
+
+  it('transfers many domains on one payment: refused ones are not charged, a later failure refunds only that domain', async () => {
+    const h = await harness();
+    h.registrar.refuseTransfers.add('bad-code.com');
+    const u = await signUp(h, 'bulk-tr@zoiko.test');
+    const job = (await bulk(h, u.cookie, '/v1/bulk/quotes', {
+      operation: 'TRANSFER', domainNames: ['move-me.com', 'fails-later.com', 'bad-code.com', 'not-registered-anywhere.com'],
+    })).json().job as Job;
+    expect(job.kind).toBe('TRANSFER');
+    expect(job.items[3]).toMatchObject({ status: 'FAILED' }); // available names cannot be transferred
+    const priced = job.items.filter((i) => i.quoteId);
+    expect(priced).toHaveLength(3);
+    const pi = await authorize(h, u.cookie, priced.map((i) => i.quoteId!));
+
+    const res = await h.app.inject({
+      method: 'POST', url: '/v1/orders/checkout', headers: { cookie: u.cookie, 'idempotency-key': 'bulk-tr-00001' },
+      payload: {
+        acceptedTerms: true, paymentIntentId: pi.paymentIntentId, bulkJobId: job.jobId,
+        items: priced.map((i) => ({ quoteId: i.quoteId!, authCode: `EPP-${i.seq}-XYZ` })),
+      },
+    });
+    expect(res.statusCode).toBe(200);
+    // Two accepted transfers charged together, the refused one not at all.
+    expect(h.stripe.captured).toEqual([{ id: pi.paymentIntentId, amount: TRANSFER_RETAIL * 2 }]);
+    expect(h.stripe.canceled).toEqual([]);
+
+    const tenantId = await tenantOf(h, u.userId);
+    let rec = await getJob(h, u.cookie, job.jobId);
+    const line = (s: string) => rec.items.find((i) => i.subject === s)!;
+    expect(line('move-me.com')).toMatchObject({ status: 'PENDING', detail: expect.stringContaining('waiting') });
+    expect(line('bad-code.com')).toMatchObject({ status: 'FAILED', detail: 'Transfer refused - not charged' });
+
+    // Later: one completes, one fails. Only the failed one is refunded, for its own amount.
+    h.registrar.setStatus('move-me.com', 'ACTIVE', new Date(Date.now() + 400 * 86_400_000).toISOString());
+    h.registrar.setStatus('fails-later.com', 'FAILED');
+    for (const o of (await h.store.listOrders(tenantId)).filter((o) => o.operationId && o.fulfillmentState === 'PENDING')) {
+      await h.domains.reconcile(tenantId, o.operationId!);
+    }
+    expect(h.stripe.refunds).toEqual([{ id: pi.paymentIntentId, amount: TRANSFER_RETAIL }]);
+
+    rec = await getJob(h, u.cookie, job.jobId);
+    expect(line('move-me.com')).toMatchObject({ status: 'SUCCEEDED', detail: 'Transferred in' });
+    expect(line('fails-later.com')).toMatchObject({ status: 'FAILED', detail: 'Transfer failed - refunded' });
+    expect(rec).toMatchObject({ status: 'PARTIAL', succeeded: 1, pending: 0 });
+  });
+});
+
+describe('bulk DNS', () => {
+  async function twoDomains(h: H, cookie: string) {
+    const job = (await bulk(h, cookie, '/v1/bulk/quotes', { operation: 'REGISTER', years: 1, domainNames: ['dns-a.com', 'dns-b.com'] })).json().job as Job;
+    const ids = job.items.map((i) => i.quoteId!);
+    const pi = await authorize(h, cookie, ids);
+    const res = await h.app.inject({
+      method: 'POST', url: '/v1/orders/checkout', headers: { cookie, 'idempotency-key': 'dns-setup-0001' },
+      payload: { acceptedTerms: true, paymentIntentId: pi.paymentIntentId, items: ids.map((quoteId) => ({ quoteId })) },
+    });
+    return (res.json().orders as Array<{ domainId: string }>).map((o) => o.domainId);
+  }
+
+  it('adds records everywhere, skips ones already present, removes by match, and logs history per domain', async () => {
+    const h = await harness();
+    const u = await signUp(h, 'bulk-dns@zoiko.test');
+    const [a, b] = await twoDomains(h, u.cookie);
+    const tenantId = await tenantOf(h, u.userId);
+    const txt = { type: 'TXT', name: '@', value: 'v=spf1 include:_spf.zoiko.test ~all', ttl: 3600 };
+
+    const first = (await bulk(h, u.cookie, '/v1/bulk/dns', { action: 'ADD_RECORDS', domainIds: [a, b], records: [txt] })).json().job as Job;
+    expect(first.items.map((i) => i.status)).toEqual(['SUCCEEDED', 'SUCCEEDED']);
+    const again = (await bulk(h, u.cookie, '/v1/bulk/dns', { action: 'ADD_RECORDS', domainIds: [a, b], records: [txt] })).json().job as Job;
+    expect(again.items.map((i) => i.status)).toEqual(['SKIPPED', 'SKIPPED']);
+    expect((await h.store.listDnsRecords(tenantId, a!)).filter((r) => r.type === 'TXT')).toHaveLength(1);
+
+    const removed = (await bulk(h, u.cookie, '/v1/bulk/dns', {
+      action: 'REMOVE_RECORDS', domainIds: [a, b], matches: [{ type: 'TXT', name: '@', value: txt.value }],
+    })).json().job as Job;
+    expect(removed.items.map((i) => i.detail)).toEqual(['Removed 1', 'Removed 1']);
+    const logs = await h.store.listDomainActivityLogs(tenantId, a!);
+    expect(logs.filter((l) => l.action === 'DNS_RECORD_CREATED' || l.action === 'DNS_RECORD_DELETED')).toHaveLength(2);
+  });
+
+  it('validates before touching any domain and refuses domains that are not yours', async () => {
+    const h = await harness();
+    const u = await signUp(h, 'bulk-dns2@zoiko.test');
+    const [a] = await twoDomains(h, u.cookie);
+    const bad = await bulk(h, u.cookie, '/v1/bulk/dns', {
+      action: 'ADD_RECORDS', domainIds: [a], records: [{ type: 'A', name: 'bad host!', value: '1.2.3.4' }],
+    });
+    expect(bad.statusCode).toBe(422);
+    expect(bad.json().title).toBe('INVALID_DNS_RECORD');
+    const jobs = (await h.app.inject({ method: 'GET', url: '/v1/bulk/jobs', headers: { cookie: u.cookie } })).json().jobs as Job[];
+    expect(jobs.filter((j) => j.kind === 'DNS')).toHaveLength(0);
+
+    const other = await signUp(h, 'bulk-dns3@zoiko.test');
+    const foreign = (await bulk(h, other.cookie, '/v1/bulk/dns', {
+      action: 'SET_NAMESERVERS', domainIds: [a], mode: 'CUSTOM', nameservers: ['ns1.example.net', 'ns2.example.net'],
+    })).json().job as Job;
+    expect(foreign.items[0]).toMatchObject({ status: 'FAILED', detail: 'Domain not found in your account' });
   });
 });
