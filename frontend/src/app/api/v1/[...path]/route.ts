@@ -24,6 +24,9 @@ async function proxyRequest(
     'cf-ipcountry',
     'x-vercel-ip-city',
     'x-vercel-ip-country',
+    // Visitor country from the edge, used only to default the signup country and currency.
+    'cloudfront-viewer-country',
+    'x-geo-country',
   ];
   for (const name of forwardHeaders) {
     const val = req.headers.get(name);
@@ -43,13 +46,16 @@ async function proxyRequest(
       cache: 'no-store',
     });
 
-    const text = await upstream.text();
-    const response = new NextResponse(text, {
-      status: upstream.status,
-      headers: {
-        'Content-Type': upstream.headers.get('content-type') ?? 'application/json',
-      },
-    });
+    // Bytes, not text: invoices are PDFs and would be corrupted by text decoding.
+    const payload = await upstream.arrayBuffer();
+    const passHeaders: Record<string, string> = {
+      'Content-Type': upstream.headers.get('content-type') ?? 'application/json',
+    };
+    for (const name of ['content-disposition', 'cache-control']) {
+      const v = upstream.headers.get(name);
+      if (v) passHeaders[name] = v;
+    }
+    const response = new NextResponse(payload, { status: upstream.status, headers: passHeaders });
 
     const getSetCookie = (
       upstream.headers as Headers & { getSetCookie?: () => string[] }

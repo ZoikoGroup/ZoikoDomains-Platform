@@ -18,6 +18,8 @@ import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { PortalShell, usePortal } from '@/features/portal/PortalShell';
 import { AddonCommissionSection } from '@/features/admin/AddonCommissionSection';
+import { IntroOffersPanel } from '@/features/admin/IntroOffersPanel';
+import { AbuseReportsPanel } from '@/features/admin/AbuseReportsPanel';
 import {
   createAdminCoupon,
   deleteAdminTicker,
@@ -41,7 +43,7 @@ import {
 } from '@/lib/admin-api';
 import type { ManagedDomainDto } from '@/lib/domain-api';
 
-type AdminTab = 'pricing' | 'coupons' | 'ticker' | 'reports' | 'overview' | 'orders' | 'reconciliation' | 'directory' | 'audit';
+type AdminTab = 'pricing' | 'coupons' | 'intro' | 'abuse' | 'ticker' | 'reports' | 'overview' | 'orders' | 'reconciliation' | 'directory' | 'audit';
 
 function previewRetailMinor(
   wholesaleMinor: number,
@@ -407,6 +409,13 @@ function AdminConsoleContent() {
     }
   }
 
+  // Deep link from emails, e.g. /admin?tab=abuse
+  useEffect(() => {
+    const wanted = new URLSearchParams(window.location.search).get('tab');
+    if (wanted && tabs.some((t) => t.id === wanted)) setTab(wanted as AdminTab);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   useEffect(() => {
     if (tab === 'reconciliation' && !recon && !reconLoading) void runReconciliation();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -415,6 +424,8 @@ function AdminConsoleContent() {
   const tabs: Array<{ id: AdminTab; label: string }> = [
     { id: 'pricing', label: 'Pricing & Commissions' },
     { id: 'coupons', label: 'Coupons' },
+    { id: 'intro', label: 'Intro Offers' },
+    { id: 'abuse', label: 'Abuse Reports' },
     { id: 'ticker', label: 'Site Ticker' },
     { id: 'reports', label: 'Reports' },
     { id: 'overview', label: 'Overview & Registrar' },
@@ -1392,12 +1403,19 @@ function AdminConsoleContent() {
         </div>
       )}
 
+      {tab === 'intro' && <IntroOffersPanel onNotice={setNotice} onError={setError} />}
+      {tab === 'abuse' && <AbuseReportsPanel onNotice={setNotice} onError={setError} />}
+
       {tab === 'coupons' && (
         <div className="space-y-6">
           <div className="rounded-[12px] border border-[#e5e5e5] bg-white p-6">
             <h2 className="text-[16px] font-semibold text-[#171717]">Create Coupon Code</h2>
             <p className="mt-0.5 text-[13px] text-[#737373]">
               Create one or multiple percentage or fixed-amount promo codes (you can also enter comma-separated codes or add extra rows).
+            </p>
+            <p className="mt-2 rounded-[8px] bg-[#f7fee7] px-3 py-2 text-[12.5px] text-[#3f6212]">
+              Price floor protection is on: a coupon is automatically reduced so no domain sells below cost + $1.70/yr
+              reserve + card fee. Customers see &quot;discount reduced&quot; at checkout when this happens.
             </p>
             <form
               onSubmit={async (e) => {

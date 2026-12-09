@@ -20,9 +20,23 @@ const schema = z.object({
   STRIPE_SECRET_KEY: z.string().optional(),
   STRIPE_WEBHOOK_SECRET: z.string().optional(),
   NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: z.string().optional(),
+  /**
+   * stripe: calculate VAT/GST/sales tax with Stripe Tax and add it at checkout (turn on Stripe
+   * Tax and add your registrations in the Stripe Dashboard first). off: no tax is charged.
+   */
+  TAX_MODE: z.enum(['off', 'stripe']).default('off'),
+  /** Stripe product tax code for domains/hosting (default: electronically supplied services). */
+  STRIPE_TAX_CODE: z.string().regex(/^txcd_\d{8}$/).default('txcd_10000000'),
+  /** Seller details printed on invoices. */
+  SELLER_LEGAL_NAME: z.string().default('Zoiko Domains'),
+  SELLER_ADDRESS: z.string().optional(),
+  /** Our tax registrations for invoices, e.g. "GB VAT: GB123456789; IN GSTIN: 27AAAAA0000A1Z5". */
+  SELLER_TAX_IDS: z.string().optional(),
   RESEND_API_KEY: z.string().optional(),
   EMAIL_FROM: z.string().default('Zoiko Domains <no-reply@zoikodomains.com>'),
   EMAIL_REPLY_TO: z.string().email().default('support@zoikodomains.com'),
+  /** Inbox that receives public abuse reports (ICANN RAA 3.18 abuse contact). */
+  ABUSE_EMAIL: z.string().email().default('abuse@zoikodomains.com'),
   APP_PUBLIC_URL: z.string().url().default('http://localhost:3001'),
   /** Extra browser origins allowed to call the API (comma-separated), e.g. a staging web app. */
   CORS_ALLOWED_ORIGINS: z.string().optional(),
@@ -75,6 +89,7 @@ if (config.NODE_ENV === 'production') {
   if (!config.OPENPROVIDER_USERNAME || !config.OPENPROVIDER_PASSWORD) missing.push('OPENPROVIDER_USERNAME/OPENPROVIDER_PASSWORD');
   if (!config.STRIPE_SECRET_KEY) missing.push('STRIPE_SECRET_KEY');
   if (!config.STRIPE_WEBHOOK_SECRET) missing.push('STRIPE_WEBHOOK_SECRET');
+  if (config.TAX_MODE === 'stripe' && !config.SELLER_TAX_IDS) missing.push('SELLER_TAX_IDS (required on tax invoices when TAX_MODE=stripe)');
   if (!config.RESEND_API_KEY) missing.push('RESEND_API_KEY');
   if (!config.STEP_UP_SECRET) missing.push('STEP_UP_SECRET');
   if (!config.DATA_ENCRYPTION_KEY) missing.push('DATA_ENCRYPTION_KEY');

@@ -56,6 +56,8 @@ export interface RegistrarAdapter {
   listRegistrantVerifications?(): Promise<RegistrantVerification[]>;
   /** Wholesale price to transfer `domainName` in (includes the 1-year extension). */
   getTransferPrice?(domainName: string): Promise<Money | null>;
+  /** Our cost to register for one year, from the price list (no registry availability lookup). */
+  getCreatePrice?(domainName: string): Promise<Money | null>;
   transferDomain?(input: {
     domainName: string;
     authCode: string;
@@ -63,7 +65,7 @@ export interface RegistrarAdapter {
     autoRenew: boolean;
     ownerHandle?: string;
   }): Promise<RegisterResult>;
-  ensureCustomerHandle?(contact: DomainContactDto): Promise<string>;
+  ensureCustomerHandle?(contact: DomainContactDto, extensionData?: ContactExtensionData[]): Promise<string>;
   deleteDomain?(name: string): Promise<void>;
   restoreDomain?(name: string): Promise<{ expiresAt?: string }>;
 }
@@ -92,6 +94,14 @@ export interface RegisterRequest {
   expectedPrice: Money;
   autoRenew?: boolean;
   ownerHandle?: string;
+  /** Registry fields sent with the domain (e.g. .ca { legal_type: 'CCT' }). */
+  domainAdditionalData?: Record<string, string>;
+}
+
+/** Registry fields stored on the registrant contact (e.g. .us nexus, .eu citizenship). */
+export interface ContactExtensionData {
+  name: string;
+  data: Record<string, string>;
 }
 
 export interface RegisterResult {

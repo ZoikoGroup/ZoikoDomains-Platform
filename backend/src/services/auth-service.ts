@@ -25,6 +25,8 @@ import {
   type StepUpMethod,
   type StepUpStatusDto,
   type UpdateProfileInput,
+  currencyForCountry,
+  normalizeTaxId,
 } from '@zoiko/shared';
 import type { Store, StoredUser } from '../store/types.js';
 import type { EmailService } from './email-service.js';
@@ -83,9 +85,10 @@ export class AuthService {
         city: profile.city,
         stateRegion: profile.stateRegion,
         postalCode: profile.postalCode,
+        defaultCurrency: currencyForCountry(profile.country),
       });
     } else {
-      await this.store.createUser({
+      const created = await this.store.createUser({
         tenantId,
         customerId,
         email,
@@ -105,6 +108,8 @@ export class AuthService {
         onboardingCompleted: false,
         twoFactorEnabled: false,
       });
+      // Prices default to the currency of the country they signed up with.
+      await this.store.updateUser(created.userId, { defaultCurrency: currencyForCountry(profile.country) });
     }
 
     const code = generateOtp();
@@ -608,16 +613,37 @@ export class AuthService {
   async updateProfile(userId: string, input: UpdateProfileInput): Promise<AuthUser> {
     const profile = UpdateProfileSchema.parse(input);
     const phone = `${profile.phoneDialCode} ${profile.phoneNumber}`;
+    const current = await this.store.findUserById(userId);
+    if (!current) throw new ProblemError(404, 'USER_NOT_FOUND', 'User not found');
+    const currentCurrency = current.defaultCurrency ?? 'USD';
+    let defaultCurrency = profile.defaultCurrency ?? currentCurrency;
+    // Moving country: follow the new country's currency, unless the customer had picked a
+    // currency other than their old country's (a deliberate choice is kept).
+    const countryChanged = profile.country.toUpperCase() !== (current.country ?? '').toUpperCase();
+    const followsCountry = currentCurrency === currencyForCountry(current.country);
+    if (countryChanged && followsCountry && defaultCurrency === currentCurrency) {
+      defaultCurrency = currencyForCountry(profile.country);
+    }
     const updated = await this.store.updateUser(userId, {
       displayName: `${profile.firstName} ${profile.lastName}`,
       firstName: profile.firstName,
       lastName: profile.lastName,
       accountType: profile.accountType,
       companyName: profile.accountType === 'business' ? profile.companyName : undefined,
+      // Tax IDs are only meaningful for businesses; switching to personal clears it.
+      // Omitted = unchanged; empty string = remove.
+      taxId:
+        profile.accountType !== 'business'
+          ? null
+          : profile.taxId === undefined
+            ? undefined
+            : profile.taxId
+              ? normalizeTaxId(profile.taxId)
+              : null,
       country: profile.country,
       phone,
       secondaryPhone: profile.secondaryPhone ? profile.secondaryPhone.trim() : null,
-      defaultCurrency: profile.defaultCurrency ?? 'USD',
+      defaultCurrency,
       addressLine1: profile.addressLine1,
       city: profile.city,
       stateRegion: profile.stateRegion,

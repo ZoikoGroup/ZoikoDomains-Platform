@@ -8,15 +8,22 @@ import {
   type OrderFulfillmentState,
   type OrderPaymentState,
   type QuoteDto,
+  QuoteIntroDto,
+  checkRegistryEligibility,
+  registryRuleFor,
+  type RegistryData,
+  type RegistryRule,
 } from '@zoiko/shared';
 import { InvalidDomainNameError, normalizeDomainName, type NormalizedName } from '../domain/names.js';
 import {
-  allocateDiscountAcrossItems,
   calculateStackedCouponsDiscount,
   normalizeCouponList,
+  allocateDiscountByHeadroom,
 } from '../domain/coupons.js';
+import { introRequiredYears, maxDiscountMinor } from '../domain/margin-guard.js';
+import { taxForPartialMinor } from './tax-service.js';
 import { evaluateFraudLimits } from '../domain/fraud.js';
-import { RegistrarError, type AvailabilityResult, type RegistrarAdapter } from '../registrar/types.js';
+import { RegistrarError, type AvailabilityResult, type ContactExtensionData, type RegistrarAdapter } from '../registrar/types.js';
 import { OpenOperationConflict, type DomainRecord, type Operation, type Store } from '../store/types.js';
 import type { AddonKey, QuoteAddonLineDto } from '@zoiko/shared';
 import { ProblemError } from './errors.js';
@@ -36,6 +43,8 @@ export interface RegisterInput {
   expectedPriceMinor: number;
   currency: string;
   autoRenew?: boolean;
+  /** Registry eligibility answers (.us / .ca / .eu) from the quote. */
+  registryData?: RegistryData | null;
 }
 
 export interface CreateQuoteInput {
@@ -219,7 +228,12 @@ export class DomainService {
     const unitPriceMinor = rule ? calculateRetailMinor(wholesaleUnitMinor, rule) : wholesaleUnitMinor;
     const renewalMinor = rule ? calculateRetailMinor(wholesaleRenewalMinor, rule) : wholesaleRenewalMinor;
     const commissionBps = rule ? rule.commissionBps : null;
-    const totalMinor = unitPriceMinor * input.years;
+    const intro = quote.premium || !this.pricingService
+      ? null
+      : await this.resolveIntro(input.tenantId, tld, currency, input.years, unitPriceMinor, wholesaleUnitMinor);
+    const totalMinor = intro?.applied
+      ? intro.firstYearMinor + unitPriceMinor * (input.years - 1)
+      : unitPriceMinor * input.years;
     const ttlMs = quote.premium ? PREMIUM_QUOTE_TTL_MS : STANDARD_QUOTE_TTL_MS;
     const expiresAt = new Date(Date.now() + ttlMs).toISOString();
     const quoteHash = hashRequest({
@@ -248,8 +262,94 @@ export class DomainService {
       sponsorId: this.registrar.sponsorId,
       quoteHash,
       expiresAt,
+      intro,
       ...(await this.addonQuoteFields(input.selectedAddons, currency, totalMinor, name.aLabel)),
     });
+  }
+
+  /** Save the customer's registry answers (.us / .ca / .eu) on a quote, after checking them. */
+  async setQuoteRegistryData(tenantId: string, userId: string, quoteId: string, data: RegistryData): Promise<QuoteDto> {
+    const quote = await this.getQuote(tenantId, quoteId);
+    if (!registryRuleFor(quote.domainName)) {
+      throw new ProblemError(422, 'NO_REGISTRY_REQUIREMENTS', `${quote.displayName} has no special registry requirements`);
+    }
+    const user = await this.store.findUserById(userId);
+    const errors = checkRegistryEligibility(quote.domainName, user ?? {}, data);
+    if (errors.length > 0) throw new ProblemError(422, 'REGISTRY_INELIGIBLE', errors.join(' '));
+    const updated = await this.store.setQuoteRegistryData(tenantId, quoteId, data);
+    if (!updated) throw new ProblemError(409, 'QUOTE_EXPIRED', 'Quote expired. Create a fresh quote.');
+    return updated;
+  }
+
+  /** Before payment: TLDs with registry rules need valid answers, or the registry rejects them. */
+  private async assertRegistryEligible(tenantId: string, userId: string | undefined, quotes: QuoteDto[]): Promise<void> {
+    const relevant = quotes.filter((q) => (q.operation === 'REGISTER' || q.operation === 'TRANSFER') && registryRuleFor(q.domainName));
+    if (relevant.length === 0) return;
+    const ownerId = userId ?? (await this.store.findOwnerEmailByTenant(tenantId))?.userId;
+    const user = ownerId ? await this.store.findUserById(ownerId) : null;
+    for (const q of relevant) {
+      const errors = checkRegistryEligibility(q.domainName, user ?? {}, q.registryData);
+      if (errors.length > 0) {
+        throw new ProblemError(422, 'REGISTRY_DATA_REQUIRED', `${q.displayName}: ${errors.join(' ')}`, { quoteId: q.quoteId });
+      }
+    }
+  }
+
+  /** At checkout: one intro per workspace per TLD, even across carts opened in parallel. */
+  private async assertIntroRedeemable(tenantId: string, quotes: QuoteDto[]): Promise<void> {
+    const seen = new Set<string>();
+    for (const q of quotes) {
+      if (!q.intro?.applied) continue;
+      if (seen.has(q.tld) || (await this.store.countIntroRedemptions(tenantId, q.tld)) > 0) {
+        throw new ProblemError(
+          409,
+          'INTRO_ALREADY_USED',
+          `The ${q.tld} intro price can be used once per account. Request a fresh quote for ${q.displayName}.`,
+        );
+      }
+      seen.add(q.tld);
+    }
+  }
+
+  /**
+   * Smart intro offer for a new registration. The intro price is only applied when the
+   * term is long enough that the full upfront charge stays above cost (margin guard), the
+   * offer is live, the currency matches, and the workspace qualifies. When the term is too
+   * short the quote still carries the offer with applied=false so the cart can say
+   * "register for N years to get the first year at $X".
+   */
+  private async resolveIntro(
+    tenantId: string,
+    tld: string,
+    currency: string,
+    years: number,
+    retailUnitMinor: number,
+    wholesaleUnitMinor: number,
+  ): Promise<QuoteIntroDto | null> {
+    const offer = await this.store.getIntroOffer(tld);
+    if (!offer || !offer.active || offer.currency !== currency) return null;
+    const now = Date.now();
+    if (offer.startsAt && Date.parse(offer.startsAt) > now) return null;
+    if (offer.endsAt && Date.parse(offer.endsAt) <= now) return null;
+    if (offer.firstYearMinor >= retailUnitMinor) return null;
+    const requiredYears = introRequiredYears({
+      introFirstYearMinor: offer.firstYearMinor,
+      retailUnitMinor,
+      wholesaleUnitMinor,
+      minYears: offer.minYears,
+    });
+    if (requiredYears === null) return null;
+    if ((await this.store.countIntroRedemptions(tenantId, tld)) > 0) return null;
+    if (offer.newCustomersOnly) {
+      const orders = await this.store.listOrders(tenantId);
+      if (orders.some((o) => o.paymentState === 'CAPTURED' || o.paymentState === 'AUTHORIZED')) return null;
+    }
+    return {
+      applied: years >= requiredYears,
+      firstYearMinor: offer.firstYearMinor,
+      requiredYears,
+      savingsMinor: retailUnitMinor - offer.firstYearMinor,
+    };
   }
 
   /** Price-lock the selected add-ons into a quote: domain subtotal + add-ons = totalMinor. */
@@ -458,15 +558,18 @@ export class DomainService {
     const isStandaloneCoupon = requestedCodes.length > 0 && input.precomputedDiscountMinor === undefined;
     if (isStandaloneCoupon) {
       const coupons = await Promise.all(requestedCodes.map((c) => this.store.getCouponByCode(c)));
-      const calc = calculateStackedCouponsDiscount(coupons, quote.totalMinor, quote.currency);
+      // Margin guard: the discount can never take the order below its cost floor.
+      const calc = calculateStackedCouponsDiscount(coupons, quote.totalMinor, quote.currency, undefined, maxDiscountMinor([quote]));
       discountMinor = calc.discountMinor;
       appliedCouponCodes = calc.codes;
       appliedCouponCode = calc.code;
     }
     const finalOrderTotalMinor = Math.max(0, quote.totalMinor - discountMinor);
 
+    await this.assertRegistryEligible(input.tenantId, input.userId, [quote]);
     if (!input.deferPaymentSettlement && (quote.operation === 'REGISTER' || quote.operation === 'TRANSFER')) {
       await this.enforceFraudLimits(input.tenantId, input.userId, 1, finalOrderTotalMinor, quote.currency);
+      await this.assertIntroRedeemable(input.tenantId, [quote]);
     }
 
     let verifiedMethodId = input.paymentMethodId ?? null;
@@ -480,6 +583,13 @@ export class DomainService {
       });
       verifiedMethodId = verified?.paymentMethodId ?? null;
     }
+
+    // This order's share of the tax calculated when the card was authorized (0 when tax is off).
+    const taxRecord =
+      input.paymentIntentId && this.paymentService?.isConfigured()
+        ? await this.store.getPaymentTax(input.paymentIntentId)
+        : null;
+    const orderTax = this.paymentService?.orderTaxFrom(taxRecord, quote.quoteId) ?? { taxMinor: 0, tax: null };
 
     const consumed = await this.store.consumeQuote(input.tenantId, quote.quoteId);
     if (!consumed) {
@@ -502,6 +612,8 @@ export class DomainService {
       addonsTotalMinor: quote.addonsTotalMinor,
       couponCode: appliedCouponCode,
       discountMinor,
+      taxMinor: orderTax.taxMinor,
+      tax: orderTax.tax,
       wholesaleTotalMinor,
       commissionBps: quote.commissionBps ?? null,
       currency: quote.currency,
@@ -568,6 +680,7 @@ export class DomainService {
             expectedPriceMinor: registrarExpectedMinor,
             currency: quote.currency,
             autoRenew: input.autoRenew,
+            registryData: quote.registryData ?? null,
           })
         ).operation;
       }
@@ -597,13 +710,13 @@ export class DomainService {
     const transferAccepted = quote.operation === 'TRANSFER' && operation.state === 'PENDING_EXTERNAL';
     if (!input.deferPaymentSettlement && input.paymentIntentId && this.paymentService?.isConfigured()) {
       if (operation.state === 'CONFIRMED') {
-        const captureMinor = Math.max(0, domainSubtotalMinor + chargeAddonsMinor - discountMinor);
+        const captureMinor = withTax(order, Math.max(0, domainSubtotalMinor + chargeAddonsMinor - discountMinor));
         await this.paymentService.captureIntent(input.paymentIntentId, captureMinor);
         mapped = { paymentState: 'CAPTURED', fulfillmentState: 'CONFIRMED' };
       } else if (transferAccepted) {
         // The registrar accepted the transfer request: charge now (refunded automatically if
         // the transfer later fails). The authorization would expire before most transfers end.
-        const captureMinor = Math.max(0, domainSubtotalMinor - discountMinor);
+        const captureMinor = withTax(order, Math.max(0, domainSubtotalMinor - discountMinor));
         await this.paymentService.captureIntent(input.paymentIntentId, captureMinor);
         mapped = { paymentState: 'CAPTURED', fulfillmentState: 'PENDING' };
       } else if (operation.state === 'REJECTED') {
@@ -757,7 +870,7 @@ export class DomainService {
     if (!force && items.some((i) => i.pending)) return;
 
     let total = 0;
-    for (const i of items) if (i.charge) total += await this.chargeableMinorForOrder(i.order, true);
+    for (const i of items) if (i.charge) total += withTax(i.order, await this.chargeableMinorForOrder(i.order, true));
     if (total > 0) await this.paymentService.captureIntent(paymentIntentId, total);
     else await this.paymentService.cancelIntent(paymentIntentId);
     for (const i of items) {
@@ -798,7 +911,7 @@ export class DomainService {
     const netChargeable = Math.max(0, chargeable - (order.discountMinor ?? 0));
     const settle = !input.deferPaymentSettlement && input.paymentIntentId && this.paymentService?.isConfigured();
     if (settle) {
-      if (netChargeable > 0) await this.paymentService!.captureIntent(input.paymentIntentId!, netChargeable);
+      if (netChargeable > 0) await this.paymentService!.captureIntent(input.paymentIntentId!, withTax(order, netChargeable));
       else await this.paymentService!.cancelIntent(input.paymentIntentId!);
     }
     const delivered = chargeable > 0;
@@ -869,20 +982,28 @@ export class DomainService {
     const requestedCodes = normalizeCouponList(input.couponCode, input.couponCodes);
     if (requestedCodes.length > 0) {
       const coupons = await Promise.all(requestedCodes.map((c) => this.store.getCouponByCode(c)));
-      const calc = calculateStackedCouponsDiscount(coupons, originalTotalMinor, currency);
+      // Margin guard: cap the basket discount at the combined headroom above each line's
+      // cost floor, then split it by headroom so no single domain is sold below cost.
+      const headrooms = quotes.map((x) => maxDiscountMinor([x.quote]));
+      const calc = calculateStackedCouponsDiscount(
+        coupons,
+        originalTotalMinor,
+        currency,
+        undefined,
+        headrooms.reduce((s, n) => s + n, 0),
+      );
       appliedCouponCodes = calc.codes;
       appliedCouponCode = calc.code;
       finalTotalMinor = calc.finalTotalMinor;
-      perItemDiscounts = allocateDiscountAcrossItems(
-        quotes.map((x) => x.quote.totalMinor),
-        calc.discountMinor,
-      );
+      perItemDiscounts = allocateDiscountByHeadroom(headrooms, calc.discountMinor);
     }
 
     const newDomainItemsCount = quotes.filter(
       (x) => x.quote.operation === 'REGISTER' || x.quote.operation === 'TRANSFER',
     ).length;
     await this.enforceFraudLimits(input.tenantId, input.userId, newDomainItemsCount, finalTotalMinor, currency);
+    await this.assertIntroRedeemable(input.tenantId, quotes.map((x) => x.quote));
+    await this.assertRegistryEligible(input.tenantId, input.userId, quotes.map((x) => x.quote));
 
     let verifiedMethodId: string | null = null;
     if (this.paymentService?.isConfigured()) {
@@ -1023,13 +1144,22 @@ export class DomainService {
 
     // 4. Call the registrar and classify the outcome.
     try {
-      const ownerHandle = await this.resolveCustomerHandle(input.tenantId, input.userId);
+      const rule = registryRuleFor(name.aLabel);
+      const contactExtension = registryContactExtension(rule, input.registryData);
+      const ownerHandle = await this.resolveCustomerHandle(input.tenantId, input.userId, contactExtension);
+      if (rule === 'de' && this.registrar.syncDnsZone) {
+        // DENIC checks that the nameservers answer for the domain before it is registered.
+        await this.registrar.syncDnsZone(name.aLabel, []).catch(() => undefined);
+      }
       const result = await this.registrar.register({
         domainName: name.aLabel,
         years: input.years,
         expectedPrice: { amountMinor: input.expectedPriceMinor, currency: input.currency },
         autoRenew: input.autoRenew,
         ownerHandle,
+        ...(rule === 'ca' && input.registryData?.caLegalType
+          ? { domainAdditionalData: { legal_type: input.registryData.caLegalType } }
+          : {}),
       });
       const confirmed = await this.store.confirmRegistration(
         {
@@ -1332,7 +1462,7 @@ export class DomainService {
         if (!claimed) return false;
         try {
           // Refund only this order's amount: the payment may also cover other domains.
-          await this.paymentService!.refundIntent(pi!, order.totalMinor, `refund:${order.orderId}`);
+          await this.paymentService!.refundIntent(pi!, order.totalMinor + (order.taxMinor ?? 0), `refund:${order.orderId}`);
         } catch (err) {
           await this.store.updateOrder(op.tenantId, order.orderId, { paymentState: 'CAPTURED', expectPaymentState: 'REFUNDED' });
           throw err;
@@ -1362,7 +1492,7 @@ export class DomainService {
               to: owner.email,
               name: owner.displayName,
               domainName: order.domainName,
-              totalFormatted: formatMoneyMinor(order.totalMinor, order.currency),
+              totalFormatted: formatMoneyMinor(order.totalMinor + (order.taxMinor ?? 0), order.currency),
               orderId: order.orderId,
               reason: op.reason ?? 'Transfer did not complete.',
             });
@@ -1508,7 +1638,7 @@ export class DomainService {
         const owner = await this.store.findOwnerEmailByTenant(tenantId);
         if (owner) {
           if (op.state === 'CONFIRMED') {
-            const totalFormatted = formatMoneyMinor(order.totalMinor, order.currency);
+            const totalFormatted = formatMoneyMinor(order.totalMinor + (order.taxMinor ?? 0), order.currency);
             if (op.action === 'renew') {
               await this.emailService.sendRenewalReceiptEmail({
                 userId: owner.userId,
@@ -1590,7 +1720,12 @@ export class DomainService {
    * verified profile so WHOIS/ICANN records reflect the customer rather than a shared handle.
    * Returns `undefined` when profile fields are incomplete so the adapter falls back to its default.
    */
-  private async resolveCustomerHandle(tenantId: string, userId?: string): Promise<string | undefined> {
+  private async resolveCustomerHandle(
+    tenantId: string,
+    userId?: string,
+    /** Registry data for this registration: a dedicated contact is created and not reused. */
+    extensionData?: ContactExtensionData[],
+  ): Promise<string | undefined> {
     if (!this.registrar.ensureCustomerHandle) return undefined;
     let resolvedUserId = userId;
     if (!resolvedUserId) {
@@ -1601,7 +1736,8 @@ export class DomainService {
 
     const user = await this.store.findUserById(resolvedUserId);
     if (!user) return undefined;
-    if (user.registrarContactHandle) return user.registrarContactHandle;
+    const dedicated = Boolean(extensionData && extensionData.length > 0);
+    if (user.registrarContactHandle && !dedicated) return user.registrarContactHandle;
 
     if (
       !user.firstName?.trim() ||
@@ -1628,10 +1764,14 @@ export class DomainService {
         stateRegion: user.stateRegion?.trim() ?? '',
         postalCode: user.postalCode.trim(),
         country: user.country.trim(),
-      });
-      await this.store.updateUser(user.userId, { registrarContactHandle: handle });
+      }, extensionData);
+      if (!dedicated) await this.store.updateUser(user.userId, { registrarContactHandle: handle });
       return handle;
     } catch {
+      if (dedicated) {
+        // Without the registry data the registry would reject the domain: fail clearly instead.
+        throw new ProblemError(422, 'REGISTRY_CONTACT_FAILED', 'Your registrant details could not be saved with the registry data. Check your profile address and try again.');
+      }
       return undefined;
     }
   }
@@ -1709,4 +1849,23 @@ function mapOperationToOrderStates(opState: Operation['state']): {
 function hashRequest(body: Record<string, unknown>): string {
   const canonical = JSON.stringify(Object.keys(body).sort().map((k) => [k, body[k]]));
   return createHash('sha256').update(canonical).digest('hex');
+}
+
+/**
+ * Amount to charge the card for `netMinor` of an order: the order's tax is added in
+ * proportion to the part actually charged (all of it when the whole order is delivered).
+ */
+function withTax(order: Pick<OrderDto, 'totalMinor' | 'taxMinor'>, netMinor: number): number {
+  return netMinor + taxForPartialMinor(order.totalMinor, order.taxMinor ?? 0, netMinor);
+}
+
+/** Contact-level registry data for Openprovider (field names verified on the sandbox). */
+function registryContactExtension(rule: RegistryRule | null, data: RegistryData | null | undefined): ContactExtensionData[] | undefined {
+  if (rule === 'us' && data?.usNexusCategory && data.usPurpose) {
+    return [{ name: 'us', data: { nexus_category: data.usNexusCategory, applicant_purpose: data.usPurpose } }];
+  }
+  if (rule === 'eu' && data?.euCitizenship) {
+    return [{ name: 'eu', data: { country_of_citizenship: data.euCitizenship } }];
+  }
+  return undefined;
 }

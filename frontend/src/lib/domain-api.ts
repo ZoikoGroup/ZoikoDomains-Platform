@@ -14,6 +14,8 @@ import type {
   OrderDto,
   QuoteDto,
   SupportTicketDto,
+  TaxSummaryDto,
+  SavedCardDto,
 } from '@zoiko/shared';
 
 export interface MoneyDto {
@@ -228,6 +230,9 @@ export async function createPaymentIntent(input: CreatePaymentIntentRequest): Pr
   currency: string;
   discountMinor?: number;
   couponCode?: string | null;
+  subtotalMinor?: number;
+  taxMinor?: number;
+  tax?: TaxSummaryDto;
 }> {
   return apiFetch(
     '/payments/intent',
@@ -290,10 +295,29 @@ export interface StripeReceiptDto {
   cardLast4: string | null;
 }
 
-export async function getOrder(
-  orderId: string,
-): Promise<{ order: OrderDto; operation: OperationDto | null; stripeReceipt?: StripeReceiptDto | null }> {
-  return apiFetch<{ order: OrderDto; operation: OperationDto | null; stripeReceipt?: StripeReceiptDto | null }>(
+/** Our legal name, address and tax registrations, printed on invoices. */
+export interface InvoiceSellerDto {
+  legalName: string;
+  address: string | null;
+  taxIds: string[];
+}
+
+export async function getOrder(orderId: string): Promise<{
+  order: OrderDto;
+  operation: OperationDto | null;
+  stripeReceipt?: StripeReceiptDto | null;
+  seller?: InvoiceSellerDto | null;
+  invoice?: { number: string; issuedAt: string } | null;
+  creditNote?: { number: string; issuedAt: string } | null;
+}> {
+  return apiFetch<{
+    order: OrderDto;
+    operation: OperationDto | null;
+    stripeReceipt?: StripeReceiptDto | null;
+    seller?: InvoiceSellerDto | null;
+    invoice?: { number: string; issuedAt: string } | null;
+    creditNote?: { number: string; issuedAt: string } | null;
+  }>(
     `/orders/${encodeURIComponent(orderId)}`,
     {},
     'Order not found',
@@ -402,4 +426,43 @@ export async function createSupportTicket(input: CreateSupportTicketInput): Prom
     'Unable to submit support request',
   );
   return data.ticket;
+}
+
+// --- Saved cards (Billing > Payment methods) ---
+export async function listSavedCards(): Promise<SavedCardDto[]> {
+  return (await apiFetch<{ cards: SavedCardDto[] }>('/billing/payment-methods', {}, 'Unable to load saved cards')).cards;
+}
+
+export async function startAddCard(): Promise<{ clientSecret: string }> {
+  return apiFetch<{ clientSecret: string }>('/billing/payment-methods/setup', { method: 'POST' }, 'Unable to start adding a card');
+}
+
+export async function setDefaultCard(paymentMethodId: string): Promise<SavedCardDto[]> {
+  return (
+    await apiFetch<{ cards: SavedCardDto[] }>(
+      `/billing/payment-methods/${encodeURIComponent(paymentMethodId)}/default`,
+      { method: 'POST' },
+      'Unable to change the auto-renew card',
+    )
+  ).cards;
+}
+
+export async function removeSavedCard(paymentMethodId: string): Promise<SavedCardDto[]> {
+  return (
+    await apiFetch<{ cards: SavedCardDto[] }>(
+      `/billing/payment-methods/${encodeURIComponent(paymentMethodId)}`,
+      { method: 'DELETE' },
+      'Unable to remove card',
+    )
+  ).cards;
+}
+
+/** Save .us / .ca / .eu registry answers on a quote; the server checks eligibility. */
+export async function setQuoteRegistryData(quoteId: string, data: import('@zoiko/shared').RegistryData): Promise<QuoteDto> {
+  const res = await apiFetch<{ quote: QuoteDto }>(
+    `/quotes/${encodeURIComponent(quoteId)}/registry-data`,
+    { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) },
+    'Unable to save registry details',
+  );
+  return res.quote;
 }

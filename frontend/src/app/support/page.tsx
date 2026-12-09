@@ -16,6 +16,7 @@ import { CreateSupportTicketSchema, type SupportTicketDto } from '@zoiko/shared'
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { Loader } from '@/components/ui/Loader';
+import { AbuseReportForm } from '@/features/abuse/AbuseReportForm';
 import { PortalShell, usePortal } from '@/features/portal/PortalShell';
 import { createSupportTicket, listSupportTickets } from '@/lib/domain-api';
 
@@ -31,7 +32,7 @@ function SupportContent() {
   const searchParams = useSearchParams();
   const activeTab = parseSupportTab(searchParams.get('tab'));
 
-  const { notify, refreshNotifications } = usePortal();
+  const { user, notify, refreshNotifications } = usePortal();
 
   const [tickets, setTickets] = useState<SupportTicketDto[]>([]);
   const [ticketsLoading, setTicketsLoading] = useState(true);
@@ -362,62 +363,19 @@ function SupportContent() {
       )}
 
       {activeTab === 'abuse' && (
-        <form
+        <section
           id="abuse"
-          onSubmit={(e) => void handleSubmitTicket(e, 'abuse')}
-          className="rounded-[12px] border border-[#e5e5e5] bg-white p-6 space-y-4 shadow-[0_1px_2px_rgba(0,0,0,0.03)]"
+          className="rounded-[12px] border border-[#e5e5e5] bg-white p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)]"
         >
-          <div className="border-b border-[#eeeeee] pb-3">
+          <div className="mb-4 border-b border-[#eeeeee] pb-3">
             <h2 className="text-[16px] font-semibold text-[#171717]">Report Domain or DNS Abuse</h2>
             <p className="mt-0.5 text-[12.5px] text-[#737373]">
-              Report phishing, malware, spam, or trademark abuse involving a domain managed on Zoiko Domains.
+              Report phishing, malware, spam, fraud or infringement involving any domain. Reports go straight to our
+              abuse team; anyone can also use the public form at <a href="/abuse" className="underline">/abuse</a>.
             </p>
           </div>
-
-          <div className="grid gap-4 sm:grid-cols-2">
-            <Input
-              label="Reported Domain"
-              placeholder="suspicious-domain.com"
-              value={domainName}
-              onChange={(e) => setDomainName(e.target.value)}
-            />
-            <Input
-              label="Abuse Type / Subject"
-              placeholder="e.g., Phishing website or malware distribution"
-              value={subject}
-              onChange={(e) => {
-                setSubject(e.target.value);
-                setFormErrors((prev) => ({ ...prev, subject: '' }));
-              }}
-              error={formErrors.subject}
-            />
-          </div>
-
-          <div>
-            <label className="mb-1.5 block text-[13px] font-medium text-[#171717]">
-              Evidence &amp; Details
-            </label>
-            <textarea
-              rows={4}
-              value={message}
-              onChange={(e) => {
-                setMessage(e.target.value);
-                setFormErrors((prev) => ({ ...prev, message: '' }));
-              }}
-              placeholder="Provide affected URLs, timestamps, or relevant headers..."
-              className="w-full rounded-[8px] border border-[#d4d4d4] bg-white p-3 text-[13.5px] text-[#171717] focus:border-[#181a15] focus:outline-none"
-            />
-            {formErrors.message && (
-              <p className="mt-1 text-[12px] text-[#dc2626]">{formErrors.message}</p>
-            )}
-          </div>
-
-          <div className="flex justify-end border-t border-[#eeeeee] pt-4">
-            <Button type="submit" loading={submitting} loadingText="Submitting">
-              Submit Abuse Report
-            </Button>
-          </div>
-        </form>
+          <AbuseReportForm defaultEmail={user.email} defaultName={user.displayName} />
+        </section>
       )}
     </div>
   );

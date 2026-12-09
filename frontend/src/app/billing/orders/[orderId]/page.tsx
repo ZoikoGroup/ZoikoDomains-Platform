@@ -18,7 +18,27 @@ import { formatMoneyMinor, type OrderDto } from '@zoiko/shared';
 import { Button } from '@/components/ui/Button';
 import { Loader } from '@/components/ui/Loader';
 import { PortalShell, usePortal } from '@/features/portal/PortalShell';
-import { getOrder, reconcileOperation, type OperationDto, type StripeReceiptDto } from '@/lib/domain-api';
+import {
+  getOrder,
+  reconcileOperation,
+  type InvoiceSellerDto,
+  type OperationDto,
+  type StripeReceiptDto,
+} from '@/lib/domain-api';
+
+/** Tax lines with an amount, labelled like "VAT 20%". */
+function taxRows(order: OrderDto): Array<{ label: string; amountMinor: number }> {
+  const lines = (order.tax?.lines ?? []).filter((l) => l.amountMinor > 0);
+  if (lines.length > 0) {
+    return lines.map((l) => ({
+      label: `${l.displayName} ${Number(l.percentage)}%${l.state ? ` (${l.state})` : ''}`,
+      amountMinor: l.amountMinor,
+    }));
+  }
+  return order.tax ? [{ label: 'Tax', amountMinor: order.taxMinor ?? 0 }] : [];
+}
+
+const REVERSE_CHARGE_NOTE = 'Reverse charge: the customer accounts for VAT/GST on this supply.';
 
 function escapeHtml(value: string): string {
   return value
@@ -48,6 +68,14 @@ function getPaymentLabel(state: OrderDto['paymentState']): {
       label: 'Paid',
       description:
         'Payment completed. All domain purchases are final with no cancellations or refunds, even for spelling or typing mistakes.',
+      tone: 'success',
+    };
+  }
+  if (state === 'REFUNDED') {
+    return {
+      label: 'Refunded',
+      description:
+        'A refund has been processed back to your original payment method. Depending on your bank, it typically appears within 5–10 business days.',
       tone: 'success',
     };
   }
@@ -113,13 +141,24 @@ function openPrintablePdfReceipt(
     stateRegion?: string | null;
     postalCode?: string | null;
     country?: string | null;
+    companyName?: string | null;
+    taxId?: string | null;
   },
   stripeReceipt?: StripeReceiptDto | null,
+  seller?: InvoiceSellerDto | null,
 ) {
   const win = window.open('', '_blank', 'width=900,height=720');
   if (!win) return;
 
   const totalFormatted = formatMoneyMinor(order.totalMinor, order.currency);
+  const grandTotalFormatted = formatMoneyMinor(order.totalMinor + (order.taxMinor ?? 0), order.currency);
+  const customerTaxId = order.tax?.customerTaxId ?? user.taxId ?? null;
+  const taxHtml = taxRows(order)
+    .map(
+      (r) =>
+        `<div class="total-row"><span>${escapeHtml(r.label)}</span><span class="mono">${escapeHtml(formatMoneyMinor(r.amountMinor, order.currency))}</span></div>`,
+    )
+    .join('');
   const orderRef = formatOrderReference(order.orderId, order.acceptedAt);
   const issuedDate = new Date(order.acceptedAt).toLocaleString('en-US', {
     dateStyle: 'medium',
@@ -308,10 +347,17 @@ function openPrintablePdfReceipt(
     </div>
 
     <div class="body">
+      ${seller ? `<div class="value" style="margin-bottom:16px">
+        <strong>${escapeHtml(seller.legalName)}</strong><br />
+        ${seller.address ? `${escapeHtml(seller.address)}<br />` : ''}
+        ${seller.taxIds.map((t) => `<span class="mono">${escapeHtml(t)}</span>`).join('<br />')}
+      </div>` : ''}
       <div class="meta-grid">
         <div>
           <div class="label">Billed To</div>
           <div class="value">
+            ${user.companyName ? `<strong>${escapeHtml(user.companyName)}</strong><br />` : ''}
+            ${customerTaxId ? `Tax ID: <span class="mono">${escapeHtml(customerTaxId)}</span><br />` : ''}
             <strong>${escapeHtml(user.displayName)}</strong><br />
             ${escapeHtml(user.email)}<br />
             ${user.customerId ? `Customer ID: <span class="mono">${escapeHtml(user.customerId)}</span><br />` : ''}
@@ -368,10 +414,12 @@ function openPrintablePdfReceipt(
           <span>CORE Security &amp; Privacy</span>
           <span class="mono">$0.00</span>
         </div>
+        ${taxHtml}
         <div class="total-final">
           <span>Total Paid</span>
-          <span class="mono">${escapeHtml(totalFormatted)}</span>
+          <span class="mono">${escapeHtml(grandTotalFormatted)}</span>
         </div>
+        ${order.tax?.reverseCharge ? `<div class="item-sub" style="margin-top:8px">${escapeHtml(REVERSE_CHARGE_NOTE)}</div>` : ''}
       </div>
     </div>
 
@@ -398,6 +446,11 @@ function OrderDetailContent() {
   const [order, setOrder] = useState<OrderDto | null>(null);
   const [operation, setOperation] = useState<OperationDto | null>(null);
   const [stripeReceipt, setStripeReceipt] = useState<StripeReceiptDto | null>(null);
+  const [seller, setSeller] = useState<InvoiceSellerDto | null>(null);
+  const [invoiceMeta, setInvoiceMeta] = useState<{
+    invoice: { number: string; issuedAt: string } | null;
+    creditNote: { number: string; issuedAt: string } | null;
+  }>({ invoice: null, creditNote: null });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [reconciling, setReconciling] = useState(false);
@@ -410,6 +463,8 @@ function OrderDetailContent() {
       setOrder(res.order);
       setOperation(res.operation);
       setStripeReceipt(res.stripeReceipt ?? null);
+      setSeller(res.seller ?? null);
+      setInvoiceMeta({ invoice: res.invoice ?? null, creditNote: res.creditNote ?? null });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load order');
     } finally {
@@ -458,6 +513,7 @@ function OrderDetailContent() {
   const payment = getPaymentLabel(order.paymentState);
   const fulfillment = getFulfillmentLabel(order.fulfillmentState, operation?.reason);
   const totalFormatted = formatMoneyMinor(order.totalMinor, order.currency);
+  const grandTotalFormatted = formatMoneyMinor(order.totalMinor + (order.taxMinor ?? 0), order.currency);
   const orderRef = formatOrderReference(order.orderId, order.acceptedAt);
   const issuedFormatted = new Date(order.acceptedAt).toLocaleString('en-US', {
     dateStyle: 'medium',
@@ -466,6 +522,92 @@ function OrderDetailContent() {
 
   return (
     <div className="mx-auto max-w-[920px] space-y-5">
+      {/* Refund / Hold-Release Timeline & Latest Update */}
+      {(order.paymentState === 'REFUNDED' || order.paymentState === 'VOIDED') && (
+        <section className="rounded-[12px] border border-[#e5e5e5] bg-white p-6 space-y-4 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+          <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#eeeeee] pb-3">
+            <div>
+              <h2 className="text-[15px] font-semibold text-[#171717]">
+                {order.paymentState === 'REFUNDED' ? 'Refund Timeline & Latest Update' : 'Payment Hold Release Timeline'}
+              </h2>
+              <p className="mt-0.5 text-[12.5px] text-[#525252]">
+                {order.paymentState === 'REFUNDED'
+                  ? `Latest update: Refund of ${grandTotalFormatted} processed to your original payment method.`
+                  : `Latest update: Authorization hold of ${grandTotalFormatted} was released without charging your card.`}
+              </p>
+            </div>
+            <div className="text-right font-[family-name:var(--font-mono)] text-[11.5px] text-[#525252] space-y-0.5">
+              <div>
+                Ref: <span className="font-semibold text-[#171717]">{orderRef}</span>
+              </div>
+              {invoiceMeta.creditNote?.number && (
+                <div>
+                  Credit Note: <span className="font-semibold text-[#171717]">{invoiceMeta.creditNote.number}</span>
+                </div>
+              )}
+              {order.stripePaymentIntentId && (
+                <div>
+                  Payment ID: <span className="text-[#171717]">{order.stripePaymentIntentId}</span>
+                </div>
+              )}
+            </div>
+          </div>
+
+          <ol className="relative ml-2 border-l border-[#e5e5e5] space-y-4 pl-5">
+            <li className="relative">
+              <span className="absolute -left-[25px] top-1 h-2.5 w-2.5 rounded-full bg-[#181a15]" />
+              <div className="text-[13px] font-medium text-[#171717]">Order placed &amp; payment authorized</div>
+              <div className="text-[11.5px] font-[family-name:var(--font-mono)] text-[#737373]">
+                {issuedFormatted}
+              </div>
+              <p className="mt-1 text-[12.5px] text-[#525252]">
+                Order <span className="font-[family-name:var(--font-mono)]">{orderRef}</span> submitted for{' '}
+                <span className="font-[family-name:var(--font-mono)]">{order.domainName}</span> ({order.orderType ?? 'REGISTER'}).
+              </p>
+            </li>
+
+            <li className="relative">
+              <span className="absolute -left-[25px] top-1 h-2.5 w-2.5 rounded-full bg-[#737373]" />
+              <div className="text-[13px] font-medium text-[#171717]">Registry / fulfillment update</div>
+              <div className="text-[11.5px] font-[family-name:var(--font-mono)] text-[#737373]">
+                {new Date(operation?.updatedAt ?? order.updatedAt).toLocaleString('en-US', {
+                  dateStyle: 'medium',
+                  timeStyle: 'short',
+                })}
+              </div>
+              <p className="mt-1 text-[12.5px] text-[#525252]">
+                {operation?.reason ??
+                  (order.paymentState === 'REFUNDED'
+                    ? 'The order could not be fulfilled, triggering an automatic refund.'
+                    : 'The domain could not be registered, so the payment hold was released.')}
+              </p>
+            </li>
+
+            <li className="relative">
+              <span
+                className={`absolute -left-[25px] top-1 h-2.5 w-2.5 rounded-full ${
+                  order.paymentState === 'REFUNDED' ? 'bg-[#16a34a]' : 'bg-[#0284c7]'
+                }`}
+              />
+              <div className="text-[13px] font-medium text-[#171717]">
+                {order.paymentState === 'REFUNDED' ? 'Refund processed' : 'Authorization hold released'}
+              </div>
+              <div className="text-[11.5px] font-[family-name:var(--font-mono)] text-[#737373]">
+                {new Date(order.updatedAt).toLocaleString('en-US', {
+                  dateStyle: 'medium',
+                  timeStyle: 'short',
+                })}
+              </div>
+              <p className="mt-1 text-[12.5px] text-[#525252]">
+                {order.paymentState === 'REFUNDED'
+                  ? `Refund of ${grandTotalFormatted} has been issued to your original payment method. Funds typically appear on your statement within 5–10 business days.`
+                  : `No funds were captured. Any pending ${grandTotalFormatted} hold on your card has been released.`}
+              </p>
+            </li>
+          </ol>
+        </section>
+      )}
+
       {/* Top Breadcrumb & Actions */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <Link
@@ -501,13 +643,31 @@ function OrderDetailContent() {
               <ExternalLink className="h-3 w-3" strokeWidth={2} />
             </a>
           )}
+          {invoiceMeta.creditNote && (
+            <a
+              href={`/api/v1/orders/${encodeURIComponent(order.orderId)}/credit-note.pdf`}
+              className="inline-flex h-9 items-center gap-2 rounded-[8px] border border-[#e5e5e5] bg-white px-4 text-[13px] font-medium text-[#171717] hover:bg-[#f4f4f5]"
+            >
+              <Download className="h-3.5 w-3.5" strokeWidth={2} />
+              <span>Credit note {invoiceMeta.creditNote.number}</span>
+            </a>
+          )}
+          {invoiceMeta.invoice && (
+            <a
+              href={`/api/v1/orders/${encodeURIComponent(order.orderId)}/invoice.pdf`}
+              className="inline-flex h-9 items-center gap-2 rounded-[8px] border border-[#181a15] bg-[#181a15] px-4 text-[13px] font-semibold text-[#D8EC36] transition-colors hover:bg-[#2a2d24]"
+            >
+              <Download className="h-3.5 w-3.5" strokeWidth={2} />
+              <span>Invoice {invoiceMeta.invoice.number} (PDF)</span>
+            </a>
+          )}
           <button
             type="button"
-            onClick={() => openPrintablePdfReceipt(order, user, stripeReceipt)}
-            className="inline-flex h-9 items-center gap-2 rounded-[8px] border border-[#181a15] bg-[#181a15] px-4 text-[13px] font-semibold text-[#D8EC36] transition-colors hover:bg-[#2a2d24] cursor-pointer"
+            onClick={() => openPrintablePdfReceipt(order, user, stripeReceipt, seller)}
+            className="inline-flex h-9 items-center gap-2 rounded-[8px] border border-[#e5e5e5] bg-white px-4 text-[13px] font-medium text-[#171717] transition-colors hover:bg-[#f4f4f5] cursor-pointer"
           >
-            <Download className="h-3.5 w-3.5" strokeWidth={2} />
-            <span>Download PDF Receipt</span>
+            <FileText className="h-3.5 w-3.5" strokeWidth={2} />
+            <span>Print receipt</span>
           </button>
           {order.domainId && (
             <Link
@@ -567,7 +727,7 @@ function OrderDetailContent() {
               Total Paid
             </div>
             <div className="mt-0.5 font-[family-name:var(--font-mono)] text-[24px] font-semibold tabular-nums text-[#D8EC36]">
-              {totalFormatted}
+              {grandTotalFormatted}
             </div>
           </div>
         </div>
@@ -756,12 +916,24 @@ function OrderDetailContent() {
                 <span>CORE Security &amp; Privacy</span>
                 <span className="font-[family-name:var(--font-mono)] text-[#4d7c0f]">$0.00</span>
               </div>
+              {taxRows(order).map((r) => (
+                <div key={r.label} className="flex justify-between text-[#525252]">
+                  <span>{r.label}</span>
+                  <span className="font-[family-name:var(--font-mono)] tabular-nums">
+                    {formatMoneyMinor(r.amountMinor, order.currency)}
+                  </span>
+                </div>
+              ))}
               <div className="flex justify-between border-t border-[#eeeeee] pt-2 text-[15px] font-semibold text-[#171717]">
                 <span>Total Paid</span>
                 <span className="font-[family-name:var(--font-mono)] tabular-nums text-[#4d7c0f]">
-                  {totalFormatted}
+                  {grandTotalFormatted}
                 </span>
               </div>
+              {order.tax?.customerTaxId && (
+                <div className="text-[11.5px] text-[#737373]">Customer tax ID: {order.tax.customerTaxId}</div>
+              )}
+              {order.tax?.reverseCharge && <div className="text-[11.5px] text-[#737373]">{REVERSE_CHARGE_NOTE}</div>}
             </div>
           </div>
         </div>

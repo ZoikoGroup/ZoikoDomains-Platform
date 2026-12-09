@@ -15,6 +15,7 @@ import { formatDisplayMoneyMinor, formatMoneyMinor, type OrderDto } from '@zoiko
 import { Loader } from '@/components/ui/Loader';
 import { PortalShell, usePortal } from '@/features/portal/PortalShell';
 import { getPaymentConfig, listOrders } from '@/lib/domain-api';
+import { SavedCardsPanel } from '@/features/billing/SavedCardsPanel';
 
 type BillingTab = 'orders' | 'payment-methods' | 'tax-details' | 'refunds';
 
@@ -38,6 +39,7 @@ function OrdersContent() {
   const displayCurrency = user.defaultCurrency ?? 'USD';
   const [orders, setOrders] = useState<OrderDto[]>([]);
   const [stripeConfigured, setStripeConfigured] = useState<boolean | null>(null);
+  const [publishableKey, setPublishableKey] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -51,6 +53,7 @@ function OrdersContent() {
         if (!active) return;
         setOrders(rows);
         setStripeConfigured(cfg.configured);
+        setPublishableKey(cfg.publishableKey ?? null);
       })
       .catch((err) => {
         if (active) setError(err instanceof Error ? err.message : 'Unable to load billing data');
@@ -70,7 +73,10 @@ function OrdersContent() {
   }
 
   const releasedOrders = orders.filter(
-    (o) => o.paymentState === 'VOIDED' || o.paymentState === 'FAILED',
+    (o) =>
+      o.paymentState === 'VOIDED' ||
+      o.paymentState === 'FAILED' ||
+      o.paymentState === 'REFUNDED',
   );
 
   return (
@@ -170,6 +176,9 @@ function OrdersContent() {
                       <td className="py-3 pr-4 font-[family-name:var(--font-mono)] font-medium text-[#171717]">
                         {order.domainName}
                       </td>
+                      <td className="py-3 pr-4 font-[family-name:var(--font-mono)] text-[12px] text-[#525252]">
+                        {formatOrderReference(order.orderId, order.acceptedAt || order.createdAt)}
+                      </td>
                       <td className="py-3 pr-4 text-[#525252]">
                         {order.years} {order.years === 1 ? 'yr' : 'yrs'}
                       </td>
@@ -215,12 +224,12 @@ function OrdersContent() {
                         {formatDisplayMoneyMinor(order.totalMinor, order.currency, displayCurrency)}
                         {displayCurrency !== 'USD' && order.currency === 'USD' && (
                           <span className="ml-1.5 text-[11.5px] text-[#737373]">
-                            ({formatMoneyMinor(order.totalMinor, order.currency)})
+                            ({formatMoneyMinor(order.totalMinor + (order.taxMinor ?? 0), order.currency)})
                           </span>
                         )}
                       </td>
                       <td className="py-3 pr-4 font-[family-name:var(--font-mono)] text-[12px] text-[#737373]">
-                        {new Date(order.createdAt).toLocaleDateString()}
+                        {new Date(order.updatedAt || order.createdAt).toLocaleDateString()}
                       </td>
                       <td className="py-3 text-right">
                         <Link
@@ -272,12 +281,18 @@ function OrdersContent() {
                 </p>
                 <p className="mt-1">
                   Cards are authorized during checkout and only captured after the registry confirms
-                  your domain. When automatic renewal is enabled on a domain, your authorized
-                  Stripe payment method is used to keep registrations active.
+                  your domain. Domains with automatic renewal on are charged to the card marked
+                  &quot;Used for auto-renew&quot; below.
                 </p>
               </div>
             </div>
           </div>
+
+          {stripeConfigured ? (
+            <SavedCardsPanel publishableKey={publishableKey} totpConfigured={Boolean(user.totpConfigured)} />
+          ) : (
+            <p className="text-[13px] text-[#737373]">Card payments are not configured on this server yet.</p>
+          )}
 
           <div className="flex flex-wrap items-center gap-3 pt-1">
             <Link
@@ -380,6 +395,7 @@ function OrdersContent() {
                 <thead>
                   <tr className="border-b border-[#eeeeee] text-[11px] font-semibold uppercase tracking-[0.06em] text-[#6b7280]">
                     <th className="py-2.5 pr-4">Domain</th>
+                    <th className="py-2.5 pr-4">Reference</th>
                     <th className="py-2.5 pr-4">Status</th>
                     <th className="py-2.5 pr-4">Amount</th>
                     <th className="py-2.5 pr-4">Date</th>
@@ -392,21 +408,34 @@ function OrdersContent() {
                       <td className="py-3 pr-4 font-[family-name:var(--font-mono)] font-medium text-[#171717]">
                         {order.domainName}
                       </td>
+                      <td className="py-3 pr-4 font-[family-name:var(--font-mono)] text-[12px] text-[#525252]">
+                        {formatOrderReference(order.orderId, order.acceptedAt || order.createdAt)}
+                      </td>
                       <td className="py-3 pr-4">
-                        <span className="inline-flex rounded-full bg-[#fef3f2] px-2.5 py-0.5 text-[11.5px] font-medium text-[#dc2626]">
-                          {order.paymentState === 'VOIDED' ? 'Hold released (Not charged)' : 'Declined'}
+                        <span
+                          className={`inline-flex rounded-full px-2.5 py-0.5 text-[11.5px] font-medium ${
+                            order.paymentState === 'REFUNDED'
+                              ? 'bg-[#ecfdf5] text-[#047857]'
+                              : 'bg-[#fef3f2] text-[#dc2626]'
+                          }`}
+                        >
+                          {order.paymentState === 'REFUNDED'
+                            ? 'Refund processed'
+                            : order.paymentState === 'VOIDED'
+                              ? 'Hold released (Not charged)'
+                              : 'Declined'}
                         </span>
                       </td>
                       <td className="py-3 pr-4 font-[family-name:var(--font-mono)] tabular-nums text-[#171717]">
                         {formatDisplayMoneyMinor(order.totalMinor, order.currency, displayCurrency)}
                         {displayCurrency !== 'USD' && order.currency === 'USD' && (
                           <span className="ml-1.5 text-[11.5px] text-[#737373]">
-                            ({formatMoneyMinor(order.totalMinor, order.currency)})
+                            ({formatMoneyMinor(order.totalMinor + (order.taxMinor ?? 0), order.currency)})
                           </span>
                         )}
                       </td>
                       <td className="py-3 pr-4 font-[family-name:var(--font-mono)] text-[12px] text-[#737373]">
-                        {new Date(order.createdAt).toLocaleDateString()}
+                        {new Date(order.updatedAt || order.createdAt).toLocaleDateString()}
                       </td>
                       <td className="py-3 text-right">
                         <Link
@@ -427,6 +456,15 @@ function OrdersContent() {
       )}
     </div>
   );
+}
+
+function formatOrderReference(orderId: string, createdAt: string): string {
+  const date = new Date(createdAt);
+  const y = Number.isNaN(date.getTime()) ? new Date().getFullYear() : date.getFullYear();
+  const m = String((Number.isNaN(date.getTime()) ? new Date().getMonth() : date.getMonth()) + 1).padStart(2, '0');
+  const d = String(Number.isNaN(date.getTime()) ? new Date().getDate() : date.getDate()).padStart(2, '0');
+  const code = orderId.replace(/[^a-zA-Z0-9]/g, '').slice(0, 8).toUpperCase() || '00000000';
+  return `ZD-${y}${m}${d}-${code}`;
 }
 
 export default function OrdersPage() {

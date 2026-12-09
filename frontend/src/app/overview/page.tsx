@@ -217,7 +217,7 @@ function OverviewContent() {
       })),
       ...orders.slice(0, 4).map((o) => ({
         id: `ord-${o.orderId}`,
-        title: `Order: ${o.domainName} (${formatDisplayMoneyMinor(o.totalMinor, o.currency, user.defaultCurrency ?? 'USD')})`,
+        title: `Order: ${o.domainName} (${formatDisplayMoneyMinor(o.totalMinor + (o.taxMinor ?? 0), o.currency, user.defaultCurrency ?? 'USD')})`,
         time: o.createdAt,
         href: `/billing/orders/${o.orderId}`,
         kind: 'order' as const,

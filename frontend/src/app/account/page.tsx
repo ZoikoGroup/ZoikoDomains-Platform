@@ -34,6 +34,8 @@ import {
   type OAuthConnectionDto,
   type SocialProvider,
   type StepUpMethod,
+  currencyForCountry,
+  taxIdRuleForCountry,
 } from '@zoiko/shared';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
@@ -121,9 +123,21 @@ function AccountContent() {
   const [lastName, setLastName] = useState('');
   const [profile, setProfile] = useState<ContactProfileDraft>(() => buildDraftFromUser(user).profile);
   const [secondaryPhone, setSecondaryPhone] = useState(user.secondaryPhone ?? '');
+  const [taxId, setTaxId] = useState(user.taxId ?? '');
   const [defaultCurrency, setDefaultCurrency] = useState<'USD' | 'EUR' | 'GBP' | 'INR' | 'CAD' | 'AUD'>(
     (user.defaultCurrency as 'USD' | 'EUR' | 'GBP' | 'INR' | 'CAD' | 'AUD') || 'USD',
   );
+  // Changing country moves the currency to that country's, unless a different currency was
+  // picked on purpose (i.e. it no longer matched the previous country's currency).
+  const previousCountry = useRef(profile.country);
+  useEffect(() => {
+    const prev = previousCountry.current;
+    previousCountry.current = profile.country;
+    // Only for the customer's own edits, not when the form is reset from saved data.
+    if (prev === profile.country || !editing) return;
+    setDefaultCurrency((cur) => (cur === currencyForCountry(prev) ? currencyForCountry(profile.country) : cur));
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- react to country changes only
+  }, [profile.country]);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -417,6 +431,7 @@ function AccountContent() {
       setLastName(initial.lastName);
       setProfile(initial.profile);
       setSecondaryPhone(user.secondaryPhone ?? '');
+      setTaxId(user.taxId ?? '');
       setDefaultCurrency(
         (user.defaultCurrency as 'USD' | 'EUR' | 'GBP' | 'INR' | 'CAD' | 'AUD') || 'USD',
       );
@@ -453,6 +468,8 @@ function AccountContent() {
       lastName: lastName.trim(),
       accountType: profile.accountType,
       companyName: profile.accountType === 'business' ? profile.companyName.trim() : undefined,
+      // Empty string removes a saved tax ID.
+      taxId: profile.accountType === 'business' ? taxId.trim() : undefined,
       country: profile.country,
       phoneCountryCode: profile.dialCountryCode,
       phoneDialCode: profile.phoneDialCode,
@@ -777,6 +794,16 @@ function AccountContent() {
                       ? user.companyName
                       : user.companyName || 'Personal account',
                 },
+                ...(user.accountType === 'business' && user.taxId
+                  ? [
+                      {
+                        icon: Building2,
+                        label: taxIdRuleForCountry(user.country)?.label ?? 'Tax ID',
+                        value: user.taxId,
+                        mono: true,
+                      },
+                    ]
+                  : []),
                 {
                   icon: Mail,
                   label: 'Email',
@@ -918,6 +945,25 @@ function AccountContent() {
                 errors={errors}
                 onClearError={clearError}
               />
+
+              {profile.accountType === 'business' && (
+                <div className="flex flex-col gap-1">
+                  <Input
+                    label={`${taxIdRuleForCountry(profile.country)?.label ?? 'Tax ID'} (optional)`}
+                    name="taxId"
+                    placeholder={taxIdRuleForCountry(profile.country)?.example ?? 'VAT / GST / tax number'}
+                    value={taxId}
+                    onChange={(e) => {
+                      setTaxId(e.target.value);
+                      clearError('taxId');
+                    }}
+                    error={errors.taxId}
+                  />
+                  <p className="text-[12px] text-[#737373]">
+                    Shown on your invoices. Registered businesses may not be charged VAT/GST where reverse charge applies.
+                  </p>
+                </div>
+              )}
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <Input
