@@ -1122,9 +1122,9 @@ function AccountContent() {
                 {editingUsername && (
                   <form
                     onSubmit={(e) => void handleSaveUsername(e)}
-                    className="mt-3 ml-11 flex flex-wrap items-end gap-2.5 rounded-[10px] border border-[#e5e5e5] bg-[#fafafa] p-3.5"
+                    className="mt-3 flex flex-wrap items-end gap-2.5 rounded-[10px] border border-[#e5e5e5] bg-[#fafafa] p-3.5 sm:ml-11"
                   >
-                    <div className="min-w-[220px] flex-1">
+                    <div className="w-full min-w-0 sm:min-w-[220px] sm:flex-1">
                       <Input
                         label="New username"
                         name="username"
@@ -1829,7 +1829,7 @@ function AccountContent() {
           aria-labelledby="verify-its-you-title"
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-4"
         >
-          <div className="w-full max-w-[440px] rounded-[14px] border border-[#e5e5e5] bg-white p-6 shadow-xl">
+          <div className="max-h-[90vh] w-full max-w-[440px] overflow-y-auto rounded-[14px] border border-[#e5e5e5] bg-white p-5 shadow-xl sm:p-6">
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-center gap-2.5">
                 <div className="flex h-9 w-9 items-center justify-center rounded-[9px] bg-[#ecfccb] text-[#4d7c0f]">

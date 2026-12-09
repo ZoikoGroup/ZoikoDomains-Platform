@@ -783,12 +783,12 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
               className="fixed inset-0 bg-black/40"
               onClick={() => setMobileMenuOpen(false)}
             />
-            <aside className="relative z-10 flex w-[252px] flex-col justify-between bg-[#181a15] shadow-xl">
+            <aside className="relative z-10 flex h-full w-[252px] max-w-[85vw] flex-col justify-between overflow-y-auto bg-[#181a15] shadow-xl">
               <button
                 type="button"
                 aria-label="Close navigation menu"
                 onClick={() => setMobileMenuOpen(false)}
-                className="absolute right-3 top-3.5 z-10 rounded-[6px] p-1 text-[#525252] hover:bg-[#f4f4f5] hover:text-[#171717] cursor-pointer"
+                className="absolute right-3 top-3.5 z-10 rounded-[6px] p-1 text-[#9ca394] hover:bg-white/10 hover:text-white cursor-pointer"
               >
                 <X className="h-4 w-4" strokeWidth={1.75} />
               </button>
@@ -799,9 +799,9 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
 
         {/* Right shell: topbar + main workspace */}
         <div className="flex min-w-0 flex-1 flex-col">
-          <header className="sticky top-0 z-30 shrink-0 border-b border-[#e5e5e5] bg-white px-4 sm:px-6">
-            <div className="flex h-14 w-full items-center justify-between gap-3">
-            <div className="flex min-w-0 flex-1 items-center gap-3">
+          <header className="sticky top-0 z-30 shrink-0 border-b border-[#e5e5e5] bg-white px-3 sm:px-6">
+            <div className="flex h-14 w-full items-center justify-between gap-2 sm:gap-3">
+            <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
               <button
                 type="button"
                 aria-label="Open navigation menu"
@@ -823,7 +823,7 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
                   onChange={(e) => setGlobalSearch(e.target.value)}
                   placeholder="Search domains, DNS records, orders, or help..."
                   aria-label="Search domains"
-                  className="h-9 w-full rounded-[8px] border border-[#e5e5e5] bg-[#fafafa] pl-9 pr-16 text-[13px] text-[#171717] placeholder:text-[#a3a3a3] transition-colors focus:border-[#181a15] focus:bg-white focus:outline-none"
+                  className="h-9 w-full rounded-[8px] border border-[#e5e5e5] bg-[#fafafa] pl-9 pr-3 text-[13px] text-[#171717] placeholder:text-[#a3a3a3] transition-colors focus:border-[#181a15] focus:bg-white focus:outline-none sm:pr-16"
                 />
                 <span className="pointer-events-none absolute right-2.5 top-1/2 hidden -translate-y-1/2 items-center gap-1 sm:inline-flex">
                   <kbd className="rounded border border-[#e5e5e5] bg-white px-1.5 py-0.5 font-[family-name:var(--font-mono)] text-[10px] text-[#525252]">
@@ -836,7 +836,7 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
               </form>
             </div>
 
-            <div ref={headerMenuRef} className="relative flex items-center gap-1.5 sm:gap-2">
+            <div ref={headerMenuRef} className="relative flex shrink-0 items-center gap-0.5 sm:gap-2">
               {/* Notifications anchor + popover */}
               <div className="relative">
                 <button
@@ -872,11 +872,11 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
                   <div
                     role="menu"
                     aria-label="Notifications"
-                    className="absolute right-0 top-[50px] z-50 w-[340px] max-w-[calc(100vw-2rem)] rounded-[12px] border border-[#e5e5e5] bg-white shadow-[0_12px_32px_rgba(0,0,0,0.12)]"
+                    className="fixed inset-x-3 top-[60px] z-50 rounded-[12px] border border-[#e5e5e5] bg-white shadow-[0_12px_32px_rgba(0,0,0,0.12)] sm:absolute sm:inset-x-auto sm:right-0 sm:top-[50px] sm:w-[340px]"
                   >
                     <span
                       aria-hidden="true"
-                      className="pointer-events-none absolute -top-[7px] right-3 h-3 w-3 rotate-45 border-l border-t border-[#e5e5e5] bg-white"
+                      className="pointer-events-none absolute -top-[7px] right-3 hidden h-3 w-3 rotate-45 border-l border-t border-[#e5e5e5] bg-white sm:block"
                     />
                     <div className="flex items-center justify-between gap-2 border-b border-[#eeeeee] px-4 py-3">
                       <div className="flex items-center gap-2">
@@ -1047,11 +1047,11 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
                   <div
                     role="menu"
                     aria-label="Zoiko Ecosystem"
-                    className="absolute right-0 top-[50px] z-50 w-[290px] max-w-[calc(100vw-2rem)] rounded-[12px] border border-[#e5e5e5] bg-white shadow-[0_12px_32px_rgba(0,0,0,0.12)]"
+                    className="fixed inset-x-3 top-[60px] z-50 rounded-[12px] border border-[#e5e5e5] bg-white shadow-[0_12px_32px_rgba(0,0,0,0.12)] sm:absolute sm:inset-x-auto sm:right-0 sm:top-[50px] sm:w-[290px]"
                   >
                     <span
                       aria-hidden="true"
-                      className="pointer-events-none absolute -top-[7px] right-3 h-3 w-3 rotate-45 border-l border-t border-[#e5e5e5] bg-white"
+                      className="pointer-events-none absolute -top-[7px] right-3 hidden h-3 w-3 rotate-45 border-l border-t border-[#e5e5e5] bg-white sm:block"
                     />
                     <div className="border-b border-[#eeeeee] px-4 py-3">
                       <div className="text-[13.5px] font-semibold text-[#171717]">
@@ -1144,7 +1144,7 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
                   <div
                     role="menu"
                     aria-label="Account profile"
-                    className="absolute right-0 top-[50px] z-50 w-[268px] rounded-[12px] border border-[#e5e5e5] bg-white p-1.5 shadow-[0_12px_32px_rgba(0,0,0,0.1)]"
+                    className="absolute right-0 top-[50px] z-50 w-[268px] max-w-[calc(100vw-1.5rem)] rounded-[12px] border border-[#e5e5e5] bg-white p-1.5 shadow-[0_12px_32px_rgba(0,0,0,0.1)]"
                   >
                     <span
                       aria-hidden="true"
@@ -1271,7 +1271,7 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
         {toasts.length > 0 && (
           <div
             aria-live="polite"
-            className="fixed bottom-5 right-5 z-50 flex w-full max-w-[360px] flex-col gap-2.5 px-4 sm:px-0"
+            className="fixed bottom-4 left-4 right-4 z-50 flex flex-col gap-2.5 sm:bottom-5 sm:left-auto sm:right-5 sm:w-[360px]"
           >
             {toasts.map((t) => (
               <div

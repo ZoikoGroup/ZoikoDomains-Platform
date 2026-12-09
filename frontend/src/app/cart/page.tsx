@@ -262,18 +262,18 @@ function CartContent() {
                   className="overflow-hidden rounded-[12px] border border-[#e5e5e5] bg-white shadow-[0_1px_3px_rgba(0,0,0,0.04)]"
                 >
                   {/* Main Domain Row */}
-                  <div className="p-6">
+                  <div className="p-4 sm:p-6">
                     <div className="flex flex-wrap items-start justify-between gap-4">
-                      <div className="flex items-start gap-4">
+                      <div className="flex min-w-0 flex-1 items-start gap-3 sm:gap-4">
                         <div
                           aria-hidden="true"
-                          className="flex h-16 w-16 shrink-0 items-center justify-center rounded-[8px] bg-[#111111] text-[26px] leading-none"
+                          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[8px] bg-[#111111] text-[20px] leading-none sm:h-16 sm:w-16 sm:text-[26px]"
                         >
                           🌐
                         </div>
-                        <div>
+                        <div className="min-w-0 flex-1">
                           <div className="flex flex-wrap items-center gap-2">
-                            <h2 className="font-[family-name:var(--font-mono)] text-[18px] font-semibold text-[#171717]">
+                            <h2 className="break-all font-[family-name:var(--font-mono)] text-[16px] font-semibold text-[#171717] sm:text-[18px]">
                               {item.displayName ?? item.domainName}
                             </h2>
                             {item.premium && (
@@ -342,7 +342,7 @@ function CartContent() {
 
                   {/* Included CORE Protection + Auto-Renew Toggle Rows */}
                   <div className="divide-y divide-[#eeeeee] border-t border-[#eeeeee] bg-[#fafafa]/70">
-                    <div className="flex items-start justify-between gap-4 px-6 py-4">
+                    <div className="flex items-start justify-between gap-4 px-4 py-4 sm:px-6">
                       <div className="flex items-start gap-3">
                         <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0 text-[#4d7c0f]" strokeWidth={1.75} />
                         <div>
@@ -365,7 +365,7 @@ function CartContent() {
                       </span>
                     </div>
 
-                    <div className="flex items-center justify-between gap-4 px-6 py-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-4 sm:flex-nowrap sm:gap-4 sm:px-6">
                       <div className="flex items-center gap-3">
                         <ToggleSwitch
                           checked={item.autoRenew}

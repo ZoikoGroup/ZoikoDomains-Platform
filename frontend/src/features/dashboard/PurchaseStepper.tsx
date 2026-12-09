@@ -40,11 +40,11 @@ export function PurchaseStepper({ currentStep, cartCount }: PurchaseStepperProps
           const content = (
             <div className="flex flex-col items-center gap-1.5 text-center">
               <span
-                className={`flex h-9 w-9 items-center justify-center rounded-full text-[14px] font-semibold transition-colors ${circleClass}`}
+                className={`flex h-8 w-8 items-center justify-center rounded-full text-[13px] font-semibold transition-colors sm:h-9 sm:w-9 sm:text-[14px] ${circleClass}`}
               >
                 {isCompleted ? <Check className="h-4 w-4" strokeWidth={2.25} /> : step.id}
               </span>
-              <span className={`text-[13px] whitespace-nowrap ${labelClass}`}>{step.label}</span>
+              <span className={`text-[11.5px] whitespace-nowrap sm:text-[13px] ${labelClass}`}>{step.label}</span>
             </div>
           );
 

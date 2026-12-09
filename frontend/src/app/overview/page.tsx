@@ -281,7 +281,7 @@ function OverviewContent() {
       {/* Alert & Security Status Strip */}
       <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-2">
         <div
-          className={`flex items-center justify-between gap-3 rounded-[12px] border px-4 py-3 ${
+          className={`flex flex-wrap items-center justify-between gap-3 rounded-[12px] border px-4 py-3 sm:flex-nowrap ${
             expiringSoonDomains.length > 0
               ? 'border-[#eab308]/40 bg-[#fefce8]'
               : 'border-[#e5e5e5] bg-white'
@@ -301,13 +301,13 @@ function OverviewContent() {
                 <CheckCircle2 className="h-4 w-4" strokeWidth={2} />
               )}
             </span>
-            <div className="min-w-0">
-              <div className="truncate text-[13.5px] font-semibold text-[#171717]">
+            <div className="min-w-0 flex-1">
+              <div className="text-[13.5px] font-semibold text-[#171717]">
                 {expiringSoonDomains.length > 0
                   ? `${expiringSoonDomains.length} domain${expiringSoonDomains.length === 1 ? '' : 's'} expire in the next 30 days`
                   : 'No domains expiring in the next 30 days'}
               </div>
-              <div className="truncate text-[12px] text-[#525252]">
+              <div className="text-[12px] text-[#525252]">
                 {expiringSoonDomains.length > 0
                   ? 'Renew now to keep your domains active.'
                   : 'All active domain registrations are up to date.'}
@@ -323,7 +323,7 @@ function OverviewContent() {
           </Link>
         </div>
 
-        <div className="flex items-center justify-between gap-3 rounded-[12px] border border-[#d9e8c5] bg-[#f4f9ec] px-4 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-[12px] border border-[#d9e8c5] bg-[#f4f9ec] px-4 py-3 sm:flex-nowrap">
           <div className="flex min-w-0 items-center gap-3">
             <span
               className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-[8px] ${
@@ -336,15 +336,15 @@ function OverviewContent() {
             >
               <ShieldCheck className="h-4 w-4" strokeWidth={2} />
             </span>
-            <div className="min-w-0">
-              <div className="truncate text-[13.5px] font-semibold text-[#171717]">
+            <div className="min-w-0 flex-1">
+              <div className="text-[13.5px] font-semibold text-[#171717]">
                 {domains.length === 0
                   ? 'No domains registered yet'
                   : allProtected
                     ? 'Your domains are protected'
                     : `${domains.length - lockedCount} domain${domains.length - lockedCount === 1 ? '' : 's'} unlocked`}
               </div>
-              <div className="truncate text-[12px] text-[#525252]">
+              <div className="text-[12px] text-[#525252]">
                 {domains.length === 0
                   ? 'Register a domain to configure lock, privacy, and DNSSEC.'
                   : `${lockedCount}/${domains.length} lock · ${privacyCount}/${domains.length} privacy · ${dnssecCount}/${domains.length} DNSSEC`}

@@ -244,7 +244,7 @@ export function ForgotPasswordFlow() {
         : '';
 
   return (
-    <AuthCard maxWidthClass="max-w-[404px]">
+    <AuthCard>
       <StepProgressHeader
         label={STEP_LABELS[stage]}
         step={currentStep}
@@ -258,7 +258,7 @@ export function ForgotPasswordFlow() {
         {/* STEP 1: Enter email */}
         {stage === 'email' && (
           <form onSubmit={handleEmailSubmit} noValidate>
-            <h1 className="text-[20px] font-medium leading-[1.2] tracking-[-0.015em] text-[#171717]">
+            <h1 className="text-[28px] font-extrabold leading-[1.12] tracking-[-0.02em] text-[#0e1a12] sm:text-[32px]">
               Reset password
             </h1>
             <p className="mt-1 text-[13px] leading-[18px] text-[#525252]">
@@ -282,7 +282,7 @@ export function ForgotPasswordFlow() {
             </div>
 
             <div className="mt-5">
-              <Button type="submit" variant="primary" fullWidth loading={submitting} loadingText="Sending code">
+              <Button type="submit" variant="primary" fullWidth loading={submitting} loadingText="Sending code" className="font-bold">
                 Send reset code
               </Button>
             </div>
@@ -291,7 +291,7 @@ export function ForgotPasswordFlow() {
               Remembered your password?{' '}
               <Link
                 href="/login"
-                className="font-medium text-[#4d7c0f] underline-offset-4 hover:underline"
+                className="font-bold italic text-[#4d7c0f] underline-offset-4 hover:underline"
               >
                 Sign in
               </Link>
@@ -302,7 +302,7 @@ export function ForgotPasswordFlow() {
         {/* STEP 2: Verify OTP */}
         {stage === 'otp' && (
           <form onSubmit={handleOtpSubmit} noValidate>
-            <h1 className="text-[20px] font-medium leading-[1.2] tracking-[-0.015em] text-[#171717]">
+            <h1 className="text-[28px] font-extrabold leading-[1.12] tracking-[-0.02em] text-[#0e1a12] sm:text-[32px]">
               Enter verification code
             </h1>
             <p className="mt-1 text-[13px] leading-[18px] text-[#525252]">
@@ -391,7 +391,7 @@ export function ForgotPasswordFlow() {
         {/* STEP 3: New password */}
         {stage === 'password' && (
           <form onSubmit={handleResetSubmit} noValidate>
-            <h1 className="text-[20px] font-medium leading-[1.2] tracking-[-0.015em] text-[#171717]">
+            <h1 className="text-[28px] font-extrabold leading-[1.12] tracking-[-0.02em] text-[#0e1a12] sm:text-[32px]">
               Choose a new password
             </h1>
             <p className="mt-1 text-[13px] leading-[18px] text-[#525252]">
@@ -490,7 +490,7 @@ export function ForgotPasswordFlow() {
             <div className="mb-3 inline-flex h-9 w-9 items-center justify-center rounded-[6px] border border-[#e5e5e5] bg-[#f4f4f5] text-[#16a34a]">
               <Check className="h-4 w-4" strokeWidth={2} />
             </div>
-            <h1 className="text-[20px] font-medium leading-[1.2] tracking-[-0.015em] text-[#171717]">
+            <h1 className="text-[28px] font-extrabold leading-[1.12] tracking-[-0.02em] text-[#0e1a12] sm:text-[32px]">
               Password updated
             </h1>
             <p className="mt-1.5 text-[13px] leading-[18px] text-[#525252]">
