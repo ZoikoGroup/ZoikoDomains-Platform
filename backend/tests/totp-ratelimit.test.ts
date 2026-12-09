@@ -89,10 +89,19 @@ describe('TOTP 2FA and Auth Rate Limiting', () => {
     expect(setup.otpauthUrl).toContain('otpauth://totp/');
     expect(setup.qrDataUrl.startsWith('data:image/png;base64,')).toBe(true);
 
-    const badEnable = await app.inject({
+    const noStepUp = await app.inject({
       method: 'POST',
       url: '/v1/account/2fa/totp/enable',
       headers: { cookie },
+      payload: { secret: setup.secret, code: generateTotpCode(setup.secret) },
+    });
+    expect(noStepUp.statusCode).toBe(403);
+    expect(noStepUp.json().title).toBe('STEP_UP_REQUIRED');
+
+    const badEnable = await app.inject({
+      method: 'POST',
+      url: '/v1/account/2fa/totp/enable',
+      headers: { cookie: await obtainStepUpCookie(app, cookie) },
       payload: { secret: setup.secret, code: '000000' },
     });
     expect(badEnable.statusCode).toBe(400);
@@ -101,7 +110,7 @@ describe('TOTP 2FA and Auth Rate Limiting', () => {
     const enableRes = await app.inject({
       method: 'POST',
       url: '/v1/account/2fa/totp/enable',
-      headers: { cookie },
+      headers: { cookie: await obtainStepUpCookie(app, cookie) },
       payload: { secret: setup.secret, code: validCode },
     });
     expect(enableRes.statusCode).toBe(200);
@@ -185,7 +194,7 @@ describe('TOTP 2FA and Auth Rate Limiting', () => {
     await app.inject({
       method: 'POST',
       url: '/v1/account/2fa/totp/enable',
-      headers: { cookie },
+      headers: { cookie: await obtainStepUpCookie(app, cookie) },
       payload: { secret, code: generateTotpCode(secret) },
     });
 
@@ -241,7 +250,7 @@ describe('TOTP 2FA and Auth Rate Limiting', () => {
     await app.inject({
       method: 'POST',
       url: '/v1/account/2fa/totp/enable',
-      headers: { cookie: adminCookie },
+      headers: { cookie: await obtainStepUpCookie(app, adminCookie) },
       payload: { secret, code: generateTotpCode(secret) },
     });
 
@@ -376,5 +385,26 @@ describe('Account Security Info: Username, Password Timestamp, Step-Up & Social 
     });
     expect(listRes.statusCode).toBe(200);
     expect(listRes.json<{ connections: Array<{ connectionId: string }> }>().connections).toHaveLength(0);
+  });
+});
+
+describe('2FA cannot be switched off with only a session', () => {
+  it('requires step-up after onboarding and a TOTP code when an authenticator is paired', async () => {
+    const { app } = await setupApp();
+    const cookie = await registerCustomer(app, 'h1@example.com', 'Password123!');
+    const stepped = await obtainStepUpCookie(app, cookie);
+    const { secret } = (await app.inject({ method: 'POST', url: '/v1/account/2fa/totp/setup', headers: { cookie } })).json<{ secret: string }>();
+    await app.inject({ method: 'POST', url: '/v1/account/2fa/totp/enable', headers: { cookie: stepped }, payload: { secret, code: generateTotpCode(secret) } });
+
+    const noStepUp = await app.inject({ method: 'POST', url: '/v1/auth/signup/complete', headers: { cookie }, payload: { twoFactorEnabled: false } });
+    expect(noStepUp.statusCode).toBe(403);
+    expect(noStepUp.json().title).toBe('STEP_UP_REQUIRED');
+
+    const withStepUp = await app.inject({ method: 'POST', url: '/v1/auth/signup/complete', headers: { cookie: stepped }, payload: { twoFactorEnabled: false } });
+    expect(withStepUp.statusCode).toBe(409);
+    expect(withStepUp.json().title).toBe('TOTP_DISABLE_REQUIRES_CODE');
+
+    const me = await app.inject({ method: 'GET', url: '/v1/auth/me', headers: { cookie } });
+    expect(me.json().user.twoFactorEnabled).toBe(true);
   });
 });

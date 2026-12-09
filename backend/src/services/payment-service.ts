@@ -58,7 +58,7 @@ export interface StripeGateway {
   retrieveReceipt?(paymentIntentId: string): Promise<StripeReceiptInfo | null>;
   constructWebhookEvent(rawBody: Buffer, signature: string, secret: string): StripeWebhookEvent;
   /** Refund a captured PaymentIntent (whole amount when `amountMinor` is omitted). */
-  refundPaymentIntent(id: string, amountMinor?: number): Promise<void>;
+  refundPaymentIntent(id: string, amountMinor?: number, idempotencyKey?: string): Promise<void>;
 }
 
 /** A saved card could not be charged without the customer (declined, SCA required, detached...). */
@@ -191,8 +191,11 @@ export class RealStripeGateway implements StripeGateway {
     };
   }
 
-  async refundPaymentIntent(id: string, amountMinor?: number): Promise<void> {
-    await this.client.refunds.create({ payment_intent: id, ...(amountMinor ? { amount: amountMinor } : {}) });
+  async refundPaymentIntent(id: string, amountMinor?: number, idempotencyKey?: string): Promise<void> {
+    await this.client.refunds.create(
+      { payment_intent: id, ...(amountMinor ? { amount: amountMinor } : {}) },
+      idempotencyKey ? { idempotencyKey } : undefined,
+    );
   }
 
   constructWebhookEvent(rawBody: Buffer, signature: string, secret: string): StripeWebhookEvent {
@@ -438,9 +441,10 @@ export class PaymentService {
   }
 
   /** Refund a captured payment (e.g. an inbound transfer that failed after it was charged). */
-  async refundIntent(paymentIntentId: string, amountMinor?: number): Promise<void> {
+  /** `idempotencyKey` (e.g. `refund:<orderId>`) makes Stripe ignore a repeated refund of the same order. */
+  async refundIntent(paymentIntentId: string, amountMinor?: number, idempotencyKey?: string): Promise<void> {
     if (!this.gateway) return;
-    await this.gateway.refundPaymentIntent(paymentIntentId, amountMinor);
+    await this.gateway.refundPaymentIntent(paymentIntentId, amountMinor, idempotencyKey);
   }
 
   async cancelIntent(paymentIntentId: string): Promise<void> {
@@ -483,16 +487,30 @@ export class PaymentService {
       return { received: true, duplicate: true };
     }
 
+    try {
+      await this.applyWebhookEvent(event);
+    } catch (err) {
+      // Not handled: forget the event so Stripe's automatic retry is processed, not skipped.
+      await this.store.forgetStripeWebhookEvent(event.id).catch(() => undefined);
+      throw err;
+    }
+    return { received: true };
+  }
+
+  private async applyWebhookEvent(event: StripeWebhookEvent): Promise<void> {
     if (event.paymentIntentId) {
       const orders = await this.store.findOrdersByPaymentIntent(event.paymentIntentId);
       for (const order of orders) {
         if (event.type === 'payment_intent.succeeded' && order.paymentState === 'AUTHORIZED') {
-          await this.store.updateOrder(order.tenantId, order.orderId, { paymentState: 'CAPTURED' });
+          await this.store.updateOrder(order.tenantId, order.orderId, { paymentState: 'CAPTURED', expectPaymentState: 'AUTHORIZED' });
         } else if (event.type === 'payment_intent.canceled' && order.paymentState === 'AUTHORIZED') {
-          await this.store.updateOrder(order.tenantId, order.orderId, { paymentState: 'VOIDED' });
+          await this.store.updateOrder(order.tenantId, order.orderId, { paymentState: 'VOIDED', expectPaymentState: 'AUTHORIZED' });
         } else if (event.type === 'payment_intent.payment_failed' && order.paymentState === 'AUTHORIZED') {
-          await this.store.updateOrder(order.tenantId, order.orderId, { paymentState: 'FAILED' });
-          if (this.opts.emailService) {
+          const failed = await this.store.updateOrder(order.tenantId, order.orderId, {
+            paymentState: 'FAILED',
+            expectPaymentState: 'AUTHORIZED',
+          });
+          if (failed && this.opts.emailService) {
             try {
               const owner = await this.store.findOwnerEmailByTenant(order.tenantId);
               if (owner) {
@@ -510,8 +528,11 @@ export class PaymentService {
           }
         } else if (event.type === 'charge.refunded' && event.refundedFully && order.paymentState === 'CAPTURED') {
           // Refund issued (by us or from the Stripe dashboard): keep our records truthful.
-          await this.store.updateOrder(order.tenantId, order.orderId, { paymentState: 'REFUNDED' });
-          await this.store.createNotification({
+          const refunded = await this.store.updateOrder(order.tenantId, order.orderId, {
+            paymentState: 'REFUNDED',
+            expectPaymentState: 'CAPTURED',
+          });
+          if (refunded) await this.store.createNotification({
             tenantId: order.tenantId,
             category: 'billing',
             title: `Payment refunded: ${order.domainName}`,
@@ -549,6 +570,5 @@ export class PaymentService {
       }
     }
 
-    return { received: true };
   }
 }

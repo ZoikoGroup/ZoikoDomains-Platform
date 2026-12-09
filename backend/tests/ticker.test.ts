@@ -53,7 +53,7 @@ describe('Site Ticker (Admin + Public API)', () => {
     const app = buildApp(domains, auth, { store, registrar });
 
     const admin = await createUser(app, 'ticker-admin@zoikodomains.com', true);
-    await store.updateUser(admin.userId, { role: 'admin' });
+    await store.updateUser(admin.userId, { role: 'admin', twoFactorEnabled: true, twoFactorMethod: 'authenticator', totpSecret: 'JBSWY3DPEHPK3PXP' });
     const customer = await createUser(app, 'ticker-user@example.com', false);
 
     // Initially disabled

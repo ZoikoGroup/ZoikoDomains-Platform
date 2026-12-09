@@ -20,6 +20,7 @@ import { RegistrarError, type RegistrarAdapter } from '../registrar/types.js';
 import type { DomainRecord, Operation, Store } from '../store/types.js';
 import type { EmailService } from './email-service.js';
 import { ProblemError } from './errors.js';
+import { dnsRecordProblem } from '../domain/dns-validation.js';
 import { isPrivacyAllowed, privacyUnavailableReason, tldOf } from '../domain/addons.js';
 
 export const ZOIKO_DEFAULT_NAMESERVERS = ['ns1.zoikodomains.com', 'ns2.zoikodomains.com'];
@@ -38,18 +39,21 @@ export interface DomainManagementBundle {
   activityLogs: DomainActivityLogDto[];
 }
 
-function buildDefaultRecords(domainName: string): Array<{
+function buildDefaultRecords(domainName: string, forwardingIpv4?: string): Array<{
   type: DnsRecordType;
   name: string;
   value: string;
   ttl: number;
   priority: number | null;
 }> {
-  return [
-    { type: 'A', name: '@', value: '76.76.21.21', ttl: 3600, priority: null },
-    { type: 'CNAME', name: 'www', value: domainName, ttl: 3600, priority: null },
-    { type: 'TXT', name: '@', value: 'v=spf1 include:_spf.zoikodomains.com ~all', ttl: 3600, priority: null },
-  ];
+  const web = forwardingIpv4
+    ? [
+        // Parked page until the owner connects a website.
+        { type: 'A' as const, name: '@', value: forwardingIpv4, ttl: 3600, priority: null },
+        { type: 'CNAME' as const, name: 'www', value: domainName, ttl: 3600, priority: null },
+      ]
+    : [];
+  return [...web, { type: 'TXT', name: '@', value: 'v=spf1 include:_spf.zoikodomains.com ~all', ttl: 3600, priority: null }];
 }
 
 export class DomainDnsService {
@@ -57,6 +61,7 @@ export class DomainDnsService {
     private readonly store: Store,
     private readonly registrar: RegistrarAdapter,
     private readonly emailService?: EmailService,
+    private readonly opts: { forwardingIpv4?: string } = {},
   ) {}
 
   private async requireDomain(tenantId: string, domainId: string): Promise<DomainRecord> {
@@ -472,6 +477,8 @@ export class DomainDnsService {
     isSubdomainFlow = false,
   ): Promise<DnsRecordDto> {
     const domain = await this.requireDomain(actor.tenantId, domainId);
+    const problem = dnsRecordProblem(input.type, input.name.toLowerCase(), input.value);
+    if (problem) throw new ProblemError(422, 'INVALID_DNS_RECORD', problem);
     const rec = await this.store.createDnsRecord({
       tenantId: actor.tenantId,
       domainId,
@@ -515,6 +522,15 @@ export class DomainDnsService {
     patch: UpdateDnsRecordInput,
   ): Promise<DnsRecordDto> {
     const domain = await this.requireDomain(actor.tenantId, domainId);
+    const existing = (await this.store.listDnsRecords(actor.tenantId, domainId)).find((r) => r.recordId === recordId);
+    if (!existing) throw new ProblemError(404, 'RECORD_NOT_FOUND', 'DNS record not found');
+    const merged = {
+      type: patch.type ?? existing.type,
+      name: (patch.name ?? existing.name).toLowerCase(),
+      value: patch.value ?? existing.value,
+    };
+    const problem = dnsRecordProblem(merged.type, merged.name, merged.value);
+    if (problem) throw new ProblemError(422, 'INVALID_DNS_RECORD', problem);
     const updated = await this.store.updateDnsRecord(actor.tenantId, domainId, recordId, {
       ...patch,
       name: patch.name?.toLowerCase(),
@@ -583,7 +599,7 @@ export class DomainDnsService {
 
   async resetDnsRecords(actor: AuthUser, domainId: string): Promise<DnsRecordDto[]> {
     const domain = await this.requireDomain(actor.tenantId, domainId);
-    const defaults = buildDefaultRecords(domain.nameALabel);
+    const defaults = buildDefaultRecords(domain.nameALabel, this.opts.forwardingIpv4);
     const replaced = await this.store.replaceDnsRecords(actor.tenantId, domainId, defaults);
     await this.syncZoneSafely(domain.nameALabel, replaced);
 
@@ -810,6 +826,11 @@ export class DomainDnsService {
         }
       }
     }
+    if (!code && this.isLiveRegistrar()) {
+      // Never show a made-up code for a real domain: the owner would hand it to another registrar.
+      throw new ProblemError(503, 'AUTH_CODE_UNAVAILABLE', 'The transfer code is not available right now. Please try again in a few minutes.');
+    }
+    // Placeholder only with the development (fake) registrar.
     const authCode = code ?? `ZK-${domain.domainId.slice(0, 8).toUpperCase()}-EPP`;
     await this.store.createDomainActivityLog({
       tenantId: actor.tenantId,

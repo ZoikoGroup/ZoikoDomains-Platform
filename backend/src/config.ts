@@ -24,6 +24,27 @@ const schema = z.object({
   EMAIL_FROM: z.string().default('Zoiko Domains <no-reply@zoikodomains.com>'),
   EMAIL_REPLY_TO: z.string().email().default('support@zoikodomains.com'),
   APP_PUBLIC_URL: z.string().url().default('http://localhost:3001'),
+  /** Extra browser origins allowed to call the API (comma-separated), e.g. a staging web app. */
+  CORS_ALLOWED_ORIGINS: z.string().optional(),
+  /**
+   * Proxies in front of the API whose X-Forwarded-For is trusted for client IPs (rate limits,
+   * audit logs): comma-separated IPs/CIDRs, e.g. 127.0.0.1 when the web app proxies on the same
+   * host. Unset = trust none (safe: clients cannot spoof their IP, but all share the proxy's).
+   */
+  TRUST_PROXY: z
+    .string()
+    .optional()
+    .transform((v) => (v ? v.split(',').map((x) => x.trim()).filter(Boolean) : undefined)),
+  /** Encrypts secrets at rest (authenticator seeds). 32+ characters; required in production. Keep it safe: losing it disables everyone's authenticator. */
+  DATA_ENCRYPTION_KEY: z.preprocess((v) => (v === '' ? undefined : v), z.string().min(32).optional()),
+  /** Signs "verify it's you" step-up tokens. At least 32 characters; required in production. */
+  STEP_UP_SECRET: z.preprocess((v) => (v === '' ? undefined : v), z.string().min(32).optional()),
+  // URL forwarding / parked pages: public IPv4 of the forwarding server (DNS points here)
+  FORWARDING_IPV4: z.preprocess((v) => (v === '' ? undefined : v), z.ipv4().optional()),
+  // Port the forwarding server listens on (unset = not started)
+  // Interface the forwarding server binds to (Caddy runs on the same machine)
+  FORWARDING_HOST: z.string().min(1).default('127.0.0.1'),
+  FORWARDING_PORT: z.preprocess((v) => (v === '' ? undefined : v), z.coerce.number().int().positive().optional()),
   // Background lifecycle jobs (auto-renew, reminders, reconciliation, transfer polling)
   JOBS_ENABLED: z
     .enum(['true', 'false'])
@@ -41,6 +62,30 @@ if (!parsed.success) {
 }
 
 export const config = parsed.data;
+
+const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+/** True only for a developer machine: dev mode AND the app is served from localhost. */
+export const isLocalDevelopment =
+  config.NODE_ENV !== 'production' && LOCAL_HOSTS.has(new URL(config.APP_PUBLIC_URL).hostname);
+
+// Production must fail closed: never fall back to fake payments/registrations or skip webhook checks.
+if (config.NODE_ENV === 'production') {
+  const missing: string[] = [];
+  if (process.env.REGISTRAR_ADAPTER !== 'openprovider') missing.push('REGISTRAR_ADAPTER=openprovider');
+  if (!config.OPENPROVIDER_USERNAME || !config.OPENPROVIDER_PASSWORD) missing.push('OPENPROVIDER_USERNAME/OPENPROVIDER_PASSWORD');
+  if (!config.STRIPE_SECRET_KEY) missing.push('STRIPE_SECRET_KEY');
+  if (!config.STRIPE_WEBHOOK_SECRET) missing.push('STRIPE_WEBHOOK_SECRET');
+  if (!config.RESEND_API_KEY) missing.push('RESEND_API_KEY');
+  if (!config.STEP_UP_SECRET) missing.push('STEP_UP_SECRET');
+  if (!config.DATA_ENCRYPTION_KEY) missing.push('DATA_ENCRYPTION_KEY');
+  if (new URL(config.APP_PUBLIC_URL).protocol !== 'https:') missing.push('APP_PUBLIC_URL (https)');
+  if (missing.length) throw new Error(`Refusing to start in production without: ${missing.join(', ')}`);
+} else if (!isLocalDevelopment) {
+  console.warn(
+    `[config] NODE_ENV=${config.NODE_ENV} but APP_PUBLIC_URL is not localhost. ` +
+      'Set NODE_ENV=production on deployed servers (secure cookies, HSTS). Dev code previews stay off.',
+  );
+}
 
 // Safety guard: the prototype must never talk to the production registrar API.
 if (config.REGISTRAR_ADAPTER === 'openprovider' && !config.OPENPROVIDER_API_URL.includes('api.sandbox.openprovider.nl')) {

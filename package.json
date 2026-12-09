@@ -24,5 +24,10 @@
   },
   "engines": {
     "node": ">=20"
+  },
+  "overrides": {
+    "next": {
+      "postcss": "^8.5.34"
+    }
   }
 }

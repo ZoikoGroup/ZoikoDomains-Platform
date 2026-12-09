@@ -160,7 +160,10 @@ describe('White-labeled DNS, Domain Management & Immutable Activity Logs', () =>
       headers: { cookie: owner.cookie },
     });
     expect(resetRes.statusCode).toBe(200);
-    expect(resetRes.json().records.length).toBe(3);
+    // Without a forwarding server configured, reset never points the domain at a third-party IP.
+    const resetRecords = resetRes.json().records as Array<{ type: string; value: string }>;
+    expect(resetRecords.map((r) => r.type)).toEqual(['TXT']);
+    expect(resetRecords.some((r) => r.value === '76.76.21.21')).toBe(false);
 
     // 5. Child Nameservers (Glue)
     const cnsRes = await app.inject({

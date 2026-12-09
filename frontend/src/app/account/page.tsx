@@ -652,6 +652,7 @@ function AccountContent() {
         domainRegistrationOn: emailPrefs.domainRegistrationOn,
         dnsAndSslAlertsOn: emailPrefs.dnsAndSslAlertsOn,
         productUpdatesOn: emailPrefs.productUpdatesOn,
+        loginAlertsOn: emailPrefs.loginAlertsOn ?? true,
       });
       setEmailPrefs(updated);
       notify({
@@ -1360,7 +1361,7 @@ function AccountContent() {
                           variant="primary"
                           loading={twoFactorSaving}
                           loadingText="Verifying"
-                          onClick={() => void handleEnableTotp()}
+                          onClick={() => runWithStepUp('pairing an authenticator app', () => void handleEnableTotp())}
                         >
                           Verify &amp; Enable 2FA
                         </Button>
@@ -1391,7 +1392,7 @@ function AccountContent() {
                       variant="secondary"
                       loading={twoFactorSaving}
                       loadingText="Updating"
-                      onClick={() => void handleTwoFactorUpdate(false, twoFactorMethod)}
+                      onClick={() => runWithStepUp('changing two-factor settings', () => void handleTwoFactorUpdate(false, twoFactorMethod))}
                     >
                       Disable 2FA
                     </Button>
@@ -1401,7 +1402,7 @@ function AccountContent() {
                     variant="primary"
                     loading={twoFactorSaving}
                     loadingText="Saving"
-                    onClick={() => void handleTwoFactorUpdate(true, twoFactorMethod)}
+                    onClick={() => runWithStepUp('changing two-factor settings', () => void handleTwoFactorUpdate(true, twoFactorMethod))}
                   >
                     {user.twoFactorEnabled ? 'Update 2FA method' : 'Enable 2FA'}
                   </Button>
@@ -1610,7 +1611,7 @@ function AccountContent() {
                 {[
                   {
                     title: 'Account & Security OTPs',
-                    detail: 'Signup verification, password resets, and administrator sign-in alerts.',
+                    detail: 'Signup verification, password resets, and step-up identity checks.',
                   },
                   {
                     title: 'Billing & Payment Receipts',
@@ -1650,6 +1651,12 @@ function AccountContent() {
                   <div className="mt-2.5 divide-y divide-[#f4f4f5] rounded-[10px] border border-[#e5e5e5] bg-white px-4">
                     {[
                       {
+                        key: 'loginAlertsOn' as const,
+                        title: 'Login & Sign-In Alerts',
+                        detail:
+                          'Immediate email alerts whenever your account is signed in to.',
+                      },
+                      {
                         key: 'domainRegistrationOn' as const,
                         title: 'Domain Registration Confirmations',
                         detail:
@@ -1667,7 +1674,7 @@ function AccountContent() {
                         detail: 'Occasional Zoiko Domains feature updates and announcements.',
                       },
                     ].map((item) => {
-                      const enabled = emailPrefs[item.key];
+                      const enabled = emailPrefs[item.key] ?? true;
                       return (
                         <div
                           key={item.key}

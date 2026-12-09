@@ -564,6 +564,12 @@ export class EmailService {
     location?: string;
     userId?: string;
   }): Promise<void> {
+    if (input.userId) {
+      const prefs = await this.store.getEmailPreferences(input.userId).catch(() => null);
+      if (prefs && prefs.loginAlertsOn === false) {
+        return;
+      }
+    }
     const subject = 'Admin sign-in alert — Zoiko Domains';
     const maskedDevice = input.deviceName || 'Recognized browser';
     const maskedLoc = input.location || 'Protected location';

@@ -61,7 +61,11 @@ import {
   type UpdateUserPatch,
   type NewOrderAddonInput,
   type OrderAddonPatch,
+  type NewBulkJobInput,
+  type BulkJobItemUpdate,
+  summarizeBulkJob,
 } from './types.js';
+import type { BulkItemStatus, BulkJobDto, BulkJobItemDto, BulkJobKind } from '@zoiko/shared';
 import { DEFAULT_ADDON_RULES, type AddonPricingRuleRecord } from '../domain/addons.js';
 
 const OPEN_STATES: OperationState[] = [
@@ -201,6 +205,62 @@ export class MemoryStore implements Store {
 
   readonly expiryReminders = new Set<string>();
   readonly verificationReminders = new Set<string>();
+
+  readonly parking = new Map<string, boolean>();
+
+  async getParking(tenantId: string, domainId: string): Promise<boolean | null> {
+    if (!(await this.getDomain(tenantId, domainId))) return null;
+    return this.parking.has(domainId) ? this.parking.get(domainId)! : null;
+  }
+
+  async setParking(tenantId: string, domainId: string, enabled: boolean): Promise<void> {
+    if (!(await this.getDomain(tenantId, domainId))) return;
+    this.parking.set(domainId, enabled);
+  }
+
+  async findDomainByName(aLabel: string): Promise<DomainRecord | null> {
+    const all = [...this.domains.values()].filter((d) => d.nameALabel === aLabel && d.lifecycleState !== 'RELEASED');
+    const pick = all.find((d) => d.lifecycleState === 'ACTIVE') ?? all[0];
+    return pick ? { ...pick } : null;
+  }
+
+  readonly bulkJobs = new Map<string, { tenantId: string; base: Omit<BulkJobDto, 'status' | 'total' | 'succeeded' | 'failed' | 'skipped' | 'pending'>; items: BulkJobItemDto[] }>();
+
+  async createBulkJob(input: NewBulkJobInput): Promise<BulkJobDto> {
+    const jobId = randomUUID();
+    this.bulkJobs.set(jobId, {
+      tenantId: input.tenantId,
+      base: { jobId, kind: input.kind, summary: input.summary, actorEmail: input.actorEmail, createdAt: new Date().toISOString() },
+      items: input.items.map((it, i) => ({ ...it, seq: i + 1 })),
+    });
+    return (await this.getBulkJob(input.tenantId, jobId))!;
+  }
+
+  async updateBulkJobItems(tenantId: string, jobId: string, updates: BulkJobItemUpdate[]): Promise<void> {
+    const job = this.bulkJobs.get(jobId);
+    if (!job || job.tenantId !== tenantId) return;
+    for (const u of updates) {
+      const item = job.items.find((i) => i.seq === u.seq);
+      if (!item) continue;
+      if (u.status) item.status = u.status;
+      if (u.detail !== undefined) item.detail = u.detail;
+      if (u.orderId !== undefined) item.orderId = u.orderId;
+    }
+  }
+
+  async getBulkJob(tenantId: string, jobId: string): Promise<BulkJobDto | null> {
+    const job = this.bulkJobs.get(jobId);
+    if (!job || job.tenantId !== tenantId) return null;
+    return summarizeBulkJob(job.base, job.items.map((i) => ({ ...i })), true);
+  }
+
+  async listBulkJobs(tenantId: string, limit: number): Promise<BulkJobDto[]> {
+    return [...this.bulkJobs.values()]
+      .filter((j) => j.tenantId === tenantId)
+      .sort((a, b) => b.base.createdAt.localeCompare(a.base.createdAt))
+      .slice(0, limit)
+      .map((j) => summarizeBulkJob(j.base, j.items, false));
+  }
 
   async claimVerificationReminder(domainId: string, key: string): Promise<boolean> {
     const k = `${domainId}|${key}`;
@@ -1044,10 +1104,13 @@ export class MemoryStore implements Store {
       domainId?: string | null;
       stripePaymentIntentId?: string | null;
       stripePaymentMethodId?: string | null;
+      /** Compare-and-set: only update when the order is still in this payment state. */
+      expectPaymentState?: OrderPaymentState;
     },
   ): Promise<OrderDto | null> {
     const o = this.orders.get(orderId);
     if (!o || o.tenantId !== tenantId) return null;
+    if (patch.expectPaymentState !== undefined && o.paymentState !== patch.expectPaymentState) return null;
     if (patch.paymentState !== undefined) o.paymentState = patch.paymentState;
     if (patch.fulfillmentState !== undefined) o.fulfillmentState = patch.fulfillmentState;
     if (patch.operationId !== undefined) o.operationId = patch.operationId;
@@ -1083,6 +1146,10 @@ export class MemoryStore implements Store {
       if (o.stripePaymentIntentId === paymentIntentId) out.push(stripOrderKey(o));
     }
     return out;
+  }
+
+  async forgetStripeWebhookEvent(eventId: string): Promise<void> {
+    this.webhookEvents.delete(eventId);
   }
 
   async recordStripeWebhookEvent(eventId: string, _eventType: string): Promise<boolean> {
@@ -1255,6 +1322,11 @@ export class MemoryStore implements Store {
     return stripAddon(a);
   }
 
+  async findOrderByIdAdmin(orderId: string): Promise<OrderDto | null> {
+    const o = this.orders.get(orderId);
+    return o ? stripOrderKey(o) : null;
+  }
+
   async listAllOrders(limit = 100): Promise<OrderDto[]> {
     return [...this.orders.values()]
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
@@ -1324,6 +1396,7 @@ export class MemoryStore implements Store {
       domainRegistrationOn: true,
       dnsAndSslAlertsOn: true,
       productUpdatesOn: false,
+      loginAlertsOn: true,
       updatedAt: new Date(0).toISOString(),
     };
   }
@@ -1337,6 +1410,7 @@ export class MemoryStore implements Store {
       domainRegistrationOn: input.domainRegistrationOn,
       dnsAndSslAlertsOn: input.dnsAndSslAlertsOn,
       productUpdatesOn: input.productUpdatesOn,
+      loginAlertsOn: input.loginAlertsOn ?? true,
       updatedAt: new Date().toISOString(),
     };
     this.emailPreferences.set(userId, pref);

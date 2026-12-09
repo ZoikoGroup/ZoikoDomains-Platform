@@ -23,6 +23,7 @@ import {
   deleteDomainRedirect,
   getDomainManagementBundle,
   upsertDomainRedirect,
+  withReplaceConfirmation,
   type DomainManagementBundleDto,
 } from '@/lib/domain-dns-api';
 
@@ -122,12 +123,19 @@ function ConnectionsContent() {
     if (!selectedDomainId) return;
     setRedirectBusy(true);
     try {
-      await upsertDomainRedirect(selectedDomainId, {
-        sourceHost: sourceHost.trim() || '@',
-        targetUrl: targetUrl.trim(),
-        redirectType,
-        forwardPath: true,
-      });
+      const saved = await withReplaceConfirmation((replaceExisting) =>
+        upsertDomainRedirect(selectedDomainId, {
+          sourceHost: sourceHost.trim() || '@',
+          targetUrl: targetUrl.trim(),
+          redirectType,
+          forwardPath: true,
+          replaceExisting,
+        }),
+      );
+      if (!saved) {
+        notify({ type: 'info', message: 'Forward not saved. The existing record was kept.' });
+        return;
+      }
       setTargetUrl('');
       notify({ type: 'success', message: 'Domain forward rule saved.' });
       await loadBundle(selectedDomainId);

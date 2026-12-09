@@ -1,3 +1,4 @@
+import type { ForwardingService } from './forwarding-service.js';
 import type { RegistrarAdapter } from '../registrar/types.js';
 import type { DomainRecord, Operation, Store } from '../store/types.js';
 import type { DomainService } from './domain-service.js';
@@ -43,6 +44,8 @@ export interface JobRunSummary {
   expirySynced: number;
   /** ICANN registrant-verification reminders sent. */
   verificationReminders: number;
+  /** Unused domains given a parked page. */
+  domainsParked: number;
   /** Checkout authorizations settled before Stripe would expire them. */
   paymentsSettled: number;
   /** Outbox retry emails successfully delivered. */
@@ -62,6 +65,8 @@ type Logger = Pick<Console, 'info' | 'warn' | 'error'>;
  */
 export class LifecycleJobs {
   private readonly opts: LifecycleJobOptions;
+  /** Optional: parks unused domains when URL forwarding is configured. */
+  forwarding?: ForwardingService;
 
   constructor(
     private readonly store: Store,
@@ -84,6 +89,7 @@ export class LifecycleJobs {
       remindersSent: 0,
       expirySynced: 0,
       verificationReminders: 0,
+      domainsParked: 0,
       paymentsSettled: 0,
       emailsRetried: 0,
       errors: [],
@@ -103,6 +109,9 @@ export class LifecycleJobs {
     await step('reminders', () => this.sendExpiryReminders(summary));
     await step('expiry-sync', () => this.syncExpiredDomains(summary));
     await step('registrant-verification', () => this.remindRegistrantVerification(summary));
+    await step('auto-park', async () => {
+      if (this.forwarding) summary.domainsParked = await this.forwarding.autoParkUnusedDomains();
+    });
     await step('settle-payments', async () => {
       summary.paymentsSettled = await this.domains.settleStaleAuthorizations(this.now().getTime());
     });

@@ -24,7 +24,7 @@ export default function AdminSignInPage() {
     let active = true;
     void authAdapter.getSession().then((session) => {
       if (!active) return;
-      if (session?.emailVerified && session.role === 'admin' && session.twoFactorEnabled) {
+      if (session?.emailVerified && session.role === 'admin' && session.twoFactorEnabled && session.totpConfigured) {
         router.replace('/admin');
       }
     });

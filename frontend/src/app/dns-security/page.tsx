@@ -8,10 +8,13 @@ import {
   type DnsRecordType,
   type DomainActivityCategory,
 } from '@zoiko/shared';
-import { Lock, ShieldCheck } from 'lucide-react';
+import { ClipboardCopy, Lock, ShieldCheck } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
 import { Loader } from '@/components/ui/Loader';
 import { Input } from '@/components/ui/Input';
+import { buildZonePrompt, copyText } from '@/lib/dns-prompt';
+import { DnsTemplatesPanel } from '@/features/dns/DnsTemplatesPanel';
+import { ForwardingPanel } from '@/features/forwarding/ForwardingPanel';
 import { PortalShell, usePortal } from '@/features/portal/PortalShell';
 import { DomainAddonsPanel } from '@/features/addons/DomainAddonsPanel';
 import { listManagedDomains, type ManagedDomainDto } from '@/lib/domain-api';
@@ -27,10 +30,11 @@ import {
   updateDomainNameservers,
   upsertChildNameserver,
   upsertDomainRedirect,
+  withReplaceConfirmation,
   type DomainManagementBundleDto,
 } from '@/lib/domain-dns-api';
 
-type DnsTab = 'dns' | 'nameservers' | 'subdomains' | 'child_ns' | 'redirects' | 'dnssec' | 'addons' | 'history' | 'logs';
+type DnsTab = 'dns' | 'templates' | 'nameservers' | 'subdomains' | 'child_ns' | 'redirects' | 'dnssec' | 'addons' | 'history' | 'logs';
 
 function DnsSecurityInner() {
   const searchParams = useSearchParams();
@@ -68,7 +72,7 @@ function DnsSecurityInner() {
 
   useEffect(() => {
     const requestedTab = searchParams.get('tab') as DnsTab | null;
-    if (requestedTab && ['dns', 'nameservers', 'subdomains', 'child_ns', 'redirects', 'dnssec', 'addons', 'history', 'logs'].includes(requestedTab)) {
+    if (requestedTab && ['dns', 'templates', 'nameservers', 'subdomains', 'child_ns', 'redirects', 'dnssec', 'addons', 'history', 'logs'].includes(requestedTab)) {
       setTab(requestedTab);
     }
   }, [searchParams]);
@@ -151,6 +155,7 @@ function DnsSecurityInner() {
     { id: 'nameservers', label: 'Nameservers' },
     { id: 'subdomains', label: `Subdomains (${subdomainRecords.length})` },
     { id: 'child_ns', label: 'Child NS' },
+    { id: 'templates', label: 'Templates' },
     { id: 'redirects', label: 'Redirects' },
     { id: 'dnssec', label: 'DNSSEC' },
     { id: 'addons', label: 'Add-ons' },
@@ -209,6 +214,23 @@ function DnsSecurityInner() {
               <div className="rounded-[10px] border border-[#e5e5e5] bg-white p-5">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <h2 className="text-[16px] font-semibold text-[#171717]">DNS Zone Records ({domain.nameULabel})</h2>
+                  <div className="flex flex-wrap gap-2">
+                  <Button
+                    variant="secondary"
+                    disabled={bundle.records.length === 0}
+                    title="Copy all records as instructions for your team, IT provider or an AI assistant"
+                    onClick={() =>
+                      void copyText(buildZonePrompt(domain.nameULabel || domain.nameALabel, bundle.records)).then((ok) =>
+                        notify(
+                          ok
+                            ? { type: 'success', message: `Copied ${bundle.records.length} records as a prompt. Paste it to share with your team.` }
+                            : { type: 'error', message: 'Could not copy to the clipboard.' },
+                        ),
+                      )
+                    }
+                  >
+                    <ClipboardCopy className="h-4 w-4" /> Copy as prompt
+                  </Button>
                   <Button
                     variant="secondary"
                     loading={busy === 'reset-dns'}
@@ -219,6 +241,7 @@ function DnsSecurityInner() {
                   >
                     Reset DNS Records
                   </Button>
+                  </div>
                 </div>
 
                 <div className="mt-4 overflow-x-auto">
@@ -454,15 +477,46 @@ function DnsSecurityInner() {
             </div>
           )}
 
+          {tab === 'templates' && (
+            <DnsTemplatesPanel
+              domainId={domain.domainId}
+              domainName={domain.nameULabel || domain.nameALabel}
+              onError={(message) => notify({ type: 'error', message })}
+              onApplied={(message) => {
+                notify({ type: 'success', message });
+                void loadBundle(domain.domainId);
+              }}
+            />
+          )}
+
           {tab === 'redirects' && (
             <div className="space-y-5">
+              <ForwardingPanel
+                domainId={domain.domainId}
+                domainName={domain.nameULabel || domain.nameALabel}
+                version={bundle.redirects.map((r) => `${r.redirectId}:${r.targetUrl}`).join('|')}
+                onError={(message) => notify({ type: 'error', message })}
+                onChanged={(message) => {
+                  notify({ type: 'success', message });
+                  void loadBundle(domain.domainId);
+                }}
+              />
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
                   void runAction(
                     'add-redir',
                     async () => {
-                      await upsertDomainRedirect(domain.domainId, { sourceHost: redirSource, targetUrl: redirTarget, redirectType: redirType, forwardPath: redirForwardPath });
+                      const saved = await withReplaceConfirmation((replaceExisting) =>
+                        upsertDomainRedirect(domain.domainId, {
+                          sourceHost: redirSource,
+                          targetUrl: redirTarget,
+                          redirectType: redirType,
+                          forwardPath: redirForwardPath,
+                          replaceExisting,
+                        }),
+                      );
+                      if (!saved) throw new Error('Redirect not saved. The existing record was kept.');
                       setRedirTarget('');
                     },
                     'Redirect rule saved.',

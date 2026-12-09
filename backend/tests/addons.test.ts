@@ -302,7 +302,7 @@ describe('admin add-on commission', () => {
     const h = await harness();
     const customer = await signUp(h, 'cust@zoiko.test', true);
     const admin = await signUp(h, 'admin@zoiko.test', true);
-    await h.store.updateUser(admin.userId, { role: 'admin' });
+    await h.store.updateUser(admin.userId, { role: 'admin', totpSecret: 'JBSWY3DPEHPK3PXPJBSWY3DP' });
 
     const denied = await h.app.inject({
       method: 'PUT', url: '/v1/admin/addon-pricing/whois_privacy', headers: { cookie: customer.cookie },

@@ -35,6 +35,24 @@ export function calculateRetailMinor(
   return withFloor;
 }
 
+/**
+ * Margin protection formula from Global TLD Price Book V2.0:
+ * $1.70/yr (170 minor) operating reserve + 2.9% + $0.30 (30 minor) Stripe fee.
+ */
+export function calculateMaxWholesaleMinor(retailMinor: number, years = 1): number {
+  const stripeFeeMinor = Math.round(retailMinor * 0.029) + 30;
+  const reserveMinor = 170 * Math.max(1, years);
+  return Math.max(0, retailMinor - stripeFeeMinor - reserveMinor);
+}
+
+export function isBelowMarginFloor(
+  wholesaleMinor: number,
+  retailMinor: number,
+  years = 1,
+): boolean {
+  return wholesaleMinor > calculateMaxWholesaleMinor(retailMinor, years);
+}
+
 export class PricingService {
   constructor(private readonly store: Store) {}
 

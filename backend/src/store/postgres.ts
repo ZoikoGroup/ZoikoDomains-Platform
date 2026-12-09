@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { openSecret, sealSecret } from '../services/secret-box.js';
 import type pg from 'pg';
 import type {
   AdminAuditLogDto,
@@ -61,7 +63,11 @@ import {
   type UpdateUserPatch,
   type NewOrderAddonInput,
   type OrderAddonPatch,
+  type NewBulkJobInput,
+  type BulkJobItemUpdate,
+  summarizeBulkJob,
 } from './types.js';
+import type { BulkItemStatus, BulkJobDto, BulkJobItemDto, BulkJobKind } from '@zoiko/shared';
 import { DEFAULT_ADDON_RULES, type AddonPricingRuleRecord } from '../domain/addons.js';
 
 const OP_COLUMNS = `operation_id, tenant_id, idempotency_key, request_hash, action, name_alabel, domain_id,
@@ -86,6 +92,21 @@ const NOTIFICATION_COLUMNS = `notification_id, tenant_id, category, title, detai
 
 export class PostgresStore implements Store {
   constructor(private readonly pool: pg.Pool) {}
+
+  /** Encrypt TOTP seeds still stored as plaintext (run at startup when DATA_ENCRYPTION_KEY is set). */
+  async sealPlaintextTotpSecrets(): Promise<number> {
+    const r = await this.pool.query(
+      `SELECT user_id, totp_secret FROM users WHERE totp_secret IS NOT NULL AND totp_secret NOT LIKE 'enc:v1:%'`,
+    );
+    for (const row of r.rows) {
+      await this.pool.query(`UPDATE users SET totp_secret = $2 WHERE user_id = $1 AND totp_secret = $3`, [
+        row.user_id,
+        sealSecret(row.totp_secret as string),
+        row.totp_secret,
+      ]);
+    }
+    return r.rowCount ?? 0;
+  }
 
   async ensureAccount(acc: RegistrarAccountRecord): Promise<void> {
     await this.pool.query(
@@ -195,6 +216,140 @@ export class PostgresStore implements Store {
       [domainId, expiresAt, daysBefore],
     );
     return r.rowCount === 1;
+  }
+
+  async getParking(tenantId: string, domainId: string): Promise<boolean | null> {
+    const r = await this.pool.query(
+      `SELECT p.enabled FROM domain_parking p
+       JOIN domains d ON d.domain_id = p.domain_id
+       WHERE d.tenant_id = $1 AND p.domain_id = $2`,
+      [tenantId, domainId],
+    );
+    return r.rows[0] ? Boolean(r.rows[0].enabled) : null;
+  }
+
+  async setParking(tenantId: string, domainId: string, enabled: boolean): Promise<void> {
+    // Insert only for a domain the tenant owns; ownership is part of the statement itself.
+    await this.pool.query(
+      `INSERT INTO domain_parking (domain_id, enabled)
+       SELECT domain_id, $3 FROM domains WHERE tenant_id = $1 AND domain_id = $2
+       ON CONFLICT (domain_id) DO UPDATE SET enabled = EXCLUDED.enabled, updated_at = now()`,
+      [tenantId, domainId, enabled],
+    );
+  }
+
+  async findDomainByName(aLabel: string): Promise<DomainRecord | null> {
+    const r = await this.pool.query(
+      `SELECT d.domain_id, d.tenant_id, d.name_alabel, d.name_ulabel, d.lifecycle_state, d.expires_at,
+              d.auto_renew, d.registrar_lock, d.dnssec_enabled, d.privacy_enabled,
+              d.nameservers, d.contacts, d.dnssec_ds_records,
+              h.sponsor_id, h.account_id, cs.epoch
+       FROM domains d
+       LEFT JOIN current_sponsorship cs ON cs.domain_id = d.domain_id
+       LEFT JOIN sponsorship_history h ON h.domain_id = cs.domain_id AND h.epoch = cs.epoch
+       WHERE d.name_alabel = $1 AND d.lifecycle_state <> 'RELEASED'
+       ORDER BY (d.lifecycle_state = 'ACTIVE') DESC, d.created_at DESC
+       LIMIT 1`,
+      [aLabel],
+    );
+    return r.rows[0] ? mapDomain(r.rows[0]) : null;
+  }
+
+  async createBulkJob(input: NewBulkJobInput): Promise<BulkJobDto> {
+    const jobId = randomUUID();
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const r = await client.query(
+        `INSERT INTO bulk_jobs (job_id, tenant_id, user_id, actor_email, kind, summary)
+         VALUES ($1, $2, $3, $4, $5, $6) RETURNING created_at`,
+        [jobId, input.tenantId, input.userId, input.actorEmail, input.kind, input.summary],
+      );
+      for (let i = 0; i < input.items.length; i++) {
+        const it = input.items[i]!;
+        await client.query(
+          `INSERT INTO bulk_job_items (job_id, seq, subject, status, detail, quote_id, order_id, amount_minor, currency)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+          [jobId, i + 1, it.subject, it.status, it.detail, it.quoteId, it.orderId, it.amountMinor, it.currency],
+        );
+      }
+      await client.query('COMMIT');
+      return (await this.getBulkJob(input.tenantId, jobId)) ?? summarizeBulkJob(
+        { jobId, kind: input.kind, summary: input.summary, actorEmail: input.actorEmail, createdAt: new Date(r.rows[0].created_at).toISOString() },
+        input.items.map((it, i) => ({ ...it, seq: i + 1 })),
+        true,
+      );
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  async updateBulkJobItems(tenantId: string, jobId: string, updates: BulkJobItemUpdate[]): Promise<void> {
+    for (const u of updates) {
+      await this.pool.query(
+        `UPDATE bulk_job_items i SET
+           status = COALESCE($3, i.status),
+           detail = COALESCE($4, i.detail),
+           order_id = CASE WHEN $6::boolean THEN $5::uuid ELSE i.order_id END,
+           updated_at = now()
+         FROM bulk_jobs j
+         WHERE i.job_id = j.job_id AND j.tenant_id = $1 AND i.job_id = $2 AND i.seq = $7`,
+        [tenantId, jobId, u.status ?? null, u.detail ?? null, u.orderId ?? null, u.orderId !== undefined, u.seq],
+      );
+    }
+  }
+
+  private async loadBulkJobs(where: string, params: unknown[], withItems: boolean): Promise<BulkJobDto[]> {
+    const jobs = await this.pool.query(
+      `SELECT job_id, kind, summary, actor_email, created_at FROM bulk_jobs WHERE ${where} ORDER BY created_at DESC`,
+      params,
+    );
+    if (jobs.rows.length === 0) return [];
+    const items = await this.pool.query(
+      `SELECT job_id, seq, subject, status, detail, quote_id, order_id, amount_minor, currency
+       FROM bulk_job_items WHERE job_id = ANY($1::uuid[])`,
+      [jobs.rows.map((j) => j.job_id)],
+    );
+    return jobs.rows.map((j) =>
+      summarizeBulkJob(
+        {
+          jobId: String(j.job_id),
+          kind: j.kind as BulkJobKind,
+          summary: String(j.summary),
+          actorEmail: String(j.actor_email),
+          createdAt: new Date(j.created_at).toISOString(),
+        },
+        items.rows
+          .filter((i) => i.job_id === j.job_id)
+          .map((i) => ({
+            seq: Number(i.seq),
+            subject: String(i.subject),
+            status: i.status as BulkItemStatus,
+            detail: String(i.detail),
+            quoteId: (i.quote_id as string | null) ?? null,
+            orderId: (i.order_id as string | null) ?? null,
+            amountMinor: i.amount_minor === null ? null : Number(i.amount_minor),
+            currency: (i.currency as string | null) ?? null,
+          })),
+        withItems,
+      ),
+    );
+  }
+
+  async getBulkJob(tenantId: string, jobId: string): Promise<BulkJobDto | null> {
+    const [job] = await this.loadBulkJobs('tenant_id = $1 AND job_id = $2', [tenantId, jobId], true);
+    return job ?? null;
+  }
+
+  async listBulkJobs(tenantId: string, limit: number): Promise<BulkJobDto[]> {
+    return this.loadBulkJobs(
+      'job_id IN (SELECT job_id FROM bulk_jobs WHERE tenant_id = $1 ORDER BY created_at DESC LIMIT $2)',
+      [tenantId, limit],
+      false,
+    );
   }
 
   async claimVerificationReminder(domainId: string, key: string): Promise<boolean> {
@@ -899,7 +1054,7 @@ export class PostgresStore implements Store {
         patch.twoFactorMethod === null ? null : (patch.twoFactorMethod ?? current.twoFactorMethod ?? null),
         patch.role ?? current.role,
         patch.stripeCustomerId === null ? null : (patch.stripeCustomerId ?? current.stripeCustomerId ?? null),
-        patch.totpSecret === null ? null : (patch.totpSecret ?? current.totpSecret ?? null),
+        sealSecret(patch.totpSecret === null ? null : (patch.totpSecret ?? current.totpSecret ?? null)),
         patch.secondaryPhone === null ? null : (patch.secondaryPhone ?? current.secondaryPhone ?? null),
         patch.defaultCurrency ?? current.defaultCurrency ?? 'USD',
         patch.username === null ? null : (patch.username ?? current.username ?? null),
@@ -1220,6 +1375,8 @@ export class PostgresStore implements Store {
       domainId?: string | null;
       stripePaymentIntentId?: string | null;
       stripePaymentMethodId?: string | null;
+      /** Compare-and-set: only update when the order is still in this payment state. */
+      expectPaymentState?: OrderPaymentState;
     },
   ): Promise<OrderDto | null> {
     const r = await this.pool.query(
@@ -1231,7 +1388,7 @@ export class PostgresStore implements Store {
          stripe_payment_intent_id = COALESCE($7, stripe_payment_intent_id),
          stripe_payment_method_id = COALESCE($8, stripe_payment_method_id),
          updated_at = now()
-       WHERE tenant_id = $1 AND order_id = $2
+       WHERE tenant_id = $1 AND order_id = $2 AND ($9::text IS NULL OR payment_state = $9)
        RETURNING ${ORDER_COLUMNS}`,
       [
         tenantId,
@@ -1242,6 +1399,7 @@ export class PostgresStore implements Store {
         patch.domainId ?? null,
         patch.stripePaymentIntentId ?? null,
         patch.stripePaymentMethodId ?? null,
+        patch.expectPaymentState ?? null,
       ],
     );
     return r.rows[0] ? mapOrder(r.rows[0]) : null;
@@ -1277,6 +1435,10 @@ export class PostgresStore implements Store {
       [paymentIntentId],
     );
     return r.rows.map(mapOrder);
+  }
+
+  async forgetStripeWebhookEvent(eventId: string): Promise<void> {
+    await this.pool.query('DELETE FROM stripe_webhook_events WHERE event_id = $1', [eventId]);
   }
 
   async recordStripeWebhookEvent(eventId: string, eventType: string): Promise<boolean> {
@@ -1459,6 +1621,11 @@ export class PostgresStore implements Store {
     return r.rows[0] ? mapOrderAddon(r.rows[0]) : null;
   }
 
+  async findOrderByIdAdmin(orderId: string): Promise<OrderDto | null> {
+    const r = await this.pool.query(`SELECT ${ORDER_COLUMNS} FROM orders WHERE order_id = $1`, [orderId]);
+    return r.rows[0] ? mapOrder(r.rows[0]) : null;
+  }
+
   async listAllOrders(limit = 100): Promise<OrderDto[]> {
     const r = await this.pool.query(
       `SELECT ${ORDER_COLUMNS} FROM orders ORDER BY created_at DESC LIMIT $1`,
@@ -1537,7 +1704,7 @@ export class PostgresStore implements Store {
 
   async getEmailPreferences(userId: string): Promise<EmailPreferencesDto> {
     const r = await this.pool.query(
-      `SELECT domain_registration_on, dns_and_ssl_alerts_on, product_updates_on, updated_at
+      `SELECT domain_registration_on, dns_and_ssl_alerts_on, product_updates_on, login_alerts_on, updated_at
        FROM email_preferences
        WHERE user_id = $1`,
       [userId],
@@ -1549,6 +1716,7 @@ export class PostgresStore implements Store {
         domainRegistrationOn: true,
         dnsAndSslAlertsOn: true,
         productUpdatesOn: false,
+        loginAlertsOn: true,
         updatedAt: new Date(0).toISOString(),
       };
     }
@@ -1557,6 +1725,7 @@ export class PostgresStore implements Store {
       domainRegistrationOn: Boolean(row.domain_registration_on),
       dnsAndSslAlertsOn: Boolean(row.dns_and_ssl_alerts_on),
       productUpdatesOn: Boolean(row.product_updates_on),
+      loginAlertsOn: row.login_alerts_on !== false,
       updatedAt: new Date(row.updated_at as string).toISOString(),
     };
   }
@@ -1566,15 +1735,22 @@ export class PostgresStore implements Store {
     input: UpdateEmailPreferencesInput,
   ): Promise<EmailPreferencesDto> {
     const r = await this.pool.query(
-      `INSERT INTO email_preferences (user_id, domain_registration_on, dns_and_ssl_alerts_on, product_updates_on, updated_at)
-       VALUES ($1, $2, $3, $4, now())
+      `INSERT INTO email_preferences (user_id, domain_registration_on, dns_and_ssl_alerts_on, product_updates_on, login_alerts_on, updated_at)
+       VALUES ($1, $2, $3, $4, $5, now())
        ON CONFLICT (user_id) DO UPDATE SET
          domain_registration_on = EXCLUDED.domain_registration_on,
          dns_and_ssl_alerts_on = EXCLUDED.dns_and_ssl_alerts_on,
          product_updates_on = EXCLUDED.product_updates_on,
+         login_alerts_on = EXCLUDED.login_alerts_on,
          updated_at = now()
-       RETURNING domain_registration_on, dns_and_ssl_alerts_on, product_updates_on, updated_at`,
-      [userId, input.domainRegistrationOn, input.dnsAndSslAlertsOn, input.productUpdatesOn],
+       RETURNING domain_registration_on, dns_and_ssl_alerts_on, product_updates_on, login_alerts_on, updated_at`,
+      [
+        userId,
+        input.domainRegistrationOn,
+        input.dnsAndSslAlertsOn,
+        input.productUpdatesOn,
+        input.loginAlertsOn ?? true,
+      ],
     );
     const row = r.rows[0]!;
     return {
@@ -1582,6 +1758,7 @@ export class PostgresStore implements Store {
       domainRegistrationOn: Boolean(row.domain_registration_on),
       dnsAndSslAlertsOn: Boolean(row.dns_and_ssl_alerts_on),
       productUpdatesOn: Boolean(row.product_updates_on),
+      loginAlertsOn: row.login_alerts_on !== false,
       updatedAt: new Date(row.updated_at as string).toISOString(),
     };
   }
@@ -2282,7 +2459,7 @@ function mapUser(row: Record<string, unknown>): StoredUser {
     onboardingCompleted: Boolean(row.onboarding_completed),
     twoFactorEnabled: Boolean(row.two_factor_enabled),
     twoFactorMethod: (row.two_factor_method as 'authenticator' | 'sms' | null) ?? undefined,
-    totpSecret: (row.totp_secret as string | null) ?? null,
+    totpSecret: openSecret((row.totp_secret as string | null) ?? null),
     role: ((row.role as string | undefined) === 'admin' ? 'admin' : 'customer'),
     stripeCustomerId: (row.stripe_customer_id as string | null) ?? null,
     registrarContactHandle: (row.registrar_contact_handle as string | null) ?? null,

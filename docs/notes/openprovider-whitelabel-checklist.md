@@ -13,6 +13,7 @@
 - [x] **FOA branding** saved & activated (`no-reply@zoikodomains.com`, `Zoiko Domains`, `TAC-URL: https://zoikodomains.com/terms`)
 - [x] **TCN**, **ERRP**, and **Trade confirmation** email templates saved & activated
 - [x] **WPP (WHOIS Privacy Protection)** contract signed under **Account → Contracts**
+- [x] **Branded Domain Authentication (`zoikodomains.com`)** verified & **Authenticated**
 
 ### Remaining (Pre-Launch)
 - [ ] Sign registry contracts under **Account → Contracts** for priority TLDs you sell (`.com`, `.net`, `.org`, `.io`, `.co`, `.ai`, `.app`, `.dev`, `.in`, `.uk`, `.eu`)
@@ -20,7 +21,6 @@
 - [ ] Codebase: Create per-customer contact handles (`POST /customers`) and clean default DNS records on registration
 
 ### Deferred / Post-GCP Deployment (Marked Later)
-- [ ] **Branded Domain Authentication (`zoikodomains.com`)** — add DNS records in Cloudflare (grey cloud) and click Verify in Openprovider *(marked Later)*
 - [ ] **Enable 2FA** on Openprovider Control Panel login *(marked Later — mandatory Jan 11)*
 - [ ] **GoDaddy Glue Records (Host names)** & **PowerDNS on 2 GCP `e2-micro` VMs** (`IP_1`, `IP_2`), then update `dns-zoiko` + Cloudflare IPs and set `OPENPROVIDER_NS_GROUP=dns-zoiko`
 - [ ] Update Email Verification **Confirmation link** to `https://zoikodomains.com/verify-contact?email=%%email%%&authCode=%%authCode%%`

@@ -2,6 +2,7 @@
 import { timeAgo } from '@/lib/time-ago';
 
 import React, {
+  Suspense,
   createContext,
   useCallback,
   useContext,
@@ -11,7 +12,7 @@ import React, {
   useState,
 } from 'react';
 import Link from 'next/link';
-import { usePathname, useRouter } from 'next/navigation';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import {
   Activity,
   AlertCircle,
@@ -28,6 +29,7 @@ import {
   Headphones,
   HelpCircle,
   Home,
+  Layers,
   LayoutGrid,
   Link2,
   LogOut,
@@ -95,6 +97,15 @@ function getInitials(user: AuthUser): string {
     return `${parts[0]![0] ?? ''}${parts[1]![0] ?? ''}`.toUpperCase();
   }
   return source.slice(0, 2).toUpperCase();
+}
+
+function SearchSync({ onChange }: { onChange: (search: string) => void }) {
+  const searchParams = useSearchParams();
+  useEffect(() => {
+    const qs = searchParams.toString();
+    onChange(qs ? `?${qs}` : '');
+  }, [searchParams, onChange]);
+  return null;
 }
 
 export function PortalShell({ children }: { children: React.ReactNode }) {
@@ -425,9 +436,23 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
           matchPrefix: true,
           children: [
             { href: '/dns-security', label: 'DNS Management' },
+            { href: '/dns-security?tab=templates', label: 'One-click Setup' },
             { href: '/dns-security?tab=nameservers', label: 'Nameservers' },
             { href: '/dns-security?tab=security', label: 'Domain Security' },
             { href: '/dns-security?tab=history', label: 'Change History' },
+          ],
+        },
+        {
+          href: '/bulk',
+          label: 'Bulk Tools',
+          icon: <Layers className="h-[17px] w-[17px]" strokeWidth={1.75} />,
+          matchPrefix: true,
+          children: [
+            { href: '/bulk', label: 'Bulk Search' },
+            { href: '/bulk?tab=register', label: 'Bulk Registration' },
+            { href: '/bulk?tab=transfer', label: 'Bulk Transfer' },
+            { href: '/bulk?tab=dns', label: 'Bulk DNS' },
+            { href: '/bulk?tab=history', label: 'Bulk History' },
           ],
         },
         {
@@ -736,6 +761,9 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
         notify,
       }}
     >
+      <Suspense fallback={null}>
+        <SearchSync onChange={setCurrentSearch} />
+      </Suspense>
       <div className="flex min-h-screen bg-[#f4f5f4] text-[#171717]">
         {/* Desktop left sidebar: dark graphite, sticky to viewport, lightweight width transition */}
         <aside
