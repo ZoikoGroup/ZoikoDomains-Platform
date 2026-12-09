@@ -763,7 +763,7 @@ function AdminConsoleContent() {
             </div>
 
             <div className="flex flex-wrap items-end gap-3">
-              <div className="min-w-[260px] flex-1">
+              <div className="w-full min-w-0 sm:min-w-[260px] sm:flex-1">
                 <Input
                   label="Expire Date & Time (optional)"
                   type="datetime-local"

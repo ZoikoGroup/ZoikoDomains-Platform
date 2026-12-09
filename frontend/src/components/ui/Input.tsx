@@ -4,6 +4,7 @@ interface InputProps extends React.InputHTMLAttributes<HTMLInputElement> {
   label: string;
   labelRight?: React.ReactNode;
   error?: string;
+  leftElement?: React.ReactNode;
   rightElement?: React.ReactNode;
 }
 
@@ -11,6 +12,7 @@ export function Input({
   label,
   labelRight,
   error,
+  leftElement,
   rightElement,
   className = '',
   id,
@@ -25,18 +27,25 @@ export function Input({
       <div className="mb-1 flex items-center justify-between gap-2">
         <label
           htmlFor={inputId}
-          className="block text-[13px] font-medium leading-[18px] text-[#171717]"
+          className="block text-[13px] font-semibold leading-[18px] text-[#171717]"
         >
           {label}
         </label>
         {labelRight}
       </div>
       <div className="relative flex items-center">
+        {leftElement && (
+          <div className="pointer-events-none absolute left-3 flex items-center text-[#737373]">
+            {leftElement}
+          </div>
+        )}
         <input
           id={inputId}
           aria-invalid={Boolean(error)}
           aria-describedby={error ? errorId : undefined}
           className={`h-9 w-full rounded-[6px] border bg-white px-3 text-[13.5px] leading-[20px] text-[#171717] placeholder:text-[#a3a3a3] shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-[border-color,box-shadow] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] focus:outline-none ${
+            leftElement ? 'pl-9' : ''
+          } ${
             rightElement ? 'pr-10' : ''
           } ${
             error

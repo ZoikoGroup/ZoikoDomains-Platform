@@ -3,7 +3,7 @@
 import React, { useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { Check, Eye, EyeOff } from 'lucide-react';
+import { Check, EyeOff } from 'lucide-react';
 import { LoginRequestSchema } from '@zoiko/shared';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
@@ -83,13 +83,13 @@ export function LoginForm() {
   }
 
   return (
-    <AuthCard maxWidthClass="max-w-[404px]">
-      <div>
-        <h1 className="text-[22px] font-medium leading-[1.2] tracking-[-0.015em] text-[#171717]">
+    <AuthCard>
+      <div className="pt-[2px]">
+        <h1 className="text-[28px] font-extrabold leading-[34px] tracking-[-0.72px] text-[#0e1a12] sm:text-[34px]">
           Sign in
         </h1>
-        <p className="mt-1 text-[13.5px] leading-[20px] text-[#525252]">
-          Manage domains, DNS records, and renewals
+        <p className="mt-[2px] text-[14.5px] font-normal leading-[normal] text-[#4b564d] sm:text-[15.5px]">
+          Access your Zoiko Domains account.
         </p>
       </div>
 
@@ -102,7 +102,7 @@ export function LoginForm() {
         </div>
       )}
 
-      <form onSubmit={handleSubmit} noValidate className="mt-4">
+      <form onSubmit={handleSubmit} noValidate className="mt-[10px]">
         {challengeToken ? (
           <div className="space-y-3.5">
             <div className="rounded-[6px] border border-[#e5e5e5] bg-[#fafafa] px-3 py-2.5 text-[12.5px] text-[#525252]">
@@ -141,9 +141,9 @@ export function LoginForm() {
           </div>
         ) : (
           <>
-            <div className="space-y-3.5">
+            <div className="space-y-[10px]">
               <Input
-                label="Email"
+                label="Email address"
                 type="email"
                 name="email"
                 autoComplete="email"
@@ -156,22 +156,16 @@ export function LoginForm() {
                   }
                 }}
                 error={errors.email}
+                className="h-[46px] rounded-[10px] border-[1.5px] border-[#d5dad2] pl-[46px] pr-[16px] text-[15px] font-medium placeholder:text-[#8a938b]"
+                leftElement={<img src="/figma-auth/icon-mail.svg" alt="" className="ml-1 h-5 w-5 dark:invert" />}
               />
 
               <Input
                 label="Password"
-                labelRight={
-                  <Link
-                    href="/forgot-password"
-                    className="text-[12.5px] font-medium leading-[16px] text-[#4d7c0f] transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:text-[#365314]"
-                  >
-                    Forgot password?
-                  </Link>
-                }
                 type={showPassword ? 'text' : 'password'}
                 name="password"
                 autoComplete="current-password"
-                placeholder="Password"
+                placeholder="Enter your password"
                 value={password}
                 onChange={(e) => {
                   setPassword(e.target.value);
@@ -180,58 +174,97 @@ export function LoginForm() {
                   }
                 }}
                 error={errors.password}
+                className="h-[46px] rounded-[10px] border-[1.5px] border-[#d5dad2] pl-[46px] pr-[52px] text-[15px] font-medium placeholder:text-[#8a938b]"
+                leftElement={<img src="/figma-auth/icon-lock.svg" alt="" className="ml-1 h-5 w-5 dark:invert" />}
                 rightElement={
                   <button
                     type="button"
                     onClick={() => setShowPassword((prev) => !prev)}
                     aria-label={showPassword ? 'Hide password' : 'Show password'}
-                    className="flex h-7 w-7 items-center justify-center rounded-[4px] text-[#737373] transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:text-[#171717] focus-visible:outline-2 focus-visible:outline-[#171717] cursor-pointer"
+                    className="mr-0.5 flex h-[38px] w-[38px] items-center justify-center rounded-[8px] text-[#737373] transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:text-[#171717] focus-visible:outline-2 focus-visible:outline-[#171717] cursor-pointer"
                   >
                     {showPassword ? (
-                      <EyeOff className="h-4 w-4" strokeWidth={1.5} />
+                      <EyeOff className="h-5 w-5" strokeWidth={1.5} />
                     ) : (
-                      <Eye className="h-4 w-4" strokeWidth={1.5} />
+                      <img src="/figma-auth/icon-eye.svg" alt="" className="h-[22px] w-[22px] dark:invert" />
                     )}
                   </button>
                 }
               />
             </div>
 
-            <div className="mt-3.5 flex items-center">
-              <label className="inline-flex cursor-pointer items-center gap-2 select-none">
-                <span className="relative flex h-4 w-4 items-center justify-center">
+            <div className="mt-[10px] flex flex-wrap items-center justify-between gap-2 py-[2px]">
+              <label className="inline-flex cursor-pointer items-center gap-[10px] select-none">
+                <span className="relative flex h-[20px] w-[20px] items-center justify-center">
                   <input
                     type="checkbox"
                     checked={rememberMe}
                     onChange={(e) => setRememberMe(e.target.checked)}
                     className="peer sr-only"
                   />
-                  <span className="flex h-4 w-4 items-center justify-center rounded-[4px] border border-[#d4d4d4] bg-white transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] peer-checked:border-[#65a30d] peer-checked:bg-[#65a30d] peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-[#65a30d]">
-                    {rememberMe && <Check className="h-3 w-3 text-white" strokeWidth={2} />}
+                  <span className="flex h-[20px] w-[20px] items-center justify-center rounded-[2.5px] border border-[#767676] bg-white transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] peer-checked:border-[#65a30d] peer-checked:bg-[#65a30d] peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-[#65a30d]">
+                    {rememberMe && <Check className="h-3.5 w-3.5 text-white" strokeWidth={2.2} />}
                   </span>
                 </span>
-                <span className="text-[13px] leading-[20px] text-[#525252]">
+                <span className="text-[15.5px] font-normal leading-[normal] text-[#0e1a12]">
                   Remember me
                 </span>
               </label>
+
+              <Link
+                href="/forgot-password"
+                className="text-[15px] font-bold text-[#2f6b12] underline underline-offset-2 hover:opacity-85"
+              >
+                Forgot password?
+              </Link>
             </div>
 
-            <div className="mt-4">
-              <Button type="submit" variant="primary" fullWidth loading={submitting}>
+            <div className="mt-[10px] space-y-[10px]">
+              <Button
+                type="submit"
+                variant="primary"
+                fullWidth
+                loading={submitting}
+                className="h-[48px] rounded-[10px] bg-[#cff104] text-[18px] font-extrabold text-[#0e1a12] hover:bg-[#c2e303]"
+              >
                 Sign in
               </Button>
+
+              <button
+                type="button"
+                onClick={() =>
+                  setErrors({
+                    form: 'Passkey sign-in requires a registered passkey on this device. Please sign in with your email and password.',
+                  })
+                }
+                className="inline-flex h-[46px] w-full items-center justify-center gap-[12px] rounded-[10px] border-[1.5px] border-[#d5dad2] bg-white px-4 text-[16px] font-bold text-[#0e1a12] transition-colors hover:bg-[#f6f8f4] cursor-pointer"
+              >
+                <img src="/figma-auth/icon-passkey.svg" alt="" className="h-[24px] w-[24px] dark:invert" />
+                <span>Use passkey instead</span>
+              </button>
+            </div>
+
+            <div className="mt-[10px] flex justify-center">
+              <span className="inline-flex items-center gap-[8px] rounded-full bg-[#f1f8e6] px-[16px] py-[6px] text-[14px] font-medium text-[#22301f]">
+                <img src="/figma-auth/icon-mfa-shield.svg" alt="" className="h-[18px] w-[18px]" />
+                MFA &amp; passkeys supported
+              </span>
             </div>
           </>
         )}
       </form>
 
-      <p className="mt-5 text-center text-[13px] leading-[20px] text-[#525252]">
+      <div className="mt-[10px] py-[2px]">
+        <div className="h-px w-full bg-[#e6eae3]" />
+      </div>
+
+      <p className="mt-[8px] text-center text-[15.5px] font-normal leading-[normal] text-[#3c4a3f]">
         Don&apos;t have an account?{' '}
         <Link
           href="/signup"
-          className="font-semibold text-[#4d7c0f] underline-offset-4 hover:underline"
+          className="text-[16px] font-bold italic text-[#2f6b12] underline underline-offset-2 hover:opacity-85"
         >
-          Sign up
+          Create account
         </Link>
       </p>
     </AuthCard>
