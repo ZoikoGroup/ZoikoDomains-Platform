@@ -3,10 +3,16 @@ import type {
   AddonPricingRuleDto,
   UpdateAddonPricingRuleInput,
   AdminAuditLogDto,
+  AdminReportsDto,
   AuthUser,
+  CouponDto,
+  CreateCouponInput,
   OrderDto,
   PricingRoundingMode,
+  SiteTickerDto,
   TldPricingRuleDto,
+  UpdateCouponInput,
+  UpdateSiteTickerInput,
 } from '@zoiko/shared';
 import type { ManagedDomainDto, OperationDto } from './domain-api';
 
@@ -208,4 +214,66 @@ export async function reconcileAdminOperation(operationId: string): Promise<Oper
 export async function fetchAdminAuditLogs(): Promise<AdminAuditLogDto[]> {
   const data = await adminFetch<{ logs: AdminAuditLogDto[] }>('/admin/audit-logs', {}, 'Unable to load audit logs');
   return data.logs;
+}
+
+export async function fetchAdminCoupons(): Promise<CouponDto[]> {
+  const data = await adminFetch<{ coupons: CouponDto[] }>('/admin/coupons', {}, 'Unable to load coupons');
+  return data.coupons;
+}
+
+export async function createAdminCoupon(input: CreateCouponInput): Promise<CouponDto> {
+  const data = await adminFetch<{ coupon: CouponDto }>(
+    '/admin/coupons',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    },
+    'Unable to create coupon',
+  );
+  return data.coupon;
+}
+
+export async function updateAdminCoupon(couponId: string, patch: UpdateCouponInput): Promise<CouponDto> {
+  const data = await adminFetch<{ coupon: CouponDto }>(
+    `/admin/coupons/${encodeURIComponent(couponId)}`,
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    },
+    'Unable to update coupon',
+  );
+  return data.coupon;
+}
+
+export async function fetchAdminTicker(): Promise<SiteTickerDto> {
+  const data = await adminFetch<{ ticker: SiteTickerDto }>('/admin/ticker', {}, 'Unable to load ticker settings');
+  return data.ticker;
+}
+
+export async function updateAdminTicker(input: UpdateSiteTickerInput): Promise<SiteTickerDto> {
+  const data = await adminFetch<{ ticker: SiteTickerDto }>(
+    '/admin/ticker',
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    },
+    'Unable to save ticker settings',
+  );
+  return data.ticker;
+}
+
+export async function deleteAdminTicker(): Promise<SiteTickerDto> {
+  const data = await adminFetch<{ ticker: SiteTickerDto }>(
+    '/admin/ticker',
+    { method: 'DELETE' },
+    'Unable to delete ticker',
+  );
+  return data.ticker;
+}
+
+export async function fetchAdminReports(days = 30): Promise<AdminReportsDto> {
+  return adminFetch<AdminReportsDto>(`/admin/reports?days=${days}`, {}, 'Unable to load reports');
 }

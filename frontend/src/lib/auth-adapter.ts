@@ -12,6 +12,7 @@ import {
   type AuthSessionResponse,
   type AuthUser,
   type ChangePasswordInput,
+  type EmailDeliveryHistoryItemDto,
   type EmailPreferencesDto,
   type LinkSocialAccountInput,
   type LoginRequest,
@@ -227,6 +228,19 @@ class ApiAuthAdapter {
     }
     const data = (await res.json()) as { preferences: EmailPreferencesDto };
     return data.preferences;
+  }
+
+  async getEmailHistory(): Promise<EmailDeliveryHistoryItemDto[]> {
+    const res = await fetch(`${API_BASE}/account/email-history`, {
+      method: 'GET',
+      credentials: 'include',
+      cache: 'no-store',
+    });
+    if (!res.ok) {
+      throw new Error('Unable to load email history');
+    }
+    const data = (await res.json()) as { deliveries: EmailDeliveryHistoryItemDto[] };
+    return data.deliveries ?? [];
   }
 
   async updateEmailPreferences(input: UpdateEmailPreferencesInput): Promise<EmailPreferencesDto> {

@@ -10,6 +10,7 @@ import {
   BatchCheckoutRequestSchema,
   ChangePasswordSchema,
   CreateChildNameserverSchema,
+  CreateCouponSchema,
   CreateDnsRecordSchema,
   CreateOrderRequestSchema,
   CreatePaymentIntentRequestSchema,
@@ -23,7 +24,9 @@ import {
   LinkSocialAccountSchema,
   LoginRequestSchema,
   UpdateAddonPricingRuleSchema,
+  UpdateCouponSchema,
   UpdateQuoteAddonsSchema,
+  ValidateCouponRequestSchema,
   AddonKeySchema,
   OtpVerificationSchema,
   ResetPasswordSchema,
@@ -35,6 +38,7 @@ import {
   UpdateEmailPreferencesSchema,
   UpdateNameserversSchema,
   UpdateProfileSchema,
+  UpdateSiteTickerSchema,
   UpdateTldPricingRuleSchema,
   UpdateUsernameSchema,
   VerifyStepUpSchema,
@@ -48,6 +52,7 @@ import { ProblemError } from './services/errors.js';
 import type { AuthService } from './services/auth-service.js';
 import type { DomainDnsService } from './services/domain-dns-service.js';
 import type { DomainService } from './services/domain-service.js';
+import type { EmailService } from './services/email-service.js';
 import type { PaymentService } from './services/payment-service.js';
 import type { PricingService } from './services/pricing-service.js';
 import type { Store } from './store/types.js';
@@ -174,6 +179,7 @@ export function buildApp(
     paymentService?: PaymentService;
     pricingService?: PricingService;
     domainDnsService?: DomainDnsService;
+    emailService?: EmailService;
     store?: Store;
     registrar?: RegistrarAdapter;
     forwardingService?: ForwardingService;
@@ -187,6 +193,7 @@ export function buildApp(
   const paymentService = opts.paymentService;
   const pricingService = opts.pricingService;
   const domainDnsService = opts.domainDnsService;
+  const emailService = opts.emailService;
   const adminStore = opts.store;
   const registrar = opts.registrar;
   const forwarding = opts.forwardingService;
@@ -777,6 +784,15 @@ export function buildApp(
     return { preferences };
   });
 
+  app.get('/v1/account/email-history', async (req) => {
+    const user = await requireSession(req);
+    if (!adminStore) {
+      throw new ProblemError(503, 'STORE_UNAVAILABLE', 'Email history store is unavailable');
+    }
+    const deliveries = await adminStore.listEmailDeliveries(user.userId, 50);
+    return { deliveries };
+  });
+
   app.get('/v1/support/tickets', async (req) => {
     const user = await requireSession(req);
     if (!adminStore) {
@@ -801,6 +817,17 @@ export function buildApp(
       targetRoute: '/support?tab=requests',
       actionRequired: false,
     });
+    void emailService
+      ?.sendSupportTicketReceivedEmail({
+        userId: user.userId,
+        to: user.email,
+        name: user.displayName,
+        reference: ticket.reference,
+        category: ticket.category,
+        domainName: ticket.domainName,
+        subject: ticket.subject,
+      })
+      .catch(() => undefined);
     return reply.status(201).send({ ticket });
   });
 
@@ -872,6 +899,10 @@ export function buildApp(
   });
 
   // --- Public catalog & availability ---
+  app.get('/v1/email-templates/preview', async () => ({
+    templates: emailService ? emailService.getTemplatePreviews() : [],
+  }));
+
   app.get('/v1/catalog/tlds', async (_req, reply) => {
     reply.header('Cache-Control', 'public, max-age=120, stale-while-revalidate=300');
     return {
@@ -934,6 +965,43 @@ export function buildApp(
     paymentService?.getPublicConfig() ?? { configured: false, publishableKey: null },
   );
 
+  app.get('/v1/ticker', async () => {
+    if (!adminStore) return { ticker: null };
+    const ticker = await adminStore.getSiteTicker();
+    const hasMessages = (ticker.messages?.length ?? 0) > 0 || Boolean(ticker.message.trim());
+    if (!ticker.enabled || !hasMessages) {
+      return { ticker: null };
+    }
+    if (ticker.expiresAt && new Date(ticker.expiresAt).getTime() <= Date.now()) {
+      return { ticker: null };
+    }
+    return { ticker };
+  });
+
+  app.post('/v1/coupons/validate', async (req) => {
+    const user = await requireSession(req);
+    if (!adminStore) {
+      throw new ProblemError(503, 'STORE_UNAVAILABLE', 'Coupon store is unavailable');
+    }
+    const body = ValidateCouponRequestSchema.parse(req.body);
+    let currency = (body.currency ?? 'USD').toUpperCase();
+    let originalTotalMinor = body.totalMinor ?? 0;
+    if (body.quoteIds && body.quoteIds.length > 0) {
+      const quotes = await Promise.all(body.quoteIds.map((id) => service.getQuote(user.tenantId, id)));
+      const currencies = new Set(quotes.map((q) => q.currency.toUpperCase()));
+      if (currencies.size > 1) {
+        throw new ProblemError(422, 'MIXED_CURRENCY_CHECKOUT', 'Items in one checkout must share the same currency');
+      }
+      currency = quotes[0]!.currency.toUpperCase();
+      originalTotalMinor = quotes.reduce((s, q) => s + q.totalMinor, 0);
+    }
+    const { calculateStackedCouponsDiscount, normalizeCouponList } = await import('./domain/coupons.js');
+    const codes = normalizeCouponList(body.code, body.codes);
+    const coupons = await Promise.all(codes.map((c) => adminStore.getCouponByCode(c)));
+    const result = calculateStackedCouponsDiscount(coupons, originalTotalMinor, currency);
+    return { coupon: result };
+  });
+
   app.post('/v1/payments/intent', async (req, reply) => {
     const user = await requireSession(req);
     if (!paymentService) {
@@ -944,6 +1012,8 @@ export function buildApp(
       user,
       quoteIds: body.quoteIds,
       savePaymentMethod: body.savePaymentMethod,
+      couponCode: body.couponCode,
+      couponCodes: body.couponCodes,
     });
     return reply.status(201).send(intent);
   });
@@ -979,6 +1049,8 @@ export function buildApp(
       autoRenew: body.autoRenew,
       paymentIntentId: body.paymentIntentId,
       selectedAddons: body.selectedAddons,
+      couponCode: body.couponCode,
+      couponCodes: body.couponCodes,
       authCode: body.authCode,
     });
     const addons = await service.listOrderAddons(user.tenantId, order.orderId);
@@ -1000,6 +1072,8 @@ export function buildApp(
       items: body.items,
       acceptedTerms: body.acceptedTerms,
       paymentIntentId: body.paymentIntentId,
+      couponCode: body.couponCode,
+      couponCodes: body.couponCodes,
     });
     if (body.bulkJobId && bulkService) {
       await bulkService
@@ -1424,6 +1498,19 @@ export function buildApp(
     return { user };
   });
 
+  app.get('/v1/admin/reports', async (req) => {
+    await requireAdmin(req);
+    if (!adminStore) {
+      throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
+    }
+    const query = z
+      .object({
+        days: z.coerce.number().int().min(1).max(365).default(30),
+      })
+      .parse(req.query);
+    return adminStore.getAdminReports(query.days);
+  });
+
   app.get('/v1/admin/overview', async (req) => {
     await requireAdmin(req);
     if (!adminStore) {
@@ -1665,7 +1752,7 @@ export function buildApp(
         if (r.status === 'DELETED') continue;
         if (!ours.has(name)) {
           issues.push({ kind: 'AT_REGISTRAR_NOT_IN_APP', severity: 'medium', subject: name,
-            detail: 'Registered in the Openprovider account (and billed to you) but not linked to any customer.' });
+            detail: 'Registered in the upstream registrar account (and billed to you) but not linked to any customer.' });
         }
       }
       for (const d of domains) {
@@ -1673,7 +1760,7 @@ export function buildApp(
         const r = theirs.get(d.nameALabel.toLowerCase());
         if (!r) {
           issues.push({ kind: 'IN_APP_NOT_AT_REGISTRAR', severity: 'high', subject: d.nameULabel, domainId: d.domainId,
-            detail: 'Customer sees this domain as active, but it is not in the Openprovider account.' });
+            detail: 'Customer sees this domain as active, but it is not in the upstream registrar account.' });
         } else if (r.expiresAt && d.expiresAt && Math.abs(new Date(r.expiresAt).getTime() - new Date(d.expiresAt).getTime()) > 2 * 24 * 60 * 60 * 1000) {
           issues.push({ kind: 'EXPIRY_MISMATCH', severity: 'medium', subject: d.nameULabel, domainId: d.domainId,
             detail: `Expiry differs: app ${d.expiresAt.slice(0, 10)}, registrar ${r.expiresAt.slice(0, 10)}.` });
@@ -1735,6 +1822,236 @@ export function buildApp(
       throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
     }
     return { logs: await adminStore.listAuditLogs(100) };
+  });
+
+  app.get('/v1/admin/support/tickets', async (req) => {
+    await requireAdmin(req);
+    if (!adminStore) {
+      throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
+    }
+    return { tickets: await adminStore.listAllSupportTickets(100) };
+  });
+
+  app.patch<{ Params: { id: string } }>('/v1/admin/support/tickets/:id', async (req) => {
+    const admin = await requireAdmin(req);
+    if (!adminStore) {
+      throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
+    }
+    const ticketId = uuidParamSchema.parse(req.params.id);
+    const body = z
+      .object({
+        status: z.enum(['OPEN', 'IN_PROGRESS', 'RESOLVED']),
+        note: z.string().trim().max(1000).optional(),
+      })
+      .parse(req.body);
+    const updated = await adminStore.updateSupportTicketStatus(ticketId, body.status);
+    if (!updated) {
+      throw new ProblemError(404, 'TICKET_NOT_FOUND', 'Support ticket not found');
+    }
+
+    await adminStore.createNotification({
+      tenantId: updated.tenantId,
+      category: 'account',
+      title: `Support ticket ${updated.reference} updated (${updated.status})`,
+      detail: body.note || updated.subject,
+      targetRoute: '/support?tab=requests',
+      actionRequired: false,
+    });
+
+    const recipient = await adminStore.findUserById(updated.userId);
+    if (recipient) {
+      void emailService
+        ?.sendIncidentOrTicketNoticeEmail({
+          userId: recipient.userId,
+          to: recipient.email,
+          name: recipient.displayName,
+          eventKey: 'support.ticket_updated',
+          subject: `Support update (${updated.reference}): ${updated.status} — Zoiko Domains`,
+          heading:
+            updated.status === 'RESOLVED'
+              ? `Support request ${updated.reference} resolved`
+              : `Support request ${updated.reference} updated`,
+          summary:
+            body.note ||
+            (updated.status === 'RESOLVED'
+              ? `Your support request "${updated.subject}" has been marked as resolved.`
+              : `Your support request "${updated.subject}" is now ${updated.status.replace('_', ' ')}.`),
+          serviceLabel: `Support (${updated.category})`,
+          reference: updated.reference,
+          status: updated.status,
+          ctaLabel: 'View support requests',
+        })
+        .catch(() => undefined);
+    }
+
+    await adminStore.createAuditLog({
+      actorUserId: admin.userId,
+      actorEmail: admin.email,
+      action: 'SUPPORT_TICKET_UPDATED',
+      target: ticketId,
+      detail: { reference: updated.reference, status: updated.status },
+    });
+
+    const { tenantId: _t, userId: _u, ...ticketDto } = updated;
+    return { ticket: ticketDto };
+  });
+
+  app.get('/v1/admin/ticker', async (req) => {
+    await requireAdmin(req);
+    if (!adminStore) {
+      throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
+    }
+    return { ticker: await adminStore.getSiteTicker() };
+  });
+
+  app.put('/v1/admin/ticker', async (req) => {
+    const admin = await requireAdmin(req);
+    if (!adminStore) {
+      throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
+    }
+    const body = UpdateSiteTickerSchema.parse(req.body);
+    const ticker = await adminStore.upsertSiteTicker(body);
+    await adminStore.createAuditLog({
+      actorUserId: admin.userId,
+      actorEmail: admin.email,
+      action: 'SITE_TICKER_UPDATED',
+      target: 'site_ticker',
+      detail: { enabled: ticker.enabled, message: ticker.message, expiresAt: ticker.expiresAt },
+    });
+    return { ticker };
+  });
+
+  app.delete('/v1/admin/ticker', async (req) => {
+    const admin = await requireAdmin(req);
+    if (!adminStore) {
+      throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
+    }
+    const ticker = await adminStore.upsertSiteTicker({
+      enabled: false,
+      message: '',
+      messages: [],
+      expiresAt: null,
+    });
+    await adminStore.createAuditLog({
+      actorUserId: admin.userId,
+      actorEmail: admin.email,
+      action: 'SITE_TICKER_DELETED',
+      target: 'site_ticker',
+      detail: {},
+    });
+    return { ticker };
+  });
+
+  app.get('/v1/admin/coupons', async (req) => {
+    await requireAdmin(req);
+    if (!adminStore) {
+      throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
+    }
+    return { coupons: await adminStore.listCoupons() };
+  });
+
+  app.post('/v1/admin/coupons', async (req, reply) => {
+    const admin = await requireAdmin(req);
+    if (!adminStore) {
+      throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
+    }
+    const body = CreateCouponSchema.parse(req.body);
+    const existing = await adminStore.getCouponByCode(body.code);
+    if (existing) {
+      throw new ProblemError(409, 'COUPON_EXISTS', `Coupon code ${body.code} already exists`);
+    }
+    const coupon = await adminStore.createCoupon({ ...body, createdByUserId: admin.userId });
+    await adminStore.createAuditLog({
+      actorUserId: admin.userId,
+      actorEmail: admin.email,
+      action: 'COUPON_CREATED',
+      target: coupon.code,
+      detail: {
+        discountType: coupon.discountType,
+        discountValue: coupon.discountValue,
+        currency: coupon.currency,
+      },
+    });
+    return reply.status(201).send({ coupon });
+  });
+
+  app.patch<{ Params: { id: string } }>('/v1/admin/coupons/:id', async (req) => {
+    const admin = await requireAdmin(req);
+    if (!adminStore) {
+      throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
+    }
+    const couponId = uuidParamSchema.parse(req.params.id);
+    const body = UpdateCouponSchema.parse(req.body);
+    const coupon = await adminStore.updateCoupon(couponId, body);
+    if (!coupon) {
+      throw new ProblemError(404, 'COUPON_NOT_FOUND', 'Coupon not found');
+    }
+    await adminStore.createAuditLog({
+      actorUserId: admin.userId,
+      actorEmail: admin.email,
+      action: 'COUPON_UPDATED',
+      target: coupon.code,
+      detail: body,
+    });
+    return { coupon };
+  });
+
+  app.post('/v1/admin/incidents/notify', async (req, reply) => {
+    const admin = await requireAdmin(req);
+    if (!adminStore) {
+      throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
+    }
+    const body = z
+      .object({
+        userId: z.string().uuid().optional(),
+        email: z.string().email().optional(),
+        name: z.string().trim().max(120).optional(),
+        reference: z.string().trim().min(3).max(64),
+        serviceLabel: z.string().trim().min(2).max(120),
+        heading: z.string().trim().min(4).max(160),
+        subject: z.string().trim().min(4).max(200),
+        summary: z.string().trim().min(10).max(2000),
+        status: z.string().trim().max(80).optional(),
+        deadline: z.string().trim().max(120).optional(),
+        ctaLabel: z.string().trim().max(80).optional(),
+        ctaUrl: z.string().url().optional(),
+      })
+      .refine((v) => Boolean(v.userId || v.email), {
+        message: 'Provide either userId or email',
+      })
+      .parse(req.body);
+
+    const targetUser = body.userId ? await adminStore.findUserById(body.userId) : null;
+    const toEmail = body.email ?? targetUser?.email;
+    if (!toEmail) {
+      throw new ProblemError(404, 'USER_NOT_FOUND', 'Target user not found');
+    }
+
+    await emailService?.sendIncidentOrTicketNoticeEmail({
+      userId: targetUser?.userId,
+      to: toEmail,
+      name: body.name ?? targetUser?.displayName ?? 'there',
+      eventKey: 'incident.notice',
+      subject: body.subject,
+      heading: body.heading,
+      summary: body.summary,
+      serviceLabel: body.serviceLabel,
+      reference: body.reference,
+      status: body.status,
+      deadline: body.deadline,
+      ctaLabel: body.ctaLabel,
+      ctaUrl: body.ctaUrl,
+    });
+
+    await adminStore.createAuditLog({
+      actorUserId: admin.userId,
+      actorEmail: admin.email,
+      action: 'INCIDENT_NOTICE_SENT',
+      target: body.reference,
+      detail: { toEmail, serviceLabel: body.serviceLabel },
+    });
+
+    return reply.status(202).send({ ok: true, reference: body.reference });
   });
 
   // Operator debug endpoint (development/test only).

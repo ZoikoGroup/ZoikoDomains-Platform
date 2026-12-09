@@ -9,6 +9,7 @@ import {
   formatMoneyMinor,
   type AddonCatalogItemDto,
   type AddonKey,
+  type CouponValidationResultDto,
   type QuoteDto,
 } from '@zoiko/shared';
 import { Input } from '@/components/ui/Input';
@@ -25,6 +26,7 @@ import {
   getPaymentConfig,
   getQuote,
   setQuoteAddons,
+  validateCoupon,
 } from '@/lib/domain-api';
 
 function CheckoutContent() {
@@ -43,6 +45,10 @@ function CheckoutContent() {
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [couponInput, setCouponInput] = useState('');
+  const [appliedCoupon, setAppliedCoupon] = useState<CouponValidationResultDto | null>(null);
+  const [couponError, setCouponError] = useState<string | null>(null);
+  const [couponApplying, setCouponApplying] = useState(false);
   const [paymentConfig, setPaymentConfig] = useState<{
     configured: boolean;
     publishableKey: string | null;
@@ -131,6 +137,7 @@ function CheckoutContent() {
         const intent = await createPaymentIntent({
           quoteIds: [quote.quoteId],
           savePaymentMethod: quote.operation !== 'ADDON' && autoRenew,
+          ...(appliedCoupon ? { couponCodes: appliedCoupon.codes } : {}),
         });
         if (!active) return;
         setClientSecret(intent.clientSecret);
@@ -145,7 +152,7 @@ function CheckoutContent() {
     return () => {
       active = false;
     };
-  }, [quote, autoRenew]);
+  }, [quote, autoRenew, appliedCoupon]);
 
   useEffect(() => {
     const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
@@ -192,6 +199,7 @@ function CheckoutContent() {
           autoRenew: quote.operation !== 'ADDON' && autoRenew,
           paymentIntentId,
           selectedAddons: isTransfer ? [] : quote.addons.map((a) => a.addonKey),
+          ...(appliedCoupon ? { couponCodes: appliedCoupon.codes } : {}),
           ...(isTransfer ? { authCode: transferAuthCode.trim() } : {}),
         },
         idempotencyKeyRef.current,
@@ -387,7 +395,7 @@ function CheckoutContent() {
               <span className="text-[13px] leading-[19px] text-[#171717]">
                 I accept the Registration Agreement and understand that today&apos;s charge of{' '}
                 <span className="font-semibold">
-                  {formatMoneyMinor(quote.totalMinor, quote.currency)}
+                  {formatMoneyMinor(appliedCoupon ? appliedCoupon.finalTotalMinor : quote.totalMinor, quote.currency)}
                 </span>{' '}
                 is final with no cancellations or refunds once completed (even for spelling or typing mistakes). Please verify the exact domain spelling above.
               </span>
@@ -422,6 +430,90 @@ function CheckoutContent() {
             </div>
           )}
 
+          <div className="mt-5 rounded-[8px] border border-[#e5e5e5] bg-[#fafafa] p-4">
+            <label htmlFor="single-checkout-coupon" className="block text-[12px] font-medium text-[#525252]">
+              Promo / Coupon Codes
+            </label>
+            <div className="mt-1.5 flex gap-2">
+              <input
+                id="single-checkout-coupon"
+                type="text"
+                value={couponInput}
+                onChange={(e) => setCouponInput(e.target.value.toUpperCase())}
+                disabled={couponApplying}
+                placeholder="Enter code"
+                className="h-9 min-w-0 flex-1 rounded-[8px] border border-[#d4d4d4] bg-white px-3 font-mono text-[13px] text-[#171717] placeholder:font-sans placeholder:text-[#a3a3a3]"
+              />
+              <Button
+                type="button"
+                variant="secondary"
+                loading={couponApplying}
+                onClick={async () => {
+                  const code = couponInput.trim().toUpperCase();
+                  if (!code) return;
+                  if (appliedCoupon?.codes.includes(code)) {
+                    setCouponError(`Coupon ${code} is already applied`);
+                    return;
+                  }
+                  setCouponError(null);
+                  setCouponApplying(true);
+                  try {
+                    const nextCodes = [...(appliedCoupon?.codes ?? []), code];
+                    const res = await validateCoupon({ codes: nextCodes, quoteIds: [quote.quoteId] });
+                    setAppliedCoupon(res);
+                    setCouponInput('');
+                  } catch (err) {
+                    setCouponError(err instanceof Error ? err.message : 'Invalid coupon code');
+                  } finally {
+                    setCouponApplying(false);
+                  }
+                }}
+                className="h-9 px-3 text-[12.5px]"
+              >
+                Apply
+              </Button>
+            </div>
+            {couponError && <p className="mt-1.5 text-[12px] text-[#dc2626]">{couponError}</p>}
+            {appliedCoupon && appliedCoupon.applied.length > 0 && (
+              <div className="mt-2.5 space-y-1.5">
+                {appliedCoupon.applied.map((line) => (
+                  <div
+                    key={line.code}
+                    className="flex items-center justify-between gap-2 text-[12.5px] font-medium text-[#4d7c0f]"
+                  >
+                    <span className="flex items-center gap-1.5">
+                      <span className="font-mono">{line.code}</span>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const remaining = appliedCoupon.codes.filter((c) => c !== line.code);
+                          setCouponError(null);
+                          if (remaining.length === 0) {
+                            setAppliedCoupon(null);
+                            return;
+                          }
+                          try {
+                            const res = await validateCoupon({ codes: remaining, quoteIds: [quote.quoteId] });
+                            setAppliedCoupon(res);
+                          } catch {
+                            setAppliedCoupon(null);
+                          }
+                        }}
+                        className="rounded px-1 text-[11px] text-[#737373] hover:bg-[#f4f4f5] hover:text-[#171717]"
+                        aria-label={`Remove coupon ${line.code}`}
+                      >
+                        ×
+                      </button>
+                    </span>
+                    <span className="font-mono tabular-nums">
+                      -{formatMoneyMinor(line.discountMinor, appliedCoupon.currency)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
           <div className="mt-5">
             <StripePaymentBox
               configured={paymentConfig.configured}
@@ -448,7 +540,8 @@ function CheckoutContent() {
               loadingText="Submitting order"
               className="h-10 px-5 text-[13.5px]"
             >
-              Confirm and pay {formatMoneyMinor(quote.totalMinor, quote.currency)}
+              Confirm and pay{' '}
+              {formatMoneyMinor(appliedCoupon ? appliedCoupon.finalTotalMinor : quote.totalMinor, quote.currency)}
             </Button>
           </div>
         </section>

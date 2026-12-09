@@ -168,6 +168,17 @@ html.dark .bg-\[\#ecfccb\]\/70 {
   background-color: rgba(216, 236, 54, 0.16) !important;
 }
 
+html.dark .bg-\[\#fffbeb\],
+html.dark .bg-\[\#fefce8\] {
+  background-color: #272213 !important;
+  border-color: rgba(245, 158, 11, 0.35) !important;
+  color: #fde68a !important;
+}
+
+html.dark .text-\[\#713f12\] {
+  color: #fde68a !important;
+}
+
 html.dark .hover\:bg-\[\#f4f4f5\]:hover,
 html.dark .hover\:bg-\[\#eeeeee\]:hover,
 html.dark .hover\:bg-\[\#fafafa\]:hover,

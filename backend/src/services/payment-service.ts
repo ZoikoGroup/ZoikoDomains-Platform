@@ -1,6 +1,7 @@
 import Stripe from 'stripe';
-import type { AuthUser } from '@zoiko/shared';
+import { formatMoneyMinor, type AuthUser } from '@zoiko/shared';
 import type { Store } from '../store/types.js';
+import { calculateStackedCouponsDiscount, normalizeCouponList } from '../domain/coupons.js';
 import type { EmailService } from './email-service.js';
 import { ProblemError } from './errors.js';
 
@@ -252,11 +253,15 @@ export class PaymentService {
     user: AuthUser;
     quoteIds: string[];
     savePaymentMethod: boolean;
+    couponCode?: string;
+    couponCodes?: string[];
   }): Promise<{
     paymentIntentId: string;
     clientSecret: string;
     amountMinor: number;
     currency: string;
+    discountMinor?: number;
+    couponCode?: string | null;
   }> {
     if (!this.gateway) {
       throw new ProblemError(
@@ -290,7 +295,18 @@ export class PaymentService {
     }
 
     const currency = quotes[0]!.currency.toUpperCase();
-    const amountMinor = quotes.reduce((sum, q) => sum + q.totalMinor, 0);
+    const originalTotalMinor = quotes.reduce((sum, q) => sum + q.totalMinor, 0);
+    let amountMinor = originalTotalMinor;
+    let discountMinor = 0;
+    let appliedCouponCode: string | null = null;
+    const normalizedCodes = normalizeCouponList(input.couponCode, input.couponCodes);
+    if (normalizedCodes.length > 0) {
+      const coupons = await Promise.all(normalizedCodes.map((c) => this.store.getCouponByCode(c)));
+      const calc = calculateStackedCouponsDiscount(coupons, originalTotalMinor, currency);
+      amountMinor = calc.finalTotalMinor;
+      discountMinor = calc.discountMinor;
+      appliedCouponCode = calc.code;
+    }
     if (amountMinor <= 0) {
       throw new ProblemError(422, 'INVALID_PAYMENT_AMOUNT', 'Payment amount must be greater than zero');
     }
@@ -318,6 +334,7 @@ export class PaymentService {
         userId: input.user.userId,
         quoteIds: quotes.map((q) => q.quoteId).join(','),
         domains: quotes.map((q) => q.domainName).join(',').slice(0, 450),
+        ...(appliedCouponCode ? { couponCode: appliedCouponCode, discountMinor: String(discountMinor) } : {}),
       },
     });
 
@@ -326,6 +343,8 @@ export class PaymentService {
       clientSecret,
       amountMinor,
       currency,
+      discountMinor,
+      couponCode: appliedCouponCode,
     };
   }
 
@@ -521,6 +540,23 @@ export class PaymentService {
             targetRoute: `/billing/orders/${order.orderId}`,
             actionRequired: false,
           });
+          if (this.opts.emailService) {
+            try {
+              const owner = await this.store.findOwnerEmailByTenant(order.tenantId);
+              if (owner) {
+                await this.opts.emailService.sendRefundIssuedEmail({
+                  userId: owner.userId,
+                  to: owner.email,
+                  name: owner.displayName,
+                  domainName: order.domainName,
+                  totalFormatted: formatMoneyMinor(order.totalMinor, order.currency),
+                  orderId: order.orderId,
+                });
+              }
+            } catch {
+              // Non-blocking
+            }
+          }
         } else if (event.type === 'charge.dispute.created') {
           await this.store.createNotification({
             tenantId: order.tenantId,

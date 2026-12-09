@@ -10,6 +10,12 @@ import {
   type QuoteDto,
 } from '@zoiko/shared';
 import { InvalidDomainNameError, normalizeDomainName, type NormalizedName } from '../domain/names.js';
+import {
+  allocateDiscountAcrossItems,
+  calculateStackedCouponsDiscount,
+  normalizeCouponList,
+} from '../domain/coupons.js';
+import { evaluateFraudLimits } from '../domain/fraud.js';
 import { RegistrarError, type AvailabilityResult, type RegistrarAdapter } from '../registrar/types.js';
 import { OpenOperationConflict, type DomainRecord, type Operation, type Store } from '../store/types.js';
 import type { AddonKey, QuoteAddonLineDto } from '@zoiko/shared';
@@ -22,6 +28,7 @@ import { addonAvailability } from '../domain/addons.js';
 
 export interface RegisterInput {
   tenantId: string;
+  userId?: string;
   idempotencyKey: string;
   domainName: string;
   years: number;
@@ -54,6 +61,10 @@ export interface CreateOrderInput {
   selectedAddons?: AddonKey[];
   /** EPP authorization code for TRANSFER quotes (passed to the registrar, never stored). */
   authCode?: string;
+  couponCode?: string;
+  couponCodes?: string[];
+  /** Internal: pre-allocated discount for multi-item batch checkout. */
+  precomputedDiscountMinor?: number;
 }
 
 export interface OrderResult {
@@ -70,6 +81,8 @@ export interface BatchCheckoutInput {
   items: Array<{ quoteId: string; autoRenew: boolean; selectedAddons?: AddonKey[]; authCode?: string }>;
   acceptedTerms: boolean;
   paymentIntentId?: string;
+  couponCode?: string;
+  couponCodes?: string[];
 }
 
 const RECONCILABLE: Operation['state'][] = ['SUBMITTING', 'UNKNOWN_OUTCOME'];
@@ -438,13 +451,31 @@ export class DomainService {
     }
     const domainSubtotalMinor = quote.totalMinor - quote.addonsTotalMinor;
 
+    let discountMinor = input.precomputedDiscountMinor ?? 0;
+    const requestedCodes = normalizeCouponList(input.couponCode, input.couponCodes);
+    let appliedCouponCodes: string[] = requestedCodes;
+    let appliedCouponCode: string | null = requestedCodes.length > 0 ? requestedCodes.join(',') : null;
+    const isStandaloneCoupon = requestedCodes.length > 0 && input.precomputedDiscountMinor === undefined;
+    if (isStandaloneCoupon) {
+      const coupons = await Promise.all(requestedCodes.map((c) => this.store.getCouponByCode(c)));
+      const calc = calculateStackedCouponsDiscount(coupons, quote.totalMinor, quote.currency);
+      discountMinor = calc.discountMinor;
+      appliedCouponCodes = calc.codes;
+      appliedCouponCode = calc.code;
+    }
+    const finalOrderTotalMinor = Math.max(0, quote.totalMinor - discountMinor);
+
+    if (!input.deferPaymentSettlement && (quote.operation === 'REGISTER' || quote.operation === 'TRANSFER')) {
+      await this.enforceFraudLimits(input.tenantId, input.userId, 1, finalOrderTotalMinor, quote.currency);
+    }
+
     let verifiedMethodId = input.paymentMethodId ?? null;
     if (!input.deferPaymentSettlement && this.paymentService?.isConfigured()) {
       const verified = await this.paymentService.verifyAuthorizedIntent({
         paymentIntentId: input.paymentIntentId,
         tenantId: input.tenantId,
         requiredQuoteIds: [quote.quoteId],
-        expectedTotalMinor: quote.totalMinor,
+        expectedTotalMinor: finalOrderTotalMinor,
         expectedCurrency: quote.currency,
       });
       verifiedMethodId = verified?.paymentMethodId ?? null;
@@ -467,8 +498,10 @@ export class DomainService {
       idempotencyKey: input.idempotencyKey,
       domainName: quote.domainName,
       years: quote.years,
-      totalMinor: quote.totalMinor,
+      totalMinor: finalOrderTotalMinor,
       addonsTotalMinor: quote.addonsTotalMinor,
+      couponCode: appliedCouponCode,
+      discountMinor,
       wholesaleTotalMinor,
       commissionBps: quote.commissionBps ?? null,
       currency: quote.currency,
@@ -484,6 +517,9 @@ export class DomainService {
       quote.operation === 'REGISTER'
         ? null
         : ((await this.store.listDomains(input.tenantId)).find((d) => d.nameALabel === quote.domainName) ?? null);
+    if (isStandaloneCoupon && appliedCouponCodes.length > 0) {
+      await Promise.all(appliedCouponCodes.map((c) => this.store.incrementCouponRedemption(c)));
+    }
     await this.addonService?.recordOrderAddons(order, quote.addons, knownDomain?.domainId ?? null);
 
     if (quote.operation === 'ADDON') {
@@ -497,6 +533,7 @@ export class DomainService {
       if (quote.operation === 'TRANSFER') {
         operation = await this.transferIn({
           tenantId: input.tenantId,
+          userId: input.userId,
           idempotencyKey: opKey,
           domainName: quote.domainName,
           authCode: input.authCode!,
@@ -524,6 +561,7 @@ export class DomainService {
         operation = (
           await this.register({
             tenantId: input.tenantId,
+            userId: input.userId,
             idempotencyKey: opKey,
             domainName: quote.domainName,
             years: quote.years,
@@ -559,12 +597,14 @@ export class DomainService {
     const transferAccepted = quote.operation === 'TRANSFER' && operation.state === 'PENDING_EXTERNAL';
     if (!input.deferPaymentSettlement && input.paymentIntentId && this.paymentService?.isConfigured()) {
       if (operation.state === 'CONFIRMED') {
-        await this.paymentService.captureIntent(input.paymentIntentId, domainSubtotalMinor + chargeAddonsMinor);
+        const captureMinor = Math.max(0, domainSubtotalMinor + chargeAddonsMinor - discountMinor);
+        await this.paymentService.captureIntent(input.paymentIntentId, captureMinor);
         mapped = { paymentState: 'CAPTURED', fulfillmentState: 'CONFIRMED' };
       } else if (transferAccepted) {
         // The registrar accepted the transfer request: charge now (refunded automatically if
         // the transfer later fails). The authorization would expire before most transfers end.
-        await this.paymentService.captureIntent(input.paymentIntentId, domainSubtotalMinor);
+        const captureMinor = Math.max(0, domainSubtotalMinor - discountMinor);
+        await this.paymentService.captureIntent(input.paymentIntentId, captureMinor);
         mapped = { paymentState: 'CAPTURED', fulfillmentState: 'PENDING' };
       } else if (operation.state === 'REJECTED') {
         await this.paymentService.cancelIntent(input.paymentIntentId);
@@ -596,6 +636,7 @@ export class DomainService {
    */
   async transferIn(input: {
     tenantId: string;
+    userId?: string;
     idempotencyKey: string;
     domainName: string;
     authCode: string;
@@ -642,11 +683,13 @@ export class DomainService {
     }
 
     try {
+      const ownerHandle = await this.resolveCustomerHandle(input.tenantId, input.userId);
       const res = await this.registrar.transferDomain({
         domainName: name.aLabel,
         authCode: input.authCode,
         years: input.years,
         autoRenew: input.autoRenew,
+        ownerHandle,
       });
       op = await this.store.updateOperation(op.operationId, op.version, {
         state: 'PENDING_EXTERNAL',
@@ -752,9 +795,10 @@ export class DomainService {
     } else {
       await this.addonService!.cancelOrderAddons(order, 'Domain is no longer in this account');
     }
+    const netChargeable = Math.max(0, chargeable - (order.discountMinor ?? 0));
     const settle = !input.deferPaymentSettlement && input.paymentIntentId && this.paymentService?.isConfigured();
     if (settle) {
-      if (chargeable > 0) await this.paymentService!.captureIntent(input.paymentIntentId!, chargeable);
+      if (netChargeable > 0) await this.paymentService!.captureIntent(input.paymentIntentId!, netChargeable);
       else await this.paymentService!.cancelIntent(input.paymentIntentId!);
     }
     const delivered = chargeable > 0;
@@ -812,11 +856,33 @@ export class DomainService {
       }),
     );
 
-    const totalMinor = quotes.reduce((sum, x) => sum + x.quote.totalMinor, 0);
+    const originalTotalMinor = quotes.reduce((sum, x) => sum + x.quote.totalMinor, 0);
     const currency = quotes[0]!.quote.currency;
     if (quotes.some((x) => x.quote.currency !== currency)) {
       throw new ProblemError(422, 'MIXED_CURRENCY_CHECKOUT', 'Items in one checkout must share the same currency');
     }
+
+    let appliedCouponCodes: string[] = [];
+    let appliedCouponCode: string | undefined;
+    let perItemDiscounts = quotes.map(() => 0);
+    let finalTotalMinor = originalTotalMinor;
+    const requestedCodes = normalizeCouponList(input.couponCode, input.couponCodes);
+    if (requestedCodes.length > 0) {
+      const coupons = await Promise.all(requestedCodes.map((c) => this.store.getCouponByCode(c)));
+      const calc = calculateStackedCouponsDiscount(coupons, originalTotalMinor, currency);
+      appliedCouponCodes = calc.codes;
+      appliedCouponCode = calc.code;
+      finalTotalMinor = calc.finalTotalMinor;
+      perItemDiscounts = allocateDiscountAcrossItems(
+        quotes.map((x) => x.quote.totalMinor),
+        calc.discountMinor,
+      );
+    }
+
+    const newDomainItemsCount = quotes.filter(
+      (x) => x.quote.operation === 'REGISTER' || x.quote.operation === 'TRANSFER',
+    ).length;
+    await this.enforceFraudLimits(input.tenantId, input.userId, newDomainItemsCount, finalTotalMinor, currency);
 
     let verifiedMethodId: string | null = null;
     if (this.paymentService?.isConfigured()) {
@@ -824,7 +890,7 @@ export class DomainService {
         paymentIntentId: input.paymentIntentId,
         tenantId: input.tenantId,
         requiredQuoteIds: quotes.map((x) => x.quote.quoteId),
-        expectedTotalMinor: totalMinor,
+        expectedTotalMinor: finalTotalMinor,
         expectedCurrency: currency,
       });
       verifiedMethodId = verified?.paymentMethodId ?? null;
@@ -849,6 +915,8 @@ export class DomainService {
           deferPaymentSettlement: true,
           selectedAddons,
           authCode,
+          couponCode: appliedCouponCode,
+          precomputedDiscountMinor: perItemDiscounts[i] ?? 0,
         });
         orders.push(res.order);
         if (res.operation) operations.push(res.operation);
@@ -880,6 +948,10 @@ export class DomainService {
 
     if (orders.length === 0) {
       throw new ProblemError(409, 'NOT_AVAILABLE', 'None of the selected domains could be registered');
+    }
+
+    if (appliedCouponCodes.length > 0) {
+      await Promise.all(appliedCouponCodes.map((c) => this.store.incrementCouponRedemption(c)));
     }
 
     return { orders, operations };
@@ -951,11 +1023,13 @@ export class DomainService {
 
     // 4. Call the registrar and classify the outcome.
     try {
+      const ownerHandle = await this.resolveCustomerHandle(input.tenantId, input.userId);
       const result = await this.registrar.register({
         domainName: name.aLabel,
         years: input.years,
         expectedPrice: { amountMinor: input.expectedPriceMinor, currency: input.currency },
         autoRenew: input.autoRenew,
+        ownerHandle,
       });
       const confirmed = await this.store.confirmRegistration(
         {
@@ -966,6 +1040,9 @@ export class DomainService {
         },
         op.version,
       );
+      if (this.registrar.syncDnsZone) {
+        await this.registrar.syncDnsZone(name.aLabel, []).catch(() => undefined);
+      }
       return { operation: confirmed, replayed: false };
     } catch (err) {
       if (err instanceof RegistrarError && err.kind === 'REJECTED') {
@@ -1276,6 +1353,24 @@ export class DomainService {
           await this.paymentService!.cancelIntent(pi!);
         }
       }
+      if (refunded && this.emailService) {
+        try {
+          const owner = await this.store.findOwnerEmailByTenant(op.tenantId);
+          if (owner) {
+            await this.emailService.sendRefundIssuedEmail({
+              userId: owner.userId,
+              to: owner.email,
+              name: owner.displayName,
+              domainName: order.domainName,
+              totalFormatted: formatMoneyMinor(order.totalMinor, order.currency),
+              orderId: order.orderId,
+              reason: op.reason ?? 'Transfer did not complete.',
+            });
+          }
+        } catch {
+          // Non-blocking
+        }
+      }
       return refunded;
     }
     return false;
@@ -1315,6 +1410,19 @@ export class DomainService {
       privacyEnabled?: boolean;
     },
   ): Promise<DomainRecord> {
+    if (patch.registrarLock === false) {
+      const current = await this.store.getDomain(tenantId, domainId);
+      if (
+        current?.transferLockUntil &&
+        new Date(current.transferLockUntil).getTime() > Date.now()
+      ) {
+        throw new ProblemError(
+          409,
+          'ICANN_60_DAY_TRANSFER_LOCK',
+          `Transfer lock cannot be disabled until ${new Date(current.transferLockUntil).toDateString()} due to the ICANN 60-day lock after a domain owner change.`,
+        );
+      }
+    }
     const updated = await this.store.updateDomainSettings(tenantId, domainId, patch);
     if (!updated) throw new ProblemError(404, 'DOMAIN_NOT_FOUND', 'Domain not found');
 
@@ -1472,6 +1580,112 @@ export class DomainService {
     } catch (err) {
       if (err instanceof RegistrarError) {
         throw new ProblemError(503, 'CAPABILITY_UNAVAILABLE', 'The registrar could not complete the request');
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * Resolves or creates a per-customer registrar contact handle from the account owner's
+   * verified profile so WHOIS/ICANN records reflect the customer rather than a shared handle.
+   * Returns `undefined` when profile fields are incomplete so the adapter falls back to its default.
+   */
+  private async resolveCustomerHandle(tenantId: string, userId?: string): Promise<string | undefined> {
+    if (!this.registrar.ensureCustomerHandle) return undefined;
+    let resolvedUserId = userId;
+    if (!resolvedUserId) {
+      const owner = await this.store.findOwnerEmailByTenant(tenantId);
+      resolvedUserId = owner?.userId;
+    }
+    if (!resolvedUserId) return undefined;
+
+    const user = await this.store.findUserById(resolvedUserId);
+    if (!user) return undefined;
+    if (user.registrarContactHandle) return user.registrarContactHandle;
+
+    if (
+      !user.firstName?.trim() ||
+      !user.lastName?.trim() ||
+      !user.email?.trim() ||
+      !user.phone?.trim() ||
+      !user.addressLine1?.trim() ||
+      !user.city?.trim() ||
+      !user.postalCode?.trim() ||
+      !user.country?.trim()
+    ) {
+      return undefined;
+    }
+
+    try {
+      const handle = await this.registrar.ensureCustomerHandle({
+        firstName: user.firstName.trim(),
+        lastName: user.lastName.trim(),
+        organization: user.companyName?.trim() ?? '',
+        email: user.email.trim(),
+        phone: user.phone.trim(),
+        addressLine1: user.addressLine1.trim(),
+        city: user.city.trim(),
+        stateRegion: user.stateRegion?.trim() ?? '',
+        postalCode: user.postalCode.trim(),
+        country: user.country.trim(),
+      });
+      await this.store.updateUser(user.userId, { registrarContactHandle: handle });
+      return handle;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private async enforceFraudLimits(
+    tenantId: string,
+    userId: string | undefined,
+    checkoutNewDomainsCount: number,
+    checkoutTotalMinor: number,
+    currency: string,
+  ): Promise<void> {
+    if (checkoutNewDomainsCount <= 0) return;
+
+    let resolvedUserId = userId;
+    if (!resolvedUserId) {
+      const owner = await this.store.findOwnerEmailByTenant(tenantId);
+      resolvedUserId = owner?.userId;
+    }
+    const user = resolvedUserId ? await this.store.findUserById(resolvedUserId) : null;
+    const [domains, orders] = await Promise.all([
+      this.store.listDomains(tenantId),
+      this.store.listOrders(tenantId),
+    ]);
+    const existingActiveDomainsCount = domains.filter((d) => d.lifecycleState !== 'RELEASED').length;
+    const oneHourAgoMs = Date.now() - 60 * 60 * 1000;
+    const recentOneHourOrdersCount = orders.filter(
+      (o) =>
+        o.fulfillmentState !== 'FAILED' &&
+        (o.orderType === undefined || o.orderType === 'REGISTER' || o.orderType === 'TRANSFER') &&
+        new Date(o.createdAt).getTime() >= oneHourAgoMs,
+    ).length;
+
+    try {
+      evaluateFraudLimits({
+        accountCreatedAt: user?.createdAt ?? null,
+        isAdmin: user?.role === 'admin',
+        existingActiveDomainsCount,
+        recentOneHourOrdersCount,
+        checkoutNewDomainsCount,
+        checkoutTotalMinor,
+        currency,
+      });
+    } catch (err) {
+      if (err instanceof ProblemError && err.code === 'FRAUD_LIMIT_EXCEEDED') {
+        await this.store
+          .createNotification({
+            tenantId,
+            category: 'security',
+            title: 'Order blocked by fraud protection',
+            detail: err.message,
+            targetRoute: '/support',
+            actionRequired: false,
+          })
+          .catch(() => undefined);
       }
       throw err;
     }

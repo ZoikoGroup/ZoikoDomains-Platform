@@ -29,6 +29,7 @@ import {
   UpdateProfileSchema,
   type AuthSessionDeviceDto,
   type AuthUser,
+  type EmailDeliveryHistoryItemDto,
   type EmailPreferencesDto,
   type OAuthConnectionDto,
   type SocialProvider,
@@ -175,6 +176,8 @@ function AccountContent() {
   const [emailPrefs, setEmailPrefs] = useState<EmailPreferencesDto | null>(null);
   const [prefsLoading, setPrefsLoading] = useState(true);
   const [prefsSaving, setPrefsSaving] = useState(false);
+  const [emailHistory, setEmailHistory] = useState<EmailDeliveryHistoryItemDto[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(true);
 
   useEffect(() => {
     setTwoFactorMethod(user.twoFactorMethod === 'sms' ? 'sms' : 'authenticator');
@@ -192,6 +195,17 @@ function AccountContent() {
       })
       .finally(() => {
         if (active) setPrefsLoading(false);
+      });
+    authAdapter
+      .getEmailHistory()
+      .then((deliveries) => {
+        if (active) setEmailHistory(deliveries);
+      })
+      .catch(() => {
+        // Keep UI responsive if unavailable
+      })
+      .finally(() => {
+        if (active) setHistoryLoading(false);
       });
     return () => {
       active = false;
@@ -1711,6 +1725,52 @@ function AccountContent() {
                 </>
               )}
             </div>
+          </div>
+
+          <div className="mt-8 border-t border-[#eeeeee] pt-6">
+            <h3 className="text-[14px] font-semibold text-[#171717]">Recent Email History</h3>
+            <p className="mt-0.5 text-[12px] text-[#737373]">
+              Read-only log of emails sent to your account so you can verify authentic Zoiko Domains messages.
+            </p>
+            {historyLoading ? (
+              <div className="py-5">
+                <Loader size="sm" label="Loading email history" />
+              </div>
+            ) : emailHistory.length === 0 ? (
+              <p className="mt-3 text-[12.5px] text-[#737373]">No email deliveries recorded yet.</p>
+            ) : (
+              <div className="mt-3 divide-y divide-[#eeeeee] rounded-[10px] border border-[#e5e5e5]">
+                {emailHistory.map((item) => {
+                  const statusTone =
+                    item.status === 'SENT'
+                      ? 'bg-[#ecfccb] text-[#3f6212]'
+                      : item.status === 'FAILED'
+                        ? 'bg-[#fee2e2] text-[#991b1b]'
+                        : 'bg-[#f4f4f5] text-[#525252]';
+                  const statusLabel =
+                    item.status === 'SENT'
+                      ? 'Sent'
+                      : item.status === 'DEV_NOOP'
+                        ? 'Preview / Dev'
+                        : item.status === 'SKIPPED_OPT_OUT'
+                          ? 'Opted Out'
+                          : 'Failed';
+                  return (
+                    <div key={item.deliveryId} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+                      <div className="min-w-0">
+                        <div className="truncate text-[13px] font-medium text-[#171717]">{item.subject}</div>
+                        <div className="mt-0.5 text-[11.5px] text-[#737373]">
+                          To {item.recipient} &middot; {new Date(item.createdAt).toLocaleString()}
+                        </div>
+                      </div>
+                      <span className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${statusTone}`}>
+                        {statusLabel}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </section>
       )}

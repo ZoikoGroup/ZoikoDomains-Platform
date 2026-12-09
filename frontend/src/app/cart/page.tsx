@@ -19,6 +19,7 @@ import {
   formatMoneyMinor,
   type AddonCatalogItemDto,
   type AddonKey,
+  type CouponValidationResultDto,
 } from '@zoiko/shared';
 import { AddonPicker } from '@/features/checkout/AddonPicker';
 import { Button } from '@/components/ui/Button';
@@ -35,7 +36,7 @@ import {
   updateCartItem,
   type DomainCartItem,
 } from '@/lib/cart-store';
-import { createQuote, fetchAddonCatalog } from '@/lib/domain-api';
+import { createQuote, fetchAddonCatalog, validateCoupon } from '@/lib/domain-api';
 
 function formatRenewalMonthYear(years: number): string {
   const d = new Date();
@@ -84,6 +85,8 @@ function CartContent() {
   const [promoOpen, setPromoOpen] = useState(false);
   const [promoCode, setPromoCode] = useState('');
   const [promoMessage, setPromoMessage] = useState<string | null>(null);
+  const [promoApplying, setPromoApplying] = useState(false);
+  const [appliedCoupon, setAppliedCoupon] = useState<CouponValidationResultDto | null>(null);
 
   useEffect(() => {
     setItems(getCartItems());
@@ -137,7 +140,11 @@ function CartContent() {
         ),
       );
       const quoteIds = quotes.map((q) => q.quoteId).join(',');
-      router.push(`/checkout?quotes=${encodeURIComponent(quoteIds)}`);
+      const couponParam =
+        appliedCoupon && appliedCoupon.codes.length > 0
+          ? `&coupons=${encodeURIComponent(appliedCoupon.codes.join(','))}`
+          : '';
+      router.push(`/checkout?quotes=${encodeURIComponent(quoteIds)}${couponParam}`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to prepare quotes for checkout');
     } finally {
@@ -145,13 +152,35 @@ function CartContent() {
     }
   }
 
-  function handleApplyPromo(e: React.FormEvent) {
+  async function handleApplyPromo(e: React.FormEvent) {
     e.preventDefault();
-    if (!promoCode.trim()) {
+    const code = promoCode.trim().toUpperCase();
+    if (!code) {
       setPromoMessage('Enter a promo code to apply.');
       return;
     }
-    setPromoMessage('No active promotion matches that code.');
+    if (appliedCoupon?.codes.includes(code)) {
+      setPromoMessage(`Coupon ${code} is already applied.`);
+      return;
+    }
+    const primary = totalsByCurrency[0];
+    if (!primary) return;
+    setPromoApplying(true);
+    setPromoMessage(null);
+    try {
+      const nextCodes = [...(appliedCoupon?.codes ?? []), code];
+      const res = await validateCoupon({
+        codes: nextCodes,
+        totalMinor: primary.totalMinor,
+        currency: primary.currency,
+      });
+      setAppliedCoupon(res);
+      setPromoCode('');
+    } catch (err) {
+      setPromoMessage(err instanceof Error ? err.message : 'No active promotion matches that code.');
+    } finally {
+      setPromoApplying(false);
+    }
   }
 
   return (
@@ -413,19 +442,69 @@ function CartContent() {
                     type="text"
                     value={promoCode}
                     onChange={(e) => {
-                      setPromoCode(e.target.value);
+                      setPromoCode(e.target.value.toUpperCase());
                       if (promoMessage) setPromoMessage(null);
                     }}
                     placeholder="Enter promo code"
-                    className="h-9 flex-1 rounded-[6px] border border-[#d4d4d4] bg-white px-3 text-[13px] text-[#171717] focus:border-[#171717] focus:outline-none"
+                    className="h-9 flex-1 rounded-[6px] border border-[#d4d4d4] bg-white px-3 font-mono text-[13px] text-[#171717] placeholder:font-sans focus:border-[#171717] focus:outline-none"
                   />
-                  <Button type="submit" variant="secondary" className="h-9 px-3 text-[12.5px]">
+                  <Button type="submit" variant="secondary" loading={promoApplying} className="h-9 px-3 text-[12.5px]">
                     Apply
                   </Button>
                 </form>
               )}
               {promoMessage && (
-                <p className="mt-1.5 text-[12px] text-[#737373]">{promoMessage}</p>
+                <p className="mt-1.5 text-[12px] text-[#dc2626]">{promoMessage}</p>
+              )}
+              {appliedCoupon && appliedCoupon.applied.length > 0 && (
+                <div className="mt-2.5 space-y-1.5 border-t border-[#e5e5e5] pt-2.5">
+                  {appliedCoupon.applied.map((line) => (
+                    <div
+                      key={line.code}
+                      className="flex items-center justify-between gap-2 text-[12.5px] font-medium text-[#4d7c0f]"
+                    >
+                      <span className="flex items-center gap-1.5">
+                        <span className="font-mono">{line.code}</span>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const remaining = appliedCoupon.codes.filter((c) => c !== line.code);
+                            setPromoMessage(null);
+                            if (remaining.length === 0) {
+                              setAppliedCoupon(null);
+                              return;
+                            }
+                            const primary = totalsByCurrency[0];
+                            if (!primary) return;
+                            try {
+                              const res = await validateCoupon({
+                                codes: remaining,
+                                totalMinor: primary.totalMinor,
+                                currency: primary.currency,
+                              });
+                              setAppliedCoupon(res);
+                            } catch {
+                              setAppliedCoupon(null);
+                            }
+                          }}
+                          className="rounded px-1 text-[11px] text-[#737373] hover:bg-[#f4f4f5] hover:text-[#171717]"
+                          aria-label={`Remove coupon ${line.code}`}
+                        >
+                          ×
+                        </button>
+                      </span>
+                      <span className="font-mono tabular-nums">
+                        -{formatDisplayMoneyMinor(line.discountMinor, appliedCoupon.currency, displayCurrency)}
+                      </span>
+                    </div>
+                  ))}
+                  <div className="flex items-center justify-between pt-1 text-[13.5px] font-semibold text-[#171717]">
+                    <span>Discounted subtotal</span>
+                    <span className="font-mono tabular-nums text-[#4d7c0f]">
+                      {formatDisplayMoneyMinor(appliedCoupon.finalTotalMinor, appliedCoupon.currency, displayCurrency)}
+                    </span>
+                  </div>
+                </div>
               )}
             </div>
 

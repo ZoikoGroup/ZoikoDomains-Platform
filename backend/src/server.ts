@@ -97,6 +97,7 @@ async function main(): Promise<void> {
     paymentService,
     pricingService,
     domainDnsService,
+    emailService,
     store,
     registrar,
     forwardingService,

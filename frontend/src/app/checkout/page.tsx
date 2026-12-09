@@ -10,6 +10,7 @@ import {
   formatMoneyMinor,
   type AddonCatalogItemDto,
   type AddonKey,
+  type CouponValidationResultDto,
   type OrderDto,
   type QuoteDto,
 } from '@zoiko/shared';
@@ -29,6 +30,7 @@ import {
   getPaymentConfig,
   getQuote,
   setQuoteAddons,
+  validateCoupon,
 } from '@/lib/domain-api';
 
 function MultiCheckoutInner() {
@@ -36,6 +38,15 @@ function MultiCheckoutInner() {
   const params = useSearchParams();
   const rawQuotes = params.get('quotes') ?? '';
   const bulkJobId = params.get('bulkJob') ?? undefined;
+  const rawCoupons = params.get('coupons') ?? '';
+  const initialCouponCodes = useMemo(
+    () =>
+      rawCoupons
+        .split(',')
+        .map((s) => s.trim().toUpperCase())
+        .filter(Boolean),
+    [rawCoupons],
+  );
   const quoteIds = useMemo(
     () =>
       rawQuotes
@@ -110,6 +121,10 @@ function MultiCheckoutInner() {
   const [clientSecret, setClientSecret] = useState<string | null>(null);
   const [intentLoading, setIntentLoading] = useState(false);
   const [intentError, setIntentError] = useState<string | null>(null);
+  const [couponInput, setCouponInput] = useState('');
+  const [appliedCoupon, setAppliedCoupon] = useState<CouponValidationResultDto | null>(null);
+  const [couponError, setCouponError] = useState<string | null>(null);
+  const [couponApplying, setCouponApplying] = useState(false);
 
   const checkoutKeyRef = useRef(
     `chk-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
@@ -134,7 +149,7 @@ function MultiCheckoutInner() {
     );
 
     void Promise.all(quoteIds.map((id) => getQuote(id)))
-      .then((loaded) => {
+      .then(async (loaded) => {
         if (!active) return;
         setQuotes(loaded);
         const initialAutoRenew: Record<string, boolean> = {};
@@ -142,6 +157,17 @@ function MultiCheckoutInner() {
           initialAutoRenew[q.quoteId] = cartMap.get(q.domainName.toLowerCase()) ?? false;
         }
         setAutoRenewByQuote(initialAutoRenew);
+        if (initialCouponCodes.length > 0 && loaded.length > 0) {
+          try {
+            const res = await validateCoupon({
+              codes: initialCouponCodes,
+              quoteIds: loaded.map((q) => q.quoteId),
+            });
+            if (active) setAppliedCoupon(res);
+          } catch (err) {
+            if (active) setCouponError(err instanceof Error ? err.message : 'Unable to apply coupon');
+          }
+        }
       })
       .catch((err) => {
         if (!active) return;
@@ -175,6 +201,7 @@ function MultiCheckoutInner() {
         const intent = await createPaymentIntent({
           quoteIds: quotes.map((q) => q.quoteId),
           savePaymentMethod: anyAutoRenew,
+          ...(appliedCoupon ? { couponCodes: appliedCoupon.codes } : {}),
         });
         if (!active) return;
         setClientSecret(intent.clientSecret);
@@ -190,7 +217,7 @@ function MultiCheckoutInner() {
     return () => {
       active = false;
     };
-  }, [quotes, anyAutoRenew]);
+  }, [quotes, anyAutoRenew, appliedCoupon]);
 
   useEffect(() => {
     const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
@@ -258,6 +285,7 @@ function MultiCheckoutInner() {
           acceptedTerms: true,
           paymentIntentId,
           ...(bulkJobId ? { bulkJobId } : {}),
+          ...(appliedCoupon ? { couponCodes: appliedCoupon.codes } : {}),
         },
         checkoutKeyRef.current,
       );
@@ -378,10 +406,13 @@ function MultiCheckoutInner() {
 
   const mm = String(Math.floor(secondsLeft / 60)).padStart(2, '0');
   const ss = String(secondsLeft % 60).padStart(2, '0');
-  const formattedBilledTotal = totalsByCurrency
+  const effectiveTotals = appliedCoupon
+    ? [{ currency: appliedCoupon.currency, totalMinor: appliedCoupon.finalTotalMinor }]
+    : totalsByCurrency;
+  const formattedBilledTotal = effectiveTotals
     .map((t) => formatMoneyMinor(t.totalMinor, t.currency))
     .join(' + ');
-  const formattedTotal = totalsByCurrency
+  const formattedTotal = effectiveTotals
     .map((t) => formatDisplayMoneyMinor(t.totalMinor, t.currency, displayCurrency))
     .join(' + ');
 
@@ -614,6 +645,97 @@ function MultiCheckoutInner() {
               </React.Fragment>
             ))}
           </dl>
+
+          {/* Coupon Code */}
+          <div className="mt-4 border-t border-[#e5e5e5] pt-4">
+            <label htmlFor="checkout-coupon" className="block text-[12px] font-medium text-[#525252]">
+              Promo / Coupon Codes
+            </label>
+            <div className="mt-1.5 flex gap-2">
+              <input
+                id="checkout-coupon"
+                type="text"
+                value={couponInput}
+                onChange={(e) => setCouponInput(e.target.value.toUpperCase())}
+                disabled={couponApplying}
+                placeholder="Enter code"
+                className="h-9 min-w-0 flex-1 rounded-[8px] border border-[#d4d4d4] bg-white px-3 font-mono text-[13px] text-[#171717] placeholder:font-sans placeholder:text-[#a3a3a3]"
+              />
+              <Button
+                type="button"
+                variant="secondary"
+                loading={couponApplying}
+                onClick={async () => {
+                  const code = couponInput.trim().toUpperCase();
+                  if (!code) return;
+                  if (appliedCoupon?.codes.includes(code)) {
+                    setCouponError(`Coupon ${code} is already applied`);
+                    return;
+                  }
+                  setCouponError(null);
+                  setCouponApplying(true);
+                  try {
+                    const nextCodes = [...(appliedCoupon?.codes ?? []), code];
+                    const res = await validateCoupon({
+                      codes: nextCodes,
+                      quoteIds: quotes.map((q) => q.quoteId),
+                    });
+                    setAppliedCoupon(res);
+                    setCouponInput('');
+                  } catch (err) {
+                    setCouponError(err instanceof Error ? err.message : 'Invalid coupon code');
+                  } finally {
+                    setCouponApplying(false);
+                  }
+                }}
+                className="h-9 px-3 text-[12.5px]"
+              >
+                Apply
+              </Button>
+            </div>
+            {couponError && <p className="mt-1.5 text-[12px] text-[#dc2626]">{couponError}</p>}
+            {appliedCoupon && appliedCoupon.applied.length > 0 && (
+              <div className="mt-2.5 space-y-1.5">
+                {appliedCoupon.applied.map((line) => (
+                  <div
+                    key={line.code}
+                    className="flex items-center justify-between gap-2 text-[12.5px] font-medium text-[#4d7c0f]"
+                  >
+                    <span className="flex items-center gap-1.5">
+                      <span className="font-mono">{line.code}</span>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const remaining = appliedCoupon.codes.filter((c) => c !== line.code);
+                          setCouponError(null);
+                          if (remaining.length === 0) {
+                            setAppliedCoupon(null);
+                            return;
+                          }
+                          try {
+                            const res = await validateCoupon({
+                              codes: remaining,
+                              quoteIds: quotes.map((q) => q.quoteId),
+                            });
+                            setAppliedCoupon(res);
+                          } catch {
+                            setAppliedCoupon(null);
+                          }
+                        }}
+                        className="rounded px-1 text-[11px] text-[#737373] hover:bg-[#f4f4f5] hover:text-[#171717]"
+                        aria-label={`Remove coupon ${line.code}`}
+                      >
+                        ×
+                      </button>
+                    </span>
+                    <span className="font-mono tabular-nums">
+                      -{formatDisplayMoneyMinor(line.discountMinor, appliedCoupon.currency, displayCurrency)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
 
           <div className="mt-4 flex items-baseline justify-between gap-3 border-t border-[#e5e5e5] pt-4">
             <span className="text-[16px] font-semibold text-[#171717]">Total due today</span>

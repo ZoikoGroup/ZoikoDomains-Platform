@@ -78,12 +78,14 @@ export class DomainDnsService {
 
   private toWhiteLabelError(err: unknown, fallback: string): ProblemError {
     const raw = err instanceof Error ? err.message : fallback;
-    const clean = raw.replace(/openprovider/gi, 'registry');
+    const clean = raw
+      .replace(/openprovider|registrar\.eu|hosting\.eu|comodo|sectigo|name\.com/gi, 'Zoiko Domains')
+      .trim();
     if (clean.toLowerCase().includes('wpp contract is not signed')) {
       return new ProblemError(
         422,
         'PRIVACY_CONTRACT_REQUIRED',
-        'WHOIS privacy protection is not yet enabled on the reseller contract. Please accept the WPP addendum in your registrar account.',
+        'WHOIS privacy protection is currently unavailable for this domain ending.',
       );
     }
     return new ProblemError(422, 'DOMAIN_UPDATE_FAILED', clean || fallback);
@@ -196,6 +198,17 @@ export class DomainDnsService {
     },
   ): Promise<DomainRecord> {
     const current = await this.requireDomain(actor.tenantId, domainId);
+    if (
+      patch.registrarLock === false &&
+      current.transferLockUntil &&
+      new Date(current.transferLockUntil).getTime() > Date.now()
+    ) {
+      throw new ProblemError(
+        409,
+        'ICANN_60_DAY_TRANSFER_LOCK',
+        `Transfer lock cannot be disabled until ${new Date(current.transferLockUntil).toDateString()} due to the ICANN 60-day lock after a domain owner change.`,
+      );
+    }
     if (patch.privacyEnabled === true && !current.privacyEnabled) {
       if ((await isPrivacyAllowed(this.registrar, current.nameALabel)) === false) {
         throw new ProblemError(422, 'PRIVACY_NOT_SUPPORTED_FOR_TLD', privacyUnavailableReason(tldOf(current.nameALabel)));
@@ -259,19 +272,18 @@ export class DomainDnsService {
       });
     }
 
-    if (patch.registrarLock === false) {
-      void this.emailService
-        ?.sendSecurityAlertEmail({
-          userId: actor.userId,
-          to: actor.email,
-          name: actor.displayName,
-          domainName: updated.nameALabel,
-          actionTitle: 'Domain Lock Disabled',
-          summary: `Registrar transfer lock was disabled for ${updated.nameALabel}.`,
-          domainId,
-          eventKey: 'security.domain_unlocked',
-        })
-        .catch(() => undefined);
+    if (patch.registrarLock !== undefined && patch.registrarLock !== current.registrarLock) {
+      this.notifyDomainSecurityWithRegistrant({
+        actor,
+        registrants: [updated.contacts?.registrant],
+        domainName: updated.nameALabel,
+        actionTitle: patch.registrarLock ? 'Domain Lock Enabled' : 'Domain Lock Disabled',
+        summary: patch.registrarLock
+          ? `Registrar transfer lock was enabled for ${updated.nameALabel}.`
+          : `Registrar transfer lock was disabled for ${updated.nameALabel}.`,
+        domainId,
+        eventKey: patch.registrarLock ? 'security.domain_locked' : 'security.domain_unlocked',
+      });
     }
 
     return updated;
@@ -343,6 +355,18 @@ export class DomainDnsService {
           billing: input.billing ?? input.registrant,
         };
 
+    const prevReg = domain.contacts?.registrant;
+    const registrantChanged = prevReg
+      ? prevReg.firstName.trim().toLowerCase() !== input.registrant.firstName.trim().toLowerCase() ||
+        prevReg.lastName.trim().toLowerCase() !== input.registrant.lastName.trim().toLowerCase() ||
+        (prevReg.organization ?? '').trim().toLowerCase() !== (input.registrant.organization ?? '').trim().toLowerCase() ||
+        prevReg.email.trim().toLowerCase() !== input.registrant.email.trim().toLowerCase()
+      : input.registrant.email.trim().toLowerCase() !== actor.email.trim().toLowerCase();
+
+    const transferLockUntil = registrantChanged
+      ? new Date(Date.now() + 60 * 24 * 60 * 60 * 1000).toISOString()
+      : undefined;
+
     if (this.registrar.updateDomainContacts) {
       try {
         await this.registrar.updateDomainContacts(domain.nameALabel, contacts);
@@ -353,7 +377,14 @@ export class DomainDnsService {
       }
     }
 
-    const updated = await this.store.updateDomainSettings(actor.tenantId, domainId, { contacts });
+    if (registrantChanged) {
+      await this.syncDomainUpstreamSafely(domain.nameALabel, { locked: true });
+    }
+
+    const updated = await this.store.updateDomainSettings(actor.tenantId, domainId, {
+      contacts,
+      ...(registrantChanged ? { registrarLock: true, transferLockUntil } : {}),
+    });
     if (!updated) throw new ProblemError(404, 'DOMAIN_NOT_FOUND', 'Domain not found');
 
     await this.store.createDomainActivityLog({
@@ -363,26 +394,44 @@ export class DomainDnsService {
       actorEmail: actor.email,
       category: 'OWNERSHIP',
       action: 'OWNERSHIP_UPDATED',
-      summary: `Updated domain ownership contact (${input.registrant.firstName} ${input.registrant.lastName})`,
+      summary: registrantChanged
+        ? `Updated domain owner (${input.registrant.firstName} ${input.registrant.lastName}) — 60-day ICANN transfer lock applied`
+        : `Updated domain ownership contact (${input.registrant.firstName} ${input.registrant.lastName})`,
       detail: {
         registrantEmail: input.registrant.email,
         country: input.registrant.country,
         applyToAllRoles: input.applyToAllRoles,
+        ...(transferLockUntil ? { icann60DayLockApplied: true, transferLockUntil } : {}),
       },
     });
 
-    void this.emailService
-      ?.sendSecurityAlertEmail({
-        userId: actor.userId,
-        to: actor.email,
-        name: actor.displayName,
-        domainName: updated.nameALabel,
-        actionTitle: 'Domain Ownership Contact Updated',
-        summary: `Registrant or administrative contact details were updated for ${updated.nameALabel}.`,
-        domainId,
-        eventKey: 'security.ownership_changed',
-      })
-      .catch(() => undefined);
+    if (registrantChanged && transferLockUntil) {
+      const lockDateStr = new Date(transferLockUntil).toDateString();
+      await this.store.createNotification({
+        tenantId: actor.tenantId,
+        category: 'security',
+        title: `Domain owner changed: ${updated.nameALabel}`,
+        detail: `Registrant ownership details were updated. Per ICANN policy, a 60-day transfer lock is active until ${lockDateStr}.`,
+        targetRoute: `/domains/${domainId}`,
+        actionRequired: false,
+      });
+    }
+
+    const lockSummary = transferLockUntil
+      ? ` Per ICANN policy, a 60-day transfer lock is active until ${new Date(transferLockUntil).toDateString()}.`
+      : '';
+
+    this.notifyDomainSecurityWithRegistrant({
+      actor,
+      registrants: [domain.contacts?.registrant, input.registrant],
+      domainName: updated.nameALabel,
+      actionTitle: transferLockUntil
+        ? 'Domain Owner Changed (60-Day Transfer Lock Applied)'
+        : 'Domain Ownership Contact Updated',
+      summary: `Registrant or administrative contact details were updated for ${updated.nameALabel}.${lockSummary}`,
+      domainId,
+      eventKey: 'security.ownership_changed',
+    });
 
     return updated;
   }
@@ -793,18 +842,15 @@ export class DomainDnsService {
       summary: `Viewed EPP authorization code for ${domain.nameALabel}`,
       detail: {},
     });
-    void this.emailService
-      ?.sendSecurityAlertEmail({
-        userId: actor.userId,
-        to: actor.email,
-        name: actor.displayName,
-        domainName: domain.nameALabel,
-        actionTitle: 'EPP Authorization Code Viewed',
-        summary: `The EPP authorization (transfer) code for ${domain.nameALabel} was accessed.`,
-        domainId,
-        eventKey: 'security.auth_code_viewed',
-      })
-      .catch(() => undefined);
+    this.notifyDomainSecurityWithRegistrant({
+      actor,
+      registrants: [domain.contacts?.registrant],
+      domainName: domain.nameALabel,
+      actionTitle: 'EPP Authorization Code Viewed',
+      summary: `The EPP authorization (transfer) code for ${domain.nameALabel} was accessed.`,
+      domainId,
+      eventKey: 'security.auth_code_viewed',
+    });
     return authCode;
   }
 
@@ -842,18 +888,15 @@ export class DomainDnsService {
       summary: `Deleted domain ${domain.nameALabel} (moved to redemption/deleted state)`,
       detail: {},
     });
-    void this.emailService
-      ?.sendSecurityAlertEmail({
-        userId: actor.userId,
-        to: actor.email,
-        name: actor.displayName,
-        domainName: updated.nameALabel,
-        actionTitle: 'Domain Deletion Requested',
-        summary: `${updated.nameALabel} was marked for deletion / cancellation.`,
-        domainId,
-        eventKey: 'domain.deleted_restored',
-      })
-      .catch(() => undefined);
+    this.notifyDomainSecurityWithRegistrant({
+      actor,
+      registrants: [updated.contacts?.registrant],
+      domainName: updated.nameALabel,
+      actionTitle: 'Domain Deletion Requested',
+      summary: `${updated.nameALabel} was marked for deletion / cancellation.`,
+      domainId,
+      eventKey: 'domain.deleted_restored',
+    });
     return updated;
   }
 
@@ -886,18 +929,73 @@ export class DomainDnsService {
       summary: `Restored domain ${domain.nameALabel} to ACTIVE`,
       detail: { expiresAt },
     });
+    this.notifyDomainSecurityWithRegistrant({
+      actor,
+      registrants: [updated.contacts?.registrant],
+      domainName: updated.nameALabel,
+      actionTitle: 'Domain Restored',
+      summary: `${updated.nameALabel} was restored to active status.`,
+      domainId,
+      eventKey: 'domain.deleted_restored',
+    });
+    return updated;
+  }
+
+  /**
+   * Dispatches domain security notices to the account owner and, when the domain's saved
+   * registrant email differs from the owner email, sends a separate scoped copy to each
+   * distinct registrant contact (never combining recipients in a shared To/CC list).
+   */
+  private notifyDomainSecurityWithRegistrant(input: {
+    actor: AuthUser;
+    registrants: Array<{ email?: string; firstName?: string; lastName?: string } | undefined>;
+    domainName: string;
+    actionTitle: string;
+    summary: string;
+    domainId: string;
+    eventKey:
+      | 'security.domain_unlocked'
+      | 'security.domain_locked'
+      | 'security.auth_code_viewed'
+      | 'security.ownership_changed'
+      | 'domain.transfer_initiated'
+      | 'domain.deleted_restored';
+  }): void {
+    if (!this.emailService) return;
+
     void this.emailService
-      ?.sendSecurityAlertEmail({
-        userId: actor.userId,
-        to: actor.email,
-        name: actor.displayName,
-        domainName: updated.nameALabel,
-        actionTitle: 'Domain Restored',
-        summary: `${updated.nameALabel} was restored to active status.`,
-        domainId,
-        eventKey: 'domain.deleted_restored',
+      .sendSecurityAlertEmail({
+        userId: input.actor.userId,
+        to: input.actor.email,
+        name: input.actor.displayName,
+        domainName: input.domainName,
+        actionTitle: input.actionTitle,
+        summary: input.summary,
+        domainId: input.domainId,
+        eventKey: input.eventKey,
       })
       .catch(() => undefined);
-    return updated;
+
+    const seen = new Set<string>([input.actor.email.trim().toLowerCase()]);
+    for (const reg of input.registrants) {
+      const email = reg?.email?.trim();
+      if (!email) continue;
+      const key = email.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+
+      const regName = [reg?.firstName, reg?.lastName].filter(Boolean).join(' ').trim() || 'Domain Registrant';
+      void this.emailService
+        .sendSecurityAlertEmail({
+          to: email,
+          name: regName,
+          domainName: input.domainName,
+          actionTitle: input.actionTitle,
+          summary: input.summary,
+          domainId: input.domainId,
+          eventKey: input.eventKey,
+        })
+        .catch(() => undefined);
+    }
   }
 }

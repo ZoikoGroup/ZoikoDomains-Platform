@@ -7,12 +7,15 @@ import type {
   BulkJobStatus,
   AddonKey,
   AdminAuditLogDto,
+  AdminReportsDto,
   OrderAddonDto,
   OrderAddonStatus,
   QuoteAddonLineDto,
   UpdateAddonPricingRuleInput,
   AuthUser,
   ChildNameserverDto,
+  CouponDto,
+  CreateCouponInput,
   CreateSupportTicketInput,
   DnsHistoryEntryDto,
   DnsRecordDto,
@@ -22,6 +25,7 @@ import type {
   DomainActivityLogDto,
   DomainContactsDto,
   DomainRedirectDto,
+  EmailDeliveryHistoryItemDto,
   EmailPreferencesDto,
   NotificationDto,
   OAuthConnectionDto,
@@ -30,10 +34,13 @@ import type {
   OrderPaymentState,
   PricingRoundingMode,
   QuoteDto,
+  SiteTickerDto,
   SocialProvider,
   SupportTicketDto,
   TldPricingRuleDto,
+  UpdateCouponInput,
   UpdateEmailPreferencesInput,
+  UpdateSiteTickerInput,
 } from '@zoiko/shared';
 
 export type OperationState =
@@ -98,6 +105,7 @@ export interface DomainRecord {
   epoch: number | null;
   autoRenew: boolean;
   registrarLock: boolean;
+  transferLockUntil?: string | null;
   dnssecEnabled: boolean;
   privacyEnabled: boolean;
   nameservers?: string[];
@@ -137,6 +145,7 @@ export interface StoredUser extends AuthUser {
   passwordHash: string;
   role: 'customer' | 'admin';
   stripeCustomerId?: string | null;
+  registrarContactHandle?: string | null;
   totpSecret?: string | null;
   createdAt: string;
   updatedAt: string;
@@ -190,6 +199,7 @@ export interface UpdateUserPatch {
   twoFactorMethod?: 'authenticator' | 'sms' | null;
   role?: 'customer' | 'admin';
   stripeCustomerId?: string | null;
+  registrarContactHandle?: string | null;
   totpSecret?: string | null;
   username?: string | null;
   passwordUpdatedAt?: string | null;
@@ -257,6 +267,8 @@ export interface NewOrderInput {
   consentVersion: string;
   stripePaymentIntentId?: string | null;
   stripePaymentMethodId?: string | null;
+  couponCode?: string | null;
+  discountMinor?: number;
 }
 
 export interface NewNotificationInput {
@@ -310,6 +322,21 @@ export interface AutoRenewAttempt {
   attemptedAt: string;
 }
 
+export interface EmailOutboxItem {
+  outboxId: string;
+  userId: string | null;
+  recipient: string;
+  eventKey: string;
+  subject: string;
+  html: string;
+  text: string;
+  status: 'PENDING' | 'SENT' | 'DEAD_LETTER';
+  attempts: number;
+  maxAttempts: number;
+  nextAttemptAt: string;
+  lastError: string | null;
+}
+
 export interface Store {
   ensureAccount(acc: RegistrarAccountRecord): Promise<void>;
   findOperationByKey(tenantId: string, key: string): Promise<Operation | null>;
@@ -358,6 +385,7 @@ export interface Store {
     patch: {
       autoRenew?: boolean;
       registrarLock?: boolean;
+      transferLockUntil?: string | null;
       dnssecEnabled?: boolean;
       privacyEnabled?: boolean;
       nameservers?: string[];
@@ -587,6 +615,27 @@ export interface Store {
     providerId?: string | null;
     errorMessage?: string | null;
   }): Promise<void>;
+  listEmailDeliveries(userId: string, limit?: number): Promise<EmailDeliveryHistoryItemDto[]>;
+  enqueueEmailOutbox(input: {
+    userId?: string | null;
+    recipient: string;
+    eventKey: string;
+    subject: string;
+    html: string;
+    text: string;
+    lastError?: string | null;
+    nextAttemptAt?: string;
+    maxAttempts?: number;
+  }): Promise<EmailOutboxItem>;
+  listDueEmailOutbox(nowIso: string, limit?: number): Promise<EmailOutboxItem[]>;
+  markEmailOutboxSent(outboxId: string): Promise<void>;
+  rescheduleEmailOutbox(input: {
+    outboxId: string;
+    attempts: number;
+    nextAttemptAt: string;
+    lastError: string;
+    deadLetter: boolean;
+  }): Promise<void>;
   findOwnerEmailByTenant(tenantId: string): Promise<{ userId: string; email: string; displayName: string } | null>;
 
   // Support tickets
@@ -596,6 +645,25 @@ export interface Store {
     input: CreateSupportTicketInput,
   ): Promise<SupportTicketDto>;
   listSupportTickets(userId: string): Promise<SupportTicketDto[]>;
+  listAllSupportTickets(limit?: number): Promise<SupportTicketDto[]>;
+  updateSupportTicketStatus(
+    ticketId: string,
+    status: SupportTicketDto['status'],
+  ): Promise<(SupportTicketDto & { tenantId: string; userId: string }) | null>;
+
+  // Coupons
+  listCoupons(): Promise<CouponDto[]>;
+  getCouponByCode(code: string): Promise<CouponDto | null>;
+  createCoupon(input: CreateCouponInput & { createdByUserId?: string | null }): Promise<CouponDto>;
+  updateCoupon(couponId: string, patch: UpdateCouponInput): Promise<CouponDto | null>;
+  incrementCouponRedemption(code: string): Promise<boolean>;
+
+  // Site ticker
+  getSiteTicker(): Promise<SiteTickerDto>;
+  upsertSiteTicker(input: UpdateSiteTickerInput): Promise<SiteTickerDto>;
+
+  // Admin reports
+  getAdminReports(days?: number): Promise<AdminReportsDto>;
 }
 
 export interface NewBulkJobInput {
