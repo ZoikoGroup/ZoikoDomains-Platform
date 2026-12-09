@@ -199,7 +199,7 @@ describe('Coupon Code System (Admin + Checkout)', () => {
     const app = buildApp(domains, auth, { store, registrar, paymentService: payments });
 
     const admin = await createVerifiedUser(app, 'admin-cpn@zoikodomains.com', true);
-    await store.updateUser(admin.userId, { role: 'admin', twoFactorEnabled: true, twoFactorMethod: 'TOTP', totpSecret: 'JBSWY3DPEHPK3PXP' });
+    await store.updateUser(admin.userId, { role: 'admin', twoFactorEnabled: true, twoFactorMethod: 'authenticator', totpSecret: 'JBSWY3DPEHPK3PXP' });
     const customer = await createVerifiedUser(app, 'buyer-cpn@example.com', false);
 
     // Non-admin cannot create coupons

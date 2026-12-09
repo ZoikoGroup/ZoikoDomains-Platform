@@ -111,7 +111,7 @@ describe('Admin Reports (Revenue over time, Renewal rate, Top TLDs)', () => {
     const app = buildApp(domains, auth, { store, registrar, paymentService: payments });
 
     const admin = await createUser(app, 'rep-admin@zoikodomains.com', true);
-    await store.updateUser(admin.userId, { role: 'admin', twoFactorEnabled: true, twoFactorMethod: 'TOTP', totpSecret: 'JBSWY3DPEHPK3PXP' });
+    await store.updateUser(admin.userId, { role: 'admin', twoFactorEnabled: true, twoFactorMethod: 'authenticator', totpSecret: 'JBSWY3DPEHPK3PXP' });
     const customer = await createUser(app, 'rep-cust@example.com', false);
 
     // Non-admin blocked
