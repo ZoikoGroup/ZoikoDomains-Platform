@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 import { IBM_Plex_Sans, IBM_Plex_Mono } from 'next/font/google';
+import { ClientErrorTracker } from '@/components/ClientErrorTracker';
 import { DocumentTitle } from '@/components/DocumentTitle';
 import { SiteTickerBanner } from '@/components/SiteTickerBanner';
 import { ThemeProvider } from '@/components/ThemeProvider';
@@ -38,6 +39,7 @@ export default function RootLayout({
           }}
         />
         <ThemeProvider>
+          <ClientErrorTracker />
           <DocumentTitle />
           <SiteTickerBanner />
           {children}

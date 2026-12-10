@@ -843,7 +843,7 @@ export function ExtensionCatalog({ launchQuery }: ExtensionCatalogProps) {
 
           <div className="flex flex-wrap items-center gap-3">
             {/* Category */}
-            <div className="relative min-w-[175px]">
+            <div className="relative w-full sm:w-auto sm:min-w-[175px]">
               <select
                 aria-label="Filter extensions by category"
                 value={category}
@@ -881,7 +881,7 @@ export function ExtensionCatalog({ launchQuery }: ExtensionCatalogProps) {
             </label>
 
             {/* Sort by */}
-            <div className="relative min-w-[175px]">
+            <div className="relative w-full sm:w-auto sm:min-w-[175px]">
               <select
                 aria-label="Sort extensions"
                 value={sortBy}
@@ -1038,7 +1038,7 @@ export function ExtensionCatalog({ launchQuery }: ExtensionCatalogProps) {
           aria-modal="true"
           aria-labelledby="ext-detail-title"
         >
-          <div className="w-full max-w-[460px] rounded-[10px] border border-[#e5e5e5] bg-white p-6 shadow-[0_20px_50px_rgba(0,0,0,0.16)]">
+          <div className="max-h-[90vh] w-full max-w-[460px] overflow-y-auto rounded-[10px] border border-[#e5e5e5] bg-white p-5 shadow-[0_20px_50px_rgba(0,0,0,0.16)] sm:p-6">
             <div className="flex items-start justify-between gap-4 border-b border-[#eeeeee] pb-4">
               <div className="flex items-center gap-3">
                 <CategoryIcon category={detailsExt.category} />
@@ -1063,7 +1063,7 @@ export function ExtensionCatalog({ launchQuery }: ExtensionCatalogProps) {
               {detailsExt.description}
             </p>
 
-            <dl className="mt-4 grid grid-cols-3 gap-3 rounded-[8px] border border-[#e5e5e5] bg-[#fafafa] p-3.5">
+            <dl className="mt-4 grid grid-cols-1 gap-3 rounded-[8px] border border-[#e5e5e5] bg-[#fafafa] p-3.5 sm:grid-cols-3">
               <div>
                 <dt className="text-[11px] font-medium uppercase text-[#737373]">Registration</dt>
                 <dd className="mt-1 text-[15px] font-semibold tabular-nums text-[#171717]">

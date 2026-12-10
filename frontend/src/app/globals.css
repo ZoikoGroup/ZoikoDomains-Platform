@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 :root {
   /* Graphite light neutral ramp (unslop tokens) */
@@ -142,6 +143,8 @@ html.dark body {
 }
 
 html.dark .bg-\[\#fafafa\],
+html.dark .bg-\[\#f8f9fa\],
+html.dark .bg-\[\#f6f8f4\],
 html.dark .bg-\[\#f4f5f4\] {
   background-color: #11130f !important;
 }
@@ -152,15 +155,19 @@ html.dark .bg-white\/95 {
 }
 
 html.dark .bg-\[\#f4f4f5\],
+html.dark .bg-\[\#f4f5f7\],
+html.dark .bg-\[\#f3f5f0\],
 html.dark .bg-\[\#f8fafc\],
 html.dark .bg-\[\#eceff4\] {
   background-color: #22261e !important;
 }
 
 html.dark .bg-\[\#f4f9ec\],
+html.dark .bg-\[\#f1f8e6\],
 html.dark .bg-\[\#f4fbf8\],
-html.dark .bg-\[\#f7faf2\] {
-  background-color: rgba(101, 163, 13, 0.14) !important;
+html.dark .bg-\[\#f7faf2\],
+html.dark .bg-\[\#e7eedb\] {
+  background-color: rgba(101, 163, 13, 0.16) !important;
 }
 
 html.dark .bg-\[\#ecfccb\],
@@ -169,13 +176,16 @@ html.dark .bg-\[\#ecfccb\]\/70 {
 }
 
 html.dark .bg-\[\#fffbeb\],
-html.dark .bg-\[\#fefce8\] {
+html.dark .bg-\[\#fefce8\],
+html.dark .bg-\[\#fef9c3\],
+html.dark .bg-\[\#fef3c7\] {
   background-color: #272213 !important;
   border-color: rgba(245, 158, 11, 0.35) !important;
   color: #fde68a !important;
 }
 
-html.dark .text-\[\#713f12\] {
+html.dark .text-\[\#713f12\],
+html.dark .text-\[\#a16207\] {
   color: #fde68a !important;
 }
 
@@ -190,39 +200,68 @@ html.dark .hover\:bg-\[\#ecfccb\]\/40:hover {
 
 html.dark .text-\[\#171717\],
 html.dark .text-\[\#181a15\],
+html.dark .text-\[\#0e1a12\],
+html.dark .text-\[\#1e2a21\],
+html.dark .text-\[\#252820\],
 html.dark .text-\[\#334155\] {
   color: #f3f4f1 !important;
 }
 
 html.dark .bg-\[\#D8EC36\],
-html.dark .bg-\[\#D8EC36\] * {
+html.dark .bg-\[\#D8EC36\] *,
+html.dark .bg-\[\#cff104\],
+html.dark .bg-\[\#cff104\] * {
   color: #181a15 !important;
 }
 
 html.dark .text-\[\#525252\],
 html.dark .text-\[\#404040\],
+html.dark .text-\[\#4b564d\],
+html.dark .text-\[\#3c4a3f\],
 html.dark .text-\[\#525866\] {
   color: #b6bcb0 !important;
 }
 
 html.dark .text-\[\#737373\],
-html.dark .text-\[\#6b7280\] {
+html.dark .text-\[\#6b7280\],
+html.dark .text-\[\#9aa39b\] {
   color: #8b9185 !important;
 }
 
-html.dark .text-\[\#4d7c0f\] {
+html.dark .text-\[\#4d7c0f\],
+html.dark .text-\[\#2f6b12\],
+html.dark .text-\[\#22301f\],
+html.dark .text-\[\#3f6212\] {
   color: #bfe64a !important;
+}
+
+html.dark .text-\[\#dc2626\] {
+  color: #f87171 !important;
+}
+
+html.dark .bg-\[\#dc2626\]\/\[0\.05\] {
+  background-color: rgba(220, 38, 38, 0.14) !important;
+}
+
+html.dark .bg-\[\#e6eae3\],
+html.dark .bg-\[\#cdd3c8\] {
+  background-color: #2c3127 !important;
 }
 
 html.dark .border-\[\#e5e5e5\],
 html.dark .border-\[\#eeeeee\],
+html.dark .border-\[\#e6eae3\],
 html.dark .border-\[\#d4d4d4\],
 html.dark .border-\[\#d4d4d8\],
+html.dark .border-\[\#d5dad2\],
+html.dark .border-\[\#d9e8c5\],
 html.dark .border-\[\#f0f0f0\],
 html.dark .border-\[\#f4f4f5\] {
   border-color: #2c3127 !important;
 }
 
+html.dark .divide-\[\#e5e5e5\] > :not(:last-child),
+html.dark .divide-\[\#d5dad2\] > :not(:last-child),
 html.dark .divide-\[\#f4f4f5\] > :not(:last-child),
 html.dark .divide-\[\#f0f0f0\] > :not(:last-child) {
   border-color: #2c3127 !important;

@@ -12,23 +12,36 @@ const STATUS_STYLE: Record<AbuseReportStatus, string> = {
 };
 
 /** Abuse desk: public reports, open and law-enforcement ones first. */
-export function AbuseReportsPanel({ onNotice, onError }: { onNotice: (m: string) => void; onError: (m: string) => void }) {
+export function AbuseReportsPanel({
+  onNotice,
+  onError,
+  refreshTrigger,
+}: {
+  onNotice: (m: string) => void;
+  onError: (m: string) => void;
+  refreshTrigger?: number;
+}) {
   const [reports, setReports] = useState<AbuseReportDto[] | null>(null);
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
   const [filter, setFilter] = useState<'open' | 'all'>('open');
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (showNotice = false) => {
+    setRefreshing(true);
     try {
       setReports(await fetchAbuseReports());
+      if (showNotice) onNotice('Abuse reports refreshed.');
     } catch (err) {
       onError(err instanceof Error ? err.message : 'Unable to load abuse reports');
+    } finally {
+      setRefreshing(false);
     }
-  }, [onError]);
+  }, [onError, onNotice]);
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    void load(false);
+  }, [load, refreshTrigger]);
 
   async function setStatus(r: AbuseReportDto, status: AbuseReportStatus) {
     setBusyId(r.reportId);
@@ -62,13 +75,22 @@ export function AbuseReportsPanel({ onNotice, onError }: { onNotice: (m: string)
               key={f}
               type="button"
               onClick={() => setFilter(f)}
-              className={`rounded-[8px] border px-3 py-1.5 ${filter === f ? 'border-[#171717] bg-[#171717] text-white' : 'border-[#e5e5e5] bg-white'}`}
+              className={`rounded-[8px] border px-3 py-1.5 font-medium transition-colors cursor-pointer ${
+                filter === f
+                  ? 'border-[#D8EC36] bg-[#D8EC36] text-[#181a15]'
+                  : 'border-[#e5e5e5] bg-white text-[#525252] hover:bg-[#f4f4f5]'
+              }`}
             >
               {f === 'open' ? 'Needs action' : 'All'}
             </button>
           ))}
-          <button type="button" onClick={() => void load()} className="rounded-[8px] border border-[#e5e5e5] bg-white px-3 py-1.5">
-            Refresh
+          <button
+            type="button"
+            disabled={refreshing}
+            onClick={() => void load(true)}
+            className="rounded-[8px] border border-[#e5e5e5] bg-white px-3 py-1.5 font-medium text-[#171717] transition-colors hover:bg-[#f4f4f5] disabled:opacity-60 cursor-pointer"
+          >
+            {refreshing ? 'Refreshing…' : 'Refresh'}
           </button>
         </div>
       </div>

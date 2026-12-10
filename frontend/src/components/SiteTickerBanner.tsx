@@ -10,7 +10,7 @@ const API_BASE = process.env.NEXT_PUBLIC_API_URL
   : '/api/v1';
 
 const DISMISS_STORAGE_KEY = 'zoiko_ticker_dismissed';
-const HIDDEN_PATHS = new Set(['/login', '/admin/signin']);
+const HIDDEN_PATHS = new Set(['/login', '/admin/signin', '/signup', '/forgot-password', '/reset-password']);
 
 export function SiteTickerBanner() {
   const pathname = usePathname();

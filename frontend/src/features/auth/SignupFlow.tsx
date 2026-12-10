@@ -367,7 +367,7 @@ export function SignupFlow() {
         : '';
 
   return (
-    <AuthCard maxWidthClass={stage === 'details' ? 'max-w-[500px]' : 'max-w-[404px]'}>
+    <AuthCard maxWidthClass="max-w-[583px]">
       <StepProgressHeader
         label={STEP_LABELS[step]}
         step={step}
@@ -379,7 +379,7 @@ export function SignupFlow() {
       {/* STEP 1: Name and email */}
       {stage === 'identity' && (
         <form onSubmit={handleStep1Submit} noValidate>
-          <h1 className="text-[22px] font-medium leading-[1.2] tracking-[-0.015em] text-[#171717]">
+          <h1 className="text-[28px] font-extrabold leading-[1.12] tracking-[-0.02em] text-[#0e1a12] sm:text-[32px]">
             Create account
           </h1>
           <p className="mt-1 text-[13.5px] leading-[20px] text-[#525252]">
@@ -433,7 +433,7 @@ export function SignupFlow() {
           </div>
 
           <div className="mt-5">
-            <Button type="submit" variant="primary" fullWidth>
+            <Button type="submit" variant="primary" fullWidth className="font-bold">
               Continue
             </Button>
           </div>
@@ -442,7 +442,7 @@ export function SignupFlow() {
             Already have an account?{' '}
             <Link
               href="/login"
-              className="font-semibold text-[#4d7c0f] underline-offset-4 hover:underline"
+              className="font-bold italic text-[#4d7c0f] underline-offset-4 hover:underline"
             >
               Sign in
             </Link>
@@ -453,7 +453,7 @@ export function SignupFlow() {
       {/* STEP 2: Password */}
       {stage === 'password' && (
         <form onSubmit={handleStep2PasswordSubmit} noValidate>
-          <h1 className="text-[22px] font-medium leading-[1.2] tracking-[-0.015em] text-[#171717]">
+          <h1 className="text-[28px] font-extrabold leading-[1.12] tracking-[-0.02em] text-[#0e1a12] sm:text-[32px]">
             Create a password
           </h1>
           <p className="mt-1 text-[13.5px] leading-[20px] text-[#525252]">
@@ -536,7 +536,7 @@ export function SignupFlow() {
       {/* STEP 3: Profile, location, phone, address */}
       {stage === 'details' && (
         <form onSubmit={handleStep3DetailsSubmit} noValidate>
-          <h1 className="text-[20px] font-medium leading-[1.2] tracking-[-0.015em] text-[#171717]">
+          <h1 className="text-[28px] font-extrabold leading-[1.12] tracking-[-0.02em] text-[#0e1a12] sm:text-[32px]">
             Contact and billing details
           </h1>
           <p className="mt-1 text-[13px] leading-[18px] text-[#525252]">
@@ -574,7 +574,7 @@ export function SignupFlow() {
       {/* STEP 4: Email OTP Verification */}
       {stage === 'otp' && (
         <form onSubmit={handleStep4OtpSubmit} noValidate>
-          <h1 className="text-[20px] font-medium leading-[1.2] tracking-[-0.015em] text-[#171717]">
+          <h1 className="text-[28px] font-extrabold leading-[1.12] tracking-[-0.02em] text-[#0e1a12] sm:text-[32px]">
             Verify your email
           </h1>
           <p className="mt-1 text-[13px] leading-[18px] text-[#525252]">

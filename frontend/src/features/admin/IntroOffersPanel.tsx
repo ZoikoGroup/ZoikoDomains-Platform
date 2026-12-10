@@ -208,7 +208,8 @@ export function IntroOffersPanel({ onNotice, onError }: { onNotice: (m: string) 
                 </strong>
               )}
             </div>
-            <table className="mt-3 w-full text-left text-[12.5px]">
+            <div className="mt-3 overflow-x-auto">
+              <table className="w-full min-w-[480px] text-left text-[12.5px]">
               <thead>
                 <tr className="border-b border-[#e5e5e5] text-[11px] uppercase tracking-[0.05em] text-[#737373]">
                   <th className="py-1.5">Term</th>
@@ -229,7 +230,8 @@ export function IntroOffersPanel({ onNotice, onError }: { onNotice: (m: string) 
                   </tr>
                 ))}
               </tbody>
-            </table>
+              </table>
+            </div>
           </div>
         )}
       </div>
@@ -241,7 +243,8 @@ export function IntroOffersPanel({ onNotice, onError }: { onNotice: (m: string) 
         ) : offers.length === 0 ? (
           <p className="mt-2 text-[13px] text-[#737373]">No intro offers yet.</p>
         ) : (
-          <table className="mt-3 w-full text-left text-[13px]">
+          <div className="mt-3 overflow-x-auto">
+            <table className="w-full min-w-[640px] text-left text-[13px]">
             <thead>
               <tr className="border-b border-[#e5e5e5] text-[11px] uppercase tracking-[0.05em] text-[#737373]">
                 <th className="py-2">Extension</th>
@@ -276,7 +279,8 @@ export function IntroOffersPanel({ onNotice, onError }: { onNotice: (m: string) 
                 </tr>
               ))}
             </tbody>
-          </table>
+            </table>
+          </div>
         )}
       </div>
     </div>

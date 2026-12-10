@@ -20,6 +20,7 @@ import { PortalShell, usePortal } from '@/features/portal/PortalShell';
 import { AddonCommissionSection } from '@/features/admin/AddonCommissionSection';
 import { IntroOffersPanel } from '@/features/admin/IntroOffersPanel';
 import { AbuseReportsPanel } from '@/features/admin/AbuseReportsPanel';
+import { MonitoringPanel } from '@/features/admin/MonitoringPanel';
 import {
   createAdminCoupon,
   deleteAdminTicker,
@@ -43,7 +44,7 @@ import {
 } from '@/lib/admin-api';
 import type { ManagedDomainDto } from '@/lib/domain-api';
 
-type AdminTab = 'pricing' | 'coupons' | 'intro' | 'abuse' | 'ticker' | 'reports' | 'overview' | 'orders' | 'reconciliation' | 'directory' | 'audit';
+type AdminTab = 'pricing' | 'coupons' | 'intro' | 'abuse' | 'ticker' | 'reports' | 'overview' | 'orders' | 'reconciliation' | 'directory' | 'audit' | 'monitoring';
 
 function previewRetailMinor(
   wholesaleMinor: number,
@@ -94,8 +95,9 @@ function humanFulfillmentLabel(state: OrderDto['fulfillmentState']): string {
 
 function AdminConsoleContent() {
   const { user } = usePortal();
-  const [tab, setTab] = useState<AdminTab>('pricing');
+  const [tab, setTab] = useState<AdminTab>('overview');
   const [loading, setLoading] = useState(true);
+  const [refreshNonce, setRefreshNonce] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -186,6 +188,7 @@ function AdminConsoleContent() {
   const loadAll = useCallback(async () => {
     setLoading(true);
     setError(null);
+    setRefreshNonce((n) => n + 1);
     try {
       const [ov, pr, ord, cust, dom, logs, cpns, tkr, rep] = await Promise.all([
         fetchAdminOverview(),
@@ -409,14 +412,36 @@ function AdminConsoleContent() {
     }
   }
 
-  // Deep link from emails, e.g. /admin?tab=abuse
+  // Deep link from emails or sidebar, e.g. /admin?tab=abuse
   useEffect(() => {
-    const wanted = new URLSearchParams(window.location.search).get('tab');
-    if (wanted && tabs.some((t) => t.id === wanted)) setTab(wanted as AdminTab);
+    const syncFromUrl = () => {
+      const params = new URLSearchParams(window.location.search);
+      const wanted = params.get('tab');
+      if (wanted && tabs.some((t) => t.id === wanted)) setTab(wanted as AdminTab);
+      const q = params.get('q');
+      if (q !== null) setSearchQuery(q);
+    };
+    const onAdminTabEvent = (event: Event) => {
+      const detail = (event as CustomEvent<string | { tab?: string; q?: string }>).detail;
+      const tabId = typeof detail === 'string' ? detail : detail?.tab;
+      if (tabId && tabs.some((t) => t.id === tabId)) setTab(tabId as AdminTab);
+      if (typeof detail === 'object' && detail?.q !== undefined) {
+        setSearchQuery(detail.q);
+      }
+    };
+    syncFromUrl();
+    window.addEventListener('popstate', syncFromUrl);
+    window.addEventListener('zoiko-admin-tab', onAdminTabEvent);
+    return () => {
+      window.removeEventListener('popstate', syncFromUrl);
+      window.removeEventListener('zoiko-admin-tab', onAdminTabEvent);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
+    setNotice(null);
+    setError(null);
     if (tab === 'reconciliation' && !recon && !reconLoading) void runReconciliation();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab]);
@@ -433,6 +458,7 @@ function AdminConsoleContent() {
     { id: 'reconciliation', label: 'Reconciliation' },
     { id: 'directory', label: 'Customers & Domains' },
     { id: 'audit', label: 'Audit Log' },
+    { id: 'monitoring', label: 'Monitoring & Alerts' },
   ];
 
   return (
@@ -444,7 +470,7 @@ function AdminConsoleContent() {
             Admin Console · 2FA Verified
           </div>
           <h1 className="mt-2 text-[22px] font-semibold tracking-[-0.02em] text-[#171717]">
-            Pricing, Registrar & Order Controls
+            {tabs.find((t) => t.id === tab)?.label ?? 'Admin Console'}
           </h1>
         </div>
         <Button variant="secondary" onClick={() => void loadAll()} loading={loading} loadingText="Refreshing">
@@ -462,23 +488,6 @@ function AdminConsoleContent() {
           {notice}
         </div>
       )}
-
-      <div className="flex flex-wrap gap-2 border-b border-[#e5e5e5] pb-2">
-        {tabs.map((t) => (
-          <button
-            key={t.id}
-            type="button"
-            onClick={() => setTab(t.id)}
-            className={`cursor-pointer rounded-[6px] px-3.5 py-2 text-[13.5px] font-medium transition-colors ${
-              tab === t.id
-                ? 'bg-[#D8EC36] text-[#181a15]'
-                : 'bg-white text-[#525252] hover:bg-[#f4f4f5] hover:text-[#171717]'
-            }`}
-          >
-            {t.label}
-          </button>
-        ))}
-      </div>
 
       {tab === 'pricing' && (
         <div className="space-y-6">
@@ -763,7 +772,7 @@ function AdminConsoleContent() {
             </div>
 
             <div className="flex flex-wrap items-end gap-3">
-              <div className="min-w-[260px] flex-1">
+              <div className="w-full min-w-0 sm:min-w-[260px] sm:flex-1">
                 <Input
                   label="Expire Date & Time (optional)"
                   type="datetime-local"
@@ -1113,6 +1122,12 @@ function AdminConsoleContent() {
         </div>
       )}
 
+      {tab === 'overview' && !overview && loading && (
+        <div className="rounded-[10px] border border-[#e5e5e5] bg-white p-6 text-[13px] text-[#737373]">
+          Loading overview metrics…
+        </div>
+      )}
+
       {tab === 'overview' && overview && (
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           <div className="rounded-[10px] border border-[#e5e5e5] bg-white p-5">
@@ -1404,7 +1419,8 @@ function AdminConsoleContent() {
       )}
 
       {tab === 'intro' && <IntroOffersPanel onNotice={setNotice} onError={setError} />}
-      {tab === 'abuse' && <AbuseReportsPanel onNotice={setNotice} onError={setError} />}
+      {tab === 'abuse' && <AbuseReportsPanel onNotice={setNotice} onError={setError} refreshTrigger={refreshNonce} />}
+      {tab === 'monitoring' && <MonitoringPanel onNotice={setNotice} onError={setError} refreshTrigger={refreshNonce} />}
 
       {tab === 'coupons' && (
         <div className="space-y-6">

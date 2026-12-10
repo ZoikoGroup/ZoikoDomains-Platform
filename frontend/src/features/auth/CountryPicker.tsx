@@ -169,7 +169,7 @@ export function CountryPicker({
       {open && (
         <div
           className={`absolute left-0 top-full z-50 mt-1.5 overflow-hidden rounded-[8px] border border-[#e5e5e5] bg-white shadow-[0_8px_24px_rgba(0,0,0,0.08)] ${
-            mode === 'dial' ? 'w-[280px]' : 'w-full min-w-[260px]'
+            mode === 'dial' ? 'w-[280px] max-w-[calc(100vw-3rem)]' : 'w-full sm:min-w-[260px]'
           }`}
         >
           <div className="flex items-center gap-2 border-b border-[#e5e5e5] px-3 py-2">
