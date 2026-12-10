@@ -1,0 +1,58 @@
+# Runs on the app VM in /opt/zoiko (next to .env and Caddyfile). Jenkins copies this file and the
+# Caddyfile there on every deploy and sets REGISTRY and TAG.
+name: zoiko
+
+services:
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on: [web, api]
+
+  web:
+    image: ${REGISTRY}/web:${TAG}
+    restart: unless-stopped
+    init: true
+    environment:
+      NODE_ENV: production
+      BACKEND_INTERNAL_URL: http://api:3000
+
+  api:
+    image: ${REGISTRY}/api:${TAG}
+    restart: unless-stopped
+    init: true
+    env_file: ./.env
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: "3000"
+      # Forwarding/parked-page server: reachable only on the compose network (Caddy proxies to it).
+      FORWARDING_HOST: 0.0.0.0
+      FORWARDING_PORT: "3080"
+      # Trust X-Forwarded-For from Caddy and the web container only (the subnet below).
+      TRUST_PROXY: 172.28.0.0/24
+
+  # One-off: docker compose --profile tools run --rm migrate
+  migrate:
+    image: ${REGISTRY}/api:${TAG}
+    profiles: [tools]
+    env_file: ./.env
+    working_dir: /app
+    command: ["/app/node_modules/.bin/tsx", "database/scripts/migrate.ts"]
+
+volumes:
+  caddy_data:
+  caddy_config:
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24
