@@ -16,6 +16,8 @@ const schema = z.object({
   OPENPROVIDER_USERNAME: z.string().optional(),
   OPENPROVIDER_PASSWORD: z.string().optional(),
   OPENPROVIDER_API_URL: z.string().url().default('https://api.sandbox.openprovider.nl/v1'),
+  /** Must be "true" to use the LIVE Openprovider API (real domains, real wallet). Off by default. */
+  OPENPROVIDER_ALLOW_LIVE: z.preprocess((v) => String(v ?? '').trim().toLowerCase() === 'true', z.boolean()),
   OPENPROVIDER_DEFAULT_HANDLE: z.string().optional(),
   /** Openprovider nameserver group used at registration (dns-zoiko once Zoiko's own DNS is live). */
   OPENPROVIDER_NS_GROUP: z.string().trim().min(1).default('dns-openprovider'),
@@ -114,7 +116,50 @@ if (config.NODE_ENV === 'production') {
   );
 }
 
-// Safety guard: the prototype must never talk to the production registrar API.
-if (config.REGISTRAR_ADAPTER === 'openprovider' && !config.OPENPROVIDER_API_URL.includes('api.sandbox.openprovider.nl')) {
-  throw new Error('Refusing to start: OPENPROVIDER_API_URL must be the sandbox (api.sandbox.openprovider.nl) in this prototype.');
+// Safety guard: the live registrar (real domains, real money) needs an explicit switch.
+const registrarProblem = registrarTargetProblem({
+  adapter: config.REGISTRAR_ADAPTER,
+  apiUrl: config.OPENPROVIDER_API_URL,
+  allowLive: config.OPENPROVIDER_ALLOW_LIVE,
+});
+if (registrarProblem) throw new Error(`Refusing to start: ${registrarProblem}`);
+if (config.REGISTRAR_ADAPTER === 'openprovider' && isLiveOpenproviderUrl(config.OPENPROVIDER_API_URL)) {
+  console.warn('[config] LIVE Openprovider API in use: registrations are real and charged to the reseller wallet.');
+}
+
+// Function declarations (hoisted): the guard above calls these before this point is reached.
+function hosts() {
+  return { SANDBOX_HOST: 'api.sandbox.openprovider.nl', LIVE_HOST: 'api.openprovider.eu' };
+}
+
+export function isLiveOpenproviderUrl(apiUrl: string): boolean {
+  try {
+    return new URL(apiUrl).host === hosts().LIVE_HOST;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Why the configured registrar target is not allowed, or null when it is.
+ * Sandbox is always allowed. Live needs OPENPROVIDER_ALLOW_LIVE=true and the exact official host,
+ * so a typo or a stray URL can never send real orders anywhere.
+ */
+export function registrarTargetProblem(input: { adapter: string; apiUrl: string; allowLive: boolean }): string | null {
+  if (input.adapter !== 'openprovider') return null;
+  const { SANDBOX_HOST, LIVE_HOST } = hosts();
+  let host = '';
+  try {
+    host = new URL(input.apiUrl).host;
+  } catch {
+    return 'OPENPROVIDER_API_URL is not a valid URL.';
+  }
+  if (host === SANDBOX_HOST) return null;
+  if (host !== LIVE_HOST) {
+    return `OPENPROVIDER_API_URL must be https://${SANDBOX_HOST}/v1 (sandbox) or https://${LIVE_HOST}/v1 (live).`;
+  }
+  if (!input.allowLive) {
+    return 'OPENPROVIDER_API_URL is the LIVE API but OPENPROVIDER_ALLOW_LIVE is not "true". Set it deliberately to go live.';
+  }
+  return null;
 }
