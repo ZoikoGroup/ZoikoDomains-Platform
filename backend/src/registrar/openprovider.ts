@@ -71,11 +71,12 @@ interface OpDomain {
 const TOKEN_TTL_MS = 40 * 60 * 60 * 1000;
 
 /**
- * Openprovider REST API v1 adapter (sandbox only in this prototype).
+ * Openprovider REST API v1 adapter (sandbox, or live when explicitly enabled in config).
  * Legal sponsor of record is Hosting Concepts B.V. d/b/a Openprovider (IANA ID 1647).
  */
 export class OpenproviderAdapter implements RegistrarAdapter {
-  readonly accountId = 'openprovider-sandbox';
+  /** Kept separate so sandbox records in the database are never mistaken for live ones. */
+  readonly accountId: string;
   readonly sponsorId = 'iana:1647';
 
   private readonly baseUrl: string;
@@ -89,6 +90,7 @@ export class OpenproviderAdapter implements RegistrarAdapter {
 
   constructor(private readonly opts: OpenproviderOptions) {
     this.baseUrl = opts.baseUrl.replace(/\/+$/, '');
+    this.accountId = this.baseUrl.includes('sandbox') ? 'openprovider-sandbox' : 'openprovider-live';
     this.nsGroup = opts.nsGroup ?? 'dns-openprovider';
     this.timeoutMs = opts.timeoutMs ?? 25_000;
     this.fetchFn = opts.fetchFn ?? fetch;

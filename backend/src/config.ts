@@ -1,4 +1,5 @@
 import { config as loadEnv } from 'dotenv';
+import { isLiveOpenproviderUrl, registrarTargetProblem } from './registrar/target.js';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
@@ -16,6 +17,8 @@ const schema = z.object({
   OPENPROVIDER_USERNAME: z.string().optional(),
   OPENPROVIDER_PASSWORD: z.string().optional(),
   OPENPROVIDER_API_URL: z.string().url().default('https://api.sandbox.openprovider.nl/v1'),
+  /** Must be "true" to use the LIVE Openprovider API (real domains, real wallet). Off by default. */
+  OPENPROVIDER_ALLOW_LIVE: z.preprocess((v) => String(v ?? '').trim().toLowerCase() === 'true', z.boolean()),
   OPENPROVIDER_DEFAULT_HANDLE: z.string().optional(),
   /** Openprovider nameserver group used at registration (dns-zoiko once Zoiko's own DNS is live). */
   OPENPROVIDER_NS_GROUP: z.string().trim().min(1).default('dns-openprovider'),
@@ -114,7 +117,15 @@ if (config.NODE_ENV === 'production') {
   );
 }
 
-// Safety guard: the prototype must never talk to the production registrar API.
-if (config.REGISTRAR_ADAPTER === 'openprovider' && !config.OPENPROVIDER_API_URL.includes('api.sandbox.openprovider.nl')) {
-  throw new Error('Refusing to start: OPENPROVIDER_API_URL must be the sandbox (api.sandbox.openprovider.nl) in this prototype.');
+// Safety guard: the live registrar (real domains, real money) needs an explicit switch.
+// (registrarTargetProblem / isLiveOpenproviderUrl live in registrar/target.ts, imported at the top.)
+const registrarProblem = registrarTargetProblem({
+  adapter: config.REGISTRAR_ADAPTER,
+  apiUrl: config.OPENPROVIDER_API_URL,
+  allowLive: config.OPENPROVIDER_ALLOW_LIVE,
+});
+if (registrarProblem) throw new Error(`Refusing to start: ${registrarProblem}`);
+if (config.REGISTRAR_ADAPTER === 'openprovider' && isLiveOpenproviderUrl(config.OPENPROVIDER_API_URL)) {
+  console.warn('[config] LIVE Openprovider API in use: registrations are real and charged to the reseller wallet.');
 }
+
