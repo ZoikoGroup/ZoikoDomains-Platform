@@ -376,7 +376,7 @@ export class MemoryStore implements Store {
       transferLockUntil: null,
       dnssecEnabled: false,
       privacyEnabled: false,
-      nameservers: ['ns1.zoikodomains.com', 'ns2.zoikodomains.com'],
+      nameservers: [],
       contacts: {},
       dnssecDsRecords: [],
     });

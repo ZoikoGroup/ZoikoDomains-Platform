@@ -368,9 +368,11 @@ function DomainDetailContent() {
               </Link>
             </div>
             <ul className="mt-2 space-y-1 text-[13.5px] text-[#525252]">
-              {(domain.nameservers ?? ['ns1.zoikodomains.com', 'ns2.zoikodomains.com']).map((ns) => (
-                <li key={ns}>{ns}</li>
-              ))}
+              {domain.nameservers && domain.nameservers.length > 0 ? (
+                domain.nameservers.map((ns) => <li key={ns}>{ns}</li>)
+              ) : (
+                <li>Zoiko DNS (default)</li>
+              )}
             </ul>
           </div>
 

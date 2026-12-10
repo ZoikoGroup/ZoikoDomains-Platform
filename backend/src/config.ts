@@ -17,6 +17,10 @@ const schema = z.object({
   OPENPROVIDER_PASSWORD: z.string().optional(),
   OPENPROVIDER_API_URL: z.string().url().default('https://api.sandbox.openprovider.nl/v1'),
   OPENPROVIDER_DEFAULT_HANDLE: z.string().optional(),
+  /** Openprovider nameserver group used at registration (dns-zoiko once Zoiko's own DNS is live). */
+  OPENPROVIDER_NS_GROUP: z.string().trim().min(1).default('dns-openprovider'),
+  /** "Zoiko default" nameservers (comma separated). Read by domain/nameservers.ts; defaults to the registrar's. */
+  DEFAULT_NAMESERVERS: z.string().optional(),
   STRIPE_SECRET_KEY: z.string().optional(),
   STRIPE_WEBHOOK_SECRET: z.string().optional(),
   NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: z.string().optional(),

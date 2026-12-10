@@ -1,3 +1,4 @@
+import { presentNameservers } from '../domain/nameservers.js';
 import { randomUUID } from 'node:crypto';
 import { openSecret, sealSecret } from '../services/secret-box.js';
 import type pg from 'pg';
@@ -2573,9 +2574,8 @@ function mapDomain(row: Record<string, unknown>): DomainRecord {
     transferLockUntil: row.transfer_lock_until ? new Date(row.transfer_lock_until as string).toISOString() : null,
     dnssecEnabled: Boolean(row.dnssec_enabled),
     privacyEnabled: Boolean(row.privacy_enabled),
-    nameservers: Array.isArray(row.nameservers)
-      ? (row.nameservers as string[])
-      : ['ns1.zoikodomains.com', 'ns2.zoikodomains.com'],
+    // [] = Zoiko default nameservers (the registrar's hostnames are never shown to customers).
+    nameservers: Array.isArray(row.nameservers) ? presentNameservers(row.nameservers as string[]) : [],
     contacts: (row.contacts as DomainContactsDto | null) ?? {},
     dnssecDsRecords: Array.isArray(row.dnssec_ds_records) ? (row.dnssec_ds_records as DnssecDsRecordDto[]) : [],
   };

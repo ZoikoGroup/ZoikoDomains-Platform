@@ -93,6 +93,21 @@ describe('White-labeled DNS, Domain Management & Immutable Activity Logs', () =>
     expect(nsRes.statusCode).toBe(200);
     expect(nsRes.json().domain.nameservers).toEqual(['ns1.custom.com', 'ns2.custom.com']);
 
+    // "Zoiko default" must be nameservers that really serve the zone (the registrar's until
+    // Zoiko runs its own DNS), never ns1/ns2.zoikodomains.com while those serve nothing.
+    const nsResetRes = await app.inject({
+      method: 'PUT',
+      url: `/v1/domains/${owner.domainId}/nameservers`,
+      headers: { cookie: owner.cookie },
+      payload: { mode: 'ZOIKO_DEFAULT' },
+    });
+    expect(nsResetRes.statusCode).toBe(200);
+    // Stored and shown as [] = "Zoiko DNS (default)": the registrar's hostnames never reach customers.
+    expect(nsResetRes.json().domain.nameservers).toEqual([]);
+    const nsBundleRes = await app.inject({ method: 'GET', url: `/v1/domains/${owner.domainId}/management`, headers: { cookie: owner.cookie } });
+    expect(nsBundleRes.json().domain.nameservers).toEqual([]);
+    expect(nsBundleRes.body.toLowerCase()).not.toContain('openprovider');
+
     // 2. Ownership contacts
     const contactRes = await app.inject({
       method: 'PUT',
