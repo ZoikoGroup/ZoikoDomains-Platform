@@ -1434,6 +1434,33 @@ export class EmailService {
     });
   }
 
+  /** Operational uptime or error alert sent to ops/admin recipients. */
+  async sendSystemAlert(input: {
+    to: string;
+    subject: string;
+    detail: string;
+  }): Promise<void> {
+    const html = this.renderZoikoEmailLayout({
+      layout: 'L6',
+      preheader: input.subject,
+      heading: input.subject,
+      bodyHtml: `<p style="margin:0;white-space:pre-wrap;">${esc(input.detail)}</p>`,
+      details: [
+        { label: 'Time (UTC)', value: new Date().toISOString(), mono: true },
+      ],
+      ctaLabel: 'Open Monitoring',
+      ctaUrl: `${this.appUrl}/admin?tab=monitoring`,
+    });
+    await this.dispatch({
+      userId: null,
+      to: input.to,
+      eventKey: 'incident.notice',
+      subject: input.subject,
+      html,
+      text: `${input.subject}\n\n${input.detail}`,
+    });
+  }
+
   /** Incident, legal, or support ticket resolution notice using L6 layout. */
   async sendIncidentOrTicketNoticeEmail(input: {
     to: string;
