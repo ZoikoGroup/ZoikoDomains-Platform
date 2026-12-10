@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isLiveOpenproviderUrl, registrarTargetProblem } from '../src/config.js';
+import { isLiveOpenproviderUrl, registrarTargetProblem } from '../src/registrar/target.js';
 
 const SANDBOX = 'https://api.sandbox.openprovider.nl/v1';
 const LIVE = 'https://api.openprovider.eu/v1';
