@@ -15,6 +15,7 @@ export function createRegistrar(): RegistrarAdapter {
         username: config.OPENPROVIDER_USERNAME,
         password: config.OPENPROVIDER_PASSWORD,
         defaultHandle: config.OPENPROVIDER_DEFAULT_HANDLE,
+        nsGroup: config.OPENPROVIDER_NS_GROUP,
       });
     }
     case 'fake':

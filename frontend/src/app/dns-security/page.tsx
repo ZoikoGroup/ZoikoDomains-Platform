@@ -49,7 +49,7 @@ function DnsSecurityInner() {
 
   // Forms
   const [nsMode, setNsMode] = useState<'ZOIKO_DEFAULT' | 'CUSTOM'>('ZOIKO_DEFAULT');
-  const [nsText, setNsText] = useState('ns1.zoikodomains.com\nns2.zoikodomains.com');
+  const [nsText, setNsText] = useState('');
   const [recType, setRecType] = useState<DnsRecordType>('A');
   const [recName, setRecName] = useState('@');
   const [recValue, setRecValue] = useState('');
@@ -99,9 +99,9 @@ function DnsSecurityInner() {
     try {
       const data = await getDomainManagementBundle(domainId);
       setBundle(data);
-      const ns = data.domain.nameservers ?? ['ns1.zoikodomains.com', 'ns2.zoikodomains.com'];
-      const isDefault = ns.length === 2 && ns[0] === 'ns1.zoikodomains.com' && ns[1] === 'ns2.zoikodomains.com';
-      setNsMode(isDefault ? 'ZOIKO_DEFAULT' : 'CUSTOM');
+      // An empty list means the domain uses Zoiko's default nameservers.
+      const ns = data.domain.nameservers ?? [];
+      setNsMode(ns.length === 0 ? 'ZOIKO_DEFAULT' : 'CUSTOM');
       setNsText(ns.join('\n'));
     } catch (err) {
       notify({ type: 'error', message: err instanceof Error ? err.message : 'Unable to load DNS configuration' });
@@ -346,7 +346,7 @@ function DnsSecurityInner() {
                     checked={nsMode === 'ZOIKO_DEFAULT'}
                     onChange={() => {
                       setNsMode('ZOIKO_DEFAULT');
-                      setNsText('ns1.zoikodomains.com\nns2.zoikodomains.com');
+                      setNsText('');
                     }}
                   />
                   Zoiko Default Nameservers

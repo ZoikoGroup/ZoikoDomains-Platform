@@ -22,8 +22,8 @@ import type { EmailService } from './email-service.js';
 import { ProblemError } from './errors.js';
 import { dnsRecordProblem } from '../domain/dns-validation.js';
 import { isPrivacyAllowed, privacyUnavailableReason, tldOf } from '../domain/addons.js';
+import { defaultNameservers, presentNameservers } from '../domain/nameservers.js';
 
-export const ZOIKO_DEFAULT_NAMESERVERS = ['ns1.zoikodomains.com', 'ns2.zoikodomains.com'];
 
 export interface DomainManagementBundle {
   domain: DomainRecord;
@@ -138,7 +138,7 @@ export class DomainDnsService {
             registrarLock: live.locked,
             privacyEnabled: live.privacyEnabled,
             dnssecEnabled: live.dnssecEnabled,
-            ...(live.nameservers.length >= 2 ? { nameservers: live.nameservers } : {}),
+            ...(live.nameservers.length >= 2 ? { nameservers: presentNameservers(live.nameservers) } : {}),
           });
           if (updated) domain = updated;
 
@@ -295,10 +295,11 @@ export class DomainDnsService {
     input: UpdateNameserversInput,
   ): Promise<DomainRecord> {
     const domain = await this.requireDomain(actor.tenantId, domainId);
-    const nextNs =
-      input.mode === 'ZOIKO_DEFAULT'
-        ? [...ZOIKO_DEFAULT_NAMESERVERS]
-        : [...new Set((input.nameservers ?? []).map((n) => n.trim().toLowerCase()))];
+    const useDefault = input.mode === 'ZOIKO_DEFAULT';
+    // Default = nameservers that really serve the zone; stored as [] so customers see "Zoiko DNS".
+    const nextNs = useDefault
+      ? defaultNameservers()
+      : [...new Set((input.nameservers ?? []).map((n) => n.trim().toLowerCase()))];
 
     if (nextNs.length < 2) {
       throw new ProblemError(422, 'INVALID_NAMESERVERS', 'Provide at least 2 distinct nameservers');
@@ -306,7 +307,7 @@ export class DomainDnsService {
 
     await this.syncDomainUpstreamSafely(domain.nameALabel, { nameservers: nextNs });
     const updated = await this.store.updateDomainSettings(actor.tenantId, domainId, {
-      nameservers: nextNs,
+      nameservers: useDefault ? [] : presentNameservers(nextNs),
     });
     if (!updated) throw new ProblemError(404, 'DOMAIN_NOT_FOUND', 'Domain not found');
 
@@ -317,8 +318,8 @@ export class DomainDnsService {
       actorEmail: actor.email,
       category: 'NAMESERVERS',
       action: 'NAMESERVERS_UPDATED',
-      summary: `Updated nameservers to ${nextNs.join(', ')}`,
-      detail: { mode: input.mode, previous: domain.nameservers ?? [], next: nextNs },
+      summary: useDefault ? 'Switched to Zoiko default nameservers' : `Updated nameservers to ${nextNs.join(', ')}`,
+      detail: { mode: input.mode, previous: domain.nameservers ?? [], next: useDefault ? [] : nextNs },
     });
 
     void this.emailService

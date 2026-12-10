@@ -17,7 +17,7 @@
 
 ### Remaining (Pre-Launch)
 - [ ] Sign registry contracts under **Account → Contracts** for priority TLDs you sell (`.com`, `.net`, `.org`, `.io`, `.co`, `.ai`, `.app`, `.dev`, `.in`, `.uk`, `.eu`)
-- [ ] Request Openprovider support to switch live account currency from **GBP (£)** to **USD ($)** before funding
+- [x] Live account currency switched from **GBP (£)** to **USD ($)** (2026-12-10)
 - [ ] Codebase: Create per-customer contact handles (`POST /customers`) and clean default DNS records on registration
 
 ### Deferred / Post-GCP Deployment (Marked Later)
