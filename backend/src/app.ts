@@ -3,6 +3,7 @@ import { introRequiredYears, maxDiscountMinor, minimumChargeMinor } from './doma
 import { resolveVisitorGeo } from './services/geo.js';
 import { DnsTemplateService } from './services/dns-template-service.js';
 import type { ForwardingService } from './services/forwarding-service.js';
+import type { MonitoringService } from './services/monitoring-service.js';
 import { BulkService } from './services/bulk-service.js';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import {
@@ -202,6 +203,8 @@ export function buildApp(
     invoiceService?: InvoiceService;
     /** Inbox alerted about public abuse reports. */
     abuseEmail?: string;
+    /** Uptime monitoring & error tracking service. */
+    monitoringService?: MonitoringService;
   } = {},
 ): FastifyInstance {
   const isProd = opts.isProduction ?? process.env.NODE_ENV === 'production';
@@ -212,6 +215,7 @@ export function buildApp(
   const adminStore = opts.store;
   const registrar = opts.registrar;
   const forwarding = opts.forwardingService;
+  const monitoringService = opts.monitoringService;
   const allowedOrigins = new Set((opts.allowedOrigins ?? []).map((o) => o.replace(/\/$/, '').toLowerCase()));
   const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
   const bulkService = opts.store ? new BulkService(opts.store, service, domainDnsService) : undefined;
@@ -260,6 +264,9 @@ export function buildApp(
     }
     if (path === '/v1/abuse-reports') {
       return { bucket: 'abuse-reports', limit: 5, windowMs: 10 * 60_000 };
+    }
+    if (path === '/v1/monitoring/client-errors') {
+      return { bucket: 'client-errors', limit: 30, windowMs: 60_000 };
     }
     if (path === '/v1/domains/availability') {
       return { bucket: 'availability', limit: 120, windowMs: 60_000 };
@@ -357,6 +364,13 @@ export function buildApp(
       });
     }
     req.log.error(err);
+    monitoringService?.captureError({
+      source: 'backend',
+      route: req.url,
+      message: err instanceof Error ? err.message : String(err),
+      statusCode: 500,
+      stack: err instanceof Error ? err.stack : null,
+    });
     return reply.status(500).type('application/problem+json').send({
       type: 'about:blank',
       title: 'INTERNAL_ERROR',
@@ -402,6 +416,37 @@ export function buildApp(
 
   app.get('/health', async () => ({ status: 'ok' }));
   app.get('/v1/health', async () => ({ status: 'ok' }));
+
+  app.get('/v1/health/ready', async (_req, reply) => {
+    try {
+      if (adminStore) {
+        await adminStore.listPricingRules();
+      } else {
+        await service.listOrders('__ready_probe__');
+      }
+      return { status: 'ready', db: 'ok' };
+    } catch {
+      return reply.status(503).send({ status: 'not_ready', db: 'error' });
+    }
+  });
+
+  app.post('/v1/monitoring/client-errors', async (req, reply) => {
+    const body = z
+      .object({
+        route: z.string().trim().min(1).max(200),
+        message: z.string().trim().min(1).max(500),
+        stack: z.string().max(2000).optional(),
+      })
+      .parse(req.body);
+    monitoringService?.captureError({
+      source: 'frontend',
+      route: body.route,
+      message: body.message,
+      statusCode: null,
+      stack: body.stack ?? null,
+    });
+    return reply.status(202).send({ accepted: true });
+  });
 
   const statusHistory: Array<{
     checkedAt: string;
@@ -2142,6 +2187,42 @@ export function buildApp(
       detail: { status: body.status, domain: report.domainName },
     });
     return { report };
+  });
+
+  /** Admin monitoring: uptime probes, tracked errors, and alert dispatches. */
+  app.get('/v1/admin/monitoring', async (req) => {
+    await requireAdmin(req);
+    if (!monitoringService) {
+      return {
+        overall: 'operational',
+        lastCheckedAt: null,
+        components: [],
+        errors: [],
+        alerts: [],
+        config: { webhookConfigured: false, alertEmailConfigured: false, intervalSeconds: 60 },
+      };
+    }
+    return monitoringService.getSnapshot();
+  });
+
+  app.post('/v1/admin/monitoring/probe', async (req) => {
+    await requireAdmin(req);
+    if (!monitoringService) {
+      throw new ProblemError(503, 'MONITORING_UNAVAILABLE', 'Monitoring service is not configured');
+    }
+    await monitoringService.runUptimeChecks();
+    return monitoringService.getSnapshot();
+  });
+
+  app.post<{ Params: { id: string } }>('/v1/admin/monitoring/errors/:id/resolve', async (req) => {
+    await requireAdmin(req);
+    if (!monitoringService) {
+      throw new ProblemError(503, 'MONITORING_UNAVAILABLE', 'Monitoring service is not configured');
+    }
+    const errorId = uuidParamSchema.parse(req.params.id);
+    const updated = monitoringService.resolveError(errorId);
+    if (!updated) throw new ProblemError(404, 'ERROR_NOT_FOUND', 'Tracked error not found');
+    return { error: updated };
   });
 
   app.get('/v1/admin/support/tickets', async (req) => {

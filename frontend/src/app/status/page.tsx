@@ -297,8 +297,8 @@ function StatusContent() {
           </p>
         ) : (
           <div className="mt-3 divide-y divide-[#eeeeee]">
-            {data.incidents.map((inc) => (
-              <div key={inc.id} className="py-3 first:pt-0 last:pb-0">
+            {data.incidents.map((inc, idx) => (
+              <div key={`${inc.id}-${idx}`} className="py-3 first:pt-0 last:pb-0">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-[13.5px] font-semibold text-[#171717]">
                     {inc.component}

@@ -18,6 +18,7 @@ import {
   AlertCircle,
   ArrowLeftRight,
   ArrowRight,
+  BarChart3,
   Bell,
   CheckCheck,
   CheckCircle2,
@@ -25,6 +26,7 @@ import {
   ChevronsLeft,
   ChevronsRight,
   ChevronRight,
+  FileText,
   Globe,
   Headphones,
   HelpCircle,
@@ -33,15 +35,21 @@ import {
   LayoutGrid,
   Link2,
   LogOut,
+  Megaphone,
   Menu,
+  Percent,
   Plus,
   Receipt,
   RotateCw,
+  Scale,
   Search,
   Shield,
+  ShieldAlert,
   ShieldCheck,
   ShoppingCart,
+  Tag,
   User,
+  Users,
   X,
 } from 'lucide-react';
 import type { AuthUser, NotificationDto } from '@zoiko/shared';
@@ -85,6 +93,26 @@ let cachedPortalUser: AuthUser | null = null;
 let cachedPortalNotifications: NotificationDto[] = [];
 let lastPortalSyncAt = 0;
 const PORTAL_SYNC_TTL_MS = 15_000;
+const CUSTOMER_ONLY_PREFIXES = [
+  '/overview',
+  '/dashboard',
+  '/domains',
+  '/cart',
+  '/checkout',
+  '/transfers',
+  '/renewals',
+  '/dns-security',
+  '/bulk',
+  '/connections',
+  '/billing',
+  '/support',
+];
+
+function isCustomerOnlyRoute(pathname: string): boolean {
+  return CUSTOMER_ONLY_PREFIXES.some(
+    (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`),
+  );
+}
 
 function isValidPortalUser(session: AuthUser | null): session is AuthUser {
   return Boolean(session && session.emailVerified && session.onboardingCompleted);
@@ -244,6 +272,12 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
   }, [router, refreshNotifications]);
 
   useEffect(() => {
+    if (user?.role === 'admin' && isCustomerOnlyRoute(pathname)) {
+      router.replace('/admin');
+    }
+  }, [user, pathname, router]);
+
+  useEffect(() => {
     function handleShortcut(event: KeyboardEvent) {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault();
@@ -362,6 +396,17 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
   function handleGlobalSearchSubmit(e: React.FormEvent) {
     e.preventDefault();
     const cleaned = globalSearch.trim();
+    if (user?.role === 'admin') {
+      const target = cleaned
+        ? `/admin?tab=directory&q=${encodeURIComponent(cleaned)}`
+        : '/admin?tab=directory';
+      router.push(target);
+      setCurrentSearch('?tab=directory');
+      window.dispatchEvent(
+        new CustomEvent('zoiko-admin-tab', { detail: { tab: 'directory', q: cleaned } }),
+      );
+      return;
+    }
     router.push(
       cleaned ? `/domains/search?q=${encodeURIComponent(cleaned)}` : '/domains/search',
     );
@@ -371,6 +416,11 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
     return <Loader fullScreen />;
   }
 
+  if (user.role === 'admin' && isCustomerOnlyRoute(pathname)) {
+    return <Loader fullScreen />;
+  }
+
+  const isAdmin = user.role === 'admin';
   const initials = getInitials(user);
 
   const navSections: Array<{
@@ -383,7 +433,95 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
       badge?: number;
       children?: Array<{ href: string; label: string }>;
     }>;
-  }> = [
+  }> = isAdmin
+    ? [
+        {
+          title: 'ADMINISTRATION',
+          items: [
+            {
+              href: '/admin?tab=overview',
+              label: 'Overview & Registrar',
+              icon: <Home className="h-[17px] w-[17px]" strokeWidth={1.75} />,
+            },
+            {
+              href: '/admin?tab=reports',
+              label: 'Reports & Revenue',
+              icon: <BarChart3 className="h-[17px] w-[17px]" strokeWidth={1.75} />,
+            },
+            {
+              href: '/admin?tab=pricing',
+              label: 'Pricing & Commissions',
+              icon: <Percent className="h-[17px] w-[17px]" strokeWidth={1.75} />,
+            },
+            {
+              href: '/admin?tab=coupons',
+              label: 'Coupons',
+              icon: <Tag className="h-[17px] w-[17px]" strokeWidth={1.75} />,
+            },
+            {
+              href: '/admin?tab=intro',
+              label: 'Intro Offers',
+              icon: <Layers className="h-[17px] w-[17px]" strokeWidth={1.75} />,
+            },
+          ],
+        },
+        {
+          title: 'OPERATIONS',
+          items: [
+            {
+              href: '/admin?tab=orders',
+              label: 'Orders & Payments',
+              icon: <Receipt className="h-[17px] w-[17px]" strokeWidth={1.75} />,
+            },
+            {
+              href: '/admin?tab=directory',
+              label: 'Customers & Domains',
+              icon: <Users className="h-[17px] w-[17px]" strokeWidth={1.75} />,
+            },
+            {
+              href: '/admin?tab=reconciliation',
+              label: 'Reconciliation',
+              icon: <Scale className="h-[17px] w-[17px]" strokeWidth={1.75} />,
+            },
+            {
+              href: '/admin?tab=abuse',
+              label: 'Abuse Reports',
+              icon: <ShieldAlert className="h-[17px] w-[17px]" strokeWidth={1.75} />,
+            },
+            {
+              href: '/admin?tab=ticker',
+              label: 'Site Ticker',
+              icon: <Megaphone className="h-[17px] w-[17px]" strokeWidth={1.75} />,
+            },
+            {
+              href: '/admin?tab=audit',
+              label: 'Audit Log',
+              icon: <FileText className="h-[17px] w-[17px]" strokeWidth={1.75} />,
+            },
+          ],
+        },
+        {
+          title: 'SYSTEM & ACCOUNT',
+          items: [
+            {
+              href: '/admin?tab=monitoring',
+              label: 'Monitoring & Alerts',
+              icon: <AlertCircle className="h-[17px] w-[17px]" strokeWidth={1.75} />,
+            },
+            {
+              href: '/status',
+              label: 'Service Status',
+              icon: <Activity className="h-[17px] w-[17px]" strokeWidth={1.75} />,
+            },
+            {
+              href: '/account',
+              label: 'Account & Security',
+              icon: <ShieldCheck className="h-[17px] w-[17px]" strokeWidth={1.75} />,
+            },
+          ],
+        },
+      ]
+    : [
     {
       title: 'WORKSPACE',
       items: [
@@ -509,28 +647,20 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
         },
       ],
     },
-    ...(user.role === 'admin'
-      ? [
-          {
-            title: 'ADMINISTRATION',
-            items: [
-              {
-                href: '/admin',
-                label: 'Admin Console',
-                icon: <ShieldCheck className="h-[17px] w-[17px]" strokeWidth={1.75} />,
-                matchPrefix: true,
-              },
-            ],
-          },
-        ]
-      : []),
   ];
 
   function isNavActive(href: string, matchPrefix = false) {
-    const cleanHref = href.split('?')[0]?.split('#')[0] ?? href;
-    if (cleanHref === '/domains' && pathname === '/domains/search') return false;
-    if (pathname === cleanHref) return true;
-    if (matchPrefix && pathname.startsWith(`${cleanHref}/`)) return true;
+    const [cleanHref, query = ''] = href.split('#')[0]!.split('?');
+    const base = cleanHref ?? href;
+    if (base === '/admin' && query) {
+      return (
+        pathname === '/admin' &&
+        (currentSearch === `?${query}` || (query === 'tab=overview' && !currentSearch))
+      );
+    }
+    if (base === '/domains' && pathname === '/domains/search') return false;
+    if (pathname === base) return true;
+    if (matchPrefix && pathname.startsWith(`${base}/`)) return true;
     return false;
   }
 
@@ -548,7 +678,7 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
           {/* Top white logo header bar matching topbar height (seamless with navbar) */}
           <div className="flex h-14 shrink-0 items-center overflow-hidden border-b border-[#e5e5e5] bg-white px-[18px]">
             <Link
-              href="/overview"
+              href={isAdmin ? '/admin' : '/overview'}
               onClick={() => setMobileMenuOpen(false)}
               className="flex items-center focus:outline-none"
             >
@@ -566,17 +696,35 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
           </div>
 
           <div className="scrollbar-none flex-1 space-y-4 overflow-x-hidden overflow-y-auto px-3 pt-3">
-            <Link
-              href="/domains/search"
-              aria-label="Find a Domain"
-              onClick={() => setMobileMenuOpen(false)}
-              className={`flex h-10 items-center justify-center rounded-[8px] bg-[#D8EC36] text-[13.5px] font-semibold text-[#181a15] shadow-[0_1px_2px_rgba(0,0,0,0.2)] hover:bg-[#cbe028] ${
-                expanded ? 'w-full gap-2 px-3' : 'mx-auto w-10 px-0'
-              }`}
-            >
-              <Plus className="h-4 w-4 shrink-0" strokeWidth={2.25} />
-              {expanded && <span className="whitespace-nowrap">Find a Domain</span>}
-            </Link>
+            {isAdmin ? (
+              <Link
+                href="/admin?tab=overview"
+                aria-label="Admin Console"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  setCurrentSearch('?tab=overview');
+                  window.dispatchEvent(new CustomEvent('zoiko-admin-tab', { detail: 'overview' }));
+                }}
+                className={`flex h-10 items-center justify-center rounded-[8px] bg-[#D8EC36] text-[13.5px] font-semibold text-[#181a15] shadow-[0_1px_2px_rgba(0,0,0,0.2)] hover:bg-[#cbe028] ${
+                  expanded ? 'w-full gap-2 px-3' : 'mx-auto w-10 px-0'
+                }`}
+              >
+                <ShieldCheck className="h-4 w-4 shrink-0" strokeWidth={2.25} />
+                {expanded && <span className="whitespace-nowrap">Admin Console</span>}
+              </Link>
+            ) : (
+              <Link
+                href="/domains/search"
+                aria-label="Find a Domain"
+                onClick={() => setMobileMenuOpen(false)}
+                className={`flex h-10 items-center justify-center rounded-[8px] bg-[#D8EC36] text-[13.5px] font-semibold text-[#181a15] shadow-[0_1px_2px_rgba(0,0,0,0.2)] hover:bg-[#cbe028] ${
+                  expanded ? 'w-full gap-2 px-3' : 'mx-auto w-10 px-0'
+                }`}
+              >
+                <Plus className="h-4 w-4 shrink-0" strokeWidth={2.25} />
+                {expanded && <span className="whitespace-nowrap">Find a Domain</span>}
+              </Link>
+            )}
 
             <nav aria-label="Primary navigation" className="space-y-3">
               {navSections.map((section) => (
@@ -662,7 +810,17 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
                           href={item.href}
                           aria-label={item.label}
                           aria-current={active ? 'page' : undefined}
-                          onClick={() => setMobileMenuOpen(false)}
+                          onClick={() => {
+                            setMobileMenuOpen(false);
+                            const [, q = ''] = item.href.split('?');
+                            if (item.href.startsWith('/admin?tab=')) {
+                              const tabId = new URLSearchParams(q).get('tab');
+                              setCurrentSearch(q ? `?${q}` : '');
+                              if (tabId) {
+                                window.dispatchEvent(new CustomEvent('zoiko-admin-tab', { detail: tabId }));
+                              }
+                            }
+                          }}
                           className={`relative flex h-9 items-center rounded-[8px] px-2.5 text-[13px] font-medium ${
                             expanded ? 'justify-between' : 'justify-center'
                           } ${
@@ -821,8 +979,12 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
                   type="text"
                   value={globalSearch}
                   onChange={(e) => setGlobalSearch(e.target.value)}
-                  placeholder="Search domains, DNS records, orders, or help..."
-                  aria-label="Search domains"
+                  placeholder={
+                    isAdmin
+                      ? 'Search orders, customers, domains, or audit log...'
+                      : 'Search domains, DNS records, orders, or help...'
+                  }
+                  aria-label={isAdmin ? 'Search admin console' : 'Search domains'}
                   className="h-9 w-full rounded-[8px] border border-[#e5e5e5] bg-[#fafafa] pl-9 pr-3 text-[13px] text-[#171717] placeholder:text-[#a3a3a3] transition-colors focus:border-[#181a15] focus:bg-white focus:outline-none sm:pr-16"
                 />
                 <span className="pointer-events-none absolute right-2.5 top-1/2 hidden -translate-y-1/2 items-center gap-1 sm:inline-flex">
@@ -996,33 +1158,38 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
               {/* Theme Switcher */}
               <ThemeToggle />
 
-              {/* Cart */}
-              <Link
-                href="/cart"
-                aria-label={cartCount > 0 ? `View cart (${cartCount} items)` : 'View cart'}
-                className="relative flex h-9 w-9 items-center justify-center rounded-full text-[#334155] transition-colors hover:bg-[#f4f4f5] hover:text-[#171717]"
-              >
-                <ShoppingCart className="h-[18px] w-[18px]" strokeWidth={1.75} />
-                {cartCount > 0 && (
-                  <span
-                    aria-hidden="true"
-                    className="absolute right-0.5 top-0.5 flex h-[16px] min-w-[16px] items-center justify-center rounded-full bg-[#D8EC36] px-1 text-[10px] font-bold leading-none tabular-nums text-[#181a15] ring-2 ring-white"
-                  >
-                    {cartCount > 9 ? '9+' : cartCount}
-                  </span>
-                )}
-              </Link>
+              {/* Cart (customer only) */}
+              {!isAdmin && (
+                <Link
+                  href="/cart"
+                  aria-label={cartCount > 0 ? `View cart (${cartCount} items)` : 'View cart'}
+                  className="relative flex h-9 w-9 items-center justify-center rounded-full text-[#334155] transition-colors hover:bg-[#f4f4f5] hover:text-[#171717]"
+                >
+                  <ShoppingCart className="h-[18px] w-[18px]" strokeWidth={1.75} />
+                  {cartCount > 0 && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute right-0.5 top-0.5 flex h-[16px] min-w-[16px] items-center justify-center rounded-full bg-[#D8EC36] px-1 text-[10px] font-bold leading-none tabular-nums text-[#181a15] ring-2 ring-white"
+                    >
+                      {cartCount > 9 ? '9+' : cartCount}
+                    </span>
+                  )}
+                </Link>
+              )}
 
-              {/* Help */}
-              <Link
-                href="/support"
-                aria-label="Help & Support"
-                className="hidden h-9 w-9 items-center justify-center rounded-full text-[#334155] transition-colors hover:bg-[#f4f4f5] hover:text-[#171717] sm:flex"
-              >
-                <HelpCircle className="h-[18px] w-[18px]" strokeWidth={1.75} />
-              </Link>
+              {/* Help (customer only) */}
+              {!isAdmin && (
+                <Link
+                  href="/support"
+                  aria-label="Help & Support"
+                  className="hidden h-9 w-9 items-center justify-center rounded-full text-[#334155] transition-colors hover:bg-[#f4f4f5] hover:text-[#171717] sm:flex"
+                >
+                  <HelpCircle className="h-[18px] w-[18px]" strokeWidth={1.75} />
+                </Link>
+              )}
 
-              {/* Ecosystem / Apps switcher dropdown */}
+              {/* Ecosystem / Apps switcher dropdown (customer only) */}
+              {!isAdmin && (
               <div className="relative">
                 <button
                   type="button"
@@ -1120,6 +1287,7 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
                   </div>
                 )}
               </div>
+              )}
 
               {/* Profile anchor + popover */}
               <div className="relative">
@@ -1157,10 +1325,16 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
                     <div className="truncate font-[family-name:var(--font-mono)] text-[11.5px] text-[#737373]">
                       {user.email}
                     </div>
-                    {user.customerId && (
-                      <div className="mt-1 font-[family-name:var(--font-mono)] text-[11px] text-[#525252]">
-                        Customer ID: <span className="font-medium text-[#171717]">{user.customerId}</span>
+                    {isAdmin ? (
+                      <div className="mt-1.5 inline-flex items-center gap-1 rounded-full bg-[#ecfccb] px-2 py-0.5 font-[family-name:var(--font-mono)] text-[10.5px] font-semibold text-[#4d7c0f]">
+                        Administrator
                       </div>
+                    ) : (
+                      user.customerId && (
+                        <div className="mt-1 font-[family-name:var(--font-mono)] text-[11px] text-[#525252]">
+                          Customer ID: <span className="font-medium text-[#171717]">{user.customerId}</span>
+                        </div>
+                      )
                     )}
                   </div>
 
@@ -1203,42 +1377,56 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
                       <Bell className="h-4 w-4 text-[#525866]" strokeWidth={1.75} />
                       Notification preferences
                     </Link>
-                    <Link
-                      href="/domains"
-                      role="menuitem"
-                      onClick={() => setOpenHeaderMenu(null)}
-                      className="flex w-full items-center gap-2.5 rounded-[8px] px-3 py-2 text-[13px] font-medium text-[#171717] transition-colors hover:bg-[#f4f4f5]"
-                    >
-                      <Globe className="h-4 w-4 text-[#525866]" strokeWidth={1.75} />
-                      My domains
-                    </Link>
-                    <Link
-                      href="/renewals?tab=auto"
-                      role="menuitem"
-                      onClick={() => setOpenHeaderMenu(null)}
-                      className="flex w-full items-center gap-2.5 rounded-[8px] px-3 py-2 text-[13px] font-medium text-[#171717] transition-colors hover:bg-[#f4f4f5]"
-                    >
-                      <RotateCw className="h-4 w-4 text-[#525866]" strokeWidth={1.75} />
-                      Auto-Renewal
-                    </Link>
-                    <Link
-                      href="/billing/orders"
-                      role="menuitem"
-                      onClick={() => setOpenHeaderMenu(null)}
-                      className="flex w-full items-center gap-2.5 rounded-[8px] px-3 py-2 text-[13px] font-medium text-[#171717] transition-colors hover:bg-[#f4f4f5]"
-                    >
-                      <Receipt className="h-4 w-4 text-[#525866]" strokeWidth={1.75} />
-                      Billing &amp; orders
-                    </Link>
-                    <Link
-                      href="/support"
-                      role="menuitem"
-                      onClick={() => setOpenHeaderMenu(null)}
-                      className="flex w-full items-center gap-2.5 rounded-[8px] px-3 py-2 text-[13px] font-medium text-[#171717] transition-colors hover:bg-[#f4f4f5]"
-                    >
-                      <Headphones className="h-4 w-4 text-[#525866]" strokeWidth={1.75} />
-                      Help &amp; support
-                    </Link>
+                    {isAdmin ? (
+                      <Link
+                        href="/admin"
+                        role="menuitem"
+                        onClick={() => setOpenHeaderMenu(null)}
+                        className="flex w-full items-center gap-2.5 rounded-[8px] px-3 py-2 text-[13px] font-medium text-[#171717] transition-colors hover:bg-[#f4f4f5]"
+                      >
+                        <ShieldCheck className="h-4 w-4 text-[#525866]" strokeWidth={1.75} />
+                        Admin Console
+                      </Link>
+                    ) : (
+                      <>
+                        <Link
+                          href="/domains"
+                          role="menuitem"
+                          onClick={() => setOpenHeaderMenu(null)}
+                          className="flex w-full items-center gap-2.5 rounded-[8px] px-3 py-2 text-[13px] font-medium text-[#171717] transition-colors hover:bg-[#f4f4f5]"
+                        >
+                          <Globe className="h-4 w-4 text-[#525866]" strokeWidth={1.75} />
+                          My domains
+                        </Link>
+                        <Link
+                          href="/renewals?tab=auto"
+                          role="menuitem"
+                          onClick={() => setOpenHeaderMenu(null)}
+                          className="flex w-full items-center gap-2.5 rounded-[8px] px-3 py-2 text-[13px] font-medium text-[#171717] transition-colors hover:bg-[#f4f4f5]"
+                        >
+                          <RotateCw className="h-4 w-4 text-[#525866]" strokeWidth={1.75} />
+                          Auto-Renewal
+                        </Link>
+                        <Link
+                          href="/billing/orders"
+                          role="menuitem"
+                          onClick={() => setOpenHeaderMenu(null)}
+                          className="flex w-full items-center gap-2.5 rounded-[8px] px-3 py-2 text-[13px] font-medium text-[#171717] transition-colors hover:bg-[#f4f4f5]"
+                        >
+                          <Receipt className="h-4 w-4 text-[#525866]" strokeWidth={1.75} />
+                          Billing &amp; orders
+                        </Link>
+                        <Link
+                          href="/support"
+                          role="menuitem"
+                          onClick={() => setOpenHeaderMenu(null)}
+                          className="flex w-full items-center gap-2.5 rounded-[8px] px-3 py-2 text-[13px] font-medium text-[#171717] transition-colors hover:bg-[#f4f4f5]"
+                        >
+                          <Headphones className="h-4 w-4 text-[#525866]" strokeWidth={1.75} />
+                          Help &amp; support
+                        </Link>
+                      </>
+                    )}
                   </div>
 
                   <div className="border-t border-[#eeeeee] pt-1">

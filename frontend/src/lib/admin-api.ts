@@ -342,3 +342,70 @@ export async function updateAbuseReport(
   );
   return data.report;
 }
+
+export interface MonitoringComponentDto {
+  id: string;
+  name: string;
+  status: 'operational' | 'degraded' | 'outage';
+  latencyMs: number | null;
+  detail: string;
+  checkedAt: string;
+}
+
+export interface TrackedErrorDto {
+  errorId: string;
+  fingerprint: string;
+  source: 'backend' | 'frontend';
+  route: string;
+  message: string;
+  statusCode: number | null;
+  stackPreview: string | null;
+  count: number;
+  resolved: boolean;
+  firstSeenAt: string;
+  lastSeenAt: string;
+}
+
+export interface AlertDispatchDto {
+  alertId: string;
+  kind: 'uptime' | 'recovery' | 'error';
+  title: string;
+  detail: string;
+  channel: 'webhook' | 'email' | 'log';
+  delivered: boolean;
+  createdAt: string;
+}
+
+export interface MonitoringSnapshotDto {
+  overall: 'operational' | 'degraded' | 'outage';
+  lastCheckedAt: string | null;
+  components: MonitoringComponentDto[];
+  errors: TrackedErrorDto[];
+  alerts: AlertDispatchDto[];
+  config: {
+    webhookConfigured: boolean;
+    alertEmailConfigured: boolean;
+    intervalSeconds: number;
+  };
+}
+
+export async function fetchAdminMonitoring(): Promise<MonitoringSnapshotDto> {
+  return adminFetch<MonitoringSnapshotDto>('/admin/monitoring', {}, 'Unable to load monitoring status');
+}
+
+export async function runAdminMonitoringProbe(): Promise<MonitoringSnapshotDto> {
+  return adminFetch<MonitoringSnapshotDto>(
+    '/admin/monitoring/probe',
+    { method: 'POST' },
+    'Unable to run uptime check',
+  );
+}
+
+export async function resolveAdminTrackedError(errorId: string): Promise<TrackedErrorDto> {
+  const data = await adminFetch<{ error: TrackedErrorDto }>(
+    `/admin/monitoring/errors/${encodeURIComponent(errorId)}/resolve`,
+    { method: 'POST' },
+    'Unable to resolve error',
+  );
+  return data.error;
+}

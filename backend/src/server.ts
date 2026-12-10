@@ -13,6 +13,7 @@ import { LifecycleJobs, LifecycleJobScheduler } from './services/lifecycle-jobs.
 import { PaymentService, RealStripeGateway } from './services/payment-service.js';
 import { StripeTaxGateway, TaxService } from './services/tax-service.js';
 import { InvoiceService } from './services/invoice-service.js';
+import { MonitoringService } from './services/monitoring-service.js';
 import { PricingService } from './services/pricing-service.js';
 import { PostgresStore } from './store/postgres.js';
 
@@ -108,10 +109,35 @@ async function main(): Promise<void> {
     taxIds: (config.SELLER_TAX_IDS ?? '').split(';').map((s) => s.trim()).filter(Boolean),
   };
   const invoiceService = new InvoiceService(store, seller);
+  const monitoringService = new MonitoringService(
+    {
+      checkDb: async () => {
+        await pool.query('SELECT 1');
+      },
+      checkRegistrar: async () => {
+        if (!registrar.getResellerStats) {
+          return { connected: true, detail: 'Registrar adapter active' };
+        }
+        const stats = await registrar.getResellerStats();
+        return {
+          connected: stats.connected,
+          detail: stats.connected ? `${stats.activeDomains} active domains` : 'Registrar unavailable',
+        };
+      },
+      emailService,
+    },
+    {
+      alertWebhookUrl: config.ALERT_WEBHOOK_URL,
+      alertEmail: config.ALERT_EMAIL,
+      appPublicUrl: config.APP_PUBLIC_URL,
+      intervalSeconds: config.MONITORING_INTERVAL_SECONDS,
+    },
+  );
   const app = buildApp(domainService, authService, {
     logger: true,
     seller,
     invoiceService,
+    monitoringService,
     abuseEmail: config.ABUSE_EMAIL,
     isProduction: config.NODE_ENV === 'production',
     trustProxy: config.TRUST_PROXY,
@@ -158,7 +184,13 @@ async function main(): Promise<void> {
     app.log.info(`[lifecycle] jobs every ${config.JOBS_INTERVAL_SECONDS}s`);
   }
 
+  if (config.MONITORING_ENABLED) {
+    monitoringService.start();
+    app.log.info(`[monitoring] uptime checks every ${config.MONITORING_INTERVAL_SECONDS}s`);
+  }
+
   const shutdown = async () => {
+    monitoringService.stop();
     await scheduler?.stop();
     await forwardingApp?.close();
     await app.close();

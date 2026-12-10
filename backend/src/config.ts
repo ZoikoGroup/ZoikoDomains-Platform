@@ -66,6 +66,14 @@ const schema = z.object({
     .transform((v) => v === 'true'),
   JOBS_INTERVAL_SECONDS: z.coerce.number().int().min(30).default(300),
   AUTO_RENEW_LEAD_DAYS: z.coerce.number().int().min(1).max(60).default(14),
+  // Uptime monitoring & error alerts
+  MONITORING_ENABLED: z
+    .enum(['true', 'false'])
+    .default('true')
+    .transform((v) => v === 'true'),
+  MONITORING_INTERVAL_SECONDS: z.coerce.number().int().min(15).default(60),
+  ALERT_WEBHOOK_URL: z.preprocess((v) => (v === '' ? undefined : v), z.string().url().optional()),
+  ALERT_EMAIL: z.preprocess((v) => (v === '' ? undefined : v), z.string().email().optional()),
 });
 
 const parsed = schema.safeParse(process.env);
