@@ -2,34 +2,30 @@
 # Runs inside docker compose (service names web / api resolve on the compose network).
 
 {
-	on_demand_tls {
-		# The forwarding server says 200 only for hostnames it really serves.
-		ask http://api:3080/_zoiko/tls-check
-	}
+on_demand_tls {
+# The forwarding server says 200 only for hostnames it really serves.
+ask http://api:3080/_zoiko/tls-check
+}
 }
 
-zoikodomains.com {
-	# Stripe webhooks go straight to the API (needs the raw body and the Stripe-Signature header).
-	handle /v1/webhooks/* {
-		reverse_proxy api:3000
-	}
-	handle {
-		reverse_proxy web:3001
-	}
+app.zoikodomains.com {
+# Stripe webhooks go straight to the API (needs the raw body and the Stripe-Signature header).
+handle /v1/webhooks/* {
+reverse_proxy api:3000
 }
-
-www.zoikodomains.com {
-	redir https://zoikodomains.com{uri} permanent
+handle {
+reverse_proxy web:3001
+}
 }
 
 # Any other hostname = a customer's forwarded or parked domain.
 https:// {
-	tls {
-		on_demand
-	}
-	reverse_proxy api:3080
+tls {
+on_demand
+}
+reverse_proxy api:3080
 }
 
 http:// {
-	reverse_proxy api:3080
+reverse_proxy api:3080
 }
