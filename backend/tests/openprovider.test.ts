@@ -17,7 +17,7 @@ describe('splitDomain', () => {
 });
 
 describe('OpenproviderAdapter', () => {
-  it('caches auth token, checks availability in USD product pricing, and registers with default handle', async () => {
+  it('caches auth token, checks availability in USD product pricing, and registers to the customer', async () => {
     const calls: Array<{ url: string; method: string; body?: unknown }> = [];
     const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
       const url = String(input);
@@ -72,6 +72,7 @@ describe('OpenproviderAdapter', () => {
       baseUrl: 'https://api.sandbox.openprovider.nl/v1',
       username: 'vignesh@zoikogroup.com',
       password: 'secret',
+      defaultHandle: 'ZT000001-US',
       fetchFn: fetchMock,
     });
 
@@ -91,10 +92,17 @@ describe('OpenproviderAdapter', () => {
       },
     ]);
 
+    // No customer contact: refused, never registered to a shared or random contact.
+    await expect(
+      adapter.register({ domainName: 'zoiko-brand.com', years: 1, expectedPrice: { amountMinor: 1198, currency: 'USD' } }),
+    ).rejects.toMatchObject({ kind: 'REJECTED' });
+    expect(calls.some((c) => c.url.includes('/customers?limit=1'))).toBe(false);
+
     const reg = await adapter.register({
       domainName: 'zoiko-brand.com',
       years: 1,
       expectedPrice: { amountMinor: 1198, currency: 'USD' },
+      ownerHandle: 'CU000123-IN',
     });
     expect(reg).toEqual({
       domainName: 'zoiko-brand.com',
@@ -109,9 +117,37 @@ describe('OpenproviderAdapter', () => {
     expect(registerCall?.body).toMatchObject({
       domain: { name: 'zoiko-brand', extension: 'com' },
       period: 1,
-      owner_handle: 'VZ000002-IN',
+      owner_handle: 'CU000123-IN',
+      admin_handle: 'ZT000001-US',
+      tech_handle: 'ZT000001-US',
+      billing_handle: 'ZT000001-US',
       ns_group: 'dns-openprovider',
     });
+  });
+
+  it("creates the customer's contact with their real phone and address", async () => {
+    const bodies: unknown[] = [];
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith('/auth/login')) return jsonResponse({ code: 0, data: { token: 't' } });
+      if (url.endsWith('/customers') && init?.method === 'POST') {
+        bodies.push(JSON.parse(String(init.body)));
+        return jsonResponse({ code: 0, data: { handle: 'CU000124-IN' } });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    });
+    const adapter = new OpenproviderAdapter({ baseUrl: 'https://api.sandbox.openprovider.nl/v1', username: 'u', password: 'p', fetchFn: fetchMock });
+    const contact = {
+      firstName: 'Vignesh', lastName: 'Zoiko', email: 'v@example.com', phone: '+91 98765 43210', organization: '',
+      addressLine1: '123 Banjara Hills Road', city: 'Hyderabad', stateRegion: 'Telangana', postalCode: '500001', country: 'IN',
+    };
+    expect(await adapter.ensureCustomerHandle(contact)).toBe('CU000124-IN');
+    expect(bodies[0]).toMatchObject({
+      phone: { country_code: '+91', area_code: '987', subscriber_number: '6543210' },
+      address: { street: 'Banjara Hills Road', number: '123', city: 'Hyderabad', zipcode: '500001', country: 'IN' },
+    });
+    // A phone without a country code is refused instead of being guessed.
+    await expect(adapter.ensureCustomerHandle({ ...contact, phone: '9876543210' })).rejects.toMatchObject({ kind: 'REJECTED' });
   });
 
   it('refreshes expired token on 401 and supports getDomain, renew, and listDomains', async () => {

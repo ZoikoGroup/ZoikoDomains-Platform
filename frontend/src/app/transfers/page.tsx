@@ -24,6 +24,7 @@ import {
 } from '@/lib/domain-api';
 import { createQuote } from '@/lib/domain-api';
 import { getDomainAuthCode } from '@/lib/domain-dns-api';
+import { transferRuleFor } from '@zoiko/shared';
 
 type TransferTab = 'inbound' | 'outbound' | 'status';
 
@@ -43,6 +44,7 @@ function TransfersContent() {
   const [loading, setLoading] = useState(true);
   const [transferDomain, setTransferDomain] = useState('');
   const [authCode, setAuthCode] = useState('');
+  const transferRule = /\.[a-z]{2,}$/i.test(transferDomain.trim()) ? transferRuleFor(transferDomain) : null;
   const [transferring, setTransferring] = useState(false);
   const [lockBusyId, setLockBusyId] = useState<string | null>(null);
   const [authCodeBusyId, setAuthCodeBusyId] = useState<string | null>(null);
@@ -86,7 +88,7 @@ function TransfersContent() {
         years: 1,
       });
       try {
-        sessionStorage.setItem(`transfer-auth:${quote.quoteId}`, authCode);
+        if (transferRule?.method === 'AUTH_CODE') sessionStorage.setItem(`transfer-auth:${quote.quoteId}`, authCode);
       } catch {
         /* storage unavailable: checkout asks for the code again */
       }
@@ -201,7 +203,7 @@ function TransfersContent() {
           <div className="border-b border-[#eeeeee] pb-3">
             <h2 className="text-[16px] font-semibold text-[#171717]">Transfer a Domain Into Zoiko</h2>
             <p className="mt-0.5 text-[12.5px] text-[#737373]">
-              Unlock the domain at your current registrar and enter its EPP authorization code below.
+              Most domains move with an EPP authorization code. UK domains (.uk, .co.uk, .org.uk…) move with an IPS tag instead.
             </p>
           </div>
           <div className="grid gap-4 sm:grid-cols-2">
@@ -212,14 +214,40 @@ function TransfersContent() {
               value={transferDomain}
               onChange={(e) => setTransferDomain(e.target.value)}
             />
-            <Input
-              label="EPP / Authorization Code"
-              placeholder="Enter auth code from current registrar"
-              required
-              value={authCode}
-              onChange={(e) => setAuthCode(e.target.value)}
-            />
+            {transferRule?.method === 'IPS_TAG' ? (
+              <div className="rounded-[10px] border border-[#d9f99d] bg-[#f7fee7] px-4 py-3 text-[12.5px] text-[#3f6212]">
+                <div className="font-semibold text-[#171717]">No authorization code needed</div>
+                UK domains transfer with an IPS tag:{' '}
+                <code className="font-[family-name:var(--font-mono)] font-semibold">{transferRule.ipsTag}</code>
+              </div>
+            ) : (
+              <Input
+                label="EPP / Authorization Code"
+                placeholder="Enter auth code from current registrar"
+                required
+                value={authCode}
+                onChange={(e) => setAuthCode(e.target.value)}
+              />
+            )}
           </div>
+          {transferRule && (
+            <div className="rounded-[10px] border border-[#e5e5e5] bg-[#fafafa] p-4 text-[12.5px] text-[#525252]">
+              <div className="font-semibold text-[#171717]">
+                How to transfer {transferDomain.trim().toLowerCase()}
+              </div>
+              <ol className="mt-1.5 list-decimal space-y-1 pl-5">
+                {transferRule.steps.map((step) => (
+                  <li key={step}>{step}</li>
+                ))}
+              </ol>
+              <p className="mt-2 text-[12px] text-[#737373]">
+                Usually completes {transferRule.typicalDuration}.{' '}
+                {transferRule.addsYear
+                  ? 'The price includes a 1-year extension of the expiry date.'
+                  : 'The expiry date stays the same (no year is added).'}
+              </p>
+            </div>
+          )}
           <Button type="submit" loading={transferring} loadingText="Preparing checkout">
             Continue to Payment
           </Button>
@@ -397,7 +425,9 @@ function TransfersContent() {
                             (op.state === 'CONFIRMED'
                               ? 'Completed'
                               : op.state === 'PENDING_EXTERNAL'
-                                ? 'Waiting for current registrar to release'
+                                ? transferRuleFor(op.domainName).method === 'IPS_TAG'
+                                  ? `Ask your current registrar to change the IPS tag to ${transferRuleFor(op.domainName).ipsTag}`
+                                  : 'Waiting for current registrar to release'
                                 : 'In progress')}</td>
                         <td className="py-3 text-right font-[family-name:var(--font-mono)] text-[12px] text-[#737373]">
                           {new Date(op.createdAt).toLocaleDateString()}

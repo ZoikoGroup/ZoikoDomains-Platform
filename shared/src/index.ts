@@ -2651,3 +2651,91 @@ export function checkRegistryEligibility(domain: string, profile: RegistrantProf
   }
   return errors;
 }
+
+// ---------------------------------------------------------------------------------------------
+// Inbound transfer rules per domain ending. Most endings move with an EPP / authorization code;
+// UK endings (Nominet) move when the current registrar changes the domain's IPS tag to ours.
+// Source: Openprovider knowledge base (.uk / .org.uk), ICANN transfer policy.
+// ---------------------------------------------------------------------------------------------
+
+export type TransferMethod = 'AUTH_CODE' | 'IPS_TAG';
+
+/** Openprovider's Nominet IPS tag: the tag the losing registrar must set for a .uk transfer. */
+export const OPENPROVIDER_IPS_TAG = 'REGISTRAR-EU';
+
+export interface TransferRule {
+  method: TransferMethod;
+  /** Tag the current registrar must set (IPS_TAG only). */
+  ipsTag?: string;
+  /** Whether completing the transfer adds a year to the expiry date. */
+  addsYear: boolean;
+  /** Days after registration or a previous transfer before a transfer is allowed (0 = none). */
+  lockDays: number;
+  /** Days before an unfinished transfer request times out at the registrar. */
+  timeoutDays: number;
+  /** How long completion usually takes, in customer wording. */
+  typicalDuration: string;
+  /** What the customer must do, in order. */
+  steps: string[];
+}
+
+const UK_ENDINGS = new Set(['uk', 'co.uk', 'org.uk', 'me.uk', 'ltd.uk', 'plc.uk', 'net.uk', 'sch.uk']);
+
+/** Ending of a domain without the leading dot, e.g. "example.co.uk" -> "co.uk". */
+function transferEnding(domainName: string): string {
+  const parts = domainName.trim().toLowerCase().replace(/\.$/, '').split('.');
+  const lastTwo = parts.slice(-2).join('.');
+  return parts.length >= 3 && UK_ENDINGS.has(lastTwo) ? lastTwo : (parts[parts.length - 1] ?? '');
+}
+
+export function transferRuleFor(domainName: string): TransferRule {
+  const ending = transferEnding(domainName);
+  if (UK_ENDINGS.has(ending)) {
+    return {
+      method: 'IPS_TAG',
+      ipsTag: OPENPROVIDER_IPS_TAG,
+      addsYear: false,
+      lockDays: 0,
+      timeoutDays: 45,
+      typicalDuration: 'a few hours after the tag is changed',
+      steps: [
+        'Place the transfer order here first (no authorization code is needed).',
+        `Then ask your current registrar to change the domain's IPS tag to ${OPENPROVIDER_IPS_TAG}.`,
+        'The transfer completes within a few hours of the tag change. It must be done within 45 days.',
+      ],
+    };
+  }
+  if (ending === 'de') {
+    return {
+      method: 'AUTH_CODE',
+      addsYear: false,
+      lockDays: 0,
+      timeoutDays: 30,
+      typicalDuration: 'usually within a day',
+      steps: [
+        'Get the AuthInfo code from your current registrar.',
+        'Enter it here and complete payment.',
+      ],
+    };
+  }
+  const common = [
+    'Unlock the domain at your current registrar.',
+    'Get the EPP / authorization code from your current registrar.',
+    'Enter it here and complete payment, then approve any confirmation email from your current registrar.',
+  ];
+  if (ending === 'eu') {
+    return { method: 'AUTH_CODE', addsYear: true, lockDays: 0, timeoutDays: 30, typicalDuration: 'usually within a day', steps: common };
+  }
+  return {
+    method: 'AUTH_CODE',
+    addsYear: true,
+    lockDays: 60,
+    timeoutDays: 10,
+    typicalDuration: 'up to 5-7 days',
+    steps: [
+      ...common.slice(0, 2),
+      'The domain must be at least 60 days old and not transferred in the last 60 days.',
+      common[2]!,
+    ],
+  };
+}

@@ -33,6 +33,35 @@ const EMPTY_CONTACT: DomainContactDto = {
   country: 'US',
 };
 
+/** The account profile as a domain contact: this is what the app registers a domain with. */
+function contactFromProfile(user: {
+  firstName?: string;
+  lastName?: string;
+  email: string;
+  phone?: string;
+  companyName?: string;
+  accountType?: 'personal' | 'business';
+  addressLine1?: string;
+  city?: string;
+  stateRegion?: string;
+  postalCode?: string;
+  country?: string;
+}): DomainContactDto {
+  return {
+    ...EMPTY_CONTACT,
+    firstName: user.firstName ?? '',
+    lastName: user.lastName ?? '',
+    email: user.email ?? '',
+    phone: user.phone ?? '',
+    organization: user.accountType === 'business' ? (user.companyName ?? '') : '',
+    addressLine1: user.addressLine1 ?? '',
+    city: user.city ?? '',
+    stateRegion: user.stateRegion ?? '',
+    postalCode: user.postalCode ?? '',
+    country: (user.country ?? 'US').toUpperCase(),
+  };
+}
+
 function ExpiryRing({ expiresAt }: { expiresAt: string | null }) {
   const target = expiresAt ? new Date(expiresAt) : null;
   const now = new Date();
@@ -130,14 +159,14 @@ function DomainDetailContent() {
     try {
       const data = await getDomainManagementBundle(params.domainId);
       setBundle(data);
-      if (data.domain.contacts?.registrant) {
-        setContact(data.domain.contacts.registrant);
-      }
+      // No separate owner saved: the domain was registered with the account profile.
+      setContact(data.domain.contacts?.registrant ?? contactFromProfile(user));
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : 'Unable to load domain details');
     } finally {
       setLoading(false);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [params.domainId]);
 
   useEffect(() => {
@@ -406,9 +435,13 @@ function DomainDetailContent() {
                   <p>Phone number: {registrant.phone}</p>
                 </div>
               ) : (
-                <p className="text-[13.5px] text-[#737373]">
-                  Default workspace registrant profile active. Click Edit to customize ownership details.
-                </p>
+                <div className="space-y-1 text-[13.5px] text-[#525252]">
+                  <p className="text-[12.5px] text-[#737373]">From your account profile</p>
+                  <p>Name: {[contact.firstName, contact.lastName].filter(Boolean).join(' ') || '—'}</p>
+                  {contact.organization && <p>Organization: {contact.organization}</p>}
+                  <p>Email: {contact.email || '—'}</p>
+                  <p>Phone number: {contact.phone || '—'}</p>
+                </div>
               )
             ) : (
               <form

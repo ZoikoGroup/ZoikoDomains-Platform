@@ -60,6 +60,7 @@ export interface RegistrarAdapter {
   getCreatePrice?(domainName: string): Promise<Money | null>;
   transferDomain?(input: {
     domainName: string;
+    /** EPP code; empty for IPS-tag endings (.uk), which have none. */
     authCode: string;
     years: number;
     autoRenew: boolean;

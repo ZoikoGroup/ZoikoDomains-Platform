@@ -648,6 +648,8 @@ export class AuthService {
       city: profile.city,
       stateRegion: profile.stateRegion,
       postalCode: profile.postalCode,
+      // Registrant details changed: the next domain gets a fresh registrar contact with the new details.
+      ...(registrantChanged(current as unknown as Record<string, unknown>, { ...profile, phone }) ? { registrarContactHandle: null } : {}),
     });
     void this.emailService
       ?.sendProfileUpdatedEmail({
@@ -1063,4 +1065,14 @@ function toPublicUser(user: StoredUser): AuthUser {
     ...rest
   } = user;
   return { ...rest, totpConfigured: Boolean(totpSecret), role: rest.role ?? 'customer' };
+}
+
+/** True when a field that goes into the domain registrant contact changed. */
+function registrantChanged(
+  current: Record<string, unknown>,
+  next: { firstName?: string; lastName?: string; companyName?: string; accountType?: string; phone: string; addressLine1?: string; city?: string; stateRegion?: string; postalCode?: string; country?: string },
+): boolean {
+  const norm = (v: unknown) => String(v ?? '').trim().toLowerCase();
+  const fields = ['firstName', 'lastName', 'companyName', 'accountType', 'phone', 'addressLine1', 'city', 'stateRegion', 'postalCode', 'country'] as const;
+  return fields.some((f) => norm(current[f]) !== norm((next as Record<string, unknown>)[f]));
 }

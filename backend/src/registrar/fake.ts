@@ -146,7 +146,8 @@ export class FakeRegistrarAdapter implements RegistrarAdapter {
     if (this.domains.has(input.domainName)) {
       throw new RegistrarError('REJECTED', 'Domain is already in this registrar account', 409);
     }
-    if (!input.authCode || this.refuseTransfers.has(input.domainName)) {
+    const ipsTag = /\.uk$/i.test(input.domainName);
+    if ((!input.authCode && !ipsTag) || this.refuseTransfers.has(input.domainName)) {
       throw new RegistrarError('REJECTED', 'Invalid authorization code', 400);
     }
     this.domains.set(input.domainName, {
