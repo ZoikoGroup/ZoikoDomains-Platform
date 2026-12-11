@@ -9,7 +9,12 @@ import { PortalShell } from '@/features/portal/PortalShell';
 function DomainSearchInner() {
   const params = useSearchParams();
   const q = params.get('q') ?? '';
-  const launchQuery = useMemo(() => (q ? { query: q, nonce: 1 } : null), [q]);
+  const nonceRef = React.useRef(0);
+  const launchQuery = useMemo(() => {
+    if (!q) return null;
+    nonceRef.current += 1;
+    return { query: q, nonce: nonceRef.current };
+  }, [q]);
 
   return (
     <div className="space-y-5">

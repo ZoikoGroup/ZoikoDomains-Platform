@@ -20,9 +20,20 @@ export const PasswordRuleSchema = z
   .regex(/[A-Z]/, 'Include at least one uppercase letter')
   .regex(/[0-9]/, 'Include at least one number');
 
+const PERSON_NAME_REGEX = /^[\p{L}\p{M}]+(?:[ '\-.\u2019][\p{L}\p{M}]+)*\.?$/u;
+
+function personNameSchema(label: string, max = 80) {
+  return z
+    .string()
+    .trim()
+    .min(1, `Enter your ${label}`)
+    .max(max, `${label} must be ${max} characters or fewer`)
+    .regex(PERSON_NAME_REGEX, `Enter a valid ${label} (letters only, no numbers or symbols)`);
+}
+
 export const SignupIdentitySchema = z.object({
-  firstName: z.string().trim().min(1, 'Enter your first name').max(80),
-  lastName: z.string().trim().min(1, 'Enter your last name').max(80),
+  firstName: personNameSchema('first name', 80),
+  lastName: personNameSchema('last name', 80),
   email: z.string().trim().email('Enter a valid email address'),
 });
 
@@ -674,8 +685,8 @@ export type SignupProfileInput = z.infer<typeof SignupProfileSchema>;
 
 export const UpdateProfileSchema = z
   .object({
-    firstName: z.string().trim().min(1, 'Enter your first name').max(60),
-    lastName: z.string().trim().min(1, 'Enter your last name').max(60),
+    firstName: personNameSchema('first name', 60),
+    lastName: personNameSchema('last name', 60),
     accountType: z.enum(['personal', 'business']),
     companyName: z.string().trim().max(120).optional(),
     country: z.string().trim().min(2, 'Select a country'),
@@ -1475,8 +1486,8 @@ export const UpdateNameserversSchema = z.object({
 export type UpdateNameserversInput = z.infer<typeof UpdateNameserversSchema>;
 
 export const DomainContactSchema = z.object({
-  firstName: z.string().trim().min(1).max(80),
-  lastName: z.string().trim().min(1).max(80),
+  firstName: personNameSchema('first name', 80),
+  lastName: personNameSchema('last name', 80),
   email: z.string().trim().email().max(150),
   phone: z.string().trim().min(6).max(32),
   organization: z.string().trim().max(120).optional().default(''),
