@@ -21,6 +21,7 @@ import { AddonCommissionSection } from '@/features/admin/AddonCommissionSection'
 import { IntroOffersPanel } from '@/features/admin/IntroOffersPanel';
 import { AbuseReportsPanel } from '@/features/admin/AbuseReportsPanel';
 import { MonitoringPanel } from '@/features/admin/MonitoringPanel';
+import { TransfersPanel } from '@/features/admin/TransfersPanel';
 import {
   createAdminCoupon,
   deleteAdminTicker,
@@ -44,7 +45,7 @@ import {
 } from '@/lib/admin-api';
 import type { ManagedDomainDto } from '@/lib/domain-api';
 
-type AdminTab = 'pricing' | 'coupons' | 'intro' | 'abuse' | 'ticker' | 'reports' | 'overview' | 'orders' | 'reconciliation' | 'directory' | 'audit' | 'monitoring';
+type AdminTab = 'pricing' | 'coupons' | 'intro' | 'abuse' | 'ticker' | 'reports' | 'overview' | 'orders' | 'reconciliation' | 'directory' | 'audit' | 'monitoring' | 'transfers';
 
 function previewRetailMinor(
   wholesaleMinor: number,
@@ -455,6 +456,7 @@ function AdminConsoleContent() {
     { id: 'reports', label: 'Reports' },
     { id: 'overview', label: 'Overview & Registrar' },
     { id: 'orders', label: 'Orders & Payments' },
+    { id: 'transfers', label: 'Transfers' },
     { id: 'reconciliation', label: 'Reconciliation' },
     { id: 'directory', label: 'Customers & Domains' },
     { id: 'audit', label: 'Audit Log' },
@@ -1420,6 +1422,7 @@ function AdminConsoleContent() {
 
       {tab === 'intro' && <IntroOffersPanel onNotice={setNotice} onError={setError} />}
       {tab === 'abuse' && <AbuseReportsPanel onNotice={setNotice} onError={setError} refreshTrigger={refreshNonce} />}
+      {tab === 'transfers' && <TransfersPanel onNotice={setNotice} onError={setError} refreshTrigger={refreshNonce} />}
       {tab === 'monitoring' && <MonitoringPanel onNotice={setNotice} onError={setError} refreshTrigger={refreshNonce} />}
 
       {tab === 'coupons' && (

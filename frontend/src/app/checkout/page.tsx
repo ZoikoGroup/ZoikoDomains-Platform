@@ -14,6 +14,7 @@ import {
   type OrderDto,
   type QuoteDto,
   type TaxSummaryDto,
+  transferRuleFor,
 } from '@zoiko/shared';
 import { Input } from '@/components/ui/Input';
 import { AddonLines, AddonPicker } from '@/features/checkout/AddonPicker';
@@ -269,7 +270,10 @@ function MultiCheckoutInner() {
     }
 
     const missingCode = quotes.find(
-      (q) => q.operation === 'TRANSFER' && (authCodes[q.quoteId] ?? '').trim().length < 4,
+      (q) =>
+        q.operation === 'TRANSFER' &&
+        transferRuleFor(q.domainName).method === 'AUTH_CODE' &&
+        (authCodes[q.quoteId] ?? '').trim().length < 4,
     );
     if (missingCode) {
       const msg = `Enter the authorization code for ${missingCode.displayName}.`;
@@ -294,7 +298,9 @@ function MultiCheckoutInner() {
             quoteId: q.quoteId,
             autoRenew: Boolean(autoRenewByQuote[q.quoteId]),
             selectedAddons: q.operation === 'TRANSFER' ? [] : q.addons.map((a) => a.addonKey),
-            ...(q.operation === 'TRANSFER' ? { authCode: authCodes[q.quoteId]!.trim() } : {}),
+            ...(q.operation === 'TRANSFER' && transferRuleFor(q.domainName).method === 'AUTH_CODE'
+              ? { authCode: authCodes[q.quoteId]!.trim() }
+              : {}),
           })),
           acceptedTerms: true,
           paymentIntentId,
@@ -499,10 +505,16 @@ function MultiCheckoutInner() {
                           </div>
                           <p className="mt-0.5 text-[12.5px] text-[#737373]">
                             {quote.operation === 'TRANSFER'
-                              ? `${tldLabel} · Domain Transfer · includes 1-year extension`
+                              ? `${tldLabel} · Domain Transfer · ${transferRuleFor(quote.domainName).addsYear ? 'includes 1-year extension' : 'expiry date unchanged'}`
                               : `${tldLabel} · ${quote.years} ${quote.years === 1 ? 'Year' : 'Years'} · Domain Registration`}
                           </p>
-                          {quote.operation === 'TRANSFER' && (
+                          {quote.operation === 'TRANSFER' && transferRuleFor(quote.domainName).method === 'IPS_TAG' && (
+                            <p className="mt-2.5 max-w-[420px] rounded-[8px] bg-[#f7fee7] px-3 py-2 text-[12.5px] text-[#3f6212]">
+                              No code needed. After paying, ask your current registrar to change the IPS tag to{' '}
+                              <code className="font-semibold">{transferRuleFor(quote.domainName).ipsTag}</code>.
+                            </p>
+                          )}
+                          {quote.operation === 'TRANSFER' && transferRuleFor(quote.domainName).method === 'AUTH_CODE' && (
                             <div className="mt-2.5 max-w-[340px]">
                               <Input
                                 label="EPP / Authorization Code"

@@ -409,3 +409,35 @@ export async function resolveAdminTrackedError(errorId: string): Promise<Tracked
   );
   return data.error;
 }
+
+/** One inbound transfer (any customer) as listed in the admin Transfers tab. */
+export interface AdminTransferDto {
+  orderId: string;
+  tenantId: string;
+  domainName: string;
+  customerEmail: string | null;
+  method: 'AUTH_CODE' | 'IPS_TAG';
+  ipsTag: string | null;
+  timeoutDays: number;
+  paymentState: OrderDto['paymentState'];
+  fulfillmentState: OrderDto['fulfillmentState'];
+  totalMinor: number;
+  currency: string;
+  operationId: string | null;
+  operationState: string | null;
+  reason: string | null;
+  domainId: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export async function fetchAdminTransfers(): Promise<AdminTransferDto[]> {
+  const data = await adminFetch<{ transfers: AdminTransferDto[] }>('/admin/transfers', {}, 'Unable to load transfers');
+  return data.transfers;
+}
+
+export async function recheckAdminTransfer(
+  orderId: string,
+): Promise<{ operationState: string; reason: string | null; domainId: string | null }> {
+  return adminFetch(`/admin/transfers/${orderId}/recheck`, { method: 'POST' }, 'Unable to re-check transfer');
+}

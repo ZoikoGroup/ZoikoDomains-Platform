@@ -11,6 +11,7 @@ import {
   type AddonKey,
   type CouponValidationResultDto,
   type QuoteDto,
+  transferRuleFor,
 } from '@zoiko/shared';
 import { Input } from '@/components/ui/Input';
 import { AddonLines, AddonPicker } from '@/features/checkout/AddonPicker';
@@ -177,7 +178,8 @@ function CheckoutContent() {
     }
 
     const isTransfer = quote.operation === 'TRANSFER';
-    if (isTransfer && transferAuthCode.trim().length < 4) {
+    const needsCode = isTransfer && transferRuleFor(quote.domainName).method === 'AUTH_CODE';
+    if (needsCode && transferAuthCode.trim().length < 4) {
       setSubmitError('Enter the EPP / authorization code from your current registrar.');
       return;
     }
@@ -200,7 +202,7 @@ function CheckoutContent() {
           paymentIntentId,
           selectedAddons: isTransfer ? [] : quote.addons.map((a) => a.addonKey),
           ...(appliedCoupon ? { couponCodes: appliedCoupon.codes } : {}),
-          ...(isTransfer ? { authCode: transferAuthCode.trim() } : {}),
+          ...(needsCode ? { authCode: transferAuthCode.trim() } : {}),
         },
         idempotencyKeyRef.current,
       );
@@ -292,7 +294,7 @@ function CheckoutContent() {
                 {addonOnly
                   ? 'Add-on services for your domain · 1 year'
                   : isTransfer
-                    ? 'Domain Transfer · includes a 1-year extension'
+                    ? `Domain Transfer · ${transferRuleFor(quote.domainName).addsYear ? 'includes a 1-year extension' : 'expiry date unchanged'}`
                     : `Term: ${quote.years} ${quote.years === 1 ? 'year' : 'years'} · Domain ${quote.operation === 'RENEW' ? 'Renewal' : 'Registration'}`}
               </p>
               {isTransfer && (
@@ -333,7 +335,16 @@ function CheckoutContent() {
             <AddonLines lines={quote.addons} currency={quote.currency} displayCurrency={displayCurrency} />
           </dl>
 
-          {isTransfer && !expired && (
+          {isTransfer && !expired && transferRuleFor(quote.domainName).method === 'IPS_TAG' && (
+            <div className="mt-4 max-w-[520px] rounded-[10px] border border-[#d9f99d] bg-[#f7fee7] px-4 py-3 text-[12.5px] text-[#3f6212]">
+              <div className="font-semibold text-[#171717]">No authorization code needed</div>
+              After paying, ask your current registrar to change the IPS tag of {quote.displayName} to{' '}
+              <code className="font-[family-name:var(--font-mono)] font-semibold">{transferRuleFor(quote.domainName).ipsTag}</code>.
+              It must be changed within {transferRuleFor(quote.domainName).timeoutDays} days; the transfer completes a few hours after.
+            </div>
+          )}
+
+          {isTransfer && !expired && transferRuleFor(quote.domainName).method === 'AUTH_CODE' && (
             <div className="mt-4 max-w-[420px]">
               <Input
                 label="EPP / Authorization Code"

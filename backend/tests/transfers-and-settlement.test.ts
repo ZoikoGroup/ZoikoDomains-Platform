@@ -634,3 +634,89 @@ describe('bulk DNS', () => {
     expect(foreign.items[0]).toMatchObject({ status: 'FAILED', detail: 'Domain not found in your account' });
   });
 });
+
+describe('transfer methods per domain ending', () => {
+  it('UK domains transfer without an auth code (IPS tag) and never forward a code to the registrar', async () => {
+    const h = await harness({ taken: ['move-uk.co.uk'] });
+    const sent: Array<{ domainName: string; authCode: string }> = [];
+    const original = h.registrar.transferDomain.bind(h.registrar);
+    h.registrar.transferDomain = async (input) => {
+      sent.push({ domainName: input.domainName, authCode: input.authCode });
+      return original(input);
+    };
+    const u = await signUp(h, 'uk-mover@zoiko.test');
+    const q = (await quote(h, u.cookie, { domainName: 'move-uk.co.uk', operation: 'TRANSFER' })).json().quote;
+    const pi = await authorize(h, u.cookie, [q.quoteId]);
+
+    // A code typed by mistake is ignored for IPS-tag endings.
+    const res = await order(h, u.cookie, 'uk-1', { quoteId: q.quoteId, paymentIntentId: pi.paymentIntentId, authCode: 'TYPED-BY-MISTAKE' });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().operation.state).toBe('PENDING_EXTERNAL');
+    expect(sent).toEqual([{ domainName: 'move-uk.co.uk', authCode: '' }]);
+
+    const tenantId = await tenantOf(h, u.userId);
+    const note = (await h.store.listNotifications(tenantId)).find((n) => n.title.includes('IPS tag'));
+    expect(note?.detail).toContain('REGISTRAR-EU');
+    expect(note?.actionRequired).toBe(true);
+  });
+
+  it('a UK transfer order with no code at all is accepted', async () => {
+    const h = await harness({ taken: ['nocode.uk'] });
+    const u = await signUp(h, 'uk-nocode@zoiko.test');
+    const q = (await quote(h, u.cookie, { domainName: 'nocode.uk', operation: 'TRANSFER' })).json().quote;
+    const pi = await authorize(h, u.cookie, [q.quoteId]);
+    const res = await order(h, u.cookie, 'uk-2', { quoteId: q.quoteId, paymentIntentId: pi.paymentIntentId });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().order.paymentState).toBe('CAPTURED');
+  });
+
+  it('a pending UK transfer is only flagged for review after its 45-day window, not after 10 days', async () => {
+    const h = await harness({ taken: ['slow.co.uk', 'move-me.com'] });
+    const u = await signUp(h, 'uk-slow@zoiko.test');
+    const tenantId = await tenantOf(h, u.userId);
+    const place = async (name: string, key: string, authCode?: string) => {
+      const q = (await quote(h, u.cookie, { domainName: name, operation: 'TRANSFER' })).json().quote;
+      const pi = await authorize(h, u.cookie, [q.quoteId]);
+      return (await order(h, u.cookie, key, { quoteId: q.quoteId, paymentIntentId: pi.paymentIntentId, ...(authCode ? { authCode } : {}) })).json();
+    };
+    const uk = await place('slow.co.uk', 'uk-3');
+    const com = await place('move-me.com', 'com-3', 'EPP-123456');
+
+    const realNow = Date.now;
+    try {
+      Date.now = () => realNow() + 20 * 86_400_000;
+      expect((await h.domains.reconcile(tenantId, uk.operation.id)).state).toBe('PENDING_EXTERNAL');
+      expect((await h.domains.reconcile(tenantId, com.operation.id)).state).toBe('REVIEW_REQUIRED');
+      Date.now = () => realNow() + 47 * 86_400_000;
+      expect((await h.domains.reconcile(tenantId, uk.operation.id)).state).toBe('REVIEW_REQUIRED');
+    } finally {
+      Date.now = realNow;
+    }
+  });
+
+  it('admins see every transfer with its method and can re-check one; customers cannot', async () => {
+    const h = await harness({ taken: ['admin-uk.co.uk'] });
+    const u = await signUp(h, 'uk-admin@zoiko.test');
+    const q = (await quote(h, u.cookie, { domainName: 'admin-uk.co.uk', operation: 'TRANSFER' })).json().quote;
+    const pi = await authorize(h, u.cookie, [q.quoteId]);
+    const placed = (await order(h, u.cookie, 'uk-4', { quoteId: q.quoteId, paymentIntentId: pi.paymentIntentId })).json();
+    const admin = await adminCookie(h);
+
+    expect((await h.app.inject({ method: 'GET', url: '/v1/admin/transfers', headers: { cookie: u.cookie } })).statusCode).toBe(403);
+    const list = await h.app.inject({ method: 'GET', url: '/v1/admin/transfers', headers: { cookie: admin } });
+    expect(list.statusCode).toBe(200);
+    expect(list.json().transfers).toEqual([
+      expect.objectContaining({
+        domainName: 'admin-uk.co.uk', method: 'IPS_TAG', ipsTag: 'REGISTRAR-EU', operationState: 'PENDING_EXTERNAL',
+        customerEmail: 'uk-admin@zoiko.test',
+      }),
+    ]);
+
+    h.registrar.setStatus('admin-uk.co.uk', 'ACTIVE', new Date(Date.now() + 200 * 86_400_000).toISOString());
+    const re = await h.app.inject({ method: 'POST', url: `/v1/admin/transfers/${placed.order.orderId}/recheck`, headers: { cookie: admin } });
+    expect(re.statusCode).toBe(200);
+    expect(re.json().operationState).toBe('CONFIRMED');
+    const tenantId = await tenantOf(h, u.userId);
+    expect((await h.store.listDomains(tenantId)).map((d) => d.nameALabel)).toEqual(['admin-uk.co.uk']);
+  });
+});

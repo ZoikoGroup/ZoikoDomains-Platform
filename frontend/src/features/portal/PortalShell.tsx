@@ -474,6 +474,11 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
               icon: <Receipt className="h-[17px] w-[17px]" strokeWidth={1.75} />,
             },
             {
+              href: '/admin?tab=transfers',
+              label: 'Transfers',
+              icon: <ArrowLeftRight className="h-[17px] w-[17px]" strokeWidth={1.75} />,
+            },
+            {
               href: '/admin?tab=directory',
               label: 'Customers & Domains',
               icon: <Users className="h-[17px] w-[17px]" strokeWidth={1.75} />,

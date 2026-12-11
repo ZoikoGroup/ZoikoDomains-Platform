@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { toOpenproviderPhone } from '../registrar/contact-format.js';
 import {
   EXTENSIONS_CATALOG,
   findTldPolicy,
@@ -25,7 +26,7 @@ import { taxForPartialMinor } from './tax-service.js';
 import { evaluateFraudLimits } from '../domain/fraud.js';
 import { RegistrarError, type AvailabilityResult, type ContactExtensionData, type RegistrarAdapter } from '../registrar/types.js';
 import { OpenOperationConflict, type DomainRecord, type Operation, type Store } from '../store/types.js';
-import type { AddonKey, QuoteAddonLineDto } from '@zoiko/shared';
+import { transferRuleFor, type AddonKey, type QuoteAddonLineDto } from '@zoiko/shared';
 import { ProblemError } from './errors.js';
 import type { EmailService } from './email-service.js';
 import type { PaymentService } from './payment-service.js';
@@ -97,8 +98,13 @@ export interface BatchCheckoutInput {
 const RECONCILABLE: Operation['state'][] = ['SUBMITTING', 'UNKNOWN_OUTCOME'];
 /** Inbound transfers additionally wait in PENDING_EXTERNAL until the losing registrar releases them. */
 const TRANSFER_RECONCILABLE: Operation['state'][] = ['SUBMITTING', 'UNKNOWN_OUTCOME', 'PENDING_EXTERNAL'];
-/** A transfer still pending after this long needs a human (ICANN window is 5 days + registry lag). */
-const TRANSFER_REVIEW_AFTER_MS = 10 * 24 * 60 * 60 * 1000;
+/**
+ * A transfer still pending after its ending's timeout (ICANN: 5 days + registry lag; .uk IPS tag:
+ * 45 days) plus a day of slack needs a human.
+ */
+function transferReviewAfterMs(domainName: string): number {
+  return (transferRuleFor(domainName).timeoutDays + 1) * 24 * 60 * 60 * 1000;
+}
 const STANDARD_QUOTE_TTL_MS = 15 * 60 * 1000;
 const PREMIUM_QUOTE_TTL_MS = 5 * 60 * 1000;
 const CONSENT_VERSION = 'v1.0-2026-12-03';
@@ -150,6 +156,8 @@ export class DomainService {
   async createQuote(input: CreateQuoteInput): Promise<QuoteDto> {
     const name = this.normalize(input.domainName);
     if (input.operation === 'ADDON') return this.createAddonOnlyQuote(input, name);
+    // New domains are registered to the customer: stop before payment if the profile cannot be used.
+    if (input.operation === 'REGISTER' || input.operation === 'TRANSFER') await this.assertRegistrantProfile(input.userId);
     if (input.operation === 'TRANSFER') return this.createTransferQuote(input, name);
     const policy = findTldPolicy(name.aLabel);
     const tld = policy?.tld ?? `.${name.aLabel.split('.').slice(1).join('.')}`;
@@ -447,6 +455,13 @@ export class DomainService {
     }
     const rule = this.pricingService ? await this.pricingService.resolveRuleForDomain(name.aLabel) : null;
     const unitPriceMinor = rule ? calculateRetailMinor(price.amountMinor, rule) : price.amountMinor;
+    if (unitPriceMinor <= 0) {
+      throw new ProblemError(
+        422,
+        'PRICE_UNAVAILABLE',
+        `Transfer pricing is not set up for ${name.uLabel} yet. Contact support.`,
+      );
+    }
     return this.store.createQuote({
       tenantId: input.tenantId,
       userId: input.userId,
@@ -543,7 +558,7 @@ export class DomainService {
         );
       }
     }
-    if (quote.operation === 'TRANSFER' && !input.authCode?.trim()) {
+    if (quote.operation === 'TRANSFER' && transferRuleFor(quote.domainName).method === 'AUTH_CODE' && !input.authCode?.trim()) {
       throw new ProblemError(422, 'AUTH_CODE_REQUIRED', 'Enter the EPP / authorization code from your current registrar');
     }
     if (quote.operation === 'ADDON' && this.addonService === undefined) {
@@ -648,7 +663,7 @@ export class DomainService {
           userId: input.userId,
           idempotencyKey: opKey,
           domainName: quote.domainName,
-          authCode: input.authCode!,
+          authCode: input.authCode ?? '',
           years: quote.years,
           autoRenew: input.autoRenew,
           priceMinor: registrarExpectedMinor,
@@ -762,6 +777,12 @@ export class DomainService {
     if (!this.registrar.transferDomain) {
       throw new ProblemError(501, 'TRANSFER_UNSUPPORTED', 'Inbound transfers are not available yet');
     }
+    const rule = transferRuleFor(name.aLabel);
+    // IPS-tag endings (.uk) have no authorization code: never forward one to the registrar.
+    const authCode = rule.method === 'AUTH_CODE' ? input.authCode.trim() : '';
+    if (rule.method === 'AUTH_CODE' && !authCode) {
+      throw new ProblemError(422, 'AUTH_CODE_REQUIRED', 'Enter the EPP / authorization code from your current registrar');
+    }
     const prior = await this.store.findOperationByKey(input.tenantId, input.idempotencyKey);
     if (prior) return prior;
     const owned = (await this.store.listDomains(input.tenantId)).find(
@@ -799,7 +820,7 @@ export class DomainService {
       const ownerHandle = await this.resolveCustomerHandle(input.tenantId, input.userId);
       const res = await this.registrar.transferDomain({
         domainName: name.aLabel,
-        authCode: input.authCode,
+        authCode,
         years: input.years,
         autoRenew: input.autoRenew,
         ownerHandle,
@@ -814,7 +835,9 @@ export class DomainService {
         throw new ProblemError(
           422,
           'TRANSFER_REJECTED',
-          'The transfer was refused. Check the authorization code and that the domain is unlocked at your current registrar, then try again. You were not charged.',
+          rule.method === 'IPS_TAG'
+            ? 'The transfer request was refused by the registry. Check the domain name and that it is not locked or suspended, then try again. You were not charged.'
+            : 'The transfer was refused. Check the authorization code and that the domain is unlocked at your current registrar, then try again. You were not charged.',
         );
       }
       // Timeout / 5xx / our own failure: the registrar may have accepted it. Reconcile later.
@@ -829,13 +852,15 @@ export class DomainService {
     await this.store.createNotification({
       tenantId: input.tenantId,
       category: 'registration',
-      title: `Transfer requested: ${name.uLabel}`,
+      title: rule.method === 'IPS_TAG' ? `Action needed: change the IPS tag of ${name.uLabel}` : `Transfer requested: ${name.uLabel}`,
       detail:
-        op.state === 'PENDING_EXTERNAL'
+        op.state === 'PENDING_EXTERNAL' && rule.method === 'IPS_TAG'
+          ? `Ask your current registrar to change the IPS tag of ${name.uLabel} to ${rule.ipsTag}. The transfer completes within a few hours of the change and must happen within ${rule.timeoutDays} days, otherwise it is cancelled and you are refunded.`
+          : op.state === 'PENDING_EXTERNAL'
           ? 'The current registrar has been asked to release the domain. This usually takes up to 5 days; approve the transfer email from your current registrar to speed it up. If the transfer fails, you are refunded automatically.'
           : 'We are confirming the transfer request with the registry. Your card is only charged once it is accepted.',
       targetRoute: '/transfers?tab=status',
-      actionRequired: false,
+      actionRequired: rule.method === 'IPS_TAG' && op.state === 'PENDING_EXTERNAL',
     });
     return op;
   }
@@ -962,7 +987,7 @@ export class DomainService {
         if (new Date(q.expiresAt).getTime() <= Date.now()) {
           throw new ProblemError(409, 'QUOTE_EXPIRED', `Price hold expired for ${q.displayName}. Request a fresh quote.`);
         }
-        if (q.operation === 'TRANSFER' && !item.authCode?.trim()) {
+        if (q.operation === 'TRANSFER' && transferRuleFor(q.domainName).method === 'AUTH_CODE' && !item.authCode?.trim()) {
           throw new ProblemError(422, 'AUTH_CODE_REQUIRED', `Enter the authorization code for ${q.displayName}`);
         }
         return { quote: q, autoRenew: item.autoRenew, selectedAddons: item.selectedAddons, authCode: item.authCode };
@@ -1400,10 +1425,11 @@ export class DomainService {
 
     if (status === 'PENDING') {
       const ageMs = Date.now() - new Date(op.createdAt).getTime();
-      if (ageMs > TRANSFER_REVIEW_AFTER_MS) {
+      const reviewAfterMs = transferReviewAfterMs(op.nameALabel);
+      if (ageMs > reviewAfterMs) {
         return this.store.updateOperation(op.operationId, op.version, {
           state: 'REVIEW_REQUIRED',
-          reason: `Transfer still pending at registrar (${view?.rawStatus ?? 'pending'}) after 10 days`,
+          reason: `Transfer still pending at registrar (${view?.rawStatus ?? 'pending'}) after ${Math.round(reviewAfterMs / 86_400_000)} days`,
         });
       }
       // Accepted upstream; move ambiguous states forward and refresh the check timestamp.
@@ -1422,7 +1448,11 @@ export class DomainService {
       tenantId: op.tenantId,
       category: 'registration',
       title: `Transfer failed: ${op.nameALabel}`,
-      detail: `The transfer did not complete. ${refunded ? 'Your payment has been refunded. ' : 'You were not charged. '}Check the authorization code and that the domain is unlocked at the current registrar, then try again.`,
+      detail: `The transfer did not complete. ${refunded ? 'Your payment has been refunded. ' : 'You were not charged. '}${
+        transferRuleFor(op.nameALabel).method === 'IPS_TAG'
+          ? `Make sure the current registrar changes the IPS tag to ${transferRuleFor(op.nameALabel).ipsTag}, then try again.`
+          : 'Check the authorization code and that the domain is unlocked at the current registrar, then try again.'
+      }`,
       targetRoute: '/transfers?tab=status',
       actionRequired: true,
     });
@@ -1718,8 +1748,24 @@ export class DomainService {
   /**
    * Resolves or creates a per-customer registrar contact handle from the account owner's
    * verified profile so WHOIS/ICANN records reflect the customer rather than a shared handle.
-   * Returns `undefined` when profile fields are incomplete so the adapter falls back to its default.
+   * Throws (REJECTED, so the payment is released) when the profile is incomplete or the contact cannot be
+   * saved: a domain is never registered to a shared or default contact.
    */
+  /** Before payment: the profile must be complete enough to become the domain's registrant. */
+  private async assertRegistrantProfile(userId: string): Promise<void> {
+    if (!this.registrar.ensureCustomerHandle) return;
+    const user = await this.store.findUserById(userId);
+    const missing = user ? profileGaps(user) : ['profile'];
+    if (missing.length > 0) {
+      throw new ProblemError(
+        422,
+        'PROFILE_INCOMPLETE',
+        `Complete your profile before buying domains (missing: ${missing.join(', ')}). The domain is registered in your name.`,
+        { missing },
+      );
+    }
+  }
+
   private async resolveCustomerHandle(
     tenantId: string,
     userId?: string,
@@ -1739,40 +1785,40 @@ export class DomainService {
     const dedicated = Boolean(extensionData && extensionData.length > 0);
     if (user.registrarContactHandle && !dedicated) return user.registrarContactHandle;
 
-    if (
-      !user.firstName?.trim() ||
-      !user.lastName?.trim() ||
-      !user.email?.trim() ||
-      !user.phone?.trim() ||
-      !user.addressLine1?.trim() ||
-      !user.city?.trim() ||
-      !user.postalCode?.trim() ||
-      !user.country?.trim()
-    ) {
-      return undefined;
+    const missing = profileGaps(user);
+    if (missing.length > 0) {
+      throw new RegistrarError(
+        'REJECTED',
+        `Complete your profile before registering domains (missing: ${missing.join(', ')}).`,
+        422,
+      );
     }
 
     try {
       const handle = await this.registrar.ensureCustomerHandle({
-        firstName: user.firstName.trim(),
-        lastName: user.lastName.trim(),
-        organization: user.companyName?.trim() ?? '',
+        firstName: user.firstName!.trim(),
+        lastName: user.lastName!.trim(),
+        organization: user.accountType === 'business' ? (user.companyName?.trim() ?? '') : '',
         email: user.email.trim(),
-        phone: user.phone.trim(),
-        addressLine1: user.addressLine1.trim(),
-        city: user.city.trim(),
+        phone: user.phone!.trim(),
+        addressLine1: user.addressLine1!.trim(),
+        city: user.city!.trim(),
         stateRegion: user.stateRegion?.trim() ?? '',
-        postalCode: user.postalCode.trim(),
-        country: user.country.trim(),
+        postalCode: user.postalCode!.trim(),
+        country: user.country!.trim(),
       }, extensionData);
       if (!dedicated) await this.store.updateUser(user.userId, { registrarContactHandle: handle });
       return handle;
-    } catch {
-      if (dedicated) {
-        // Without the registry data the registry would reject the domain: fail clearly instead.
-        throw new ProblemError(422, 'REGISTRY_CONTACT_FAILED', 'Your registrant details could not be saved with the registry data. Check your profile address and try again.');
-      }
-      return undefined;
+    } catch (err) {
+      // Never fall back to a shared contact: the customer must own their domain.
+      if (err instanceof RegistrarError) throw err;
+      throw new RegistrarError(
+        'REJECTED',
+        dedicated
+          ? 'Your registrant details could not be saved with the registry data. Check your profile address and try again.'
+          : 'Your registrant details could not be saved. Check your profile (phone with country code, address) and try again.',
+        422,
+      );
     }
   }
 
@@ -1868,4 +1914,28 @@ function registryContactExtension(rule: RegistryRule | null, data: RegistryData 
     return [{ name: 'eu', data: { country_of_citizenship: data.euCitizenship } }];
   }
   return undefined;
+}
+
+/** Profile fields a registrant contact needs, in customer wording. Empty when complete. */
+export function profileGaps(user: {
+  firstName?: string | null;
+  lastName?: string | null;
+  email?: string | null;
+  phone?: string | null;
+  addressLine1?: string | null;
+  city?: string | null;
+  postalCode?: string | null;
+  country?: string | null;
+}): string[] {
+  const gaps: string[] = [];
+  if (!user.firstName?.trim()) gaps.push('first name');
+  if (!user.lastName?.trim()) gaps.push('last name');
+  if (!user.email?.trim()) gaps.push('email');
+  if (!user.phone?.trim()) gaps.push('phone');
+  else if (!toOpenproviderPhone(user.phone)) gaps.push('phone country code');
+  if (!user.addressLine1?.trim()) gaps.push('address');
+  if (!user.city?.trim()) gaps.push('city');
+  if (!user.postalCode?.trim()) gaps.push('postal code');
+  if (!user.country?.trim()) gaps.push('country');
+  return gaps;
 }

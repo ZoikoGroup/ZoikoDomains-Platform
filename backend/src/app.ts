@@ -51,6 +51,7 @@ import {
   VerifyTwoFactorLoginSchema,
   type AuthUser,
   UpsertIntroOfferSchema,
+  transferRuleFor,
 } from '@zoiko/shared';
 import { z } from 'zod';
 import type { RegistrarAdapter } from './registrar/types.js';
@@ -1999,6 +2000,62 @@ export function buildApp(
       throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
     }
     return { orders: await adminStore.listAllOrders(100) };
+  });
+
+  /** Inbound transfers across all customers, with the method (EPP code / IPS tag) and registrar state. */
+  app.get('/v1/admin/transfers', async (req) => {
+    await requireAdmin(req);
+    if (!adminStore) throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
+    const orders = (await adminStore.listAllOrders(2000)).filter((o) => o.orderType === 'TRANSFER').slice(0, 300);
+    const emails = new Map<string, string | null>();
+    const transfers = await Promise.all(
+      orders.map(async (o) => {
+        const op = o.operationId ? await adminStore.getOperation(o.tenantId, o.operationId) : null;
+        if (!emails.has(o.tenantId)) {
+          emails.set(o.tenantId, (await adminStore.findOwnerEmailByTenant(o.tenantId))?.email ?? null);
+        }
+        const rule = transferRuleFor(o.domainName);
+        return {
+          orderId: o.orderId,
+          tenantId: o.tenantId,
+          domainName: o.domainName,
+          customerEmail: emails.get(o.tenantId) ?? null,
+          method: rule.method,
+          ipsTag: rule.ipsTag ?? null,
+          timeoutDays: rule.timeoutDays,
+          paymentState: o.paymentState,
+          fulfillmentState: o.fulfillmentState,
+          totalMinor: o.totalMinor,
+          currency: o.currency,
+          operationId: o.operationId,
+          operationState: op?.state ?? null,
+          reason: op?.reason ?? null,
+          domainId: op?.domainId ?? o.domainId,
+          createdAt: o.createdAt,
+          updatedAt: op?.updatedAt ?? o.updatedAt,
+        };
+      }),
+    );
+    return { transfers };
+  });
+
+  /** Ask the registrar now (instead of waiting for the lifecycle job) whether a transfer finished. */
+  app.post<{ Params: { id: string } }>('/v1/admin/transfers/:id/recheck', async (req) => {
+    const admin = await requireAdmin(req);
+    if (!adminStore) throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
+    const orderId = uuidParamSchema.parse(req.params.id);
+    const order = await adminStore.findOrderByIdAdmin(orderId);
+    if (!order || order.orderType !== 'TRANSFER') throw new ProblemError(404, 'TRANSFER_NOT_FOUND', 'Transfer not found');
+    if (!order.operationId) throw new ProblemError(409, 'TRANSFER_NOT_SUBMITTED', 'This transfer was never sent to the registrar');
+    const op = await service.reconcile(order.tenantId, order.operationId);
+    await adminStore.createAuditLog({
+      actorUserId: admin.userId,
+      actorEmail: admin.email,
+      action: 'TRANSFER_RECHECKED',
+      target: order.orderId,
+      detail: { domainName: order.domainName, state: op.state },
+    });
+    return { operationState: op.state, reason: op.reason ?? null, domainId: op.domainId ?? null };
   });
 
   /** Refund a captured order (its own amount only: batch orders share one Stripe payment). */

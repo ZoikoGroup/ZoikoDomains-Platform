@@ -1,4 +1,5 @@
 import type { Money } from '../domain/money.js';
+import { splitStreetNumber, toOpenproviderPhone } from './contact-format.js';
 import { resolveNs, resolveSoa } from 'node:dns/promises';
 import {
   findTldPolicy,
@@ -86,7 +87,6 @@ export class OpenproviderAdapter implements RegistrarAdapter {
 
   private cachedToken?: { value: string; expiresAt: number };
   private inflightLogin?: Promise<string>;
-  private cachedHandle?: string;
 
   constructor(private readonly opts: OpenproviderOptions) {
     this.baseUrl = opts.baseUrl.replace(/\/+$/, '');
@@ -94,7 +94,6 @@ export class OpenproviderAdapter implements RegistrarAdapter {
     this.nsGroup = opts.nsGroup ?? 'dns-openprovider';
     this.timeoutMs = opts.timeoutMs ?? 25_000;
     this.fetchFn = opts.fetchFn ?? fetch;
-    this.cachedHandle = opts.defaultHandle;
   }
 
   async checkAvailability(names: string[]): Promise<AvailabilityResult[]> {
@@ -221,15 +220,17 @@ export class OpenproviderAdapter implements RegistrarAdapter {
       throw new RegistrarError('REJECTED', 'Price or currency changed before registration', 409);
     }
 
-    const handle = req.ownerHandle ?? (await this.resolveDefaultHandle());
+    const owner = this.requireOwner(req.ownerHandle);
+    const roles = this.opts.defaultHandle ?? owner;
     const { name, extension } = splitDomain(req.domainName);
     const payload: Record<string, unknown> = {
       domain: { name, extension },
       period: req.years,
-      owner_handle: handle,
-      admin_handle: handle,
-      tech_handle: handle,
-      billing_handle: handle,
+      // The customer is always the registrant; Zoiko's handle (if configured) takes the other roles.
+      owner_handle: owner,
+      admin_handle: roles,
+      tech_handle: roles,
+      billing_handle: roles,
       ns_group: this.nsGroup,
       // Zoiko owns renewal billing; the registrar must never auto-renew on our account.
       autorenew: 'off',
@@ -575,10 +576,11 @@ export class OpenproviderAdapter implements RegistrarAdapter {
     autoRenew: boolean;
     ownerHandle?: string;
   }): Promise<RegisterResult> {
-    const handle = input.ownerHandle ?? (await this.resolveDefaultHandle());
+    const handle = this.requireOwner(input.ownerHandle);
     const data = await this.call<OpDomain>('POST', '/domains/transfer', {
       domain: splitDomain(input.domainName),
-      auth_code: input.authCode,
+      // .uk (IPS tag) transfers have no code: Openprovider then waits for the tag change.
+      ...(input.authCode ? { auth_code: input.authCode } : {}),
       period: input.years,
       owner_handle: handle,
       admin_handle: handle,
@@ -619,10 +621,9 @@ export class OpenproviderAdapter implements RegistrarAdapter {
       name: { first_name: c.firstName, last_name: c.lastName },
       company_name: c.organization || undefined,
       email: c.email,
-      phone: { country_code: '+1', area_code: '000', subscriber_number: c.phone.replace(/\D/g, '').slice(-9) || '5550100' },
+      phone: this.requirePhone(c.phone),
       address: {
-        street: c.addressLine1,
-        number: '1',
+        ...splitStreetNumber(c.addressLine1),
         city: c.city,
         state: c.stateRegion || undefined,
         zipcode: c.postalCode,
@@ -645,20 +646,26 @@ export class OpenproviderAdapter implements RegistrarAdapter {
     return match ?? null;
   }
 
-  private async resolveDefaultHandle(): Promise<string> {
-    if (this.cachedHandle) return this.cachedHandle;
-    const data = await this.call<{ results?: Array<{ handle?: string }> }>('GET', '/customers?limit=1');
-    const handle = data.results?.[0]?.handle;
-    if (!handle) {
+  /** A domain must always be registered to the customer, never to a shared or default contact. */
+  private requireOwner(ownerHandle: string | undefined): string {
+    if (!ownerHandle) {
       throw new RegistrarError(
         'REJECTED',
-        'No default registrant contact handle configured on registrar account.',
+        'Complete your profile (name, phone with country code, address, city, postal code, country) before registering domains.',
         422,
       );
     }
-    this.cachedHandle = handle;
-    return handle;
+    return ownerHandle;
   }
+
+  private requirePhone(phone: string): ReturnType<typeof toOpenproviderPhone> & object {
+    const parsed = toOpenproviderPhone(phone);
+    if (!parsed) {
+      throw new RegistrarError('REJECTED', 'Your phone number needs a country code (for example +91 9876543210).', 422);
+    }
+    return parsed;
+  }
+
 
   private async getToken(forceRefresh = false): Promise<string> {
     if (!forceRefresh && this.cachedToken && this.cachedToken.expiresAt > Date.now()) {
