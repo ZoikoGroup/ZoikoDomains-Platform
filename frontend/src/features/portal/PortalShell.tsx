@@ -1,5 +1,6 @@
 'use client';
 import { timeAgo } from '@/lib/time-ago';
+import { UserAvatar } from '@/components/ui/UserAvatar';
 
 import React, {
   Suspense,
@@ -94,7 +95,7 @@ type HeaderMenu = 'notifications' | 'ecosystem' | 'profile' | null;
 let cachedPortalUser: AuthUser | null = null;
 let cachedPortalNotifications: NotificationDto[] = [];
 let lastPortalSyncAt = 0;
-const PORTAL_SYNC_TTL_MS = 15_000;
+const PORTAL_SYNC_TTL_MS = 60_000;
 const CUSTOMER_ONLY_PREFIXES = [
   '/overview',
   '/dashboard',
@@ -1006,9 +1007,12 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
               expanded ? 'gap-2.5 p-2.5' : 'justify-center p-1.5'
             }`}
           >
-            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#D8EC36] text-[12px] font-bold text-[#181a15]">
-              {initials}
-            </span>
+            <UserAvatar
+              userId={user.userId}
+              initials={initials}
+              className="h-8 w-8 text-[12px]"
+              fallbackBgClass="bg-[#D8EC36] text-[#181a15]"
+            />
             {expanded && (
               <div className="min-w-0 flex-1">
                 <div className="truncate text-[12.5px] font-semibold text-white">
@@ -1474,9 +1478,12 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
                   }
                   className="flex items-center gap-1 rounded-full py-0.5 pl-0.5 pr-1.5 transition-colors hover:bg-[#f4f4f5] cursor-pointer"
                 >
-                  <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[#181a15] text-[11.5px] font-bold text-white">
-                    {initials}
-                  </span>
+                  <UserAvatar
+                    userId={user.userId}
+                    initials={initials}
+                    className="h-8 w-8 text-[11.5px]"
+                    fallbackBgClass="bg-[#181a15] text-white"
+                  />
                   <ChevronDown className="h-3.5 w-3.5 text-[#525252]" strokeWidth={2} />
                 </button>
 

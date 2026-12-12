@@ -1,9 +1,31 @@
+import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+
+function resolveFrontendOrigin(req: FastifyRequest): string {
+  const configured = process.env.FRONTEND_URL ?? process.env.APP_URL;
+  if (configured) return configured.replace(/\/$/, '');
+  const referer = req.headers.referer;
+  if (referer) {
+    try {
+      return new URL(referer).origin;
+    } catch {
+      // Ignore malformed referer
+    }
+  }
+  const host = req.headers['x-forwarded-host'] ?? req.headers.host;
+  const proto = req.headers['x-forwarded-proto'] ?? 'http';
+  if (typeof host === 'string' && host.length > 0) {
+    return `${proto}://${host.replace(/:3000$/, ':3001')}`;
+  }
+  return 'http://localhost:3001';
+}
 import { introRequiredYears, maxDiscountMinor, minimumChargeMinor } from './domain/margin-guard.js';
 import { resolveVisitorGeo } from './services/geo.js';
 import { DnsTemplateService } from './services/dns-template-service.js';
 import type { ForwardingService } from './services/forwarding-service.js';
 import type { MonitoringService } from './services/monitoring-service.js';
+import { buildChatbotReply } from './services/chatbot-service.js';
+import { enhanceChatbotReplyWithLlm } from './services/chatbot-llm.js';
 import { BulkService } from './services/bulk-service.js';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import {
@@ -51,6 +73,9 @@ import {
   VerifyTwoFactorLoginSchema,
   type AuthUser,
   UpsertIntroOfferSchema,
+  EXTENSIONS_CATALOG,
+  findTldPolicy,
+  generateDomainIdeaCandidates,
   transferRuleFor,
 } from '@zoiko/shared';
 import { z } from 'zod';
@@ -268,6 +293,9 @@ export function buildApp(
     }
     if (path === '/v1/monitoring/client-errors') {
       return { bucket: 'client-errors', limit: 30, windowMs: 60_000 };
+    }
+    if (path === '/v1/support/chat') {
+      return { bucket: 'support-chat', limit: 30, windowMs: 60_000 };
     }
     if (path === '/v1/domains/availability') {
       return { bucket: 'availability', limit: 120, windowMs: 60_000 };
@@ -765,6 +793,159 @@ export function buildApp(
     return { authenticated: true, user };
   });
 
+  app.get<{ Params: { provider: string } }>('/v1/auth/oauth/:provider', async (req, reply) => {
+    const provider = req.params.provider.toLowerCase();
+    if (provider !== 'google' && provider !== 'microsoft') {
+      throw new ProblemError(400, 'UNSUPPORTED_OAUTH_PROVIDER', 'Unsupported OAuth provider');
+    }
+    const frontendOrigin = resolveFrontendOrigin(req);
+    const clientId =
+      provider === 'google' ? process.env.GOOGLE_CLIENT_ID : process.env.MICROSOFT_CLIENT_ID;
+    const clientSecret =
+      provider === 'google' ? process.env.GOOGLE_CLIENT_SECRET : process.env.MICROSOFT_CLIENT_SECRET;
+
+    if (!clientId || !clientSecret) {
+      return reply.redirect(
+        `${frontendOrigin}/login?oauth_error=not_configured&provider=${encodeURIComponent(provider)}`,
+      );
+    }
+
+    const state = randomBytes(16).toString('hex');
+    const redirectUri = `${frontendOrigin}/api/v1/auth/oauth/${provider}/callback`;
+    reply.header(
+      'Set-Cookie',
+      `zoiko_oauth_state=${state}; Path=/; HttpOnly; SameSite=Lax; Max-Age=600${isProd ? '; Secure' : ''}`,
+    );
+
+    if (provider === 'google') {
+      const url = new URL('https://accounts.google.com/o/oauth2/v2/auth');
+      url.searchParams.set('client_id', clientId);
+      url.searchParams.set('redirect_uri', redirectUri);
+      url.searchParams.set('response_type', 'code');
+      url.searchParams.set('scope', 'openid email profile');
+      url.searchParams.set('state', state);
+      url.searchParams.set('prompt', 'select_account');
+      return reply.redirect(url.toString());
+    }
+
+    const msUrl = new URL('https://login.microsoftonline.com/common/oauth2/v2.0/authorize');
+    msUrl.searchParams.set('client_id', clientId);
+    msUrl.searchParams.set('redirect_uri', redirectUri);
+    msUrl.searchParams.set('response_type', 'code');
+    msUrl.searchParams.set('scope', 'openid email profile User.Read');
+    msUrl.searchParams.set('state', state);
+    msUrl.searchParams.set('prompt', 'select_account');
+    return reply.redirect(msUrl.toString());
+  });
+
+  app.get<{
+    Params: { provider: string };
+    Querystring: { code?: string; state?: string; error?: string };
+  }>('/v1/auth/oauth/:provider/callback', async (req, reply) => {
+    const provider = req.params.provider.toLowerCase();
+    const frontendOrigin = resolveFrontendOrigin(req);
+    if (provider !== 'google' && provider !== 'microsoft') {
+      return reply.redirect(`${frontendOrigin}/login?oauth_error=unsupported_provider`);
+    }
+
+    const expectedState = readCookie(req, 'zoiko_oauth_state');
+    reply.header(
+      'Set-Cookie',
+      `zoiko_oauth_state=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${isProd ? '; Secure' : ''}`,
+    );
+
+    if (req.query.error || !req.query.code || !expectedState || req.query.state !== expectedState) {
+      return reply.redirect(
+        `${frontendOrigin}/login?oauth_error=access_denied&provider=${encodeURIComponent(provider)}`,
+      );
+    }
+
+    const clientId =
+      provider === 'google' ? process.env.GOOGLE_CLIENT_ID : process.env.MICROSOFT_CLIENT_ID;
+    const clientSecret =
+      provider === 'google' ? process.env.GOOGLE_CLIENT_SECRET : process.env.MICROSOFT_CLIENT_SECRET;
+    if (!clientId || !clientSecret) {
+      return reply.redirect(
+        `${frontendOrigin}/login?oauth_error=not_configured&provider=${encodeURIComponent(provider)}`,
+      );
+    }
+
+    const redirectUri = `${frontendOrigin}/api/v1/auth/oauth/${provider}/callback`;
+    try {
+      const tokenEndpoint =
+        provider === 'google'
+          ? 'https://oauth2.googleapis.com/token'
+          : 'https://login.microsoftonline.com/common/oauth2/v2.0/token';
+      const tokenRes = await fetch(tokenEndpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          client_id: clientId,
+          client_secret: clientSecret,
+          code: req.query.code,
+          redirect_uri: redirectUri,
+          grant_type: 'authorization_code',
+        }),
+      });
+      if (!tokenRes.ok) {
+        return reply.redirect(
+          `${frontendOrigin}/login?oauth_error=token_exchange_failed&provider=${encodeURIComponent(provider)}`,
+        );
+      }
+      const tokenData = (await tokenRes.json()) as { access_token?: string };
+      if (!tokenData.access_token) {
+        return reply.redirect(
+          `${frontendOrigin}/login?oauth_error=token_exchange_failed&provider=${encodeURIComponent(provider)}`,
+        );
+      }
+
+      const userInfoEndpoint =
+        provider === 'google'
+          ? 'https://openidconnect.googleapis.com/v1/userinfo'
+          : 'https://graph.microsoft.com/oidc/userinfo';
+      const profileRes = await fetch(userInfoEndpoint, {
+        headers: { Authorization: `Bearer ${tokenData.access_token}` },
+      });
+      if (!profileRes.ok) {
+        return reply.redirect(
+          `${frontendOrigin}/login?oauth_error=profile_fetch_failed&provider=${encodeURIComponent(provider)}`,
+        );
+      }
+      const profile = (await profileRes.json()) as {
+        email?: string;
+        name?: string;
+        given_name?: string;
+        family_name?: string;
+      };
+      if (!profile.email) {
+        return reply.redirect(
+          `${frontendOrigin}/login?oauth_error=no_email&provider=${encodeURIComponent(provider)}`,
+        );
+      }
+
+      const { user, rawToken, maxAgeSec } = await authService.loginOrRegisterOAuth(
+        {
+          provider,
+          email: profile.email,
+          displayName: profile.name,
+          firstName: profile.given_name,
+          lastName: profile.family_name,
+        },
+        {
+          userAgent: req.headers['user-agent'],
+          ipAddress: req.ip,
+          location: extractRequestLocation(req),
+        },
+      );
+      setSessionCookie(reply, rawToken, maxAgeSec, isProd);
+      return reply.redirect(`${frontendOrigin}${user.onboardingCompleted ? '/overview' : '/onboarding'}`);
+    } catch {
+      return reply.redirect(
+        `${frontendOrigin}/login?oauth_error=oauth_failed&provider=${encodeURIComponent(provider)}`,
+      );
+    }
+  });
+
   function requireStepUp(req: FastifyRequest, user: AuthUser): void {
     const status = authService.getStepUpStatus(user, readCookie(req, STEP_UP_COOKIE));
     if (!status.verified) {
@@ -861,6 +1042,209 @@ export function buildApp(
     }
     const deliveries = await adminStore.listEmailDeliveries(user.userId, 50);
     return { deliveries };
+  });
+
+  app.post('/v1/support/chat', async (req) => {
+    const body = z
+      .object({
+        message: z.string().trim().min(1, 'Enter a message').max(1000),
+        currentPath: z.string().max(200).optional(),
+        history: z
+          .array(
+            z.object({
+              role: z.enum(['user', 'assistant']),
+              text: z.string().max(500),
+            }),
+          )
+          .max(8)
+          .optional(),
+      })
+      .parse(req.body);
+
+    let domains:
+      | Array<{
+          domainId?: string;
+          nameULabel: string;
+          lifecycleState?: string;
+          expiresAt?: string | null;
+          autoRenew?: boolean;
+          registrarLock?: boolean;
+          dnssecEnabled?: boolean;
+          privacyEnabled?: boolean;
+        }>
+      | undefined;
+    let orders: Awaited<ReturnType<DomainService['listOrders']>> | undefined;
+    let introOffers: Parameters<typeof buildChatbotReply>[0]['introOffers'];
+    let authenticated = false;
+    let tenantIdForChat: string | undefined;
+    const token = readCookie(req, SESSION_COOKIE);
+    if (token) {
+      try {
+        const user = await authService.getSessionUser(token);
+        if (user) {
+          authenticated = true;
+          tenantIdForChat = user.tenantId;
+          [domains, orders] = await Promise.all([
+            service.listDomains(user.userId),
+            service.listOrders(user.userId),
+          ]);
+        }
+      } catch {
+        // Public visitors or expired cookies still receive full guidance.
+      }
+    }
+    if (adminStore) {
+      try {
+        introOffers = await adminStore.listIntroOffers();
+      } catch {
+        // Ignore if store unavailable
+      }
+    }
+
+    // Live domain availability check when user asks about a specific domain or follows up with ".tld"
+    let availabilityCheck: Parameters<typeof buildChatbotReply>[0]['availabilityCheck'] = null;
+    const msgLower = body.message.trim().toLowerCase();
+    const directDomain = msgLower.match(/\b([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.[a-z]{2,24})\b/i)?.[1]?.toLowerCase();
+    let candidateDomain = directDomain;
+    if (!candidateDomain && /\b(what about|how about|try|instead|check)\b/.test(msgLower) && body.history?.length) {
+      const sortedExts = [...EXTENSIONS_CATALOG].sort((a, b) => b.tld.length - a.tld.length);
+      const tldMatch = sortedExts.find((ext) =>
+        new RegExp(`(^|[\\s(,"'])${ext.tld.replace('.', '\\.')}(\\b|\\s|$|[?!.,)"'])`, 'i').test(msgLower),
+      );
+      if (tldMatch) {
+        for (let i = body.history.length - 1; i >= 0; i--) {
+          const prev = body.history[i]!.text.toLowerCase().match(/\b([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.[a-z]{2,24})\b/i)?.[1];
+          if (prev) {
+            const sld = prev.split('.')[0];
+            if (sld) {
+              candidateDomain = `${sld}${tldMatch.tld}`;
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    const isOwned = candidateDomain
+      ? (domains ?? []).some((d) => d.nameULabel.toLowerCase() === candidateDomain)
+      : false;
+    if (candidateDomain && !isOwned) {
+      try {
+        const results = await Promise.race([
+          service.checkAvailability([candidateDomain]),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 2_000)),
+        ]);
+        const first = results?.[0];
+        if (first && !first.checkFailed) {
+          const policy = findTldPolicy(first.domainName);
+          const minYears = policy?.minYears ?? 1;
+          const fallbackUnit = policy?.registrationMinor ?? 1499;
+          availabilityCheck = {
+            domainName: first.domainName,
+            displayName: first.displayName,
+            available: first.available,
+            premium: first.premium,
+            unitPriceMinor: first.purchasePrice?.amountMinor ?? fallbackUnit,
+            currency: first.purchasePrice?.currency ?? 'USD',
+            years: minYears,
+          };
+        }
+      } catch {
+        // Fall back to standard guidance if availability check fails
+      }
+    }
+
+    // Domain name idea generator when user asks for domain suggestions/ideas
+    let suggestedDomains: Parameters<typeof buildChatbotReply>[0]['suggestedDomains'];
+    const wantsIdeas =
+      /\b(suggest|ideas?|recommend|generate)\b/.test(msgLower) &&
+      /\b(domain|domains|name|names)\b/.test(msgLower) &&
+      !directDomain;
+    if (wantsIdeas) {
+      try {
+        const ideaCandidates = generateDomainIdeaCandidates(body.message);
+        const ideaResults = await Promise.race([
+          service.checkAvailability(ideaCandidates),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 2_000)),
+        ]);
+        if (ideaResults) {
+          suggestedDomains = ideaResults
+            .filter((r) => !r.checkFailed && r.available)
+            .map((r) => {
+              const policy = findTldPolicy(r.domainName);
+              return {
+                domainName: r.domainName,
+                displayName: r.displayName,
+                available: true,
+                unitPriceMinor: r.purchasePrice?.amountMinor ?? policy?.registrationMinor ?? 1499,
+                currency: r.purchasePrice?.currency ?? 'USD',
+                years: policy?.minYears ?? 1,
+                premium: r.premium,
+              };
+            });
+        }
+      } catch {
+        // Ignore and fall back to standard Domain Search guidance
+      }
+    }
+
+    let dnsPreview: Parameters<typeof buildChatbotReply>[0]['dnsPreview'];
+    if (
+      directDomain &&
+      isOwned &&
+      tenantIdForChat &&
+      /\b(dns|records?|a record|cname|mx|txt)\b/.test(msgLower)
+    ) {
+      const ownedMatch = (domains ?? []).find((d) => d.nameULabel.toLowerCase() === directDomain);
+      if (ownedMatch?.domainId) {
+        try {
+          const recs = await opts.store?.listDnsRecords(tenantIdForChat, ownedMatch.domainId);
+          if (recs) {
+            dnsPreview = recs.map((r) => ({
+              type: r.type,
+              name: r.name,
+              value: r.value,
+              ttl: r.ttl,
+            }));
+          }
+        } catch {
+          // Ignore DNS preview errors
+        }
+      }
+    }
+
+    const baseResponse = buildChatbotReply({
+      message: body.message,
+      currentPath: body.currentPath,
+      authenticated,
+      domains,
+      orders,
+      introOffers,
+      availabilityCheck,
+      suggestedDomains,
+      dnsPreview,
+      history: body.history,
+    });
+
+    return enhanceChatbotReplyWithLlm({
+      message: body.message,
+      baseResponse,
+      authenticated,
+      domains,
+      orders,
+      history: body.history,
+    });
+  });
+
+  app.post('/v1/support/chat/feedback', async (req) => {
+    const body = z
+      .object({
+        messageId: z.string().min(1).max(80),
+        helpful: z.boolean(),
+      })
+      .parse(req.body);
+    req.log.info({ chatFeedback: body }, 'chatbot feedback recorded');
+    return { ok: true };
   });
 
   /**

@@ -2750,3 +2750,1281 @@ export function transferRuleFor(domainName: string): TransferRule {
     ],
   };
 }
+
+export interface ChatbotBundleSuggestion {
+  id: 'whois_privacy' | 'zoiko_mail' | 'zoiko_cloud';
+  title: string;
+  subtitle: string;
+  badge: string;
+  href?: string;
+}
+
+export type ChatbotAction =
+  | {
+      type: 'navigate';
+      label: string;
+      href: string;
+      autoRedirect: boolean;
+    }
+  | {
+      type: 'add_to_cart';
+      label: string;
+      domain: {
+        domainName: string;
+        displayName: string;
+        unitPriceMinor: number;
+        currency: string;
+        years: number;
+        premium: boolean;
+      };
+      bundles?: ChatbotBundleSuggestion[];
+    }
+  | {
+      type: 'toggle_autorenew';
+      label: string;
+      domainId: string;
+      domainName: string;
+      nextValue: boolean;
+    }
+  | {
+      type: 'open_ticket_form';
+      label: string;
+      suggestedSubject?: string;
+    }
+  | {
+      type: 'domain_suggestions';
+      domains: Array<{
+        domainName: string;
+        displayName: string;
+        unitPriceMinor: number;
+        currency: string;
+        years: number;
+        premium: boolean;
+      }>;
+    };
+
+export interface ChatbotAvailabilitySummary {
+  domainName: string;
+  displayName: string;
+  available: boolean;
+  premium: boolean;
+  unitPriceMinor: number;
+  currency: string;
+  years: number;
+}
+
+export interface ChatbotResponseDto {
+  reply: string;
+  action?: ChatbotAction;
+  suggestions: string[];
+}
+
+export interface ChatbotDomainSummary {
+  domainId?: string;
+  nameULabel: string;
+  lifecycleState?: string;
+  expiresAt?: string | null;
+  autoRenew?: boolean;
+  registrarLock?: boolean;
+  dnssecEnabled?: boolean;
+  privacyEnabled?: boolean;
+}
+
+const CHATBOT_ALLOWED_ROUTE_PREFIXES = [
+  '/domains/search',
+  '/domains',
+  '/cart',
+  '/checkout',
+  '/dns-security',
+  '/connections',
+  '/transfers',
+  '/renewals',
+  '/billing/orders',
+  '/bulk',
+  '/account',
+  '/support',
+  '/docs',
+  '/status',
+  '/abuse',
+];
+
+function isSafeChatbotRoute(href: string): boolean {
+  const pathOnly = href.split('?')[0]?.split('#')[0] ?? '';
+  return CHATBOT_ALLOWED_ROUTE_PREFIXES.some(
+    (prefix) => pathOnly === prefix || pathOnly.startsWith(`${prefix}/`),
+  );
+}
+
+function formatChatbotUsd(minor: number): string {
+  return `$${(minor / 100).toFixed(2)}`;
+}
+
+function extractChatbotDomainCandidate(text: string): string | null {
+  const match = text.match(/\b([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.[a-z]{2,24})\b/i);
+  if (!match?.[1]) return null;
+  return match[1].toLowerCase();
+}
+
+function extractChatbotTldMention(text: string) {
+  const sorted = [...EXTENSIONS_CATALOG].sort((a, b) => b.tld.length - a.tld.length);
+  for (const ext of sorted) {
+    const escaped = ext.tld.replace('.', '\\.');
+    if (new RegExp(`(^|[\\s(,"'])${escaped}(\\b|\\s|$|[?!.,)"'])`, 'i').test(text)) {
+      return ext;
+    }
+  }
+  return null;
+}
+
+const CHATBOT_DEFAULT_SUGGESTIONS = [
+  'How do I buy a domain?',
+  'What extensions do you support?',
+  'Set up DNS or email',
+  'How do transfers and 60-day lock work?',
+];
+
+function normalizeChatbotQuery(raw: string): string {
+  return raw
+    .toLowerCase()
+    .replace(/\b(zoik|zoikp)\b/g, 'zoiko')
+    .replace(/\bzoik(id|mail|cloud|group|tech|mobile|meds|time|suite|nex|shield|sema|stream|orbit|pal)\b/g, 'zoiko$1')
+    .replace(/\b(doamin|domian|doman)\b/g, 'domain')
+    .replace(/\b(tranfer|tansfer|transfr)\b/g, 'transfer')
+    .replace(/\b(renwal|reneval|renw)\b/g, 'renewal')
+    .replace(/\b(pricng|prcing)\b/g, 'pricing')
+    .replace(/\b(cupon|coupn|copon)\b/g, 'coupon')
+    .replace(/\b(invoce|invocie)\b/g, 'invoice');
+}
+
+export type ChatbotLanguage = 'en' | 'hi' | 'es' | 'fr' | 'ar' | 'de' | 'pt';
+
+export function detectChatbotLanguage(text: string): ChatbotLanguage {
+  if (/[\u0900-\u097F]/.test(text) || /\b(namaste|kaise|kya|kitna|kharidna|madad|hindi)\b/i.test(text)) {
+    return 'hi';
+  }
+  if (/[\u0600-\u06FF]/.test(text)) {
+    return 'ar';
+  }
+  if (/[¿¡]|\b(hola|cuanto|cuánto|precio|comprar|dominio|ayuda|gracias|espanol|español)\b/i.test(text)) {
+    return 'es';
+  }
+  if (/\b(bonjour|salut|combien|acheter|domaine|aide|merci|francais|français)\b/i.test(text)) {
+    return 'fr';
+  }
+  if (/\b(hallo|guten tag|kaufen|wie viel|hilfe|danke|deutsch)\b/i.test(text)) {
+    return 'de';
+  }
+  if (/\b(ola|olá|quanto|comprar|ajuda|obrigado|obrigada|portugues|português)\b/i.test(text)) {
+    return 'pt';
+  }
+  return 'en';
+}
+
+const LOCALIZED_GREETINGS: Record<Exclude<ChatbotLanguage, 'en'>, string> = {
+  hi: 'नमस्ते! आज मैं आपकी क्या मदद कर सकता हूँ? आप मुझसे डोमेन खरीदने, कीमत, DNS, ट्रांसफर, रिन्यूअल या बिलिंग के बारे में पूछ सकते हैं।',
+  es: '¡Hola! ¿En qué puedo ayudarte hoy? Puedo ayudarte a comprar un dominio, ver precios, configurar DNS o correo, gestionar transferencias, renovaciones y facturación.',
+  fr: 'Bonjour ! Comment puis-je vous aider aujourd’hui ? Je peux vous aider à acheter un domaine, voir les tarifs, configurer le DNS ou la messagerie, et gérer vos transferts ou factures.',
+  ar: 'مرحباً! كيف يمكنني مساعدتك اليوم؟ يمكنني مساعدتك في شراء نطاق، التحقق من الأسعار، إعداد DNS أو البريد، إدارة التحويلات والتجديدات، أو الفواتير.',
+  de: 'Hallo! Wie kann ich Ihnen heute helfen? Ich helfe Ihnen beim Domainkauf, bei Preisen, DNS-Einrichtung, Transfers, Verlängerungen und Rechnungen.',
+  pt: 'Olá! Como posso ajudar você hoje? Posso ajudar a comprar um domínio, verificar preços, configurar DNS ou e-mail, gerenciar transferências, renovações e faturas.',
+};
+
+const LOCALIZED_FALLBACKS: Record<Exclude<ChatbotLanguage, 'en'>, string> = {
+  hi: `Zoiko Domains पर आप ${EXTENSIONS_CATALOG.length} एक्सटेंशन के साथ डोमेन खोज और खरीद सकते हैं, मुफ्त WHOIS प्राइवेसी और CORE सुरक्षा पा सकते हैं, DNS, ट्रांसफर, रिन्यूअल और बिलिंग मैनेज कर सकते हैं। किसी भी विषय के बारे में पूछें!`,
+  es: `Con Zoiko Domains puedes buscar y registrar ${EXTENSIONS_CATALOG.length} extensiones con protección CORE y privacidad WHOIS gratis, gestionar DNS, transferencias, renovaciones y facturas. ¡Pregúntame lo que necesites!`,
+  fr: `Avec Zoiko Domains, vous pouvez rechercher et enregistrer ${EXTENSIONS_CATALOG.length} extensions avec protection CORE et confidentialité WHOIS gratuites, gérer le DNS, les transferts, les renouvellements et les factures.`,
+  ar: `مع Zoiko Domains يمكنك البحث عن ${EXTENSIONS_CATALOG.length} امتداداً وتسجيلها مع حماية CORE وخصوصية WHOIS مجاناً، وإدارة DNS والتحويلات والتجديدات والفواتير.`,
+  de: `Mit Zoiko Domains können Sie ${EXTENSIONS_CATALOG.length} Endungen mit kostenlosem CORE-Schutz und WHOIS-Datenschutz registrieren sowie DNS, Transfers, Verlängerungen und Rechnungen verwalten.`,
+  pt: `Com a Zoiko Domains você pode pesquisar e registrar ${EXTENSIONS_CATALOG.length} extensões com proteção CORE e privacidade WHOIS gratuitas, além de gerenciar DNS, transferências, renovações e faturas.`,
+};
+
+export function generateDomainIdeaCandidates(message: string): string[] {
+  const cleaned = message
+    .toLowerCase()
+    .replace(/[^a-z0-9\s-]/g, ' ')
+    .replace(/\b(suggest|domain|domains|name|names|idea|ideas|recommend|generate|for|a|an|the|my|me|some|give|brand|startup|business|website|shop|store|app)\b/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+
+  const baseRaw = cleaned.slice(0, 2).join('') || 'mybrand';
+  const base = baseRaw.replace(/[^a-z0-9]/g, '').slice(0, 24) || 'mybrand';
+  const candidates = [
+    `${base}.com`,
+    `${base}.ai`,
+    `${base}.io`,
+    `get${base}.com`,
+    `${base}hq.com`,
+    `${base}.co`,
+  ];
+  return Array.from(new Set(candidates)).slice(0, 5);
+}
+
+export function buildChatbotReply(input: {
+  message: string;
+  currentPath?: string;
+  authenticated?: boolean;
+  domains?: ChatbotDomainSummary[];
+  orders?: OrderDto[];
+  introOffers?: IntroOfferDto[];
+  availabilityCheck?: ChatbotAvailabilitySummary | null;
+  suggestedDomains?: ChatbotAvailabilitySummary[];
+  dnsPreview?: Array<{ type: string; name: string; value: string; ttl: number }>;
+  history?: Array<{ role: 'user' | 'assistant'; text: string }>;
+}): ChatbotResponseDto {
+  const raw = input.message.trim();
+  const lang = detectChatbotLanguage(raw);
+  const q = normalizeChatbotQuery(raw);
+  const authenticated = input.authenticated ?? true;
+  const currentPath = input.currentPath ?? '';
+  let domainMention = extractChatbotDomainCandidate(q);
+  const tldMention = extractChatbotTldMention(q);
+  const history = input.history ?? [];
+
+  // Follow-up memory: if user asks "what about .io?" or "how much to renew it?" without repeating domain/label
+  if (!domainMention && tldMention && /\b(what about|how about|try|instead|check)\b/.test(q)) {
+    for (let i = history.length - 1; i >= 0; i--) {
+      const prevDomain = extractChatbotDomainCandidate(history[i]!.text.toLowerCase());
+      if (prevDomain) {
+        const sld = prevDomain.split('.')[0];
+        if (sld) {
+          domainMention = `${sld}${tldMention.tld}`;
+          break;
+        }
+      }
+    }
+  } else if (!domainMention && !tldMention && /\b(it|that domain|same|renew it|transfer it|price)\b/.test(q) && q.split(/\s+/).length <= 7) {
+    for (let i = history.length - 1; i >= 0; i--) {
+      const prevDomain = extractChatbotDomainCandidate(history[i]!.text.toLowerCase());
+      if (prevDomain) {
+        domainMention = prevDomain;
+        break;
+      }
+    }
+  }
+
+  const domains = input.domains ?? [];
+  const orders = input.orders ?? [];
+  const activeOffers = (input.introOffers ?? []).filter((o) => o.active);
+  const makeChatbotResult = (res: ChatbotResponseDto) =>
+    finalizeChatbotResult(res, authenticated, currentPath);
+
+  const ownedDomain = domainMention
+    ? domains.find((d) => d.nameULabel.toLowerCase() === domainMention)
+    : undefined;
+
+  if (/^(hi|hello|hey|good morning|good afternoon|good evening|namaste|नमस्ते|hola|bonjour|salut|hallo|ola|olá|مرحبا|السلام عليكم)(?:$|\s|[!,.?])/i.test(q) && q.split(/\s+/).length <= 4) {
+    return {
+      reply:
+        lang === 'en'
+          ? 'Hi! How may I help you today? I can help you buy a domain, check extension pricing, set up DNS or email, manage transfers and renewals, or view billing and invoices — just ask and I will take you straight there.'
+          : LOCALIZED_GREETINGS[lang],
+      suggestions: CHATBOT_DEFAULT_SUGGESTIONS,
+    };
+  }
+
+  if (input.suggestedDomains && input.suggestedDomains.length > 0) {
+    const avail = input.suggestedDomains.filter((d) => d.available);
+    if (avail.length > 0) {
+      return makeChatbotResult({
+        reply: `Here are ${avail.length} available domain ideas you can add to your cart right now:`,
+        action: {
+          type: 'domain_suggestions',
+          domains: avail.map((d) => ({
+            domainName: d.domainName,
+            displayName: d.displayName,
+            unitPriceMinor: d.unitPriceMinor,
+            currency: d.currency,
+            years: d.years,
+            premium: d.premium,
+          })),
+        },
+        suggestions: ['Open Cart', 'How do coupons work?', 'Free WHOIS privacy?'],
+      });
+    }
+  }
+
+  if (input.availabilityCheck && domainMention && !ownedDomain) {
+    const chk = input.availabilityCheck;
+    if (chk.available) {
+      const bundleItems: ChatbotBundleSuggestion[] = [
+        {
+          id: 'whois_privacy',
+          title: 'WHOIS Privacy Protection',
+          subtitle: 'Hide personal details from public WHOIS',
+          badge: 'Free',
+        },
+        {
+          id: 'zoiko_mail',
+          title: 'Zoiko Mail',
+          subtitle: `Custom @${chk.displayName} business email`,
+          badge: 'Bundle',
+          href: 'https://zoikomail.com',
+        },
+        {
+          id: 'zoiko_cloud',
+          title: 'Zoiko Cloud',
+          subtitle: 'Fast cloud hosting for your website',
+          badge: 'Bundle',
+          href: 'https://zoikocloud.com',
+        },
+      ];
+      return makeChatbotResult({
+        reply: `${chk.displayName} is available for ${formatChatbotUsd(chk.unitPriceMinor)} (${chk.years} yr${chk.years > 1 ? 's' : ''})${chk.premium ? ' [Premium]' : ''}, including free CORE security and WHOIS privacy. You can add it to your cart below or bundle it with Zoiko Mail & Zoiko Cloud.`,
+        action: {
+          type: 'add_to_cart',
+          label: `Add ${chk.displayName} to Cart`,
+          domain: {
+            domainName: chk.domainName,
+            displayName: chk.displayName,
+            unitPriceMinor: chk.unitPriceMinor,
+            currency: chk.currency,
+            years: chk.years,
+            premium: chk.premium,
+          },
+          bundles: bundleItems,
+        },
+        suggestions: ['Open Cart', 'What extensions do you support?', 'Is WHOIS privacy free?'],
+      });
+    }
+    const sld = chk.displayName.split('.')[0] ?? chk.displayName;
+    return makeChatbotResult({
+      reply: `${chk.displayName} is already registered. You can search alternative extensions or transfer it if you already own it.`,
+      action: {
+        type: 'navigate',
+        label: `Search alternatives for ${sld}`,
+        href: `/domains/search?q=${encodeURIComponent(sld)}`,
+        autoRedirect: false,
+      },
+      suggestions: ['How do transfers work?', 'What extensions do you support?'],
+    });
+  }
+
+  if (
+    ownedDomain &&
+    /\b(dns|records?|a record|cname|mx|txt)\b/.test(q) &&
+    input.dnsPreview
+  ) {
+    const previewLines =
+      input.dnsPreview.length > 0
+        ? input.dnsPreview
+            .slice(0, 5)
+            .map((r) => `${r.type} ${r.name} -> ${r.value}`)
+            .join(' · ')
+        : 'No DNS records found yet.';
+    const href = ownedDomain.domainId
+      ? `/dns-security?domainId=${encodeURIComponent(ownedDomain.domainId)}`
+      : '/dns-security';
+    return makeChatbotResult({
+      reply: `DNS records for ${ownedDomain.nameULabel} (${input.dnsPreview.length} total): ${previewLines}`,
+      action: {
+        type: 'navigate',
+        label: `Manage ${ownedDomain.nameULabel} DNS`,
+        href,
+        autoRedirect: false,
+      },
+      suggestions: ['Set up Google Workspace', 'Check renewals', 'View my domains'],
+    });
+  }
+
+  if (
+    orders.length > 0 &&
+    /\b(latest|last|recent)\b/.test(q) &&
+    /\b(order|invoice|receipt)\b/.test(q)
+  ) {
+    const latest = orders[0]!;
+    const total = formatChatbotUsd(latest.totalMinor);
+    const dateStr = new Date(latest.createdAt).toLocaleDateString();
+    return makeChatbotResult({
+      reply: `Your latest order (${latest.orderId.slice(0, 8)}…) from ${dateStr} is ${latest.fulfillmentState} for ${total} (${latest.currency}). You can view or download its PDF invoice on Billing & Orders.`,
+      action: {
+        type: 'navigate',
+        label: 'Open Latest Invoice',
+        href: `/billing/orders/${encodeURIComponent(latest.orderId)}`,
+        autoRedirect: false,
+      },
+      suggestions: ['View all orders', 'Check renewals', 'Create support ticket'],
+    });
+  }
+
+  if (
+    ownedDomain &&
+    ownedDomain.domainId &&
+    /\b(auto-renew|autorenew|auto renew)\b/.test(q) &&
+    /\b(enable|turn on|activate|start|disable|turn off|stop|toggle)\b/.test(q)
+  ) {
+    const wantsOff = /\b(disable|turn off|stop)\b/.test(q);
+    const wantsOn = /\b(enable|turn on|activate|start)\b/.test(q);
+    const nextValue = wantsOff ? false : wantsOn ? true : !ownedDomain.autoRenew;
+    return makeChatbotResult({
+      reply: `Ready to ${nextValue ? 'enable' : 'disable'} Auto-Renew for ${ownedDomain.nameULabel}. Click below to apply it right now.`,
+      action: {
+        type: 'toggle_autorenew',
+        label: `${nextValue ? 'Enable' : 'Disable'} Auto-Renew`,
+        domainId: ownedDomain.domainId,
+        domainName: ownedDomain.nameULabel,
+        nextValue,
+      },
+      suggestions: ['View my domains', 'Check renewals', 'Manage DNS records'],
+    });
+  }
+
+  if (
+    ownedDomain &&
+    /\b(dns|records?|a record|cname|mx|txt)\b/.test(q) &&
+    input.dnsPreview
+  ) {
+    const previewLines =
+      input.dnsPreview.length > 0
+        ? input.dnsPreview
+            .slice(0, 5)
+            .map((r) => `${r.type} ${r.name} -> ${r.value}`)
+            .join(' · ')
+        : 'No DNS records found yet.';
+    const href = ownedDomain.domainId
+      ? `/dns-security?domainId=${encodeURIComponent(ownedDomain.domainId)}`
+      : '/dns-security';
+    return makeChatbotResult({
+      reply: `DNS records for ${ownedDomain.nameULabel} (${input.dnsPreview.length} total): ${previewLines}`,
+      action: {
+        type: 'navigate',
+        label: `Manage ${ownedDomain.nameULabel} DNS`,
+        href,
+        autoRedirect: false,
+      },
+      suggestions: ['Set up Google Workspace', 'Check renewals', 'View my domains'],
+    });
+  }
+
+  if (
+    orders.length > 0 &&
+    /\b(latest|last|recent)\b/.test(q) &&
+    /\b(order|invoice|receipt)\b/.test(q)
+  ) {
+    const latest = orders[0]!;
+    const total = formatChatbotUsd(latest.totalMinor);
+    const dateStr = new Date(latest.createdAt).toLocaleDateString();
+    return makeChatbotResult({
+      reply: `Your latest order (${latest.orderId.slice(0, 8)}…) from ${dateStr} is ${latest.fulfillmentState} for ${total} (${latest.currency}). You can view or download its PDF invoice on Billing & Orders.`,
+      action: {
+        type: 'navigate',
+        label: 'Open Latest Invoice',
+        href: `/billing/orders/${encodeURIComponent(latest.orderId)}`,
+        autoRedirect: false,
+      },
+      suggestions: ['View all orders', 'Check renewals', 'Create support ticket'],
+    });
+  }
+
+  if (
+    ownedDomain &&
+    /\b(status|expire|expiring|expiry|lock|locked|auto-renew|autorenew|dnssec|privacy|whois|manage|check)\b/.test(
+      q,
+    )
+  ) {
+    const exp = ownedDomain.expiresAt
+      ? new Date(ownedDomain.expiresAt).toLocaleDateString()
+      : 'unknown';
+    const lockText = ownedDomain.registrarLock ? 'Locked' : 'Unlocked';
+    const autoText = ownedDomain.autoRenew ? 'Auto-renew On' : 'Auto-renew Off';
+    const privText = ownedDomain.privacyEnabled ? 'WHOIS Privacy On' : 'WHOIS Privacy Off';
+    const dnssecText = ownedDomain.dnssecEnabled ? 'DNSSEC On' : 'DNSSEC Off';
+    const href = ownedDomain.domainId ? `/domains/${ownedDomain.domainId}` : '/domains';
+    return makeChatbotResult({
+      reply: `${ownedDomain.nameULabel} is ${ownedDomain.lifecycleState ?? 'ACTIVE'} (expires ${exp} · ${lockText} · ${autoText} · ${privText} · ${dnssecText}). Opening its management page now.`,
+      action: {
+        type: 'navigate',
+        label: `Manage ${ownedDomain.nameULabel}`,
+        href,
+        autoRedirect: true,
+      },
+      suggestions: ['Manage DNS records', 'Check renewals', 'Transfer out'],
+    });
+  }
+
+  if (
+    /\b(zoikogroup|zoiko\s*group|zoikotech|zoiko\s*tech|zoiko\s*communications|zoikocomm|zoiko\s*mobile|zoiko\s*telecom|zoiko\s*orbit|zoikotime|zoikosuite|zoiko\s*payroll|zoiko\s*hr|zoikonex|zoikoshield|zoikoassure|bookingorbit|zoikopal|zoikosema|zoikostream|zoikomeds|zoiko\s*healthcare|zoikosupply|zoiko\s*supply|golite\s*mobile|driverx\s*mobile|subsidiaries|parent company|headquarters)\b/.test(
+      q,
+    )
+  ) {
+    if (/\b(zoiko\s*communications|zoikocomm|zoiko\s*mobile|zoiko\s*telecom|zoiko\s*orbit|golite\s*mobile|driverx\s*mobile)\b/.test(q)) {
+      return makeChatbotResult({
+        reply:
+          'Zoiko Communications Group Inc. (zoikocomm.com) is Zoiko Group’s global telecom division. It operates Zoiko Mobile (USA & UK), Zoiko Orbit (travel eSIM/SIM across 200+ countries), Zoiko Telecom Ltd (UK broadband & SIP trunking), and lifestyle MVNOs including GoLite Mobile, DriverX Mobile, Sable Mobile, Avivo Mobile, Raíces Mobile, EverGuard Mobile, and HavenZ Mobile.',
+        action: {
+          type: 'navigate',
+          label: 'Open Help Guides',
+          href: '/docs',
+          autoRedirect: false,
+        },
+        suggestions: ['What is Zoiko Group?', 'What is ZoikoTech?', 'What is Zoiko iD?'],
+      });
+    }
+    if (/\b(zoikotech|zoiko\s*tech|zoikotime|zoikosuite|zoiko\s*payroll|zoiko\s*hr|zoikonex|zoikoshield|zoikoassure|bookingorbit|zoikopal|zoikosema|zoikostream)\b/.test(q)) {
+      return makeChatbotResult({
+        reply:
+          'ZoikoTech Inc. is Zoiko Group’s technology & software division. Its platforms include Zoiko Domains, Zoiko Mail, Zoiko Cloud, Zoiko iD, ZoikoTime (workforce & time tracking), ZoikoSuite / Zoiko Payroll / Zoiko HR (accounting, payroll & automation), ZoikoNex (telecom billing), ZoikoShield / ZoikoAssure (cybersecurity & compliance), BookingOrbit (scheduling & payments), ZoikoPal (care companion), ZoikoSema (business communication), and ZoikoStream (digital streaming).',
+        action: {
+          type: 'navigate',
+          label: 'Go to Domain Search',
+          href: '/domains/search',
+          autoRedirect: false,
+        },
+        suggestions: ['What is Zoiko Group?', 'What is Zoiko Mobile?', 'What is Zoiko iD?'],
+      });
+    }
+    if (/\b(zoikomeds|zoiko\s*healthcare)\b/.test(q)) {
+      return makeChatbotResult({
+        reply:
+          'Zoiko Healthcare Inc. operates ZoikoMeds (zoikomeds.com), a governed healthcare information network for medicine availability, verification tracking, and pharmacy search.',
+        suggestions: ['What is Zoiko Group?', 'What is ZoikoTech?'],
+      });
+    }
+    if (/\b(zoikosupply|zoiko\s*supply)\b/.test(q)) {
+      return makeChatbotResult({
+        reply:
+          'Zoiko Supply Group Inc. (zoikosupply.com) manages international FMCG supply chain distribution, private-label packaging, and compliance-driven logistics (HACCP/ISO) across global hubs.',
+        suggestions: ['What is Zoiko Group?', 'What is ZoikoTech?'],
+      });
+    }
+    return makeChatbotResult({
+      reply:
+        'Zoiko Group Inc. (zoikogroup.com) is a U.S.-headquartered (Sacramento, CA; European HQ in London, UK) multinational technology-led holding company. Its divisions include: (1) ZoikoTech Inc. (Zoiko Domains, Zoiko Mail, Zoiko Cloud, Zoiko iD, ZoikoTime, ZoikoSuite/Payroll/HR, ZoikoNex, ZoikoShield/Assure, BookingOrbit, ZoikoSema, ZoikoPal, ZoikoStream), (2) Zoiko Communications Group (Zoiko Mobile USA/UK, Zoiko Orbit eSIM, Zoiko Telecom UK, GoLite Mobile, DriverX Mobile), (3) Zoiko Healthcare (ZoikoMeds), (4) Zoiko Supply Group, and (5) Financial Services & Fintech.',
+      action: {
+        type: 'navigate',
+        label: 'Go to Domain Search',
+        href: '/domains/search',
+        autoRedirect: false,
+      },
+      suggestions: ['What is ZoikoTech?', 'What is Zoiko Mobile?', 'What is Zoiko iD?'],
+    });
+  }
+
+  if (/\b(zoikoid|zoiko\s*id|zoikomail|zoiko\s*mail|zoikocloud|zoiko\s*cloud|zoiko\s*ecosystem|ecosystem)\b/.test(q)) {
+    if (/\b(zoikoid|zoiko\s*id)\b/.test(q)) {
+      return makeChatbotResult({
+        reply:
+          'Zoiko iD (zoikoid.com) is Zoiko’s unified identity and access platform — it provides single sign-on, account security, 2FA, and passkey/session management across Zoiko Domains, Zoiko Mail, and Zoiko Cloud. You can manage your security and connected login settings in Account Settings.',
+        action: {
+          type: 'navigate',
+          label: 'Open Account Security',
+          href: '/account?tab=security',
+          autoRedirect: false,
+        },
+        suggestions: ['What is Zoiko Ecosystem?', 'Open Account Settings', 'How do I buy a domain?'],
+      });
+    }
+    if (/\b(zoikomail|zoiko\s*mail)\b/.test(q)) {
+      return makeChatbotResult({
+        reply:
+          'Zoiko Mail (zoikomail.com) is Zoiko’s business email and calendar platform in the Zoiko Ecosystem. You can also connect email or set up email forwarding for your domains on the Websites & Email page.',
+        action: {
+          type: 'navigate',
+          label: 'Open Websites & Email',
+          href: '/connections',
+          autoRedirect: false,
+        },
+        suggestions: ['What is Zoiko iD?', 'Set up DNS or email'],
+      });
+    }
+    if (/\b(zoikocloud|zoiko\s*cloud)\b/.test(q)) {
+      return makeChatbotResult({
+        reply:
+          'Zoiko Cloud (zoikocloud.com) is Zoiko’s cloud infrastructure and hosting platform in the Zoiko Ecosystem. You can point your domains to Zoiko Cloud or other hosts from DNS & Security or Websites & Email.',
+        action: {
+          type: 'navigate',
+          label: 'Open Websites & Email',
+          href: '/connections',
+          autoRedirect: false,
+        },
+        suggestions: ['What is Zoiko iD?', 'Manage DNS records'],
+      });
+    }
+    return makeChatbotResult({
+      reply:
+        'The Zoiko Ecosystem connects Zoiko Domains with Zoiko Mail (zoikomail.com — business email & calendar), Zoiko Cloud (zoikocloud.com — cloud infrastructure & hosting), and Zoiko iD (zoikoid.com — identity & access). You can switch between them anytime from the 9-dots Ecosystem menu in the top bar.',
+      action: {
+        type: 'navigate',
+        label: 'Open Account Settings',
+        href: '/account',
+        autoRedirect: false,
+      },
+      suggestions: ['What is Zoiko iD?', 'Set up DNS or email'],
+    });
+  }
+
+  if (/^(what is|what's|whats|define|explain|meaning of)\b/.test(q)) {
+    if (/\b(domain|domain name)\b/.test(q) && !/\b(zoiko|lock|transfer|privacy|forwarding)\b/.test(q)) {
+      return makeChatbotResult({
+        reply:
+          `A domain name (like example.com) is your unique, human-readable address on the internet. Instead of remembering numeric IP addresses, people type your domain name to visit your website or send you email. On Zoiko Domains, you can search and register across ${EXTENSIONS_CATALOG.length} extensions with free WHOIS privacy and CORE security.`,
+        action: {
+          type: 'navigate',
+          label: 'Search for a domain',
+          href: '/domains/search',
+          autoRedirect: false,
+        },
+        suggestions: ['How do I buy a domain?', 'What extensions do you support?', 'What is DNS?'],
+      });
+    }
+    if (/\b(dns)\b/.test(q) && !/\b(dnssec)\b/.test(q)) {
+      return makeChatbotResult({
+        reply:
+          'DNS (Domain Name System) is the internet’s phonebook — it translates your domain name into the server IP addresses and mail servers that host your website (A/AAAA/CNAME records) and email (MX/TXT records). You can manage all DNS records or apply one-click templates in DNS & Security.',
+        action: {
+          type: 'navigate',
+          label: 'Open DNS & Security',
+          href: '/dns-security',
+          autoRedirect: false,
+        },
+        suggestions: ['Set up DNS or email', 'What are nameservers?', 'What is DNSSEC?'],
+      });
+    }
+    if (/\b(dnssec)\b/.test(q)) {
+      return makeChatbotResult({
+        reply:
+          'DNSSEC (DNS Security Extensions) adds cryptographic signatures to your DNS records so visitors cannot be spoofed or redirected to fake servers. It is included free with CORE Domain Protection on Zoiko Domains.',
+        action: {
+          type: 'navigate',
+          label: 'Open DNSSEC Settings',
+          href: '/dns-security?tab=dnssec',
+          autoRedirect: false,
+        },
+        suggestions: ['Is WHOIS privacy free?', 'Manage DNS records'],
+      });
+    }
+    if (/\b(nameserver|nameservers)\b/.test(q)) {
+      return makeChatbotResult({
+        reply:
+          'Nameservers are the authoritative servers that hold and answer DNS queries for your domain. You can use Zoiko’s built-in authoritative nameservers or point your domain to custom nameservers (such as Cloudflare) in DNS & Security.',
+        action: {
+          type: 'navigate',
+          label: 'Open Nameservers',
+          href: '/dns-security?tab=nameservers',
+          autoRedirect: false,
+        },
+        suggestions: ['Manage DNS records', 'What is DNS?'],
+      });
+    }
+    if (/\b(whois|privacy)\b/.test(q)) {
+      return makeChatbotResult({
+        reply:
+          'WHOIS is the public directory of domain registration details. Free WHOIS Privacy hides your personal name, email, phone, and address from public WHOIS lookups to protect you from spam and unwanted contact.',
+        action: {
+          type: 'navigate',
+          label: 'Open Security Settings',
+          href: '/dns-security?tab=dnssec',
+          autoRedirect: false,
+        },
+        suggestions: ['How do I buy a domain?', 'What is CORE protection?'],
+      });
+    }
+    if (/\b(tld|extension|extensions)\b/.test(q)) {
+      return makeChatbotResult({
+        reply:
+          `A TLD (Top-Level Domain) or extension is the ending of a domain name, such as .com, .ai, .io, or .org. Zoiko Domains supports ${EXTENSIONS_CATALOG.length} extensions with transparent registration, renewal, and transfer pricing.`,
+        action: {
+          type: 'navigate',
+          label: 'Browse Extensions',
+          href: '/domains/search',
+          autoRedirect: false,
+        },
+        suggestions: ['How much is .com?', 'How much is .ai?'],
+      });
+    }
+    if (/\b(epp|auth code|authcode)\b/.test(q)) {
+      return makeChatbotResult({
+        reply:
+          'An EPP / Authorization code is a secret transfer key issued by your current registrar to prove you own the domain when moving it to another registrar. You can enter one for inbound transfers or reveal yours (after step-up verification) on the Transfers page.',
+        action: {
+          type: 'navigate',
+          label: 'Open Transfers',
+          href: '/transfers',
+          autoRedirect: false,
+        },
+        suggestions: ['How do transfers and 60-day lock work?', 'Check renewals'],
+      });
+    }
+    if (/\b(zoiko|core protection)\b/.test(q)) {
+      return makeChatbotResult({
+        reply:
+          'Zoiko Domains is an all-in-one domain registrar and DNS management platform. Every domain includes free CORE Domain Protection (registrar transfer lock, DNSSEC, and authoritative DNS) plus free WHOIS privacy, one-click DNS templates, transfers, renewals, and billing.',
+        action: {
+          type: 'navigate',
+          label: 'Go to Domain Search',
+          href: '/domains/search',
+          autoRedirect: false,
+        },
+        suggestions: ['How do I buy a domain?', 'What extensions do you support?'],
+      });
+    }
+    if (/\b(a record|aaaa|cname|mx|txt|srv|caa|ttl|spf|dkim|dmarc)\b/.test(q)) {
+      return makeChatbotResult({
+        reply:
+          'Common DNS records: A points a domain to an IPv4 address; AAAA points to IPv6; CNAME aliases one hostname to another; MX routes email to your mail servers; TXT stores verification, SPF, DKIM, and DMARC policies; SRV defines service ports; CAA controls which SSL authorities can issue certificates; and TTL sets how many seconds resolvers cache a record.',
+        action: {
+          type: 'navigate',
+          label: 'Open DNS & Security',
+          href: '/dns-security',
+          autoRedirect: false,
+        },
+        suggestions: ['Set up DNS or email', 'What is DNS?'],
+      });
+    }
+    if (/\b(subdomain|subdomains)\b/.test(q)) {
+      return makeChatbotResult({
+        reply:
+          'A subdomain is a prefix added to your main domain (like blog.yourdomain.com or shop.yourdomain.com). You can create and point subdomains to separate servers or apps in the Subdomains tab of DNS & Security.',
+        action: {
+          type: 'navigate',
+          label: 'Open Subdomains',
+          href: '/dns-security?tab=subdomains',
+          autoRedirect: false,
+        },
+        suggestions: ['Manage DNS records', 'Domain forwarding'],
+      });
+    }
+    if (/\b(lifecycle|grace period|redemption|pending delete)\b/.test(q)) {
+      return makeChatbotResult({
+        reply:
+          'Domain lifecycle: Active -> Expired Grace Period (usually ~30 days, renewable at standard rate) -> Redemption Period (usually ~30 days, requires a restore fee) -> Pending Delete -> Released for anyone to register. Turning on Auto-Renew prevents accidental expiry.',
+        action: {
+          type: 'navigate',
+          label: 'Open Renewals',
+          href: '/renewals',
+          autoRedirect: false,
+        },
+        suggestions: ['Check renewals', 'How do I buy a domain?'],
+      });
+    }
+    if (/\b(ssl|https|certificate|tls)\b/.test(q)) {
+      return makeChatbotResult({
+        reply:
+          'SSL/TLS encrypts traffic to your website (HTTPS). When you connect your domain to hosts like Vercel, Netlify, Shopify, or Cloudflare via DNS & Security, they automatically provision free SSL certificates once your A/CNAME records point to them.',
+        action: {
+          type: 'navigate',
+          label: 'Open One-click DNS Setup',
+          href: '/dns-security?tab=templates',
+          autoRedirect: false,
+        },
+        suggestions: ['Set up DNS or email', 'Manage DNS records'],
+      });
+    }
+  }
+
+  if (/\b(propagation|how long does dns|dns take|how long.*register|how many years|maximum term|min years|idn|punycode)\b/.test(q)) {
+    if (/\b(propagation|how long does dns|dns take)\b/.test(q)) {
+      return makeChatbotResult({
+        reply:
+          'DNS record updates usually propagate within a few minutes to 1 hour (based on your record TTL, e.g. 300–3600s), though global nameserver changes can take up to 24–48 hours.',
+        action: {
+          type: 'navigate',
+          label: 'Open DNS & Security',
+          href: '/dns-security',
+          autoRedirect: false,
+        },
+        suggestions: ['Manage DNS records', 'Change nameservers'],
+      });
+    }
+    if (/\b(idn|punycode)\b/.test(q)) {
+      return makeChatbotResult({
+        reply:
+          'Zoiko Domains supports Internationalized Domain Names (IDNs) with non-ASCII characters — they are automatically handled in both Unicode (U-label) and Punycode (xn-- A-label) formats.',
+        action: {
+          type: 'navigate',
+          label: 'Search Domains',
+          href: '/domains/search',
+          autoRedirect: false,
+        },
+        suggestions: ['What extensions do you support?', 'How do I buy a domain?'],
+      });
+    }
+    return makeChatbotResult({
+      reply:
+        'Most domains can be registered for 1 to 10 years at a time (some extensions like .ai require a 2-year minimum) and activate immediately after checkout.',
+      action: {
+        type: 'navigate',
+        label: 'Search Domains',
+        href: '/domains/search',
+        autoRedirect: false,
+      },
+      suggestions: ['What extensions do you support?', 'How much is .ai?'],
+    });
+  }
+
+  if (tldMention && !domainMention) {
+    const intro = activeOffers.find((o) => o.tld.toLowerCase() === tldMention.tld.toLowerCase());
+    const introText = intro
+      ? ` Active intro offer: ${formatChatbotUsd(intro.firstYearMinor)} for year 1 (min ${intro.minYears} yrs).`
+      : '';
+    return makeChatbotResult({
+      reply: `${tldMention.tld} (${tldMention.category}): Registration starts at ${formatChatbotUsd(tldMention.registrationMinor)} (${tldMention.registrationTerm}), renewal is ${formatChatbotUsd(tldMention.renewalMinor)}/yr, and transfer is ${formatChatbotUsd(tldMention.transferMinor)}. Minimum term: ${tldMention.minYears} year${tldMention.minYears === 1 ? '' : 's'}. ${tldMention.requirementSummary}${introText} Taking you to Domain Search so you can search a ${tldMention.tld} name.`,
+      action: {
+        type: 'navigate',
+        label: `Search ${tldMention.tld} domains`,
+        href: `/domains/search?q=${encodeURIComponent(tldMention.tld)}`,
+        autoRedirect: true,
+      },
+      suggestions: ['What extensions do you support?', 'How do coupons work?', 'Free WHOIS privacy?'],
+    });
+  }
+
+  if (/\b(extensions|tlds|supported|catalog|intro offer|offers|cheapest|popular)\b/.test(q)) {
+    const sample = EXTENSIONS_CATALOG.slice(0, 8)
+      .map((e) => `${e.tld} (${formatChatbotUsd(e.registrationMinor)})`)
+      .join(', ');
+    const offerNote =
+      activeOffers.length > 0
+        ? ` Current intro offers: ${activeOffers.map((o) => `${o.tld} at ${formatChatbotUsd(o.firstYearMinor)}`).join(', ')}.`
+        : '';
+    return makeChatbotResult({
+      reply: `Zoiko Domains supports ${EXTENSIONS_CATALOG.length} extensions including ${sample}, and more.${offerNote} All registrations include free CORE security (registrar lock, DNSSEC, and authoritative DNS) plus free WHOIS privacy. Taking you to the Extension Directory now.`,
+      action: {
+        type: 'navigate',
+        label: 'Browse Extensions',
+        href: '/domains/search',
+        autoRedirect: true,
+      },
+      suggestions: ['How much is .com?', 'How much is .ai?', 'How do coupons work?'],
+    });
+  }
+
+  if (/\b(currency|currencies|inr|usd|eur|gbp|exchange rate)\b/.test(q)) {
+    return makeChatbotResult({
+      reply:
+        'You can switch your display currency (USD, INR, EUR, GBP, and more) in Account Settings or from the currency selector, while final card checkout settles transparently in USD via Stripe. Taking you to Account Settings now.',
+      action: {
+        type: 'navigate',
+        label: 'Open Account Settings',
+        href: '/account',
+        autoRedirect: true,
+      },
+      suggestions: ['How do I buy a domain?', 'View my invoices'],
+    });
+  }
+
+  if (/\b(whois|privacy|core protection|domain lock|registrar lock|icann|contact verification|change owner|ownership)\b/.test(q)) {
+    if (/\b(change owner|ownership|icann|contact verification|verify email)\b/.test(q)) {
+      return makeChatbotResult({
+        reply:
+          'New domain registrations and contact email updates require ICANN email verification within 15 days. Changing the registrant/owner triggers a 60-day ICANN transfer lock and sends confirmation notices. You can manage contacts and verification in Account Settings. Taking you there now.',
+        action: {
+          type: 'navigate',
+          label: 'Open Account & Contacts',
+          href: '/account',
+          autoRedirect: true,
+        },
+        suggestions: ['How do transfers work?', 'Is WHOIS privacy free?'],
+      });
+    }
+    return makeChatbotResult({
+      reply:
+        'CORE Domain Protection is included at $0 with every registration (registrar transfer lock on by default, DNSSEC, and authoritative DNS). WHOIS privacy protection is also free — select it in your cart or toggle it anytime under DNS & Security. Taking you to DNS & Security now.',
+      action: {
+        type: 'navigate',
+        label: 'Open Security Settings',
+        href: '/dns-security?tab=dnssec',
+        autoRedirect: true,
+      },
+      suggestions: ['How do I buy a domain?', 'How do transfers work?'],
+    });
+  }
+
+  if (/\b(bulk|multiple domains|many domains)\b/.test(q)) {
+    return makeChatbotResult({
+      reply:
+        'Bulk Tools lets you search availability, register, transfer, or apply DNS changes across multiple domains in one batch, and track every bulk job in Bulk History. Taking you to Bulk Tools now.',
+      action: {
+        type: 'navigate',
+        label: 'Open Bulk Tools',
+        href: '/bulk',
+        autoRedirect: true,
+      },
+      suggestions: ['How do I buy a domain?', 'View my domains'],
+    });
+  }
+
+  if (
+    /\b(buy|purchase|register|search|find|check availability|get a domain|new domain|price|pricing|cost|how to buy|premium)\b/.test(
+      q,
+    )
+  ) {
+    const href = domainMention
+      ? `/domains/search?q=${encodeURIComponent(domainMention)}`
+      : '/domains/search';
+    const reply = domainMention
+      ? `Let's check live availability and pricing for ${domainMention}. Taking you to Domain Search now — select your term, choose free WHOIS privacy, and check out.`
+      : `Zoiko Domains lets you search live availability across ${EXTENSIONS_CATALOG.length} extensions, choose 1–10 year terms, add free WHOIS privacy, apply coupons, and pay securely. Taking you to Domain Search now!`;
+    return makeChatbotResult({
+      reply,
+      action: {
+        type: 'navigate',
+        label: domainMention ? `Search ${domainMention}` : 'Go to Domain Search',
+        href,
+        autoRedirect: true,
+      },
+      suggestions: ['How do coupons work?', 'Free WHOIS privacy?', 'Bulk domain search'],
+    });
+  }
+
+  if (/\b(coupons?|promos?|promo codes?|discounts?)\b/.test(q)) {
+    return makeChatbotResult({
+      reply:
+        'You can apply active promo or coupon codes in Your Cart before checkout. Zoiko Domains supports both percentage discounts (e.g. 15% off) and fixed-amount discounts, with automatic validation for expiry dates, minimum order totals, and eligible extensions. One coupon can be applied per order. Taking you to Your Cart now.',
+      action: {
+        type: 'navigate',
+        label: 'Open Cart to Apply Coupon',
+        href: '/cart',
+        autoRedirect: true,
+      },
+      suggestions: ['How do I buy a domain?', 'What extensions do you support?', 'View my invoices'],
+    });
+  }
+
+  if (/\b(cart|checkout)\b/.test(q)) {
+    return makeChatbotResult({
+      reply:
+        'In Your Cart, you can adjust registration years, turn auto-renew on/off, enable free WHOIS privacy, and apply promo or coupon codes (percentage or fixed-amount) before paying with Stripe. Taking you to Your Cart now.',
+      action: {
+        type: 'navigate',
+        label: 'Open Cart',
+        href: '/cart',
+        autoRedirect: true,
+      },
+      suggestions: ['How do I buy a domain?', 'View my invoices'],
+    });
+  }
+
+  if (/\b(renew|renewal|renewals|expire|expiring|expired|auto-renew|autorenew|restore|grace|redemption)\b/.test(q)) {
+    const now = Date.now();
+    const soon = domains.filter((d) => {
+      if (!d.expiresAt) return false;
+      const ms = new Date(d.expiresAt).getTime() - now;
+      return ms > 0 && ms <= 30 * 24 * 60 * 60 * 1000;
+    });
+    const personalNote =
+      domains.length > 0
+        ? soon.length > 0
+          ? ` You have ${soon.length} domain${soon.length === 1 ? '' : 's'} expiring within 30 days (${soon.map((d) => d.nameULabel).slice(0, 3).join(', ')}).`
+          : ` All ${domains.length} of your domains are active with none expiring in the next 30 days.`
+        : '';
+    return makeChatbotResult({
+      reply: `You can renew manually for 1+ years, toggle auto-renew (runs ~14 days before expiry), or restore expired domains during the grace/redemption period (typically 30 days grace + 30 days redemption). We also send reminders 30, 7, and 1 day before expiry.${personalNote} Taking you to Renewals now.`,
+      action: {
+        type: 'navigate',
+        label: 'Open Renewals',
+        href: '/renewals',
+        autoRedirect: true,
+      },
+      suggestions: ['View my domains', 'Update payment method'],
+    });
+  }
+
+  if (/\b(godaddy|namecheap|cloudflare|hostinger|bluehost|another registrar|other registrar)\b/.test(q) && /\b(transfer|move|bring|switch)\b/.test(q)) {
+    return makeChatbotResult({
+      reply:
+        'To transfer a domain to Zoiko Domains: (1) Unlock the domain at your current registrar; (2) Disable WHOIS privacy temporarily if your old registrar requires it; (3) Copy the EPP/Auth code; (4) Start the transfer on our Transfers page (adds +1 year to your expiry).',
+      action: {
+        type: 'navigate',
+        label: 'Start Inbound Transfer',
+        href: '/transfers',
+        autoRedirect: false,
+      },
+      suggestions: ['What is an EPP code?', 'How do transfers and 60-day lock work?', 'Create support ticket'],
+    });
+  }
+
+  if (/\b(transfers?|epp|auth codes?|authcodes?|move domain|60-day|unlock)\b/.test(q)) {
+    return makeChatbotResult({
+      reply:
+        'Inbound transfers add +1 year to your domain and require the domain to be unlocked with an EPP auth code. Outbound transfers require unlocking the domain, passing step-up verification, and viewing the auth code on the Transfers page (ICANN enforces a 60-day transfer lock after new registrations or owner changes). Taking you to Transfers now.',
+      action: {
+        type: 'navigate',
+        label: 'Open Transfers',
+        href: '/transfers',
+        autoRedirect: true,
+      },
+      suggestions: ['Check renewals', 'Contact support'],
+    });
+  }
+
+  if (/\b(google workspace|microsoft 365|vercel|netlify|shopify|wordpress|connect website|connect email|forwarding|redirects?|park|parking|zoiko mail|zoiko cloud)\b/.test(q)) {
+    const isForwarding = /\b(forwarding|redirects?|connect website|connect email|park|parking|zoiko mail|zoiko cloud)\b/.test(q);
+    return makeChatbotResult({
+      reply: isForwarding
+        ? 'You can set up 301/302 domain URL forwarding (keeping paths and query strings), email forwarding, or connect your website on the Websites & Email page. Taking you there now.'
+        : 'Our One-click DNS Setup configures Google Workspace, Microsoft 365, Vercel, or Netlify records safely in seconds without overwriting unrelated records. Taking you there now.',
+      action: {
+        type: 'navigate',
+        label: isForwarding ? 'Open Websites & Email' : 'Open One-click DNS Setup',
+        href: isForwarding ? '/connections' : '/dns-security?tab=templates',
+        autoRedirect: true,
+      },
+      suggestions: ['Manage DNS records', 'Change nameservers'],
+    });
+  }
+
+  if (/\b(dns|nameservers?|cname|mx|txt|aaaa|srv|caa|dnssec|subdomains?|child ns|glue|zone|rollback|undo)\b/.test(q)) {
+    const isNs = /\b(nameservers?)\b/.test(q);
+    const isChild = /\b(child ns|glue)\b/.test(q);
+    const isSec = /\b(dnssec)\b/.test(q);
+    const isHist = /\b(rollback|undo|history)\b/.test(q);
+    const href = isChild
+      ? '/dns-security?tab=child_ns'
+      : isNs
+        ? '/dns-security?tab=nameservers'
+        : isSec
+          ? '/dns-security?tab=dnssec'
+          : isHist
+            ? '/dns-security?tab=history'
+            : '/dns-security';
+    return makeChatbotResult({
+      reply:
+        'In DNS & Security, you can manage A, AAAA, CNAME, MX, TXT, SRV, CAA, and NS records with validation and TTL control, switch between Zoiko and custom nameservers, create child nameservers (glue), enable DNSSEC, or roll back past DNS changes. Taking you there now.',
+      action: {
+        type: 'navigate',
+        label: 'Open DNS & Security',
+        href,
+        autoRedirect: true,
+      },
+      suggestions: ['Set up Google Workspace', 'Domain forwarding'],
+    });
+  }
+
+  if (/\b(billing|orders?|invoices?|receipts?|cards?|payments?|refunds?|tax|vat|gst)\b/.test(q)) {
+    const href = /\b(cards?|payment methods?)\b/.test(q)
+      ? '/billing/orders?tab=payment-methods'
+      : /\b(refunds?)\b/.test(q)
+        ? '/billing/orders?tab=refunds'
+        : /\b(tax|vat|gst)\b/.test(q)
+          ? '/billing/orders?tab=tax-details'
+          : '/billing/orders';
+    const orderNote =
+      orders.length > 0
+        ? ` You have ${orders.length} order${orders.length === 1 ? '' : 's'} on file (latest: ${orders[0]!.fulfillmentState}).`
+        : '';
+    return makeChatbotResult({
+      reply: `In Billing & Orders, you can view order history, download numbered PDF invoices, manage saved payment cards for auto-renew, add VAT/GST tax IDs, and request refunds.${orderNote} Taking you there now.`,
+      action: {
+        type: 'navigate',
+        label: 'Open Billing & Orders',
+        href,
+        autoRedirect: true,
+      },
+      suggestions: ['Check renewals', 'Contact support'],
+    });
+  }
+
+  if (/\b(2fa|two-factor|authenticator|password|profile|account|session|sessions|notifications|email preferences)\b/.test(q)) {
+    const isSec = /\b(2fa|two-factor|authenticator|password|session|sessions|security)\b/.test(q);
+    const isNotif = /\b(notifications|email preferences)\b/.test(q);
+    const href = isSec
+      ? '/account?tab=security'
+      : isNotif
+        ? '/account?tab=notifications'
+        : '/account';
+    return makeChatbotResult({
+      reply: isSec
+        ? 'In Account Security, you can pair an authenticator app for 2FA, change your password, and view or revoke active login sessions. Sensitive actions use step-up verification to keep your account safe. Taking you there now.'
+        : 'In Account Settings, you can edit your profile, contact details, default display currency, and optional email notification preferences. Taking you there now.',
+      action: {
+        type: 'navigate',
+        label: isSec ? 'Open Account Security' : 'Open Account Settings',
+        href,
+        autoRedirect: true,
+      },
+      suggestions: ['View my domains', 'Contact support'],
+    });
+  }
+
+  if (/\b(my domain|my domains|domain list|manage domain|how many domains|overview|dashboard)\b/.test(q)) {
+    const countText =
+      input.domains !== undefined
+        ? ` You currently have ${domains.length} domain${domains.length === 1 ? '' : 's'} in your workspace.`
+        : '';
+    return makeChatbotResult({
+      reply: `You can view all of your registered domains, expiry dates, auto-renew status, and lock/DNSSEC settings on the My Domains page.${countText} Taking you there now.`,
+      action: {
+        type: 'navigate',
+        label: 'Open My Domains',
+        href: '/domains',
+        autoRedirect: true,
+      },
+      suggestions: ['How do I buy a domain?', 'Set up DNS or email'],
+    });
+  }
+
+  if (/\b(abuse|phishing|spam|malware|report)\b/.test(q)) {
+    return makeChatbotResult({
+      reply:
+        'You can report phishing, malware, spam, or other domain abuse on our public Abuse Reporting page (law enforcement requests are prioritized within 24 hours). Taking you there now.',
+      action: {
+        type: 'navigate',
+        label: 'Report Abuse',
+        href: '/abuse',
+        autoRedirect: true,
+      },
+      suggestions: ['Contact support', 'Service status'],
+    });
+  }
+
+  if (/\b(status|uptime|down|outage)\b/.test(q)) {
+    return makeChatbotResult({
+      reply:
+        'Our Service Status page shows live health checks and latency for the platform API, database, registrar connection, DNS, and billing systems. Taking you there now.',
+      action: {
+        type: 'navigate',
+        label: 'Check Service Status',
+        href: '/status',
+        autoRedirect: true,
+      },
+      suggestions: ['Contact support', 'Help guides'],
+    });
+  }
+
+  if (/\b(doc|docs|guide|guides|documentation|faq)\b/.test(q)) {
+    return makeChatbotResult({
+      reply:
+        'Our Help Center & Guides explain domain registration, DNS record types, nameservers, transfers, billing, and security step-by-step. Taking you there now.',
+      action: {
+        type: 'navigate',
+        label: 'Open Documentation',
+        href: '/docs',
+        autoRedirect: true,
+      },
+      suggestions: ['Contact support', 'How do I buy a domain?'],
+    });
+  }
+
+  if (/\b(not loading|site down|website down|domain not working|not resolving|dns error|cant reach|cannot reach)\b/.test(q)) {
+    return makeChatbotResult({
+      reply:
+        'Troubleshooting checklist when your site is not loading: (1) Confirm your domain is Active (not expired) on My Domains; (2) Verify your Nameservers point to Zoiko or your host; (3) Check A/CNAME records in DNS & Security (changes take a few minutes up to TTL to propagate).',
+      action: {
+        type: 'navigate',
+        label: 'Open DNS & Security',
+        href: '/dns-security',
+        autoRedirect: false,
+      },
+      suggestions: ['View my domains', 'How long does DNS propagation take?', 'Create support ticket'],
+    });
+  }
+
+  if (/\b(godaddy|namecheap|cloudflare|hostinger|bluehost|another registrar|other registrar)\b/.test(q) && /\b(transfer|move|bring|switch)\b/.test(q)) {
+    return makeChatbotResult({
+      reply:
+        'To transfer a domain to Zoiko Domains: (1) Unlock the domain at your current registrar; (2) Disable WHOIS privacy temporarily if your old registrar requires it; (3) Copy the EPP/Auth code; (4) Start the transfer on our Transfers page (adds +1 year to your expiry).',
+      action: {
+        type: 'navigate',
+        label: 'Start Inbound Transfer',
+        href: '/transfers',
+        autoRedirect: false,
+      },
+      suggestions: ['What is an EPP code?', 'How do transfers and 60-day lock work?', 'Create support ticket'],
+    });
+  }
+
+  if (/\b(create.*ticket|open.*ticket|support ticket|submit.*ticket|human|agent|talk to someone)\b/.test(q) && authenticated) {
+    return makeChatbotResult({
+      reply:
+        'You can create a support ticket right here and our team will follow up with you shortly.',
+      action: {
+        type: 'open_ticket_form',
+        label: 'Create Support Ticket',
+        suggestedSubject: domainMention ? `Help with ${domainMention}` : 'Support request from Zoiko Assistant',
+      },
+      suggestions: ['Open Help Guides', 'Check Service Status'],
+    });
+  }
+
+  if (/\b(human|agent|ticket|support|help|talk to someone)\b/.test(q)) {
+    return makeChatbotResult({
+      reply:
+        'You can submit a support ticket and track replies directly from our Help & Support page. Taking you to Contact Support now.',
+      action: {
+        type: 'navigate',
+        label: 'Contact Support',
+        href: '/support?tab=contact',
+        autoRedirect: true,
+      },
+      suggestions: ['Help guides', 'How do I buy a domain?'],
+    });
+  }
+
+  if (domainMention) {
+    return makeChatbotResult({
+      reply: `Let's check availability and pricing for ${domainMention}. Taking you to Domain Search now.`,
+      action: {
+        type: 'navigate',
+        label: `Search ${domainMention}`,
+        href: `/domains/search?q=${encodeURIComponent(domainMention)}`,
+        autoRedirect: true,
+      },
+      suggestions: ['View my domains', 'Contact support'],
+    });
+  }
+
+  return makeChatbotResult({
+    reply:
+      lang === 'en'
+        ? `Zoiko Domains lets you search and register ${EXTENSIONS_CATALOG.length} extensions with free CORE protection and WHOIS privacy, manage DNS & one-click templates, set up URL/email forwarding, handle transfers & renewals, run bulk tools, download PDF invoices, and secure your account with 2FA. Ask me about any feature or extension — or browse our Help Guides below.`
+        : LOCALIZED_FALLBACKS[lang],
+    action: {
+      type: 'navigate',
+      label: 'Open Help Guides',
+      href: '/docs',
+      autoRedirect: false,
+    },
+    suggestions: CHATBOT_DEFAULT_SUGGESTIONS,
+  });
+}
+
+function isPublicChatbotRoute(href: string): boolean {
+  const pathOnly = href.split('?')[0]?.split('#')[0] ?? '';
+  const publicPrefixes = ['/domains/search', '/docs', '/status', '/abuse', '/support', '/login', '/signup'];
+  return publicPrefixes.some(
+    (prefix) => pathOnly === prefix || pathOnly.startsWith(`${prefix}/`),
+  );
+}
+
+function finalizeChatbotResult(
+  res: ChatbotResponseDto,
+  authenticated = true,
+  currentPath = '',
+): ChatbotResponseDto {
+  if (res.action && res.action.type === 'navigate' && !isSafeChatbotRoute(res.action.href)) {
+    return { reply: res.reply, suggestions: res.suggestions };
+  }
+  const onAuthPage =
+    currentPath === '/login' ||
+    currentPath === '/signup' ||
+    currentPath === '/forgot-password' ||
+    currentPath === '/reset-password';
+  if (
+    (!authenticated || onAuthPage) &&
+    res.action &&
+    res.action.type === 'navigate' &&
+    !isPublicChatbotRoute(res.action.href)
+  ) {
+    const cleanReply = res.reply
+      .replace(/\s*(Taking you there now\.|Taking you to [^.!?]+\.|Opening [^.!?]+\.)\s*$/i, '')
+      .trim();
+    if (onAuthPage) {
+      return {
+        reply: `Please login first to open that page. ${cleanReply}`,
+        suggestions: res.suggestions,
+      };
+    }
+    return {
+      reply: `Please login first to access this page. ${cleanReply}`,
+      action: {
+        type: 'navigate',
+        label: 'Login',
+        href: '/login',
+        autoRedirect: false,
+      },
+      suggestions: res.suggestions,
+    };
+  }
+  return res;
+}

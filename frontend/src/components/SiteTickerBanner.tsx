@@ -11,6 +11,31 @@ const API_BASE = process.env.NEXT_PUBLIC_API_URL
 
 const DISMISS_STORAGE_KEY = 'zoiko_ticker_dismissed';
 const HIDDEN_PATHS = new Set(['/login', '/admin/signin', '/signup', '/forgot-password', '/reset-password']);
+const TICKER_CACHE_TTL_MS = 60_000;
+let cachedTickerData: { ticker: SiteTickerDto | null } | null = null;
+let cachedTickerAt = 0;
+let inFlightTicker: Promise<{ ticker: SiteTickerDto | null } | null> | null = null;
+
+function fetchTickerCached(): Promise<{ ticker: SiteTickerDto | null } | null> {
+  if (cachedTickerData && Date.now() - cachedTickerAt < TICKER_CACHE_TTL_MS) {
+    return Promise.resolve(cachedTickerData);
+  }
+  if (inFlightTicker) return inFlightTicker;
+  inFlightTicker = fetch(`${API_BASE}/ticker`, { cache: 'no-store' })
+    .then((res) => (res.ok ? (res.json() as Promise<{ ticker: SiteTickerDto | null }>) : null))
+    .then((data) => {
+      if (data) {
+        cachedTickerData = data;
+        cachedTickerAt = Date.now();
+      }
+      return data;
+    })
+    .catch(() => null)
+    .finally(() => {
+      inFlightTicker = null;
+    });
+  return inFlightTicker;
+}
 
 export function SiteTickerBanner() {
   const pathname = usePathname();
@@ -24,8 +49,7 @@ export function SiteTickerBanner() {
   useEffect(() => {
     let active = true;
     const loadTicker = () => {
-      fetch(`${API_BASE}/ticker`, { cache: 'no-store' })
-        .then((res) => (res.ok ? res.json() : null))
+      void fetchTickerCached()
         .then((data: { ticker: SiteTickerDto | null } | null) => {
           if (!active) return;
           if (!data?.ticker) {

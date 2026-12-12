@@ -281,9 +281,23 @@ export async function createOrderFromQuote(
   );
 }
 
-export async function listOrders(): Promise<OrderDto[]> {
-  const data = await apiFetch<{ orders: OrderDto[] }>('/orders', {}, 'Unable to load orders');
-  return data.orders;
+let cachedOrders: { data: OrderDto[]; at: number } | null = null;
+let inFlightOrders: Promise<OrderDto[]> | null = null;
+
+export async function listOrders(forceRefresh = false): Promise<OrderDto[]> {
+  if (!forceRefresh && cachedOrders && Date.now() - cachedOrders.at < 15_000) {
+    return cachedOrders.data;
+  }
+  if (inFlightOrders) return inFlightOrders;
+  inFlightOrders = apiFetch<{ orders: OrderDto[] }>('/orders', {}, 'Unable to load orders')
+    .then((data) => {
+      cachedOrders = { data: data.orders, at: Date.now() };
+      return data.orders;
+    })
+    .finally(() => {
+      inFlightOrders = null;
+    });
+  return inFlightOrders;
 }
 
 export interface StripeReceiptDto {
@@ -324,13 +338,41 @@ export async function getOrder(orderId: string): Promise<{
   );
 }
 
-export async function listManagedDomains(): Promise<ManagedDomainDto[]> {
-  const data = await apiFetch<{ domains: ManagedDomainDto[] }>(
+let cachedManagedDomains: ManagedDomainDto[] | null = null;
+let cachedManagedDomainsAt = 0;
+let inFlightManagedDomains: Promise<ManagedDomainDto[]> | null = null;
+const MANAGED_DOMAINS_TTL_MS = 15_000;
+
+export function invalidateManagedDomainsCache(): void {
+  cachedManagedDomains = null;
+  cachedManagedDomainsAt = 0;
+}
+
+export async function listManagedDomains(forceRefresh = false): Promise<ManagedDomainDto[]> {
+  if (
+    !forceRefresh &&
+    cachedManagedDomains &&
+    Date.now() - cachedManagedDomainsAt < MANAGED_DOMAINS_TTL_MS
+  ) {
+    return cachedManagedDomains;
+  }
+  if (inFlightManagedDomains) {
+    return inFlightManagedDomains;
+  }
+  inFlightManagedDomains = apiFetch<{ domains: ManagedDomainDto[] }>(
     '/domains',
     {},
     'Unable to load registered domains',
-  );
-  return data.domains;
+  )
+    .then((data) => {
+      cachedManagedDomains = data.domains;
+      cachedManagedDomainsAt = Date.now();
+      return data.domains;
+    })
+    .finally(() => {
+      inFlightManagedDomains = null;
+    });
+  return inFlightManagedDomains;
 }
 
 export async function getManagedDomain(domainId: string): Promise<ManagedDomainDto> {
@@ -360,33 +402,64 @@ export async function updateDomainSettings(
     },
     'Unable to update domain settings',
   );
+  invalidateManagedDomainsCache();
   return data.domain;
 }
 
-export async function listOperations(): Promise<OperationDto[]> {
-  const data = await apiFetch<{ operations: OperationDto[] }>(
+let cachedOperations: { data: OperationDto[]; at: number } | null = null;
+let inFlightOperations: Promise<OperationDto[]> | null = null;
+
+export async function listOperations(forceRefresh = false): Promise<OperationDto[]> {
+  if (!forceRefresh && cachedOperations && Date.now() - cachedOperations.at < 15_000) {
+    return cachedOperations.data;
+  }
+  if (inFlightOperations) return inFlightOperations;
+  inFlightOperations = apiFetch<{ operations: OperationDto[] }>(
     '/operations',
     {},
     'Unable to load operations',
-  );
-  return data.operations;
+  )
+    .then((data) => {
+      cachedOperations = { data: data.operations, at: Date.now() };
+      return data.operations;
+    })
+    .finally(() => {
+      inFlightOperations = null;
+    });
+  return inFlightOperations;
 }
 
 export async function reconcileOperation(operationId: string): Promise<OperationDto> {
-  return apiFetch<OperationDto>(
+  const res = await apiFetch<OperationDto>(
     `/operations/${encodeURIComponent(operationId)}/reconcile`,
     { method: 'POST' },
     'Unable to reconcile operation',
   );
+  cachedOperations = null;
+  return res;
 }
 
-export async function listNotifications(): Promise<NotificationDto[]> {
-  const data = await apiFetch<{ notifications: NotificationDto[] }>(
+let cachedNotifications: { data: NotificationDto[]; at: number } | null = null;
+let inFlightNotifications: Promise<NotificationDto[]> | null = null;
+
+export async function listNotifications(forceRefresh = false): Promise<NotificationDto[]> {
+  if (!forceRefresh && cachedNotifications && Date.now() - cachedNotifications.at < 15_000) {
+    return cachedNotifications.data;
+  }
+  if (inFlightNotifications) return inFlightNotifications;
+  inFlightNotifications = apiFetch<{ notifications: NotificationDto[] }>(
     '/notifications',
     {},
     'Unable to load notifications',
-  );
-  return data.notifications;
+  )
+    .then((data) => {
+      cachedNotifications = { data: data.notifications, at: Date.now() };
+      return data.notifications;
+    })
+    .finally(() => {
+      inFlightNotifications = null;
+    });
+  return inFlightNotifications;
 }
 
 export async function markNotificationRead(notificationId: string): Promise<NotificationDto> {
@@ -395,6 +468,7 @@ export async function markNotificationRead(notificationId: string): Promise<Noti
     { method: 'POST' },
     'Unable to update notification',
   );
+  cachedNotifications = null;
   return data.notification;
 }
 

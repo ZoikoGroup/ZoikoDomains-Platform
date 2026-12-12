@@ -3,7 +3,6 @@
 import React from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { BrandMark } from '@/components/ui/BrandMark';
 
 interface AuthCardProps {
   maxWidthClass?: string;
@@ -11,70 +10,83 @@ interface AuthCardProps {
 }
 
 const AUTH_TABS = [
-  { href: '/login', label: 'Login', match: (p: string) => p === '/login' },
+  { href: '/login', label: 'Sign in', match: (p: string) => p === '/login' },
   { href: '/signup', label: 'Register', match: (p: string) => p === '/signup' },
   {
     href: '/forgot-password',
-    label: 'Forgot password',
+    label: 'Reset Password',
     match: (p: string) => p === '/forgot-password' || p === '/reset-password',
   },
 ];
 
 /**
- * Shared auth card with centered BrandMark and segmented Login / Register / Forgot password tabs.
+ * Shared Figma auth card with Sign in / Register / Reset Password tabs and legal footer.
  */
-export function AuthCard({ maxWidthClass = 'max-w-[583px]', children }: AuthCardProps) {
+export function AuthCard({ maxWidthClass = 'max-w-[460px]', children }: AuthCardProps) {
   const pathname = usePathname() ?? '';
 
   return (
     <div
-      className={`w-full ${maxWidthClass} rounded-[28px] bg-white px-5 py-[18px] shadow-[0px_0px_0px_1px_rgba(14,26,18,0.05),0px_30px_70px_0px_rgba(30,50,20,0.12)] transition-[max-width] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] sm:px-[40px] sm:py-[18px]`}
+      className={`w-full ${maxWidthClass} rounded-[24px] bg-[#e9ecef] px-3 pb-[14px] shadow-[0px_0px_0px_6px_rgba(255,255,255,0.08),0px_0px_60px_0px_rgba(214,245,60,0.4),0px_30px_60px_0px_rgba(0,0,0,0.45)] sm:px-[14px]`}
     >
-      <div className="mb-2.5 flex h-[36px] items-start pl-[4px] sm:h-[40px]">
-        <img
-          src="/figma-auth/zoiko-logo.png"
-          alt="Zoiko Domains"
-          className="h-[26px] w-auto sm:h-[30px] dark:hidden"
-        />
-        <span className="hidden dark:inline-flex">
-          <BrandMark size="md" />
-        </span>
-      </div>
-
-      {/* Segmented Login / Register / Forgot password tabs */}
+      {/* Top Tablist */}
       <div
         role="tablist"
         aria-label="Authentication mode"
-        className="mb-2.5 grid h-[48px] grid-cols-[1fr_1fr_1.30fr] rounded-[14px] bg-[#f3f5f0] p-[4px]"
+        className="grid grid-cols-3 px-2 sm:px-[14px]"
       >
         {AUTH_TABS.map((tab, idx) => {
           const active = tab.match(pathname);
-          const showRightDivider = idx < AUTH_TABS.length - 1 && !active && !AUTH_TABS[idx + 1]!.match(pathname);
           return (
             <Link
               key={tab.href}
               href={tab.href}
               role="tab"
               aria-selected={active}
-              className={`relative flex min-h-[40px] items-center justify-center whitespace-nowrap rounded-[10px] px-2.5 py-[10px] text-center text-[14.5px] leading-none transition-all sm:text-[16px] ${
+              className={`relative flex items-center justify-center whitespace-nowrap border-b-[3px] px-2 pt-[14px] pb-[11px] text-center text-[15px] transition-colors sm:text-[16px] ${
                 active
-                  ? 'bg-white font-bold text-[#0e1a12] shadow-[inset_0px_-3px_0px_0px_#cff104]'
-                  : 'font-medium text-[#3c4a3f] hover:text-[#0e1a12]'
+                  ? 'border-[#14336e] font-semibold text-[#14336e]'
+                  : 'border-transparent font-medium text-[#333c4b] hover:text-[#14336e]'
               }`}
             >
-              <span>{tab.label}</span>
-              {showRightDivider && (
+              {idx > 0 && (
                 <span
                   aria-hidden="true"
-                  className="absolute right-0 top-[13px] bottom-[13px] w-px bg-[#cdd3c8]"
+                  className="absolute left-0 top-[15px] h-[18px] w-px bg-[#c9ced6]"
                 />
               )}
+              <span>{tab.label}</span>
             </Link>
           );
         })}
       </div>
 
-      {children}
+      {/* Inner Content Panel */}
+      <div className="rounded-[18px] bg-[#f5f6f7] px-5 pt-5 pb-4 text-[#17203a] sm:px-[28px] sm:pt-[22px] sm:pb-[16px]">
+        {children}
+      </div>
+
+      {/* Card Footer */}
+      <footer className="flex flex-wrap items-center justify-between gap-2 px-2.5 pt-[10px] text-[12.5px] text-[#5a6474] sm:text-[13px]">
+        <nav aria-label="Auth footer links" className="flex flex-wrap items-center gap-x-[6px] gap-y-1">
+          <Link href="/docs" className="hover:text-[#17203a] hover:underline">
+            Privacy
+          </Link>
+          <span aria-hidden="true">•</span>
+          <Link href="/docs" className="hover:text-[#17203a] hover:underline">
+            Terms
+          </Link>
+          <span aria-hidden="true">•</span>
+          <Link href="/status" className="hover:text-[#17203a] hover:underline">
+            Accessibility
+          </Link>
+          <span aria-hidden="true">•</span>
+          <Link href="/support" className="hover:text-[#17203a] hover:underline">
+            Help
+          </Link>
+        </nav>
+        <span>© 2026 Zoiko Tech Inc.</span>
+      </footer>
     </div>
   );
 }

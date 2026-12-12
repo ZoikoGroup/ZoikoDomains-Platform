@@ -64,9 +64,11 @@ class ApiAuthAdapter {
     input: LoginRequest,
   ): Promise<{ requiresTwoFactor: true; challengeToken: string } | { requiresTwoFactor?: false; user: AuthUser }> {
     const parsed = LoginRequestSchema.parse(input);
-    return postJson<
+    const res = await postJson<
       { requiresTwoFactor: true; challengeToken: string } | { requiresTwoFactor?: false; user: AuthUser }
     >('/auth/login', parsed, 'Unable to sign in right now');
+    this.invalidateSessionCache();
+    return res;
   }
 
   async verifyTwoFactorLogin(challengeToken: string, code: string): Promise<AuthUser> {
@@ -75,6 +77,7 @@ class ApiAuthAdapter {
       { challengeToken, code: code.trim() },
       'Invalid 6-digit authenticator code',
     );
+    this.invalidateSessionCache();
     return data.user;
   }
 
@@ -184,15 +187,39 @@ class ApiAuthAdapter {
     );
   }
 
+  private inFlightSession: Promise<AuthUser | null> | null = null;
+  private cachedSession: { user: AuthUser | null; at: number } | null = null;
+
+  invalidateSessionCache(): void {
+    this.cachedSession = null;
+  }
+
   async getSession(): Promise<AuthUser | null> {
-    const res = await fetch(`${API_BASE}/auth/me`, {
+    if (this.cachedSession && Date.now() - this.cachedSession.at < 15_000) {
+      return this.cachedSession.user;
+    }
+    if (this.inFlightSession) {
+      return this.inFlightSession;
+    }
+    this.inFlightSession = fetch(`${API_BASE}/auth/me`, {
       method: 'GET',
       credentials: 'include',
       cache: 'no-store',
-    });
-    if (!res.ok) return null;
-    const data = (await res.json()) as AuthSessionResponse;
-    return data.authenticated ? data.user : null;
+    })
+      .then(async (res) => {
+        if (!res.ok) return null;
+        const data = (await res.json()) as AuthSessionResponse;
+        return data.authenticated ? data.user : null;
+      })
+      .then((user) => {
+        this.cachedSession = { user, at: Date.now() };
+        return user;
+      })
+      .catch(() => this.cachedSession?.user ?? null)
+      .finally(() => {
+        this.inFlightSession = null;
+      });
+    return this.inFlightSession;
   }
 
   async updateProfile(input: UpdateProfileInput): Promise<AuthUser> {
@@ -214,6 +241,7 @@ class ApiAuthAdapter {
       throw new Error(message);
     }
     const data = (await res.json()) as { user: AuthUser };
+    this.cachedSession = { user: data.user, at: Date.now() };
     return data.user;
   }
 
@@ -302,6 +330,7 @@ class ApiAuthAdapter {
   }
 
   async signOut(): Promise<void> {
+    this.invalidateSessionCache();
     await fetch(`${API_BASE}/auth/logout`, {
       method: 'POST',
       credentials: 'include',
@@ -317,6 +346,7 @@ class ApiAuthAdapter {
     });
     if (!res.ok) throw await parseError(res, 'Unable to update username');
     const data = (await res.json()) as { user: AuthUser };
+    this.cachedSession = { user: data.user, at: Date.now() };
     return data.user;
   }
 

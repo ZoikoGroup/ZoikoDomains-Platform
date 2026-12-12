@@ -56,7 +56,66 @@ function buildDefaultRecords(domainName: string, forwardingIpv4?: string): Array
   return [...web, { type: 'TXT', name: '@', value: 'v=spf1 include:_spf.zoikodomains.com ~all', ttl: 3600, priority: null }];
 }
 
+const MANAGEMENT_SYNC_TTL_MS = 60_000;
+
 export class DomainDnsService {
+  private readonly managementSyncCache = new Map<
+    string,
+    { syncedAt: number; contactVerificationStatus?: string; privacyAllowed?: boolean }
+  >();
+  private readonly inFlightSyncs = new Set<string>();
+
+  invalidateManagementCache(tenantId: string, domainId: string): void {
+    this.managementSyncCache.delete(`${tenantId}:${domainId}`);
+  }
+
+  private syncDomainInBackground(tenantId: string, domainId: string, nameALabel: string): void {
+    const cacheKey = `${tenantId}:${domainId}`;
+    if (!this.registrar.getDomainFullState || this.inFlightSyncs.has(cacheKey)) {
+      return;
+    }
+    this.inFlightSyncs.add(cacheKey);
+    void this.registrar
+      .getDomainFullState(nameALabel)
+      .then(async (live) => {
+        if (!live) return;
+        await this.store.updateDomainSettings(tenantId, domainId, {
+          registrarLock: live.locked,
+          privacyEnabled: live.privacyEnabled,
+          dnssecEnabled: live.dnssecEnabled,
+          ...(live.nameservers.length >= 2 ? { nameservers: presentNameservers(live.nameservers) } : {}),
+        });
+        const existingRecords = await this.store.listDnsRecords(tenantId, domainId);
+        if (existingRecords.length === 0 && live.records.length > 0) {
+          const validTypes = new Set(['A', 'AAAA', 'CNAME', 'MX', 'TXT', 'SRV', 'CAA', 'NS']);
+          const toImport = live.records
+            .filter((r) => validTypes.has(r.type))
+            .map((r) => ({
+              type: r.type as DnsRecordType,
+              name: r.name,
+              value: r.value,
+              ttl: Math.min(86400, Math.max(60, r.ttl)),
+              priority: r.priority,
+            }));
+          if (toImport.length > 0) {
+            await this.store.replaceDnsRecords(tenantId, domainId, toImport);
+          }
+        }
+        const prev = this.managementSyncCache.get(cacheKey);
+        this.managementSyncCache.set(cacheKey, {
+          syncedAt: Date.now(),
+          contactVerificationStatus: live.contactVerificationStatus,
+          privacyAllowed: prev?.privacyAllowed,
+        });
+      })
+      .catch(() => {
+        // Keep local state if upstream read temporarily fails
+      })
+      .finally(() => {
+        this.inFlightSyncs.delete(cacheKey);
+      });
+  }
+
   constructor(
     private readonly store: Store,
     private readonly registrar: RegistrarAdapter,
@@ -126,42 +185,14 @@ export class DomainDnsService {
   }
 
   async getManagementBundle(tenantId: string, domainId: string): Promise<DomainManagementBundle> {
-    let domain = await this.requireDomain(tenantId, domainId);
-    let contactVerificationStatus: string | undefined;
+    const domain = await this.requireDomain(tenantId, domainId);
+    const cacheKey = `${tenantId}:${domainId}`;
+    const cached = this.managementSyncCache.get(cacheKey);
+    const cacheFresh = Boolean(cached && Date.now() - cached.syncedAt < MANAGEMENT_SYNC_TTL_MS);
+    const contactVerificationStatus = cached?.contactVerificationStatus;
 
-    if (this.registrar.getDomainFullState) {
-      try {
-        const live = await this.registrar.getDomainFullState(domain.nameALabel);
-        if (live) {
-          contactVerificationStatus = live.contactVerificationStatus;
-          const updated = await this.store.updateDomainSettings(tenantId, domainId, {
-            registrarLock: live.locked,
-            privacyEnabled: live.privacyEnabled,
-            dnssecEnabled: live.dnssecEnabled,
-            ...(live.nameservers.length >= 2 ? { nameservers: presentNameservers(live.nameservers) } : {}),
-          });
-          if (updated) domain = updated;
-
-          const existingRecords = await this.store.listDnsRecords(tenantId, domainId);
-          if (existingRecords.length === 0 && live.records.length > 0) {
-            const validTypes = new Set(['A', 'AAAA', 'CNAME', 'MX', 'TXT', 'SRV', 'CAA', 'NS']);
-            const toImport = live.records
-              .filter((r) => validTypes.has(r.type))
-              .map((r) => ({
-                type: r.type as DnsRecordType,
-                name: r.name,
-                value: r.value,
-                ttl: Math.min(86400, Math.max(60, r.ttl)),
-                priority: r.priority,
-              }));
-            if (toImport.length > 0) {
-              await this.store.replaceDnsRecords(tenantId, domainId, toImport);
-            }
-          }
-        }
-      } catch {
-        // Keep local state if upstream read temporarily fails
-      }
+    if (!cacheFresh) {
+      this.syncDomainInBackground(tenantId, domainId, domain.nameALabel);
     }
 
     const [records, childNameservers, redirects, addons, dnsHistory, activityLogs, privacyAllowed] = await Promise.all([
@@ -171,8 +202,17 @@ export class DomainDnsService {
       this.store.listDomainAddons(tenantId, domainId),
       this.store.listDnsHistory(tenantId, domainId, 50),
       this.store.listDomainActivityLogs(tenantId, domainId, 100),
-      isPrivacyAllowed(this.registrar, domain.nameALabel),
+      cacheFresh && cached?.privacyAllowed !== undefined
+        ? Promise.resolve(cached.privacyAllowed)
+        : isPrivacyAllowed(this.registrar, domain.nameALabel),
     ]);
+    if (!cacheFresh) {
+      this.managementSyncCache.set(cacheKey, {
+        syncedAt: Date.now(),
+        contactVerificationStatus,
+        privacyAllowed: privacyAllowed !== false,
+      });
+    }
     return {
       domain,
       contactVerificationStatus,
@@ -214,12 +254,24 @@ export class DomainDnsService {
         throw new ProblemError(422, 'PRIVACY_NOT_SUPPORTED_FOR_TLD', privacyUnavailableReason(tldOf(current.nameALabel)));
       }
     }
-    await this.syncDomainUpstreamSafely(current.nameALabel, {
+    const onlyAutoRenew =
+      patch.autoRenew !== undefined &&
+      patch.registrarLock === undefined &&
+      patch.dnssecEnabled === undefined &&
+      patch.privacyEnabled === undefined;
+    const upstreamPayload = {
       autorenew: patch.autoRenew,
       locked: patch.registrarLock,
       dnssecEnabled: patch.dnssecEnabled,
       privacyEnabled: patch.privacyEnabled,
-    });
+    };
+    if (onlyAutoRenew) {
+      // Auto-renew billing is managed locally; sync upstream preference without blocking the toggle.
+      void this.syncDomainUpstreamSafely(current.nameALabel, upstreamPayload);
+    } else {
+      await this.syncDomainUpstreamSafely(current.nameALabel, upstreamPayload);
+    }
+    this.invalidateManagementCache(actor.tenantId, domainId);
     const updated = await this.store.updateDomainSettings(actor.tenantId, domainId, patch);
     if (!updated) throw new ProblemError(404, 'DOMAIN_NOT_FOUND', 'Domain not found');
 
