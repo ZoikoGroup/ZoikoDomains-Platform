@@ -111,10 +111,15 @@ function OverviewContent() {
   }, []);
 
   async function handleToggleAutoRenew(domain: ManagedDomainDto) {
+    const prevValue = domain.autoRenew;
+    const nextValue = !prevValue;
+    setDomains((prev) =>
+      prev.map((d) => (d.domainId === domain.domainId ? { ...d, autoRenew: nextValue } : d)),
+    );
     setTogglingId(domain.domainId);
     try {
       const updated = await updateDomainSettings(domain.domainId, {
-        autoRenew: !domain.autoRenew,
+        autoRenew: nextValue,
       });
       setDomains((prev) =>
         prev.map((d) => (d.domainId === updated.domainId ? updated : d)),
@@ -123,8 +128,11 @@ function OverviewContent() {
         type: 'success',
         message: `Auto-renewal ${updated.autoRenew ? 'enabled' : 'disabled'} for ${updated.nameULabel}.`,
       });
-      await refreshNotifications();
+      void refreshNotifications();
     } catch (err) {
+      setDomains((prev) =>
+        prev.map((d) => (d.domainId === domain.domainId ? { ...d, autoRenew: prevValue } : d)),
+      );
       notify({
         type: 'error',
         message: err instanceof Error ? err.message : 'Unable to update auto-renew',

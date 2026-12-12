@@ -51,7 +51,7 @@ function DomainsListContent() {
           </button>
           <Link
             href="/domains/search"
-            className="inline-flex h-9 items-center rounded-[6px] bg-[#65a30d] px-3.5 text-[13px] font-medium text-white hover:bg-[#cbe028]"
+            className="inline-flex h-9 items-center rounded-[6px] bg-[#D8EC36] px-3.5 text-[13px] font-semibold text-[#181a15] transition-colors hover:bg-[#cbe028]"
           >
             Search domains
           </Link>
@@ -100,7 +100,7 @@ function DomainsListContent() {
                       {d.nameULabel}
                     </td>
                     <td className="py-3 pr-4">
-                      <span className="inline-flex rounded-full bg-[#ecfccb] px-2.5 py-0.5 text-[12px] font-medium text-[#4d7c0f]">
+                      <span className="inline-flex rounded-full bg-[#D8EC36] px-2.5 py-0.5 text-[12px] font-semibold text-[#181a15]">
                         {d.lifecycleState}
                       </span>
                     </td>
@@ -116,7 +116,7 @@ function DomainsListContent() {
                     <td className="py-3 text-right">
                       <Link
                         href={`/domains/${d.domainId}`}
-                        className="inline-flex items-center gap-1 text-[13px] font-medium text-[#4d7c0f] hover:underline"
+                        className="inline-flex items-center gap-1 rounded-[6px] bg-[#D8EC36] px-2.5 py-1 text-[12.5px] font-semibold text-[#181a15] transition-colors hover:bg-[#cbe028]"
                       >
                         Manage
                         <ArrowRight className="h-3.5 w-3.5" strokeWidth={2} />

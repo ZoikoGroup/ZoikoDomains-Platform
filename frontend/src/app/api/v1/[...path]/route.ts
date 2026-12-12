@@ -20,7 +20,10 @@ async function proxyRequest(
     'idempotency-key',
     'content-type',
     'user-agent',
+    'referer',
     'x-forwarded-for',
+    'x-forwarded-host',
+    'x-forwarded-proto',
     'cf-ipcountry',
     'x-vercel-ip-city',
     'x-vercel-ip-country',
@@ -39,12 +42,36 @@ async function proxyRequest(
     if (!body) {
       delete headers['content-type'];
     }
+    if (!headers['x-forwarded-host']) {
+      const host = req.headers.get('host');
+      if (host) headers['x-forwarded-host'] = host;
+    }
     const upstream = await fetch(targetUrl, {
       method: req.method,
       headers,
       body: body || undefined,
       cache: 'no-store',
+      redirect: 'manual',
     });
+
+    const getSetCookie = (
+      upstream.headers as Headers & { getSetCookie?: () => string[] }
+    ).getSetCookie;
+    const setCookies =
+      typeof getSetCookie === 'function'
+        ? getSetCookie.call(upstream.headers)
+        : upstream.headers.get('set-cookie')
+          ? [upstream.headers.get('set-cookie')!]
+          : [];
+
+    const location = upstream.headers.get('location');
+    if (upstream.status >= 300 && upstream.status < 400 && location) {
+      const redirectRes = NextResponse.redirect(location, { status: upstream.status });
+      for (const cookie of setCookies) {
+        redirectRes.headers.append('set-cookie', cookie);
+      }
+      return redirectRes;
+    }
 
     // Bytes, not text: invoices are PDFs and would be corrupted by text decoding.
     const payload = await upstream.arrayBuffer();
@@ -56,16 +83,6 @@ async function proxyRequest(
       if (v) passHeaders[name] = v;
     }
     const response = new NextResponse(payload, { status: upstream.status, headers: passHeaders });
-
-    const getSetCookie = (
-      upstream.headers as Headers & { getSetCookie?: () => string[] }
-    ).getSetCookie;
-    const setCookies =
-      typeof getSetCookie === 'function'
-        ? getSetCookie.call(upstream.headers)
-        : upstream.headers.get('set-cookie')
-          ? [upstream.headers.get('set-cookie')!]
-          : [];
 
     for (const cookie of setCookies) {
       response.headers.append('set-cookie', cookie);

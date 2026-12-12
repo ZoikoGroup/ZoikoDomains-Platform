@@ -241,6 +241,47 @@ export class AuthService {
     return toPublicUser(updated);
   }
 
+  async loginOrRegisterOAuth(
+    input: {
+      provider: 'google' | 'microsoft';
+      email: string;
+      displayName?: string;
+      firstName?: string;
+      lastName?: string;
+    },
+    meta?: { userAgent?: string; ipAddress?: string; location?: string },
+  ): Promise<{ user: AuthUser; rawToken: string; maxAgeSec: number }> {
+    const email = input.email.trim().toLowerCase();
+    let user = await this.store.findUserByEmail(email);
+
+    if (!user) {
+      const customerId = await this.generateUniqueCustomerId();
+      const firstName = (input.firstName ?? input.displayName?.split(/\s+/)[0] ?? email.split('@')[0] ?? 'User').slice(0, 80);
+      const lastName = (input.lastName ?? input.displayName?.split(/\s+/).slice(1).join(' ') ?? '').slice(0, 80);
+      const displayName = (input.displayName ?? `${firstName} ${lastName}`.trim()) || firstName;
+      user = await this.store.createUser({
+        tenantId: customerId,
+        customerId,
+        email,
+        passwordHash: hashPassword(randomBytes(24).toString('hex')),
+        displayName,
+        firstName,
+        lastName,
+        accountType: 'personal',
+        country: 'US',
+        emailVerified: true,
+        onboardingCompleted: false,
+        twoFactorEnabled: false,
+      });
+    } else if (!user.emailVerified) {
+      const updated = await this.store.updateUser(user.userId, { emailVerified: true });
+      if (updated) user = updated;
+    }
+
+    const session = await this.issueSession(user.userId, true, meta);
+    return { user: toPublicUser(user), ...session };
+  }
+
   async login(
     input: {
       email: string;

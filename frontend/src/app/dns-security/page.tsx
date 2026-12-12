@@ -71,7 +71,8 @@ function DnsSecurityInner() {
   const [logCategory, setLogCategory] = useState<DomainActivityCategory | 'ALL'>('ALL');
 
   useEffect(() => {
-    const requestedTab = searchParams.get('tab') as DnsTab | null;
+    const rawTab = searchParams.get('tab');
+    const requestedTab = (rawTab === 'security' ? 'dnssec' : rawTab) as DnsTab | null;
     if (requestedTab && ['dns', 'templates', 'nameservers', 'subdomains', 'child_ns', 'redirects', 'dnssec', 'addons', 'history', 'logs'].includes(requestedTab)) {
       setTab(requestedTab);
     }

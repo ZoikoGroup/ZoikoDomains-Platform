@@ -1,5 +1,6 @@
 'use client';
 import { timeAgo } from '@/lib/time-ago';
+import { UserAvatar } from '@/components/ui/UserAvatar';
 
 import React, {
   Suspense,
@@ -59,9 +60,11 @@ import { Loader } from '@/components/ui/Loader';
 import { authAdapter } from '@/lib/auth-adapter';
 import { getCartItems, subscribeCart } from '@/lib/cart-store';
 import {
+  listManagedDomains,
   listNotifications,
   markAllNotificationsRead,
   markNotificationRead,
+  type ManagedDomainDto,
 } from '@/lib/domain-api';
 
 export interface ToastMessage {
@@ -92,7 +95,7 @@ type HeaderMenu = 'notifications' | 'ecosystem' | 'profile' | null;
 let cachedPortalUser: AuthUser | null = null;
 let cachedPortalNotifications: NotificationDto[] = [];
 let lastPortalSyncAt = 0;
-const PORTAL_SYNC_TTL_MS = 15_000;
+const PORTAL_SYNC_TTL_MS = 60_000;
 const CUSTOMER_ONLY_PREFIXES = [
   '/overview',
   '/dashboard',
@@ -168,6 +171,10 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [openHeaderMenu, setOpenHeaderMenu] = useState<HeaderMenu>(null);
   const [globalSearch, setGlobalSearch] = useState('');
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchActiveIdx, setSearchActiveIdx] = useState(0);
+  const [cachedDomains, setCachedDomains] = useState<ManagedDomainDto[] | null>(null);
+  const searchBoxRef = useRef<HTMLFormElement>(null);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const toastTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
 
@@ -282,11 +289,23 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault();
         globalSearchRef.current?.focus();
+        setSearchOpen(true);
       }
     }
     document.addEventListener('keydown', handleShortcut);
     return () => document.removeEventListener('keydown', handleShortcut);
   }, []);
+
+  useEffect(() => {
+    if (!searchOpen) return;
+    function handlePointerDown(event: MouseEvent) {
+      if (searchBoxRef.current && !searchBoxRef.current.contains(event.target as Node)) {
+        setSearchOpen(false);
+      }
+    }
+    document.addEventListener('mousedown', handlePointerDown);
+    return () => document.removeEventListener('mousedown', handlePointerDown);
+  }, [searchOpen]);
 
   useEffect(() => {
     if (!openHeaderMenu) return;
@@ -391,25 +410,6 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
     }
     setOpenHeaderMenu(null);
     router.push(item.targetRoute || '/notifications');
-  }
-
-  function handleGlobalSearchSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    const cleaned = globalSearch.trim();
-    if (user?.role === 'admin') {
-      const target = cleaned
-        ? `/admin?tab=directory&q=${encodeURIComponent(cleaned)}`
-        : '/admin?tab=directory';
-      router.push(target);
-      setCurrentSearch('?tab=directory');
-      window.dispatchEvent(
-        new CustomEvent('zoiko-admin-tab', { detail: { tab: 'directory', q: cleaned } }),
-      );
-      return;
-    }
-    router.push(
-      cleaned ? `/domains/search?q=${encodeURIComponent(cleaned)}` : '/domains/search',
-    );
   }
 
   if (!checked || !user) {
@@ -654,6 +654,122 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
     },
   ];
 
+  const searchableItems: Array<{ href: string; label: string; group: string; keywords: string }> = [];
+  for (const section of navSections) {
+    for (const item of section.items) {
+      searchableItems.push({
+        href: item.href,
+        label: item.label,
+        group: section.title,
+        keywords: `${section.title} ${item.label} ${item.href}`.toLowerCase(),
+      });
+      if (item.children) {
+        for (const child of item.children) {
+          searchableItems.push({
+            href: child.href,
+            label: child.label,
+            group: item.label,
+            keywords: `${section.title} ${item.label} ${child.label} ${child.href}`.toLowerCase(),
+          });
+        }
+      }
+    }
+  }
+  if (!isAdmin) {
+    searchableItems.push(
+      { href: '/docs', label: 'Documentation & Guides', group: 'SUPPORT', keywords: 'docs guide help faq documentation' },
+      { href: '/cart', label: 'Shopping Cart', group: 'ACCOUNT & BILLING', keywords: 'cart checkout basket' },
+      { href: '/notifications', label: 'Notifications', group: 'ACCOUNT & BILLING', keywords: 'notifications alerts bell' },
+    );
+  } else {
+    searchableItems.push(
+      { href: '/notifications', label: 'Notifications', group: 'SYSTEM & ACCOUNT', keywords: 'notifications alerts' },
+    );
+  }
+
+  const searchQueryLower = globalSearch.trim().toLowerCase();
+  const searchSuggestions: Array<{ href: string; label: string; meta: string }> = [];
+  if (!isAdmin && cachedDomains && searchQueryLower) {
+    for (const d of cachedDomains) {
+      if (d.nameULabel.toLowerCase().includes(searchQueryLower)) {
+        searchSuggestions.push({
+          href: `/domains/${d.domainId}`,
+          label: d.nameULabel,
+          meta: 'Your domain',
+        });
+      }
+    }
+  }
+  const pageMatches = searchQueryLower
+    ? searchableItems.filter((item) => item.keywords.includes(searchQueryLower))
+    : searchableItems.slice(0, 6);
+  const seenHrefs = new Set<string>(searchSuggestions.map((o) => o.href));
+  for (const p of pageMatches) {
+    if (seenHrefs.has(p.href)) continue;
+    seenHrefs.add(p.href);
+    searchSuggestions.push({ href: p.href, label: p.label, meta: p.group });
+    if (searchSuggestions.length >= 8) break;
+  }
+  if (searchQueryLower) {
+    if (isAdmin) {
+      searchSuggestions.push({
+        href: `/admin?tab=directory&q=${encodeURIComponent(globalSearch.trim())}`,
+        label: `Search customers & domains for "${globalSearch.trim()}"`,
+        meta: 'ADMIN DIRECTORY',
+      });
+    } else {
+      searchSuggestions.push({
+        href: `/domains/search?q=${encodeURIComponent(globalSearch.trim())}`,
+        label: `Search domain availability for "${globalSearch.trim()}"`,
+        meta: 'DOMAIN SEARCH',
+      });
+    }
+  }
+
+  function navigateSearchTarget(href: string) {
+    setSearchOpen(false);
+    if (isAdmin && href.startsWith('/admin?tab=')) {
+      const [, q = ''] = href.split('?');
+      const params = new URLSearchParams(q);
+      const tabId = params.get('tab') ?? 'overview';
+      const searchQ = params.get('q') ?? '';
+      setCurrentSearch(q ? `?${q}` : '');
+      window.dispatchEvent(
+        new CustomEvent('zoiko-admin-tab', { detail: { tab: tabId, q: searchQ } }),
+      );
+    }
+    router.push(href);
+  }
+
+  function handleGlobalSearchFocus() {
+    setSearchOpen(true);
+    setSearchActiveIdx(0);
+    if (!isAdmin && cachedDomains === null) {
+      void listManagedDomains()
+        .then((list) => setCachedDomains(list))
+        .catch(() => setCachedDomains([]));
+    }
+  }
+
+  function handleGlobalSearchSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    const chosen = searchSuggestions[searchActiveIdx] ?? searchSuggestions[0];
+    if (chosen) {
+      navigateSearchTarget(chosen.href);
+      return;
+    }
+    const cleaned = globalSearch.trim();
+    if (isAdmin) {
+      navigateSearchTarget(
+        cleaned ? `/admin?tab=directory&q=${encodeURIComponent(cleaned)}` : '/admin?tab=directory',
+      );
+      return;
+    }
+    navigateSearchTarget(
+      cleaned ? `/domains/search?q=${encodeURIComponent(cleaned)}` : '/domains/search',
+    );
+  }
+
   function isNavActive(href: string, matchPrefix = false) {
     const [cleanHref, query = ''] = href.split('#')[0]!.split('?');
     const base = cleanHref ?? href;
@@ -891,9 +1007,12 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
               expanded ? 'gap-2.5 p-2.5' : 'justify-center p-1.5'
             }`}
           >
-            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#D8EC36] text-[12px] font-bold text-[#181a15]">
-              {initials}
-            </span>
+            <UserAvatar
+              userId={user.userId}
+              initials={initials}
+              className="h-8 w-8 text-[12px]"
+              fallbackBgClass="bg-[#D8EC36] text-[#181a15]"
+            />
             {expanded && (
               <div className="min-w-0 flex-1">
                 <div className="truncate text-[12.5px] font-semibold text-white">
@@ -974,7 +1093,7 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
                 <Menu className="h-5 w-5" strokeWidth={1.75} />
               </button>
 
-              <form onSubmit={handleGlobalSearchSubmit} className="relative w-full max-w-[620px]">
+              <form ref={searchBoxRef} onSubmit={handleGlobalSearchSubmit} className="relative w-full max-w-[620px]">
                 <Search
                   className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#737373]"
                   strokeWidth={1.75}
@@ -983,13 +1102,37 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
                   ref={globalSearchRef}
                   type="text"
                   value={globalSearch}
-                  onChange={(e) => setGlobalSearch(e.target.value)}
+                  onFocus={handleGlobalSearchFocus}
+                  onChange={(e) => {
+                    setGlobalSearch(e.target.value);
+                    setSearchOpen(true);
+                    setSearchActiveIdx(0);
+                  }}
+                  onKeyDown={(e) => {
+                    if (!searchOpen) return;
+                    if (e.key === 'Escape') {
+                      setSearchOpen(false);
+                    } else if (e.key === 'ArrowDown') {
+                      e.preventDefault();
+                      setSearchActiveIdx((i) =>
+                        searchSuggestions.length > 0 ? (i + 1) % searchSuggestions.length : 0,
+                      );
+                    } else if (e.key === 'ArrowUp') {
+                      e.preventDefault();
+                      setSearchActiveIdx((i) =>
+                        searchSuggestions.length > 0
+                          ? (i - 1 + searchSuggestions.length) % searchSuggestions.length
+                          : 0,
+                      );
+                    }
+                  }}
                   placeholder={
                     isAdmin
-                      ? 'Search orders, customers, domains, or audit log...'
-                      : 'Search domains, DNS records, orders, or help...'
+                      ? 'Search admin pages, orders, customers, or monitoring...'
+                      : 'Search pages, your domains, DNS, billing, or help...'
                   }
-                  aria-label={isAdmin ? 'Search admin console' : 'Search domains'}
+                  aria-label={isAdmin ? 'Search admin console' : 'Search website'}
+                  aria-expanded={searchOpen}
                   className="h-9 w-full rounded-[8px] border border-[#e5e5e5] bg-[#fafafa] pl-9 pr-3 text-[13px] text-[#171717] placeholder:text-[#a3a3a3] transition-colors focus:border-[#181a15] focus:bg-white focus:outline-none sm:pr-16"
                 />
                 <span className="pointer-events-none absolute right-2.5 top-1/2 hidden -translate-y-1/2 items-center gap-1 sm:inline-flex">
@@ -1000,6 +1143,35 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
                     K
                   </kbd>
                 </span>
+
+                {searchOpen && searchSuggestions.length > 0 && (
+                  <div
+                    role="listbox"
+                    aria-label="Website search results"
+                    className="absolute left-0 right-0 top-[42px] z-50 max-h-[340px] overflow-y-auto rounded-[10px] border border-[#e5e5e5] bg-white p-1.5 shadow-[0_12px_32px_rgba(0,0,0,0.12)]"
+                  >
+                    {searchSuggestions.map((item, idx) => (
+                      <button
+                        key={`${item.href}-${idx}`}
+                        type="button"
+                        role="option"
+                        aria-selected={idx === searchActiveIdx}
+                        onMouseEnter={() => setSearchActiveIdx(idx)}
+                        onClick={() => navigateSearchTarget(item.href)}
+                        className={`flex w-full items-center justify-between gap-3 rounded-[7px] px-3 py-2 text-left text-[13px] transition-colors cursor-pointer ${
+                          idx === searchActiveIdx
+                            ? 'bg-[#f4f9ec] text-[#171717]'
+                            : 'text-[#171717] hover:bg-[#f4f4f5]'
+                        }`}
+                      >
+                        <span className="truncate font-medium">{item.label}</span>
+                        <span className="shrink-0 font-[family-name:var(--font-mono)] text-[10.5px] uppercase text-[#737373]">
+                          {item.meta}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
               </form>
             </div>
 
@@ -1306,9 +1478,12 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
                   }
                   className="flex items-center gap-1 rounded-full py-0.5 pl-0.5 pr-1.5 transition-colors hover:bg-[#f4f4f5] cursor-pointer"
                 >
-                  <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[#181a15] text-[11.5px] font-bold text-white">
-                    {initials}
-                  </span>
+                  <UserAvatar
+                    userId={user.userId}
+                    initials={initials}
+                    className="h-8 w-8 text-[11.5px]"
+                    fallbackBgClass="bg-[#181a15] text-white"
+                  />
                   <ChevronDown className="h-3.5 w-3.5 text-[#525252]" strokeWidth={2} />
                 </button>
 

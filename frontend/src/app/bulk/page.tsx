@@ -419,8 +419,10 @@ function BulkContent() {
             key={t.id}
             type="button"
             onClick={() => go(t.id)}
-            className={`rounded-full px-3.5 py-1.5 text-[13px] font-medium ${
-              tab === t.id ? 'bg-[#181a15] text-[#D8EC36]' : 'border border-[#e5e5e5] bg-white text-[#404040] hover:bg-[#fafafa]'
+            className={`rounded-full px-3.5 py-1.5 text-[13px] font-medium cursor-pointer transition-colors ${
+              tab === t.id
+                ? 'bg-[#D8EC36] font-semibold text-[#181a15]'
+                : 'border border-[#e5e5e5] bg-white text-[#404040] hover:bg-[#fafafa]'
             }`}
           >
             {t.label}

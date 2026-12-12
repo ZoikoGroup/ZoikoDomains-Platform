@@ -143,6 +143,7 @@ html.dark body {
 }
 
 html.dark .bg-\[\#fafafa\],
+html.dark .bg-\[\#fafafa\]\/70,
 html.dark .bg-\[\#f8f9fa\],
 html.dark .bg-\[\#f6f8f4\],
 html.dark .bg-\[\#f4f5f4\] {
@@ -173,6 +174,14 @@ html.dark .bg-\[\#e7eedb\] {
 html.dark .bg-\[\#ecfccb\],
 html.dark .bg-\[\#ecfccb\]\/70 {
   background-color: rgba(216, 236, 54, 0.16) !important;
+}
+
+html.dark .bg-\[\#e0f2fe\] {
+  background-color: rgba(14, 165, 233, 0.16) !important;
+}
+
+html.dark .text-\[\#0369a1\] {
+  color: #7dd3fc !important;
 }
 
 html.dark .bg-\[\#fffbeb\],
@@ -261,6 +270,7 @@ html.dark .border-\[\#f4f4f5\] {
 }
 
 html.dark .divide-\[\#e5e5e5\] > :not(:last-child),
+html.dark .divide-\[\#eeeeee\] > :not(:last-child),
 html.dark .divide-\[\#d5dad2\] > :not(:last-child),
 html.dark .divide-\[\#f4f4f5\] > :not(:last-child),
 html.dark .divide-\[\#f0f0f0\] > :not(:last-child) {

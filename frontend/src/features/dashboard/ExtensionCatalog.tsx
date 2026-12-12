@@ -263,7 +263,7 @@ export function ExtensionCatalog({ launchQuery }: ExtensionCatalogProps) {
     }
     void executeSearch(raw);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [launchQuery?.nonce]);
+  }, [launchQuery?.query, launchQuery?.nonce]);
 
   async function executeSearch(rawInput: string) {
     const trimmed = rawInput.trim();

@@ -3,6 +3,11 @@
 import React, { Suspense, useEffect, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
+  UserAvatar,
+  setStoredAvatar,
+  useUserAvatar,
+} from '@/components/ui/UserAvatar';
+import {
   Banknote,
   Bell,
   Building2,
@@ -763,6 +768,20 @@ function AccountContent() {
               </span>
             </div>
           </div>
+
+          <ProfileAvatarPicker
+            userId={user.userId}
+            initials={
+              (user.displayName || user.email || 'U')
+                .split(/\s+/)
+                .filter(Boolean)
+                .slice(0, 2)
+                .map((p) => p[0]?.toUpperCase() ?? '')
+                .join('') || 'U'
+            }
+            onSaved={(msg) => notify({ type: 'success', message: msg })}
+            onError={(msg) => notify({ type: 'error', message: msg })}
+          />
 
           {!editing ? (
             <div className="mt-2 divide-y divide-[#eeeeee]">
@@ -1982,6 +2001,104 @@ function AccountContent() {
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+function ProfileAvatarPicker({
+  userId,
+  initials,
+  onSaved,
+  onError,
+}: {
+  userId: string;
+  initials: string;
+  onSaved: (message: string) => void;
+  onError: (message: string) => void;
+}) {
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const currentAvatar = useUserAvatar(userId);
+
+  function handleUpload(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      onError('Please choose an image file (PNG, JPG, or WebP).');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const size = 160;
+        const canvas = document.createElement('canvas');
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+        const minSide = Math.min(img.width, img.height);
+        const sx = (img.width - minSide) / 2;
+        const sy = (img.height - minSide) / 2;
+        ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.86);
+        setStoredAvatar(userId, dataUrl);
+        onSaved('Profile picture updated.');
+      };
+      img.onerror = () => onError('Unable to process that image file.');
+      img.src = String(reader.result);
+    };
+    reader.readAsDataURL(file);
+  }
+
+  return (
+    <div className="mt-4 rounded-[10px] border border-[#e5e5e5] bg-[#fafafa] p-4">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div className="flex items-center gap-3.5">
+          <UserAvatar
+            userId={userId}
+            initials={initials}
+            className="h-14 w-14 text-[18px] ring-2 ring-[#e5e5e5]"
+            fallbackBgClass="bg-[#181a15] text-white"
+          />
+          <div>
+            <div className="text-[13.5px] font-semibold text-[#171717]">
+              Profile picture
+            </div>
+            <p className="text-[12px] text-[#737373]">
+              Upload a photo for your dashboard header and profile.
+            </p>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/png,image/jpeg,image/webp,image/gif"
+            onChange={handleUpload}
+            className="hidden"
+          />
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            className="rounded-[7px] bg-[#D8EC36] px-3 py-1.5 text-[12.5px] font-semibold text-[#181a15] transition-colors hover:bg-[#cbe028] cursor-pointer"
+          >
+            Upload photo
+          </button>
+          {currentAvatar && (
+            <button
+              type="button"
+              onClick={() => {
+                setStoredAvatar(userId, null);
+                onSaved('Switched back to initials avatar.');
+              }}
+              className="rounded-[7px] border border-[#e5e5e5] bg-white px-3 py-1.5 text-[12.5px] font-medium text-[#525252] transition-colors hover:bg-[#f4f4f5] hover:text-[#171717] cursor-pointer"
+            >
+              Remove photo
+            </button>
+          )}
+        </div>
+      </div>
     </div>
   );
 }
