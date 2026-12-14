@@ -47,6 +47,10 @@ function fakeOp(opts: { orderDelayPolls?: number } = {}) {
     if (path === '/mailcow/orders/assign') {
       const d = body!.domain as { name: string; extension: string };
       if (!domains.has(dn(d))) return err(199, 'An unknown error has occurred!');
+      // Live behaviour: period must be a number and reset_password must be sent.
+      if (typeof body!.subscription_period !== 'number' || body!.reset_password === undefined) {
+        return err(199, 'An unknown error has occurred!');
+      }
       const free = orders.find((o) => !o.mailbox);
       if (!free) return err(30060, 'No free mailbox');
       Object.assign(free, { mailbox: body!.mailbox, domain: d, name: body!.name, password: body!.password, quota: 5120, quota_used: 0 });
@@ -69,6 +73,10 @@ function fakeOp(opts: { orderDelayPolls?: number } = {}) {
       const d = `${q.get('domain.name')}.${q.get('domain.extension')}`;
       domains.delete(d);
       return ok({ message: 'domain_removed' });
+    }
+    if (path === '/domains' && method === 'GET') {
+      const fn = q.get('full_name') ?? '';
+      return ok({ results: fn === 'owned.co.uk' ? [{ domain: { name: 'owned', extension: 'co.uk' }, owner_handle: 'OWN111-XX' }] : [] });
     }
     if (path === '/mailcow/domains/list') {
       return ok({ results: [...domains].map((d) => ({ domain: { name: d.split('.')[0], extension: d.split('.').slice(1).join('.') } })) });
@@ -175,6 +183,13 @@ describe('OpenproviderMailHost', () => {
     const posts = op.calls.filter((c) => c.method === 'POST' && c.path === '/v1/mailcow/domains');
     expect(posts).toHaveLength(1);
     expect(posts[0]!.body).toMatchObject({ domain: { name: 'example', extension: 'com' }, owner_handle: 'XX000001-XX' });
+  });
+
+  it('uses the domain\'s own owner handle when the domain is in this account', async () => {
+    const { host, op } = makeHost();
+    await host.enableDomain('owned.co.uk');
+    const post = op.calls.find((c) => c.method === 'POST' && c.path === '/v1/mailcow/domains')!;
+    expect(post.body).toMatchObject({ owner_handle: 'OWN111-XX' });
   });
 
   it('handles multi-part extensions (co.uk)', async () => {

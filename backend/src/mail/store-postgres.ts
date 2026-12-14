@@ -387,6 +387,58 @@ export class PostgresMailStore implements MailStore {
   async bumpResetAttempts(address: string) {
     await this.pool.query(`UPDATE mailbox_reset_codes SET attempts = attempts + 1 WHERE address = $1`, [address]);
   }
+  async saveRecoveryPending(p: { mailboxId: string; email: string; codeHash: string; expiresAt: string }) {
+    await this.pool.query(
+      `INSERT INTO mailbox_recovery_pending (mailbox_id, email, code_hash, expires_at) VALUES ($1, $2, $3, $4)
+       ON CONFLICT (mailbox_id) DO UPDATE SET email = EXCLUDED.email, code_hash = EXCLUDED.code_hash,
+         expires_at = EXCLUDED.expires_at, attempts = 0, created_at = now()`,
+      [p.mailboxId, p.email, p.codeHash, p.expiresAt],
+    );
+  }
+
+  async getRecoveryPending(mailboxId: string) {
+    const r = await this.pool.query<{ mailbox_id: string; email: string; code_hash: string; expires_at: Date; attempts: number; created_at: Date }>(
+      `SELECT mailbox_id, email, code_hash, expires_at, attempts, created_at FROM mailbox_recovery_pending WHERE mailbox_id = $1`,
+      [mailboxId],
+    );
+    const x = r.rows[0];
+    return x
+      ? {
+          mailboxId: x.mailbox_id,
+          email: x.email,
+          codeHash: x.code_hash,
+          expiresAt: new Date(x.expires_at).toISOString(),
+          attempts: x.attempts,
+          createdAt: new Date(x.created_at).toISOString(),
+        }
+      : null;
+  }
+
+  async bumpRecoveryAttempts(mailboxId: string) {
+    await this.pool.query(`UPDATE mailbox_recovery_pending SET attempts = attempts + 1 WHERE mailbox_id = $1`, [mailboxId]);
+  }
+
+  async deleteRecoveryPending(mailboxId: string) {
+    await this.pool.query(`DELETE FROM mailbox_recovery_pending WHERE mailbox_id = $1`, [mailboxId]);
+  }
+
+  async saveMailboxSecret(address: string, secret: string) {
+    await this.pool.query(
+      `INSERT INTO mailbox_secrets (address, secret) VALUES ($1, $2)
+       ON CONFLICT (address) DO UPDATE SET secret = EXCLUDED.secret, updated_at = now()`,
+      [address, secret],
+    );
+  }
+
+  async getMailboxSecret(address: string) {
+    const r = await this.pool.query<{ secret: string }>(`SELECT secret FROM mailbox_secrets WHERE address = $1`, [address]);
+    return r.rows[0]?.secret ?? null;
+  }
+
+  async deleteMailboxSecret(address: string) {
+    await this.pool.query(`DELETE FROM mailbox_secrets WHERE address = $1`, [address]);
+  }
+
   async deleteResetCode(address: string) {
     await this.pool.query(`DELETE FROM mailbox_reset_codes WHERE address = $1`, [address]);
   }

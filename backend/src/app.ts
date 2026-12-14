@@ -295,7 +295,9 @@ export function buildApp(
       path.startsWith('/v1/auth/signup/') ||
       path.startsWith('/v1/auth/step-up/') ||
       path.startsWith('/v1/auth/password') ||
-      path === '/v1/webmail/login'
+      path === '/v1/webmail/login' ||
+      path === '/v1/webmail/sso' ||
+      path === '/v1/webmail/password/change'
     ) {
       return { bucket: `auth:${path}`, limit: 20, windowMs: 60_000 };
     }

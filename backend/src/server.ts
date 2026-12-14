@@ -23,6 +23,8 @@ import { MailDnsLinker } from './mail/mail-dns.js';
 import { MailService } from './mail/mail-service.js';
 import { MailBillingService } from './mail/mail-billing.js';
 import { PostgresMailStore } from './mail/store-postgres.js';
+import { CalDavConnector } from './webmail/calendar.js';
+import { MailboxVault, WebmailTickets } from './mail/vault.js';
 import { ImapSmtpConnector } from './webmail/connector.js';
 import { WebmailSessions } from './webmail/sessions.js';
 import { WebmailPasswordReset } from './webmail/password-reset.js';
@@ -188,6 +190,16 @@ async function main(): Promise<void> {
     remove: (actor, domainId, recordId) => domainDnsService.deleteDnsRecord(actor, domainId, recordId),
   });
   const mailService = new MailService(mailStore, store, mailHost, mailDns);
+  // One-click webmail ("Open webmail"): mailbox passwords saved encrypted under MAILBOX_VAULT_KEY.
+  const vaultKey = process.env.MAILBOX_VAULT_KEY ?? '';
+  const mailboxVault = vaultKey.length >= 32 ? new MailboxVault(mailStore, vaultKey) : undefined;
+  const webmailTickets = new WebmailTickets();
+  if (mailboxVault) mailService.enableWebmailSso(mailboxVault, webmailTickets);
+  else console.warn('[mail] MAILBOX_VAULT_KEY is not set (32+ chars): "Open webmail" one-click sign-in is off.');
+  mailService.enableRecoveryVerification(
+    (m) => emailService.sendMailboxRecoveryVerifyEmail(m),
+    process.env.WEBMAIL_SESSION_KEY || randomBytes(32).toString('hex'),
+  );
   const mailBilling = new MailBillingService(mailStore, store, paymentService, mailHost, {
     logger: console,
     invoices: invoiceService,
@@ -212,7 +224,12 @@ async function main(): Promise<void> {
     webmail: {
       connector: webmailConnector,
       sessions: new WebmailSessions(process.env.WEBMAIL_SESSION_KEY),
+      // Calendar: CalDAV on the mail server (Openprovider/SOGo: https://mail.op-email.eu/SOGo/dav/).
+      calendar: process.env.WEBMAIL_CALDAV_URL ? new CalDavConnector({ baseUrl: process.env.WEBMAIL_CALDAV_URL }) : undefined,
       mailStore,
+      vault: mailboxVault,
+      tickets: webmailTickets,
+      mailHost,
       passwordReset: new WebmailPasswordReset(
         mailStore,
         mailHost,

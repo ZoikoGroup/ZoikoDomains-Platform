@@ -220,9 +220,23 @@ export class OpenproviderMailHost implements MailHostAdapter {
     await this.call('POST', '/mailcow/domains', {
       domain: splitDomain(domain),
       description: `Zoiko Mail ${domain}`,
-      owner_handle: this.cfg.ownerHandle,
+      owner_handle: (await this.domainOwnerHandle(domain)) ?? this.cfg.ownerHandle,
     });
     return { providerRef: domain };
+  }
+
+  /** Owner handle of the domain when it is registered in this same Openprovider account. */
+  private async domainOwnerHandle(domain: string): Promise<string | null> {
+    try {
+      const env = await this.call<{ results?: { owner_handle?: string; domain?: { name?: string; extension?: string } }[] }>(
+        'GET',
+        `/domains?full_name=${encodeURIComponent(domain)}&limit=1`,
+      );
+      const hit = (env.data?.results ?? []).find((r) => `${r.domain?.name}.${r.domain?.extension}`.toLowerCase() === domain);
+      return hit?.owner_handle || null;
+    } catch {
+      return null;
+    }
   }
 
   private async domainExists(domain: string): Promise<boolean> {
@@ -298,7 +312,10 @@ export class OpenproviderMailHost implements MailHostAdapter {
       domain: splitDomain(domain),
       mailbox: local,
       password: input.password,
-      subscription_period: '1',
+      // Must be a number with reset_password present (as Openprovider's own panel sends it);
+      // the documented string form fails with "unknown error" (code 199).
+      reset_password: false,
+      subscription_period: 1,
     });
     const assigned = env.data;
     if (!assigned?.id && !(await this.findOrder(address))) {
@@ -332,6 +349,7 @@ export class OpenproviderMailHost implements MailHostAdapter {
       ...(order.name ? { name: order.name } : {}),
       password,
       password_confirmation: password,
+      reset_password: false,
     });
   }
 

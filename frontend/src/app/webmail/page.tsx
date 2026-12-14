@@ -37,6 +37,7 @@ import {
   Star,
   Trash2,
   X,
+  CalendarDays,
 } from 'lucide-react';
 import { BrandMark } from '@/components/ui/BrandMark';
 import { loadSignature, saveSignature, useWebmailPrefs, WEBMAIL_THEME_CSS, type Signature } from '@/features/webmail/prefs';
@@ -60,6 +61,8 @@ import {
   type WmSummary,
 } from '@/lib/webmail-api';
 import { ForgotPassword } from '@/features/webmail/ForgotPassword';
+import { CalendarPane } from '@/features/webmail/CalendarPane';
+import { ChangePassword } from '@/features/webmail/ChangePassword';
 
 const PAGE_SIZE = 50;
 
@@ -101,19 +104,23 @@ function SignIn({
   onSignedIn,
   adding = false,
   onCancel,
+  initialAddress = '',
+  initialNotice = null,
 }: {
   onSignedIn: (s: WmSession) => void;
+  initialAddress?: string;
+  initialNotice?: string | null;
   /** Shown over the mailbox to add another account. */
   adding?: boolean;
   onCancel?: () => void;
 }) {
-  const [address, setAddress] = useState('');
+  const [address, setAddress] = useState(initialAddress);
   const [password, setPassword] = useState('');
   const [showPw, setShowPw] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [forgot, setForgot] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(initialNotice);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -311,6 +318,7 @@ function Mailbox({
   const [prefs, setPrefs] = useWebmailPrefs();
   const [folders, setFolders] = useState<WmFolder[]>([]);
   const [view, setView] = useState<View>({ kind: 'folder', path: 'INBOX' });
+  const [showCalendar, setShowCalendar] = useState(false);
   const [quickFilter, setQuickFilter] = useState<QuickFilter>('all');
   const [filterOpen, setFilterOpen] = useState(false);
   const [search, setSearch] = useState<ActiveSearch | null>(null);
@@ -537,6 +545,7 @@ function Mailbox({
   }
 
   function go(v: View) {
+    setShowCalendar(false);
     setView(v);
     setSearch(null);
     setPage(1);
@@ -583,7 +592,7 @@ function Mailbox({
       setAccountMenu(false);
       return;
     }
-    if (compose || settingsOpen || shortcutsOpen) return;
+    if (compose || settingsOpen || shortcutsOpen || showCalendar) return;
     const cur = openItem ? [openItem] : [];
     const step = (d: number) => {
       const i = selectedRowIndex === -1 ? (d > 0 ? 0 : -1) : selectedRowIndex + d;
@@ -681,7 +690,7 @@ function Mailbox({
       ));
 
   const folderButton = (f: WmFolder) => {
-    const active = !search && view.kind === 'folder' && view.path === f.path;
+    const active = !showCalendar && !search && view.kind === 'folder' && view.path === f.path;
     const custom = !f.special;
     return (
       <div key={f.path} className="relative">
@@ -1132,12 +1141,16 @@ function Mailbox({
               <PenSquare className="h-4 w-4" /> Compose
             </button>
             {inbox && folderButton(inbox)}
-            <button type="button" onClick={() => go({ kind: 'starred' })} className={navItem(!search && view.kind === 'starred')}>
+            <button type="button" onClick={() => go({ kind: 'starred' })} className={navItem(!showCalendar && !search && view.kind === 'starred')}>
               <Star className="h-4 w-4" strokeWidth={1.75} />
               <span className="flex-1">Starred</span>
             </button>
             {sent && folderButton(sent)}
             {drafts && folderButton(drafts)}
+            <button type="button" onClick={() => setShowCalendar(true)} className={navItem(showCalendar)}>
+              <CalendarDays className="h-4 w-4" strokeWidth={1.75} />
+              <span className="flex-1">Calendar</span>
+            </button>
             <button
               type="button"
               onClick={() => setPrefs({ moreFolders: !prefs.moreFolders })}
@@ -1187,8 +1200,14 @@ function Mailbox({
           </div>
         </nav>
 
-        {listPane}
-        {readerPane}
+        {showCalendar ? (
+          <CalendarPane onError={setNotice} />
+        ) : (
+          <>
+            {listPane}
+            {readerPane}
+          </>
+        )}
       </div>
 
       {/* Mobile compose */}
@@ -1239,6 +1258,7 @@ function Mailbox({
             onSignOut();
           }}
           onClose={() => setSettingsOpen(false)}
+          security={<ChangePassword onDone={(m) => setNotice(m)} />}
           signature={
             <SignatureEditor
               value={signature}
@@ -1295,8 +1315,26 @@ export default function WebmailPage() {
   const [session, setSession] = useState<WmSession | null | undefined>(undefined);
   const [switching, setSwitching] = useState<{ address: string; label: string } | null>(null);
   const [adding, setAdding] = useState(false);
+  const [ssoPrompt, setSsoPrompt] = useState<{ address: string; notice: string } | null>(null);
 
   useEffect(() => {
+    // "Open webmail" from Zoiko Domains: #sso=<single-use ticket>. Remove it from the URL at once.
+    const ticket = new URLSearchParams(window.location.hash.slice(1)).get('sso');
+    if (ticket) {
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      webmail
+        .sso(ticket)
+        .then(setSession)
+        .catch(async (err: unknown) => {
+          const msg = err instanceof Error ? err.message : 'Sign in to continue.';
+          const address = /for (\S+@\S+?) once/.exec(msg)?.[1] ?? '';
+          setSsoPrompt({ address, notice: msg });
+          const current = await webmail.session().catch(() => null);
+          setSession(current);
+          if (current && current.address !== address) setAdding(true);
+        });
+      return;
+    }
     webmail
       .session()
       .then(setSession)
@@ -1342,11 +1380,18 @@ export default function WebmailPage() {
           }
         />
       ) : (
-        <SignIn onSignedIn={(s) => void transition(s.address, 'Opening', async () => s)} />
+        <SignIn
+          key={ssoPrompt?.address ?? ''}
+          initialAddress={ssoPrompt?.address}
+          initialNotice={ssoPrompt?.notice ?? null}
+          onSignedIn={(s) => void transition(s.address, 'Opening', async () => s)}
+        />
       )}
       {adding && (
         <SignIn
           adding
+          initialAddress={ssoPrompt?.address}
+          initialNotice={ssoPrompt?.notice ?? null}
           onCancel={() => setAdding(false)}
           onSignedIn={(s) => {
             setAdding(false);
