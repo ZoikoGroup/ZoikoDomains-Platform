@@ -377,3 +377,9 @@ export async function applyDnsTemplate(
   );
   return data.result;
 }
+
+/** Zoiko's default nameserver names from the server settings (empty if not branded yet). */
+export async function getDefaultNameservers(): Promise<string[]> {
+  const data = await dnsFetch<{ nameservers: string[] }>('/dns/default-nameservers', {}, 'Unable to load default nameservers');
+  return data.nameservers;
+}

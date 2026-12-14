@@ -78,6 +78,7 @@ import {
   generateDomainIdeaCandidates,
   transferRuleFor,
 } from '@zoiko/shared';
+import { brandedDefaultNameservers } from './domain/nameservers.js';
 import { z } from 'zod';
 import type { RegistrarAdapter } from './registrar/types.js';
 import { addonAvailability } from './domain/addons.js';
@@ -1993,6 +1994,12 @@ export function buildApp(
     const domainId = uuidParamSchema.parse(req.params.id);
     const logs = await domainDnsService.listActivityLogs(user.tenantId, domainId);
     return { logs };
+  });
+
+  /** The real default nameserver names (Zoiko-branded only), shown for domains on the default. */
+  app.get('/v1/dns/default-nameservers', async (req) => {
+    await requireSession(req);
+    return { nameservers: brandedDefaultNameservers() };
   });
 
   app.get<{ Params: { id: string } }>('/v1/domains/:id/auth-code', async (req) => {

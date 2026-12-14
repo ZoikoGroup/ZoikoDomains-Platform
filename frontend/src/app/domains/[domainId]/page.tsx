@@ -14,6 +14,7 @@ import { createQuote, updateDomainSettings } from '@/lib/domain-api';
 import {
   deleteManagedDomain,
   getDomainAuthCode,
+  getDefaultNameservers,
   getDomainManagementBundle,
   restoreManagedDomain,
   updateDomainContacts,
@@ -149,6 +150,11 @@ function DomainDetailContent() {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+
+  const [defaultNs, setDefaultNs] = useState<string[]>([]);
+  useEffect(() => {
+    getDefaultNameservers().then(setDefaultNs).catch(() => setDefaultNs([]));
+  }, []);
   const [authCode, setAuthCode] = useState<string | null>(null);
   const [editingOwnership, setEditingOwnership] = useState(false);
   const [contact, setContact] = useState<DomainContactDto>(EMPTY_CONTACT);
@@ -399,6 +405,13 @@ function DomainDetailContent() {
             <ul className="mt-2 space-y-1 text-[13.5px] text-[#525252]">
               {domain.nameservers && domain.nameservers.length > 0 ? (
                 domain.nameservers.map((ns) => <li key={ns}>{ns}</li>)
+              ) : defaultNs.length > 0 ? (
+                <>
+                  {defaultNs.map((ns) => (
+                    <li key={ns} className="font-[family-name:var(--font-mono)] text-[#171717]">{ns}</li>
+                  ))}
+                  <li className="text-[12px] text-[#737373]">Zoiko DNS (default)</li>
+                </>
               ) : (
                 <li>Zoiko DNS (default)</li>
               )}

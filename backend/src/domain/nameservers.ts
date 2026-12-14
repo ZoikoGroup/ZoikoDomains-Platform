@@ -33,3 +33,12 @@ export function isDefaultNameservers(nameservers: string[] | null | undefined): 
   const norm = (list: string[]) => [...new Set(list.map((n) => n.trim().toLowerCase().replace(/\.$/, '')))].sort().join(',');
   return norm(nameservers) === norm(defaultNameservers());
 }
+
+/**
+ * The default nameserver names a customer may see: Zoiko's own (DEFAULT_NAMESERVERS), or an
+ * empty list while the default is still the registrar's, so registrar hostnames never leak.
+ */
+export function brandedDefaultNameservers(): string[] {
+  const list = defaultNameservers();
+  return list.some((n) => OPENPROVIDER_NAMESERVERS.includes(n) || /openprovider/i.test(n)) ? [] : list;
+}

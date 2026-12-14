@@ -32,6 +32,7 @@ import {
   upsertDomainRedirect,
   withReplaceConfirmation,
   type DomainManagementBundleDto,
+  getDefaultNameservers,
 } from '@/lib/domain-dns-api';
 
 type DnsTab = 'dns' | 'templates' | 'nameservers' | 'subdomains' | 'child_ns' | 'redirects' | 'dnssec' | 'addons' | 'history' | 'logs';
@@ -50,6 +51,11 @@ function DnsSecurityInner() {
   // Forms
   const [nsMode, setNsMode] = useState<'ZOIKO_DEFAULT' | 'CUSTOM'>('ZOIKO_DEFAULT');
   const [nsText, setNsText] = useState('');
+
+  const [defaultNs, setDefaultNs] = useState<string[]>([]);
+  useEffect(() => {
+    getDefaultNameservers().then(setDefaultNs).catch(() => setDefaultNs([]));
+  }, []);
   const [recType, setRecType] = useState<DnsRecordType>('A');
   const [recName, setRecName] = useState('@');
   const [recValue, setRecValue] = useState('');
@@ -351,12 +357,24 @@ function DnsSecurityInner() {
                     }}
                   />
                   Zoiko Default Nameservers
+                  {defaultNs.length > 0 && (
+                    <span className="font-[family-name:var(--font-mono)] text-[12.5px] text-[#525252]">
+                      ({defaultNs.join(', ')})
+                    </span>
+                  )}
                 </label>
                 <label className="flex cursor-pointer items-center gap-2 text-[14px]">
                   <input type="radio" checked={nsMode === 'CUSTOM'} onChange={() => setNsMode('CUSTOM')} />
                   Custom Nameservers
                 </label>
               </div>
+              {nsMode === 'ZOIKO_DEFAULT' && defaultNs.length > 0 && (
+                <ul className="rounded-[8px] border border-[#e5e5e5] bg-[#fafafa] px-4 py-3 font-[family-name:var(--font-mono)] text-[13.5px] text-[#171717]">
+                  {defaultNs.map((ns) => (
+                    <li key={ns}>{ns}</li>
+                  ))}
+                </ul>
+              )}
               {nsMode === 'CUSTOM' && (
                 <textarea
                   rows={4}
