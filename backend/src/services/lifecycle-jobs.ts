@@ -1,3 +1,4 @@
+import type { MailBillingService } from '../mail/mail-billing.js';
 import type { InvoiceService } from './invoice-service.js';
 import type { ForwardingService } from './forwarding-service.js';
 import type { RegistrarAdapter } from '../registrar/types.js';
@@ -52,6 +53,8 @@ export interface JobRunSummary {
   /** Outbox retry emails successfully delivered. */
   emailsRetried: number;
   invoicesIssued?: number;
+  mailRenewed?: number;
+  mailRenewalsFailed?: number;
   errors: string[];
 }
 
@@ -85,6 +88,8 @@ export class LifecycleJobs {
 
   /** Set after construction: issues invoices / credit notes for paid and refunded orders. */
   invoices?: InvoiceService;
+  /** Set after construction: Zoiko Mail renewals and the failed-payment sequence. */
+  mailBilling?: MailBillingService;
 
   async runOnce(): Promise<JobRunSummary> {
     const summary: JobRunSummary = {
@@ -120,6 +125,12 @@ export class LifecycleJobs {
     });
     await step('settle-payments', async () => {
       summary.paymentsSettled = await this.domains.settleStaleAuthorizations(this.now().getTime());
+    });
+    await step('mail-billing', async () => {
+      if (!this.mailBilling) return;
+      const r = await this.mailBilling.runBilling();
+      summary.mailRenewed = r.renewed;
+      summary.mailRenewalsFailed = r.failed;
     });
     await step('invoices', async () => {
       if (this.invoices) summary.invoicesIssued = await this.invoices.issueDue();

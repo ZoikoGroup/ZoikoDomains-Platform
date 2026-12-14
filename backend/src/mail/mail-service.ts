@@ -1,0 +1,493 @@
+import type {
+  CreateMailboxInput,
+  CreateMailForwardInput,
+  MailBillingInterval,
+  MailPlanAdminDto,
+  UpsertMailPlanInput,
+  MailboxDto,
+  MailDnsRecordDto,
+  MailDomainDto,
+  MailForwardDto,
+  MailOverviewDto,
+  MailPlanDto,
+  MailSubscriptionDto,
+  UpdateMailboxInput,
+} from '@zoiko/shared';
+import { ProblemError } from '../services/errors.js';
+import type { Store } from '../store/types.js';
+import { MailHostError, type MailHostAdapter } from './host.js';
+import {
+  MailUniqueViolation,
+  type MailboxRecord,
+  type MailDomainRecord,
+  type MailPlanRecord,
+  type MailStore,
+  type MailSubscriptionRecord,
+} from './store.js';
+
+/** Who did it: the signed-in user (or null for system jobs). */
+export interface MailActor {
+  tenantId: string;
+  userId: string | null;
+}
+
+/**
+ * Zoiko Mail: email for domains in a ZoikoDomains workspace.
+ * Rules live here; the provider (MailHostAdapter) only executes them.
+ */
+export class MailService {
+  constructor(
+    private readonly mail: MailStore,
+    private readonly store: Store,
+    private readonly host: MailHostAdapter,
+  ) {}
+
+  get mailHost(): string {
+    return this.host.mailHost;
+  }
+
+  // ---------------------------------------------------------------- plans & seats
+
+  async listPlans(): Promise<MailPlanDto[]> {
+    return (await this.mail.listPlans(true)).map(planDto);
+  }
+
+  /** All plans including inactive ones, with wholesale cost (admin only). */
+  async listPlansForAdmin(): Promise<MailPlanAdminDto[]> {
+    return (await this.mail.listPlans(false)).map(planAdminDto);
+  }
+
+  /**
+   * Create or update a plan (admin). Prices are validated against the wholesale cost by the schema.
+   * Existing subscriptions keep their plan code; new prices apply from their next renewal.
+   */
+  async savePlan(input: UpsertMailPlanInput): Promise<MailPlanAdminDto> {
+    // Deactivating hides a plan from new customers only; current subscribers keep it.
+    const existing = await this.mail.getPlan(input.code);
+    const saved = await this.mail.savePlan({
+      code: input.code,
+      name: input.name,
+      storageGb: input.storageGb,
+      priceMonthMinor: input.priceMonthMinor,
+      priceYearMinor: input.priceYearMinor,
+      wholesaleMonthMinor: input.wholesaleMonthMinor,
+      currency: existing?.currency ?? 'USD',
+      active: input.active,
+      sortOrder: input.sortOrder,
+    });
+    return planAdminDto(saved);
+  }
+
+  /**
+   * Set the seats a workspace has paid for. Called by billing (phase 2) after a successful charge;
+   * never directly from a customer request. Seats cannot drop below the mailboxes in use.
+   */
+  async grantSeats(
+    actor: MailActor,
+    input: { planCode: string; seats: number; interval: MailBillingInterval; periodEnd: string },
+  ): Promise<MailSubscriptionDto> {
+    const plan = await this.mail.getPlan(input.planCode);
+    if (!plan || !plan.active) throw new ProblemError(422, 'MAIL_PLAN_UNKNOWN', 'That email plan is not available');
+    const used = (await this.mail.listMailboxes(actor.tenantId)).length;
+    if (input.seats < used) {
+      throw new ProblemError(
+        409,
+        'MAIL_SEATS_IN_USE',
+        `You have ${used} mailboxes. Delete some before reducing to ${input.seats}.`,
+      );
+    }
+    const sub = await this.mail.saveSubscription({
+      tenantId: actor.tenantId,
+      planCode: plan.code,
+      seats: input.seats,
+      interval: input.interval,
+      status: 'ACTIVE',
+      currentPeriodEnd: input.periodEnd,
+      cancelAtPeriodEnd: false,
+      pastDueSince: null,
+      suspendedAt: null,
+      pendingSeats: null,
+      lastRenewalAttemptAt: null,
+    });
+    await this.event(actor, 'SEATS_SET', plan.code, { seats: input.seats, interval: input.interval });
+    return subscriptionDto(sub);
+  }
+
+  async overview(tenantId: string): Promise<MailOverviewDto> {
+    const [sub, domains, mailboxes] = await Promise.all([
+      this.mail.getLiveSubscription(tenantId),
+      this.mail.listMailDomains(tenantId),
+      this.mail.listMailboxes(tenantId),
+    ]);
+    const plan = sub ? await this.mail.getPlan(sub.planCode) : null;
+    return {
+      subscription: sub ? subscriptionDto(sub) : null,
+      plan: plan ? planDto(plan) : null,
+      seatsUsed: mailboxes.length,
+      seatsPurchased: sub?.seats ?? 0,
+      domains: domains.map((d) => domainDto(d, mailboxes)),
+      mailHost: this.host.mailHost,
+    };
+  }
+
+  // ---------------------------------------------------------------- domains
+
+  /** Turn on email for a domain this workspace owns in ZoikoDomains. */
+  async enableDomain(actor: MailActor, domainNameRaw: string): Promise<MailDomainDto> {
+    const domainName = domainNameRaw.trim().toLowerCase().replace(/\.$/, '');
+    const owned = (await this.store.listDomains(actor.tenantId)).find((d) => d.nameALabel === domainName);
+    if (!owned) {
+      throw new ProblemError(
+        422,
+        'MAIL_DOMAIN_NOT_OWNED',
+        'Email can be added to domains registered in this account. Domains managed elsewhere are coming later.',
+      );
+    }
+    if (owned.lifecycleState !== 'ACTIVE') {
+      throw new ProblemError(409, 'MAIL_DOMAIN_NOT_ACTIVE', `${owned.nameULabel} is not active, so email cannot be added.`);
+    }
+    const existing = await this.mail.findMailDomainByName(domainName);
+    if (existing) {
+      if (existing.tenantId === actor.tenantId) return domainDto(existing, await this.mail.listMailboxes(actor.tenantId));
+      throw new ProblemError(409, 'MAIL_DOMAIN_TAKEN', 'Email for this domain is already set up in another account.');
+    }
+
+    const { providerRef } = await this.callHost(() => this.host.enableDomain(domainName));
+    let created: MailDomainRecord;
+    try {
+      created = await this.mail.createMailDomain({
+        tenantId: actor.tenantId,
+        domainId: owned.domainId,
+        domainName,
+        dnsMode: 'MANAGED',
+        status: 'PENDING_DNS',
+        providerRef,
+      });
+    } catch (err) {
+      if (err instanceof MailUniqueViolation) {
+        throw new ProblemError(409, 'MAIL_DOMAIN_TAKEN', 'Email for this domain is already set up.');
+      }
+      throw err;
+    }
+    await this.event(actor, 'DOMAIN_ENABLED', domainName, {});
+    return domainDto(created, []);
+  }
+
+  async dnsRecords(tenantId: string, mailDomainId: string): Promise<MailDnsRecordDto[]> {
+    const d = await this.requireDomain(tenantId, mailDomainId);
+    return this.host.dnsRecords(d.domainName, d.providerRef ?? '');
+  }
+
+  /** Remove email from a domain. Only when no mailboxes are left (forwards go with it). */
+  async removeDomain(actor: MailActor, mailDomainId: string): Promise<void> {
+    const d = await this.requireDomain(actor.tenantId, mailDomainId);
+    const inUse = (await this.mail.listMailboxes(actor.tenantId)).some((m) => m.mailDomainId === d.mailDomainId);
+    if (inUse) throw new ProblemError(409, 'MAIL_DOMAIN_IN_USE', 'Delete the mailboxes on this domain first.');
+    for (const f of (await this.mail.listForwards(actor.tenantId)).filter((x) => x.mailDomainId === d.mailDomainId)) {
+      if (f.providerRef) await this.callHost(() => this.host.removeForward(f.providerRef!));
+    }
+    if (d.providerRef) await this.callHost(() => this.host.removeDomain(d.providerRef!));
+    await this.mail.deleteMailDomain(actor.tenantId, d.mailDomainId);
+    await this.event(actor, 'DOMAIN_REMOVED', d.domainName, {});
+  }
+
+  // ---------------------------------------------------------------- mailboxes
+
+  async listMailboxes(tenantId: string): Promise<MailboxDto[]> {
+    const [boxes, aliases, sub] = await Promise.all([
+      this.mail.listMailboxes(tenantId),
+      this.mail.listAliases(tenantId),
+      this.mail.getLiveSubscription(tenantId),
+    ]);
+    const plan = sub ? await this.mail.getPlan(sub.planCode) : null;
+    return boxes.map((m) => mailboxDto(m, plan, aliases.filter((a) => a.mailboxId === m.mailboxId)));
+  }
+
+  async createMailbox(actor: MailActor, input: CreateMailboxInput): Promise<MailboxDto> {
+    const d = await this.requireDomain(actor.tenantId, input.mailDomainId);
+    if (d.status === 'SUSPENDED') throw new ProblemError(409, 'MAIL_DOMAIN_SUSPENDED', 'Email on this domain is suspended.');
+    const { plan } = await this.requireSeat(actor.tenantId);
+    const address = `${input.localPart}@${d.domainName}`;
+    await this.requireFreeAddress(address);
+    if (input.recoveryEmail && input.recoveryEmail === address) {
+      throw new ProblemError(422, 'RECOVERY_SAME_AS_MAILBOX', 'Use a different email address for recovery.');
+    }
+
+    const { providerRef } = await this.callHost(() =>
+      this.host.createMailbox({
+        domainRef: d.providerRef ?? '',
+        address,
+        displayName: input.displayName,
+        password: input.password,
+        storageGb: plan.storageGb,
+      }),
+    );
+    let box: MailboxRecord;
+    try {
+      box = await this.mail.createMailbox({
+        tenantId: actor.tenantId,
+        mailDomainId: d.mailDomainId,
+        localPart: input.localPart,
+        address,
+        displayName: input.displayName,
+        status: 'ACTIVE',
+        extraStorageGb: 0,
+        usedMb: 0,
+        suspendedByBilling: false,
+        providerRef,
+        recoveryEmail: input.recoveryEmail ?? null,
+      });
+    } catch (err) {
+      // Lost a race for the address: undo at the provider so we don't pay for an orphan.
+      await this.host.deleteMailbox(providerRef).catch(() => undefined);
+      if (err instanceof MailUniqueViolation) throw addressTaken(address);
+      throw err;
+    }
+    await this.event(actor, 'MAILBOX_CREATED', address, {});
+    return mailboxDto(box, plan, []);
+  }
+
+  async updateMailbox(actor: MailActor, mailboxId: string, input: UpdateMailboxInput): Promise<MailboxDto> {
+    const box = await this.requireMailbox(actor.tenantId, mailboxId);
+    if (input.displayName !== undefined && input.displayName !== box.displayName && box.providerRef) {
+      await this.callHost(() => this.host.updateMailbox(box.providerRef!, { displayName: input.displayName }));
+    }
+    if (input.suspended !== undefined && (box.status === 'SUSPENDED') !== input.suspended && box.providerRef) {
+      await this.callHost(() => this.host.setSuspended(box.providerRef!, input.suspended!));
+    }
+    if (input.recoveryEmail !== undefined) {
+      const email = input.recoveryEmail || null;
+      if (email && email === box.address) {
+        throw new ProblemError(422, 'RECOVERY_SAME_AS_MAILBOX', 'Use a different email address for recovery.');
+      }
+      await this.mail.setRecoveryEmail(actor.tenantId, mailboxId, email);
+    }
+    const updated = await this.mail.updateMailbox(actor.tenantId, mailboxId, {
+      displayName: input.displayName,
+      status: input.suspended === undefined ? undefined : input.suspended ? 'SUSPENDED' : 'ACTIVE',
+    });
+    await this.event(actor, 'MAILBOX_UPDATED', box.address, {
+      ...(input.displayName !== undefined ? { displayName: true } : {}),
+      ...(input.suspended !== undefined ? { suspended: input.suspended } : {}),
+      ...(input.recoveryEmail !== undefined ? { recoveryEmail: true } : {}),
+    });
+    return this.toDto(actor.tenantId, updated!);
+  }
+
+  async setPassword(actor: MailActor, mailboxId: string, password: string): Promise<void> {
+    const box = await this.requireMailbox(actor.tenantId, mailboxId);
+    if (box.providerRef) await this.callHost(() => this.host.setPassword(box.providerRef!, password));
+    await this.event(actor, 'MAILBOX_PASSWORD_SET', box.address, {});
+  }
+
+  /** Permanently delete a mailbox and its aliases. The route requires a fresh step-up. */
+  async deleteMailbox(actor: MailActor, mailboxId: string): Promise<void> {
+    const box = await this.requireMailbox(actor.tenantId, mailboxId);
+    if (box.providerRef) await this.callHost(() => this.host.deleteMailbox(box.providerRef!));
+    await this.mail.deleteMailbox(actor.tenantId, mailboxId);
+    await this.event(actor, 'MAILBOX_DELETED', box.address, {});
+  }
+
+  // ---------------------------------------------------------------- aliases
+
+  async addAlias(actor: MailActor, mailboxId: string, localPart: string): Promise<MailboxDto> {
+    const box = await this.requireMailbox(actor.tenantId, mailboxId);
+    const d = await this.requireDomain(actor.tenantId, box.mailDomainId);
+    const address = `${localPart}@${d.domainName}`;
+    await this.requireFreeAddress(address);
+    const { providerRef } = await this.callHost(() => this.host.addAlias(box.providerRef ?? '', address));
+    try {
+      await this.mail.createAlias({ tenantId: actor.tenantId, mailboxId, address, providerRef });
+    } catch (err) {
+      await this.host.removeAlias(providerRef).catch(() => undefined);
+      if (err instanceof MailUniqueViolation) throw addressTaken(address);
+      throw err;
+    }
+    await this.event(actor, 'ALIAS_ADDED', address, { mailbox: box.address });
+    return this.toDto(actor.tenantId, box);
+  }
+
+  async removeAlias(actor: MailActor, aliasId: string): Promise<void> {
+    const alias = await this.mail.getAlias(actor.tenantId, aliasId);
+    if (!alias) throw new ProblemError(404, 'MAIL_ALIAS_NOT_FOUND', 'Alias not found');
+    if (alias.providerRef) await this.callHost(() => this.host.removeAlias(alias.providerRef!));
+    await this.mail.deleteAlias(actor.tenantId, aliasId);
+    await this.event(actor, 'ALIAS_REMOVED', alias.address, {});
+  }
+
+  // ---------------------------------------------------------------- forwards
+
+  async listForwards(tenantId: string): Promise<MailForwardDto[]> {
+    return (await this.mail.listForwards(tenantId)).map(forwardDto);
+  }
+
+  async createForward(actor: MailActor, input: CreateMailForwardInput): Promise<MailForwardDto> {
+    const d = await this.requireDomain(actor.tenantId, input.mailDomainId);
+    const source = `${input.localPart}@${d.domainName}`;
+    const targets = [...new Set(input.targets)];
+    if (targets.includes(source)) {
+      throw new ProblemError(422, 'MAIL_FORWARD_LOOP', 'An address cannot forward to itself.');
+    }
+    await this.requireFreeAddress(source);
+    const { providerRef } = await this.callHost(() => this.host.addForward(d.providerRef ?? '', source, targets));
+    try {
+      const f = await this.mail.createForward({
+        tenantId: actor.tenantId,
+        mailDomainId: d.mailDomainId,
+        sourceAddress: source,
+        targets,
+        providerRef,
+      });
+      await this.event(actor, 'FORWARD_CREATED', source, { targets: targets.length });
+      return forwardDto(f);
+    } catch (err) {
+      await this.host.removeForward(providerRef).catch(() => undefined);
+      if (err instanceof MailUniqueViolation) throw addressTaken(source);
+      throw err;
+    }
+  }
+
+  async deleteForward(actor: MailActor, forwardId: string): Promise<void> {
+    const f = await this.mail.getForward(actor.tenantId, forwardId);
+    if (!f) throw new ProblemError(404, 'MAIL_FORWARD_NOT_FOUND', 'Forward not found');
+    if (f.providerRef) await this.callHost(() => this.host.removeForward(f.providerRef!));
+    await this.mail.deleteForward(actor.tenantId, forwardId);
+    await this.event(actor, 'FORWARD_DELETED', f.sourceAddress, {});
+  }
+
+  // ---------------------------------------------------------------- helpers
+
+  private async requireDomain(tenantId: string, mailDomainId: string): Promise<MailDomainRecord> {
+    const d = await this.mail.getMailDomain(tenantId, mailDomainId);
+    if (!d) throw new ProblemError(404, 'MAIL_DOMAIN_NOT_FOUND', 'Email domain not found');
+    return d;
+  }
+
+  private async requireMailbox(tenantId: string, mailboxId: string): Promise<MailboxRecord> {
+    const m = await this.mail.getMailbox(tenantId, mailboxId);
+    if (!m) throw new ProblemError(404, 'MAILBOX_NOT_FOUND', 'Mailbox not found');
+    return m;
+  }
+
+  private async requireSeat(tenantId: string): Promise<{ sub: MailSubscriptionRecord; plan: MailPlanRecord }> {
+    const sub = await this.mail.getLiveSubscription(tenantId);
+    if (!sub || sub.seats === 0) {
+      throw new ProblemError(402, 'MAIL_NO_PLAN', 'Choose an email plan before creating mailboxes.');
+    }
+    if (sub.status !== 'ACTIVE') {
+      throw new ProblemError(402, 'MAIL_PLAN_INACTIVE', 'Your email plan needs attention before you can add mailboxes.');
+    }
+    const used = (await this.mail.listMailboxes(tenantId)).length;
+    if (used >= sub.seats) {
+      throw new ProblemError(409, 'MAIL_SEATS_FULL', `All ${sub.seats} mailboxes in your plan are in use. Add more to continue.`, {
+        seats: sub.seats,
+        used,
+      });
+    }
+    const plan = await this.mail.getPlan(sub.planCode);
+    if (!plan) throw new ProblemError(500, 'MAIL_PLAN_MISSING', 'Email plan is missing');
+    return { sub, plan };
+  }
+
+  private async requireFreeAddress(address: string): Promise<void> {
+    if (await this.mail.addressInUse(address)) throw addressTaken(address);
+  }
+
+  private async toDto(tenantId: string, box: MailboxRecord): Promise<MailboxDto> {
+    const [aliases, sub] = await Promise.all([this.mail.listAliases(tenantId), this.mail.getLiveSubscription(tenantId)]);
+    const plan = sub ? await this.mail.getPlan(sub.planCode) : null;
+    return mailboxDto(box, plan, aliases.filter((a) => a.mailboxId === box.mailboxId));
+  }
+
+  /** Provider failures become clean API errors; no provider names leak to customers. */
+  private async callHost<T>(fn: () => Promise<T>): Promise<T> {
+    try {
+      return await fn();
+    } catch (err) {
+      if (err instanceof MailHostError) {
+        throw new ProblemError(
+          err.retryable ? 503 : 502,
+          err.retryable ? 'MAIL_PROVIDER_UNAVAILABLE' : 'MAIL_PROVIDER_ERROR',
+          err.retryable
+            ? 'Email service is temporarily unavailable. Please try again in a few minutes.'
+            : 'The email service could not complete this change. Please contact support.',
+          { providerCode: err.providerCode ?? null },
+        );
+      }
+      throw err;
+    }
+  }
+
+  private async event(actor: MailActor, action: string, target: string, detail: Record<string, unknown>) {
+    await this.mail.recordEvent({ tenantId: actor.tenantId, actorUserId: actor.userId, action, target, detail });
+  }
+}
+
+function addressTaken(address: string) {
+  return new ProblemError(409, 'MAIL_ADDRESS_TAKEN', `${address} is already in use.`);
+}
+
+function planDto(p: MailPlanRecord): MailPlanDto {
+  return {
+    code: p.code,
+    name: p.name,
+    storageGb: p.storageGb,
+    priceMonthMinor: p.priceMonthMinor,
+    priceYearMinor: p.priceYearMinor,
+    currency: p.currency,
+  };
+}
+
+function planAdminDto(p: MailPlanRecord): MailPlanAdminDto {
+  return { ...planDto(p), wholesaleMonthMinor: p.wholesaleMonthMinor, active: p.active, sortOrder: p.sortOrder };
+}
+
+function subscriptionDto(s: MailSubscriptionRecord): MailSubscriptionDto {
+  return {
+    subscriptionId: s.subscriptionId,
+    planCode: s.planCode,
+    seats: s.seats,
+    interval: s.interval,
+    status: s.status,
+    currentPeriodEnd: s.currentPeriodEnd,
+    cancelAtPeriodEnd: s.cancelAtPeriodEnd,
+  };
+}
+
+function domainDto(d: MailDomainRecord, boxes: MailboxRecord[]): MailDomainDto {
+  return {
+    mailDomainId: d.mailDomainId,
+    domainId: d.domainId,
+    domainName: d.domainName,
+    dnsMode: d.dnsMode,
+    status: d.status,
+    mailboxCount: boxes.filter((m) => m.mailDomainId === d.mailDomainId).length,
+    createdAt: d.createdAt,
+  };
+}
+
+function mailboxDto(m: MailboxRecord, plan: MailPlanRecord | null, aliases: Array<{ aliasId: string; address: string }>): MailboxDto {
+  return {
+    mailboxId: m.mailboxId,
+    mailDomainId: m.mailDomainId,
+    address: m.address,
+    localPart: m.localPart,
+    displayName: m.displayName,
+    status: m.status,
+    storageGb: (plan?.storageGb ?? 0) + m.extraStorageGb,
+    usedMb: m.usedMb,
+    aliases: aliases.map((a) => ({ aliasId: a.aliasId, address: a.address })),
+    recoveryEmail: m.recoveryEmail ?? null,
+    createdAt: m.createdAt,
+  };
+}
+
+function forwardDto(f: { forwardId: string; mailDomainId: string; sourceAddress: string; targets: string[]; createdAt: string }): MailForwardDto {
+  return {
+    forwardId: f.forwardId,
+    mailDomainId: f.mailDomainId,
+    sourceAddress: f.sourceAddress,
+    targets: f.targets,
+    createdAt: f.createdAt,
+  };
+}

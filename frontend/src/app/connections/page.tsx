@@ -209,7 +209,7 @@ function ConnectionsContent() {
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-[20px] font-semibold tracking-[-0.015em] text-[#171717]">
-            Websites &amp; Email
+            Connections
           </h1>
           <p className="mt-0.5 text-[13px] text-[#525252]">
             Connect domains to websites or email hosts and manage domain and email forwarding rules.
@@ -238,7 +238,7 @@ function ConnectionsContent() {
         <div className="-mb-px flex flex-wrap gap-2">
           {[
             { id: 'website' as const, label: 'Connect a Website', icon: Globe },
-            { id: 'email' as const, label: 'Connect Email', icon: Mail },
+            { id: 'email' as const, label: 'Use Another Email Provider', icon: Mail },
             { id: 'domain-forwarding' as const, label: 'Domain Forwarding', icon: Forward },
             { id: 'email-forwarding' as const, label: 'Email Forwarding', icon: Send },
           ].map((tab) => {

@@ -16,8 +16,8 @@ import type {
   UpdateDomainContactsInput,
   UpdateNameserversInput,
 } from '@zoiko/shared';
-import { RegistrarError, type RegistrarAdapter } from '../registrar/types.js';
-import type { DomainRecord, Operation, Store } from '../store/types.js';
+import type { RegistrarAdapter } from '../registrar/types.js';
+import type { DomainRecord, Store } from '../store/types.js';
 import type { EmailService } from './email-service.js';
 import { ProblemError } from './errors.js';
 import { dnsRecordProblem } from '../domain/dns-validation.js';

@@ -4,11 +4,10 @@ import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { ArrowRight } from 'lucide-react';
 import { Loader } from '@/components/ui/Loader';
-import { PortalShell, usePortal } from '@/features/portal/PortalShell';
+import { PortalShell } from '@/features/portal/PortalShell';
 import { listManagedDomains, type ManagedDomainDto } from '@/lib/domain-api';
 
 function DomainsListContent() {
-  const { user } = usePortal();
   const [domains, setDomains] = useState<ManagedDomainDto[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);

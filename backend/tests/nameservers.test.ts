@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { OPENPROVIDER_NAMESERVERS, defaultNameservers, isDefaultNameservers, presentNameservers } from '../src/domain/nameservers.js';
+import { OPENPROVIDER_NAMESERVERS, brandedDefaultNameservers, defaultNameservers, isDefaultNameservers, presentNameservers } from '../src/domain/nameservers.js';
 
 describe('default nameservers', () => {
   const saved = process.env.DEFAULT_NAMESERVERS;
@@ -24,5 +24,25 @@ describe('default nameservers', () => {
     // A single name is never enough: fall back to the working set.
     process.env.DEFAULT_NAMESERVERS = 'ns1.zoikodomains.com';
     expect(defaultNameservers()).toEqual(OPENPROVIDER_NAMESERVERS);
+  });
+});
+
+describe('brandedDefaultNameservers', () => {
+  const saved = process.env.DEFAULT_NAMESERVERS;
+  afterEach(() => {
+    if (saved === undefined) delete process.env.DEFAULT_NAMESERVERS;
+    else process.env.DEFAULT_NAMESERVERS = saved;
+  });
+
+  it('shows Zoiko names when they are the configured default', () => {
+    process.env.DEFAULT_NAMESERVERS = 'ns1.zoikodomains.com,ns2.zoikodomains.com';
+    expect(brandedDefaultNameservers()).toEqual(['ns1.zoikodomains.com', 'ns2.zoikodomains.com']);
+  });
+
+  it('never reveals the registrar nameservers', () => {
+    delete process.env.DEFAULT_NAMESERVERS;
+    expect(brandedDefaultNameservers()).toEqual([]);
+    process.env.DEFAULT_NAMESERVERS = 'ns1.openprovider.nl,ns2.openprovider.be';
+    expect(brandedDefaultNameservers()).toEqual([]);
   });
 });

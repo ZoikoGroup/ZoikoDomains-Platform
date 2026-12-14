@@ -1,0 +1,424 @@
+// Storage for Zoiko Mail. Kept apart from the main Store so the email feature merges cleanly.
+import { randomUUID } from 'node:crypto';
+import type {
+  MailBillingInterval,
+  MailDnsMode,
+  MailDomainStatus,
+  MailboxStatus,
+  MailSubscriptionStatus,
+} from '@zoiko/shared';
+
+/** A unique value (address, domain name, live subscription) already exists. */
+export class MailUniqueViolation extends Error {
+  constructor(readonly what: string) {
+    super(`${what} already exists`);
+  }
+}
+
+export interface MailPlanRecord {
+  code: string;
+  name: string;
+  storageGb: number;
+  priceMonthMinor: number;
+  priceYearMinor: number;
+  wholesaleMonthMinor: number;
+  currency: string;
+  active: boolean;
+  sortOrder: number;
+}
+
+export interface MailSubscriptionRecord {
+  subscriptionId: string;
+  tenantId: string;
+  planCode: string;
+  seats: number;
+  interval: MailBillingInterval;
+  status: MailSubscriptionStatus;
+  currentPeriodEnd: string;
+  cancelAtPeriodEnd: boolean;
+  pastDueSince: string | null;
+  suspendedAt: string | null;
+  pendingSeats: number | null;
+  lastRenewalAttemptAt: string | null;
+}
+
+export type MailChargeKind = 'PURCHASE' | 'SEATS_ADD' | 'RENEWAL';
+export type MailChargeStatus = 'PENDING' | 'PAID' | 'FAILED' | 'VOID';
+
+export interface MailChargeRecord {
+  chargeId: string;
+  tenantId: string;
+  kind: MailChargeKind;
+  planCode: string;
+  interval: MailBillingInterval;
+  seats: number;
+  seatsCharged: number;
+  periodEnd: string;
+  subtotalMinor: number;
+  taxMinor: number;
+  currency: string;
+  status: MailChargeStatus;
+  paymentIntentId: string | null;
+  failureReason: string | null;
+  createdAt: string;
+  paidAt: string | null;
+}
+
+export interface MailDomainRecord {
+  mailDomainId: string;
+  tenantId: string;
+  domainId: string | null;
+  domainName: string;
+  dnsMode: MailDnsMode;
+  status: MailDomainStatus;
+  providerRef: string | null;
+  createdAt: string;
+}
+
+export interface MailboxRecord {
+  mailboxId: string;
+  tenantId: string;
+  mailDomainId: string;
+  localPart: string;
+  address: string;
+  displayName: string;
+  status: MailboxStatus;
+  extraStorageGb: number;
+  usedMb: number;
+  suspendedByBilling: boolean;
+  providerRef: string | null;
+  /** Forgotten-password codes go here. */
+  recoveryEmail?: string | null;
+  createdAt: string;
+}
+
+/** A pending forgotten-password code (only its hash is kept). */
+export interface MailboxResetCode {
+  address: string;
+  codeHash: string;
+  expiresAt: string;
+  attempts: number;
+  createdAt: string;
+}
+
+export interface MailAliasRecord {
+  aliasId: string;
+  tenantId: string;
+  mailboxId: string;
+  address: string;
+  providerRef: string | null;
+  createdAt: string;
+}
+
+export interface MailForwardRecord {
+  forwardId: string;
+  tenantId: string;
+  mailDomainId: string;
+  sourceAddress: string;
+  targets: string[];
+  providerRef: string | null;
+  createdAt: string;
+}
+
+export interface MailEventRecord {
+  eventId: string;
+  tenantId: string;
+  actorUserId: string | null;
+  action: string;
+  target: string;
+  detail: Record<string, unknown>;
+  createdAt: string;
+}
+
+type New<T, K extends keyof T> = Omit<T, K>;
+
+export interface MailStore {
+  listPlans(activeOnly: boolean): Promise<MailPlanRecord[]>;
+  getPlan(code: string): Promise<MailPlanRecord | null>;
+  /** Create or update a plan by code (admin). */
+  savePlan(plan: MailPlanRecord): Promise<MailPlanRecord>;
+
+  getLiveSubscription(tenantId: string): Promise<MailSubscriptionRecord | null>;
+  /** Create or replace the workspace's live subscription. */
+  saveSubscription(input: New<MailSubscriptionRecord, 'subscriptionId'>): Promise<MailSubscriptionRecord>;
+  updateSubscription(
+    subscriptionId: string,
+    patch: Partial<Omit<MailSubscriptionRecord, 'subscriptionId' | 'tenantId'>>,
+  ): Promise<MailSubscriptionRecord | null>;
+  /** Live subscriptions the billing job must look at (period over, past due or suspended). */
+  listSubscriptionsNeedingBilling(nowIso: string): Promise<MailSubscriptionRecord[]>;
+
+  createCharge(input: New<MailChargeRecord, 'chargeId' | 'createdAt' | 'paidAt'>): Promise<MailChargeRecord>;
+  getCharge(tenantId: string, chargeId: string): Promise<MailChargeRecord | null>;
+  updateCharge(
+    chargeId: string,
+    patch: Partial<Pick<MailChargeRecord, 'status' | 'paymentIntentId' | 'failureReason' | 'taxMinor' | 'paidAt'>>,
+  ): Promise<MailChargeRecord | null>;
+  listCharges(tenantId: string, limit: number): Promise<MailChargeRecord[]>;
+
+  createMailDomain(input: New<MailDomainRecord, 'mailDomainId' | 'createdAt'>): Promise<MailDomainRecord>;
+  getMailDomain(tenantId: string, mailDomainId: string): Promise<MailDomainRecord | null>;
+  findMailDomainByName(domainName: string): Promise<MailDomainRecord | null>;
+  listMailDomains(tenantId: string): Promise<MailDomainRecord[]>;
+  updateMailDomain(
+    tenantId: string,
+    mailDomainId: string,
+    patch: Partial<Pick<MailDomainRecord, 'status' | 'providerRef'>>,
+  ): Promise<MailDomainRecord | null>;
+  deleteMailDomain(tenantId: string, mailDomainId: string): Promise<void>;
+
+  createMailbox(input: New<MailboxRecord, 'mailboxId' | 'createdAt'>): Promise<MailboxRecord>;
+  getMailbox(tenantId: string, mailboxId: string): Promise<MailboxRecord | null>;
+  listMailboxes(tenantId: string): Promise<MailboxRecord[]>;
+  updateMailbox(
+    tenantId: string,
+    mailboxId: string,
+    patch: Partial<Pick<MailboxRecord, 'displayName' | 'status' | 'extraStorageGb' | 'usedMb' | 'providerRef' | 'suspendedByBilling'>>,
+  ): Promise<MailboxRecord | null>;
+  deleteMailbox(tenantId: string, mailboxId: string): Promise<void>;
+
+  createAlias(input: New<MailAliasRecord, 'aliasId' | 'createdAt'>): Promise<MailAliasRecord>;
+  listAliases(tenantId: string): Promise<MailAliasRecord[]>;
+  getAlias(tenantId: string, aliasId: string): Promise<MailAliasRecord | null>;
+  deleteAlias(tenantId: string, aliasId: string): Promise<void>;
+
+  createForward(input: New<MailForwardRecord, 'forwardId' | 'createdAt'>): Promise<MailForwardRecord>;
+  listForwards(tenantId: string): Promise<MailForwardRecord[]>;
+  getForward(tenantId: string, forwardId: string): Promise<MailForwardRecord | null>;
+  deleteForward(tenantId: string, forwardId: string): Promise<void>;
+
+  /** The mailbox with this exact address in any workspace (webmail sign-in). */
+  findMailboxByAddress(address: string): Promise<MailboxRecord | null>;
+  setRecoveryEmail(tenantId: string, mailboxId: string, email: string | null): Promise<void>;
+  /** One pending code per address: saving replaces any earlier one. */
+  saveResetCode(code: Omit<MailboxResetCode, 'attempts' | 'createdAt'>): Promise<void>;
+  getResetCode(address: string): Promise<MailboxResetCode | null>;
+  bumpResetAttempts(address: string): Promise<void>;
+  deleteResetCode(address: string): Promise<void>;
+  /** True when any mailbox, alias or forward already uses this address (any workspace). */
+  addressInUse(address: string): Promise<boolean>;
+
+  recordEvent(input: New<MailEventRecord, 'eventId' | 'createdAt'>): Promise<void>;
+  listEvents(tenantId: string, limit: number): Promise<MailEventRecord[]>;
+}
+
+const now = () => new Date().toISOString();
+const clone = <T>(v: T): T => structuredClone(v);
+
+export class MemoryMailStore implements MailStore {
+  plans = new Map<string, MailPlanRecord>([
+    [
+      'business',
+      {
+        code: 'business',
+        name: 'Business Email',
+        storageGb: 15,
+        priceMonthMinor: 199,
+        priceYearMinor: 1990,
+        wholesaleMonthMinor: 70,
+        currency: 'USD',
+        active: true,
+        sortOrder: 1,
+      },
+    ],
+  ]);
+  subscriptions: MailSubscriptionRecord[] = [];
+  charges: MailChargeRecord[] = [];
+  domains: MailDomainRecord[] = [];
+  mailboxes: MailboxRecord[] = [];
+  aliases: MailAliasRecord[] = [];
+  forwards: MailForwardRecord[] = [];
+  events: MailEventRecord[] = [];
+
+  async listPlans(activeOnly: boolean) {
+    return [...this.plans.values()]
+      .filter((p) => !activeOnly || p.active)
+      .sort((a, b) => a.sortOrder - b.sortOrder || a.code.localeCompare(b.code))
+      .map(clone);
+  }
+  async savePlan(plan: MailPlanRecord) {
+    this.plans.set(plan.code, clone(plan));
+    return clone(plan);
+  }
+  async getPlan(code: string) {
+    const p = this.plans.get(code);
+    return p ? clone(p) : null;
+  }
+
+  async getLiveSubscription(tenantId: string) {
+    const s = this.subscriptions.find((x) => x.tenantId === tenantId && x.status !== 'CANCELED');
+    return s ? clone(s) : null;
+  }
+  async saveSubscription(input: New<MailSubscriptionRecord, 'subscriptionId'>) {
+    const existing = this.subscriptions.find((x) => x.tenantId === input.tenantId && x.status !== 'CANCELED');
+    if (existing) {
+      Object.assign(existing, input);
+      return clone(existing);
+    }
+    const rec = { ...input, subscriptionId: randomUUID() };
+    this.subscriptions.push(rec);
+    return clone(rec);
+  }
+
+  async updateSubscription(id: string, patch: Partial<Omit<MailSubscriptionRecord, 'subscriptionId' | 'tenantId'>>) {
+    const s = this.subscriptions.find((x) => x.subscriptionId === id);
+    if (!s) return null;
+    Object.assign(s, Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined)));
+    return clone(s);
+  }
+  async listSubscriptionsNeedingBilling(nowIso: string) {
+    return this.subscriptions
+      .filter((s) => s.status !== 'CANCELED' && (s.status !== 'ACTIVE' || s.currentPeriodEnd <= nowIso))
+      .map(clone);
+  }
+
+  async createCharge(input: New<MailChargeRecord, 'chargeId' | 'createdAt' | 'paidAt'>) {
+    const rec: MailChargeRecord = { ...input, chargeId: randomUUID(), createdAt: now(), paidAt: null };
+    this.charges.unshift(rec);
+    return clone(rec);
+  }
+  async getCharge(tenantId: string, id: string) {
+    const c = this.charges.find((x) => x.tenantId === tenantId && x.chargeId === id);
+    return c ? clone(c) : null;
+  }
+  async updateCharge(
+    id: string,
+    patch: Partial<Pick<MailChargeRecord, 'status' | 'paymentIntentId' | 'failureReason' | 'taxMinor' | 'paidAt'>>,
+  ) {
+    const c = this.charges.find((x) => x.chargeId === id);
+    if (!c) return null;
+    Object.assign(c, patch);
+    return clone(c);
+  }
+  async listCharges(tenantId: string, limit: number) {
+    return this.charges.filter((c) => c.tenantId === tenantId).slice(0, limit).map(clone);
+  }
+
+  async createMailDomain(input: New<MailDomainRecord, 'mailDomainId' | 'createdAt'>) {
+    if (this.domains.some((d) => d.domainName === input.domainName)) throw new MailUniqueViolation('Mail domain');
+    const rec = { ...input, mailDomainId: randomUUID(), createdAt: now() };
+    this.domains.push(rec);
+    return clone(rec);
+  }
+  async getMailDomain(tenantId: string, id: string) {
+    const d = this.domains.find((x) => x.tenantId === tenantId && x.mailDomainId === id);
+    return d ? clone(d) : null;
+  }
+  async findMailDomainByName(name: string) {
+    const d = this.domains.find((x) => x.domainName === name);
+    return d ? clone(d) : null;
+  }
+  async listMailDomains(tenantId: string) {
+    return this.domains.filter((x) => x.tenantId === tenantId).map(clone);
+  }
+  async updateMailDomain(tenantId: string, id: string, patch: Partial<Pick<MailDomainRecord, 'status' | 'providerRef'>>) {
+    const d = this.domains.find((x) => x.tenantId === tenantId && x.mailDomainId === id);
+    if (!d) return null;
+    Object.assign(d, patch);
+    return clone(d);
+  }
+  async deleteMailDomain(tenantId: string, id: string) {
+    this.domains = this.domains.filter((x) => !(x.tenantId === tenantId && x.mailDomainId === id));
+    this.forwards = this.forwards.filter((x) => x.mailDomainId !== id);
+  }
+
+  async createMailbox(input: New<MailboxRecord, 'mailboxId' | 'createdAt'>) {
+    if (this.mailboxes.some((m) => m.address === input.address)) throw new MailUniqueViolation('Mailbox');
+    const rec = { ...input, mailboxId: randomUUID(), createdAt: now() };
+    this.mailboxes.push(rec);
+    return clone(rec);
+  }
+  async getMailbox(tenantId: string, id: string) {
+    const m = this.mailboxes.find((x) => x.tenantId === tenantId && x.mailboxId === id);
+    return m ? clone(m) : null;
+  }
+  async listMailboxes(tenantId: string) {
+    return this.mailboxes.filter((x) => x.tenantId === tenantId).map(clone);
+  }
+  async updateMailbox(
+    tenantId: string,
+    id: string,
+    patch: Partial<Pick<MailboxRecord, 'displayName' | 'status' | 'extraStorageGb' | 'usedMb' | 'providerRef' | 'suspendedByBilling'>>,
+  ) {
+    const m = this.mailboxes.find((x) => x.tenantId === tenantId && x.mailboxId === id);
+    if (!m) return null;
+    Object.assign(m, patch);
+    return clone(m);
+  }
+  async deleteMailbox(tenantId: string, id: string) {
+    this.mailboxes = this.mailboxes.filter((x) => !(x.tenantId === tenantId && x.mailboxId === id));
+    this.aliases = this.aliases.filter((x) => x.mailboxId !== id);
+  }
+
+  async createAlias(input: New<MailAliasRecord, 'aliasId' | 'createdAt'>) {
+    if (this.aliases.some((a) => a.address === input.address)) throw new MailUniqueViolation('Alias');
+    const rec = { ...input, aliasId: randomUUID(), createdAt: now() };
+    this.aliases.push(rec);
+    return clone(rec);
+  }
+  async listAliases(tenantId: string) {
+    return this.aliases.filter((x) => x.tenantId === tenantId).map(clone);
+  }
+  async getAlias(tenantId: string, id: string) {
+    const a = this.aliases.find((x) => x.tenantId === tenantId && x.aliasId === id);
+    return a ? clone(a) : null;
+  }
+  async deleteAlias(tenantId: string, id: string) {
+    this.aliases = this.aliases.filter((x) => !(x.tenantId === tenantId && x.aliasId === id));
+  }
+
+  async createForward(input: New<MailForwardRecord, 'forwardId' | 'createdAt'>) {
+    if (this.forwards.some((f) => f.sourceAddress === input.sourceAddress)) throw new MailUniqueViolation('Forward');
+    const rec = { ...input, forwardId: randomUUID(), createdAt: now() };
+    this.forwards.push(rec);
+    return clone(rec);
+  }
+  async listForwards(tenantId: string) {
+    return this.forwards.filter((x) => x.tenantId === tenantId).map(clone);
+  }
+  async getForward(tenantId: string, id: string) {
+    const f = this.forwards.find((x) => x.tenantId === tenantId && x.forwardId === id);
+    return f ? clone(f) : null;
+  }
+  async deleteForward(tenantId: string, id: string) {
+    this.forwards = this.forwards.filter((x) => !(x.tenantId === tenantId && x.forwardId === id));
+  }
+
+  async findMailboxByAddress(address: string) {
+    const m = this.mailboxes.find((x) => x.address === address);
+    return m ? clone(m) : null;
+  }
+  private resetCodes = new Map<string, MailboxResetCode>();
+  async setRecoveryEmail(tenantId: string, id: string, email: string | null) {
+    const m = this.mailboxes.find((x) => x.tenantId === tenantId && x.mailboxId === id);
+    if (m) m.recoveryEmail = email;
+  }
+  async saveResetCode(code: Omit<MailboxResetCode, 'attempts' | 'createdAt'>) {
+    this.resetCodes.set(code.address, { ...code, attempts: 0, createdAt: now() });
+  }
+  async getResetCode(address: string) {
+    const c = this.resetCodes.get(address);
+    return c ? { ...c } : null;
+  }
+  async bumpResetAttempts(address: string) {
+    const c = this.resetCodes.get(address);
+    if (c) c.attempts += 1;
+  }
+  async deleteResetCode(address: string) {
+    this.resetCodes.delete(address);
+  }
+  async addressInUse(address: string) {
+    return (
+      this.mailboxes.some((m) => m.address === address) ||
+      this.aliases.some((a) => a.address === address) ||
+      this.forwards.some((f) => f.sourceAddress === address)
+    );
+  }
+
+  async recordEvent(input: New<MailEventRecord, 'eventId' | 'createdAt'>) {
+    this.events.unshift({ ...input, eventId: randomUUID(), createdAt: now() });
+  }
+  async listEvents(tenantId: string, limit: number) {
+    return this.events.filter((e) => e.tenantId === tenantId).slice(0, limit).map(clone);
+  }
+}

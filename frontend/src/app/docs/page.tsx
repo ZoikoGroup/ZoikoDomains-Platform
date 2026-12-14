@@ -117,7 +117,7 @@ const DOC_SECTIONS: DocSection[] = [
       'Connect domains to websites or email hosts and manage 301/302 domain forwarding and MX email routing.',
     icon: Mail,
     highlights: [
-      'Use Connect a Website or Connect Email for guided DNS configuration.',
+      'Use Connect a Website or Use Another Email Provider (under Connections) for guided DNS configuration.',
       'Create HTTP 301 (permanent) or 302 (temporary) domain redirect rules under Domain Forwarding.',
       'Manage MX mail routing records under Email Forwarding.',
     ],

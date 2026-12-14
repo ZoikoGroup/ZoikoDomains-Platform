@@ -137,7 +137,6 @@ async function setupAdminTestHarness(wholesaleMinor = 1000) {
       renewalPrice: { amountMinor: currentWholesale, currency: 'USD' },
     }));
   };
-  const origRegister = registrar.register.bind(registrar);
   registrar.register = async (req) => {
     if (req.expectedPrice.amountMinor !== currentWholesale) {
       throw new Error(`Expected wholesale ${currentWholesale}, got ${req.expectedPrice.amountMinor}`);

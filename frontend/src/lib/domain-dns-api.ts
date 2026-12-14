@@ -11,7 +11,6 @@ import type {
   ForwardingStatusDto,
   DnssecDsRecordDto,
   OrderAddonDto,
-  TransferDomainInput,
   UpdateDnsRecordInput,
   UpdateDnssecInput,
   UpdateDomainContactsInput,
@@ -376,4 +375,10 @@ export async function applyDnsTemplate(
     'Unable to apply DNS template',
   );
   return data.result;
+}
+
+/** Zoiko's default nameserver names from the server settings (empty if not branded yet). */
+export async function getDefaultNameservers(): Promise<string[]> {
+  const data = await dnsFetch<{ nameservers: string[] }>('/dns/default-nameservers', {}, 'Unable to load default nameservers');
+  return data.nameservers;
 }

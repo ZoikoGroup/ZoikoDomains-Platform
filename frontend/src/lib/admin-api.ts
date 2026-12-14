@@ -441,3 +441,28 @@ export async function recheckAdminTransfer(
 ): Promise<{ operationState: string; reason: string | null; domainId: string | null }> {
   return adminFetch(`/admin/transfers/${orderId}/recheck`, { method: 'POST' }, 'Unable to re-check transfer');
 }
+
+// ---------------------------------------------------------------------------
+// Zoiko Mail: plans and prices
+// ---------------------------------------------------------------------------
+
+export async function fetchMailPlansAdmin(): Promise<import('@zoiko/shared').MailPlanAdminDto[]> {
+  const data = await adminFetch<{ plans: import('@zoiko/shared').MailPlanAdminDto[] }>(
+    '/admin/mail/plans',
+    {},
+    'Unable to load email plans',
+  );
+  return data.plans;
+}
+
+export async function saveMailPlanAdmin(
+  code: string,
+  input: Omit<import('@zoiko/shared').UpsertMailPlanInput, 'code'>,
+): Promise<import('@zoiko/shared').MailPlanAdminDto> {
+  const data = await adminFetch<{ plan: import('@zoiko/shared').MailPlanAdminDto }>(
+    `/admin/mail/plans/${encodeURIComponent(code)}`,
+    { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) },
+    'Unable to save email plan',
+  );
+  return data.plan;
+}

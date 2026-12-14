@@ -35,6 +35,7 @@ import {
   Layers,
   LayoutGrid,
   Link2,
+  Mail,
   LogOut,
   Megaphone,
   Menu,
@@ -599,13 +600,28 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
           ],
         },
         {
+          href: '/email',
+          label: 'Email',
+          icon: <Mail className="h-[17px] w-[17px]" strokeWidth={1.75} />,
+          matchPrefix: true,
+          children: [
+            { href: '/email', label: 'Overview' },
+            { href: '/email?tab=users', label: 'Email Users' },
+            { href: '/email?tab=forwards', label: 'Forwards' },
+            { href: '/email?tab=domains', label: 'Domains & DNS' },
+            { href: '/email?tab=billing', label: 'Plan & Billing' },
+            // Locally /webmail; in production mail.zoikodomains.com.
+            { href: process.env.NEXT_PUBLIC_WEBMAIL_URL || 'https://mail.zoikodomains.com', label: 'Open Webmail' },
+          ],
+        },
+        {
           href: '/connections',
-          label: 'Websites & Email',
+          label: 'Connections',
           icon: <Link2 className="h-[17px] w-[17px]" strokeWidth={1.75} />,
           matchPrefix: true,
           children: [
             { href: '/connections', label: 'Connect a Website' },
-            { href: '/connections?tab=email', label: 'Connect Email' },
+            { href: '/connections?tab=email', label: 'Use Another Email Provider' },
             { href: '/connections?tab=domain-forwarding', label: 'Domain Forwarding' },
             { href: '/connections?tab=email-forwarding', label: 'Email Forwarding' },
           ],
