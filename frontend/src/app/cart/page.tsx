@@ -22,6 +22,7 @@ import {
   type CouponValidationResultDto,
 } from '@zoiko/shared';
 import { AddonPicker } from '@/features/checkout/AddonPicker';
+import { CartEmailSummaryLine } from '@/features/addons/ZoikoMailComingSoon';
 import { Button } from '@/components/ui/Button';
 import { Loader } from '@/components/ui/Loader';
 import { PurchaseStepper } from '@/features/dashboard/PurchaseStepper';
@@ -392,6 +393,7 @@ function CartContent() {
                     onToggle={(key, next) => toggleAddon(item, key, next)}
                     displayCurrency={displayCurrency}
                     domainLabel={item.domainName}
+                    emailSelectable
                   />
                 </div>
               );
@@ -424,6 +426,7 @@ function CartContent() {
             <p className="mt-1 text-[12px] text-[#737373]">
               Subtotal does not include applicable taxes and fees
             </p>
+            <CartEmailSummaryLine domainNames={items.map((i) => i.domainName)} />
 
             {/* Expandable Promo Code */}
             <div className="mt-4">

@@ -1,0 +1,203 @@
+import type { FastifyInstance, FastifyRequest } from 'fastify';
+import {
+  CreateMailAliasSchema,
+  CreateMailboxSchema,
+  CreateMailForwardSchema,
+  EnableMailDomainSchema,
+  SetMailboxPasswordSchema,
+  UpdateMailboxSchema,
+  UpsertMailPlanSchema,
+  MailQuoteRequestSchema,
+  MailCheckoutPurchaseSchema,
+  UpdateMailSubscriptionSchema,
+  type AuthUser,
+} from '@zoiko/shared';
+import { z } from 'zod';
+import type { MailBillingService } from './mail-billing.js';
+import type { MailActor, MailService } from './mail-service.js';
+
+const idSchema = z.string().uuid('Invalid identifier');
+
+export interface MailRouteDeps {
+  mail: MailService;
+  /** Recurring billing; routes are only registered when payments are available. */
+  billing?: MailBillingService;
+  requireSession(req: FastifyRequest): Promise<AuthUser>;
+  requireStepUp(req: FastifyRequest, user: AuthUser): void;
+  requireAdmin(req: FastifyRequest): Promise<AuthUser>;
+  /** Write an admin audit entry (who changed what). */
+  audit(admin: AuthUser, action: string, target: string, detail: Record<string, unknown>): Promise<void>;
+}
+
+/** Customer-facing Zoiko Mail API under /v1/mail. Every route is tenant-scoped by the session. */
+export function registerMailRoutes(app: FastifyInstance, deps: MailRouteDeps): void {
+  const { mail, billing, requireSession, requireStepUp, requireAdmin, audit } = deps;
+
+  if (billing) {
+    app.get('/v1/mail/billing', async (req) => {
+      const user = await requireSession(req);
+      return { billing: await billing.billing(user.tenantId) };
+    });
+
+    app.post('/v1/mail/billing/quote', async (req) => {
+      const user = await requireSession(req);
+      return { quote: await billing.quote(user.tenantId, MailQuoteRequestSchema.parse(req.body)) };
+    });
+
+    app.post('/v1/mail/billing/checkout', async (req, reply) => {
+      const user = await requireSession(req);
+      return reply.status(201).send(await billing.startCheckout(user, MailQuoteRequestSchema.parse(req.body)));
+    });
+
+    app.post('/v1/mail/billing/purchase-with-checkout-card', async (req, reply) => {
+      const user = await requireSession(req);
+      const { paymentIntentId, domainName, ...input } = MailCheckoutPurchaseSchema.parse(req.body);
+      const charge = await billing.purchaseWithCheckoutCard(user, input, paymentIntentId);
+      // Best effort: the domain may still be registering; the customer can add email later.
+      let domainEnabled = false;
+      if (domainName) {
+        domainEnabled = await mail
+          .enableDomain(actorOf(user), domainName)
+          .then(() => true)
+          .catch(() => false);
+      }
+      return reply.status(201).send({ charge, domainEnabled });
+    });
+
+    app.post<{ Params: { id: string } }>('/v1/mail/billing/checkout/:id/complete', async (req) => {
+      const user = await requireSession(req);
+      return { charge: await billing.completeCheckout(user, idSchema.parse(req.params.id)) };
+    });
+
+    app.get<{ Params: { id: string } }>('/v1/mail/billing/charges/:id/invoice.pdf', async (req, reply) => {
+      const user = await requireSession(req);
+      const { filename, bytes } = await billing.invoicePdf(user.tenantId, idSchema.parse(req.params.id));
+      return reply
+        .header('Content-Type', 'application/pdf')
+        .header('Content-Disposition', `attachment; filename="${filename}"`)
+        .header('Cache-Control', 'private, no-store')
+        .send(Buffer.from(bytes));
+    });
+
+    app.patch('/v1/mail/billing/subscription', async (req) => {
+      const user = await requireSession(req);
+      const body = UpdateMailSubscriptionSchema.parse(req.body);
+      // Cancelling ends paid service: confirm it is really the account owner.
+      if (body.cancelAtPeriodEnd === true) requireStepUp(req, user);
+      return { billing: await billing.updateSubscription(user, body) };
+    });
+  }
+  const actorOf = (u: AuthUser): MailActor => ({ tenantId: u.tenantId, userId: u.userId });
+
+  app.get('/v1/mail/plans', async (_req, reply) => {
+    reply.header('Cache-Control', 'public, max-age=60');
+    return { plans: await mail.listPlans() };
+  });
+
+  // Admin: plans and prices.
+  app.get('/v1/admin/mail/plans', async (req) => {
+    await requireAdmin(req);
+    return { plans: await mail.listPlansForAdmin() };
+  });
+
+  app.put<{ Params: { code: string } }>('/v1/admin/mail/plans/:code', async (req) => {
+    const admin = await requireAdmin(req);
+    const body = UpsertMailPlanSchema.parse({ ...(req.body as object), code: req.params.code });
+    const plan = await mail.savePlan(body);
+    await audit(admin, 'MAIL_PLAN_SAVED', plan.code, {
+      priceMonthMinor: plan.priceMonthMinor,
+      priceYearMinor: plan.priceYearMinor,
+      wholesaleMonthMinor: plan.wholesaleMonthMinor,
+      storageGb: plan.storageGb,
+      active: plan.active,
+    });
+    return { plan };
+  });
+
+  app.get('/v1/mail/overview', async (req) => {
+    const user = await requireSession(req);
+    return { overview: await mail.overview(user.tenantId) };
+  });
+
+  // Domains
+  app.post('/v1/mail/domains', async (req, reply) => {
+    const user = await requireSession(req);
+    const body = EnableMailDomainSchema.parse(req.body);
+    return reply.status(201).send({ domain: await mail.enableDomain(actorOf(user), body.domainName) });
+  });
+
+  app.get<{ Params: { id: string } }>('/v1/mail/domains/:id/dns', async (req) => {
+    const user = await requireSession(req);
+    return { records: await mail.dnsRecords(user.tenantId, idSchema.parse(req.params.id)) };
+  });
+
+  app.delete<{ Params: { id: string } }>('/v1/mail/domains/:id', async (req, reply) => {
+    const user = await requireSession(req);
+    requireStepUp(req, user);
+    await mail.removeDomain(actorOf(user), idSchema.parse(req.params.id));
+    return reply.status(204).send();
+  });
+
+  // Mailboxes
+  app.get('/v1/mail/mailboxes', async (req) => {
+    const user = await requireSession(req);
+    return { mailboxes: await mail.listMailboxes(user.tenantId) };
+  });
+
+  app.post('/v1/mail/mailboxes', async (req, reply) => {
+    const user = await requireSession(req);
+    const body = CreateMailboxSchema.parse(req.body);
+    return reply.status(201).send({ mailbox: await mail.createMailbox(actorOf(user), body) });
+  });
+
+  app.patch<{ Params: { id: string } }>('/v1/mail/mailboxes/:id', async (req) => {
+    const user = await requireSession(req);
+    const body = UpdateMailboxSchema.parse(req.body);
+    return { mailbox: await mail.updateMailbox(actorOf(user), idSchema.parse(req.params.id), body) };
+  });
+
+  app.post<{ Params: { id: string } }>('/v1/mail/mailboxes/:id/password', async (req, reply) => {
+    const user = await requireSession(req);
+    const body = SetMailboxPasswordSchema.parse(req.body);
+    await mail.setPassword(actorOf(user), idSchema.parse(req.params.id), body.password);
+    return reply.status(204).send();
+  });
+
+  app.delete<{ Params: { id: string } }>('/v1/mail/mailboxes/:id', async (req, reply) => {
+    const user = await requireSession(req);
+    requireStepUp(req, user);
+    await mail.deleteMailbox(actorOf(user), idSchema.parse(req.params.id));
+    return reply.status(204).send();
+  });
+
+  // Aliases
+  app.post<{ Params: { id: string } }>('/v1/mail/mailboxes/:id/aliases', async (req, reply) => {
+    const user = await requireSession(req);
+    const body = CreateMailAliasSchema.parse(req.body);
+    return reply.status(201).send({ mailbox: await mail.addAlias(actorOf(user), idSchema.parse(req.params.id), body.localPart) });
+  });
+
+  app.delete<{ Params: { aliasId: string } }>('/v1/mail/aliases/:aliasId', async (req, reply) => {
+    const user = await requireSession(req);
+    await mail.removeAlias(actorOf(user), idSchema.parse(req.params.aliasId));
+    return reply.status(204).send();
+  });
+
+  // Forwards
+  app.get('/v1/mail/forwards', async (req) => {
+    const user = await requireSession(req);
+    return { forwards: await mail.listForwards(user.tenantId) };
+  });
+
+  app.post('/v1/mail/forwards', async (req, reply) => {
+    const user = await requireSession(req);
+    const body = CreateMailForwardSchema.parse(req.body);
+    return reply.status(201).send({ forward: await mail.createForward(actorOf(user), body) });
+  });
+
+  app.delete<{ Params: { id: string } }>('/v1/mail/forwards/:id', async (req, reply) => {
+    const user = await requireSession(req);
+    await mail.deleteForward(actorOf(user), idSchema.parse(req.params.id));
+    return reply.status(204).send();
+  });
+}

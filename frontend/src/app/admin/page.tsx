@@ -19,6 +19,7 @@ import { Input } from '@/components/ui/Input';
 import { PortalShell, usePortal } from '@/features/portal/PortalShell';
 import { AddonCommissionSection } from '@/features/admin/AddonCommissionSection';
 import { IntroOffersPanel } from '@/features/admin/IntroOffersPanel';
+import { MailPlansPanel } from '@/features/admin/MailPlansPanel';
 import { AbuseReportsPanel } from '@/features/admin/AbuseReportsPanel';
 import {
   createAdminCoupon,
@@ -43,7 +44,7 @@ import {
 } from '@/lib/admin-api';
 import type { ManagedDomainDto } from '@/lib/domain-api';
 
-type AdminTab = 'pricing' | 'coupons' | 'intro' | 'abuse' | 'ticker' | 'reports' | 'overview' | 'orders' | 'reconciliation' | 'directory' | 'audit';
+type AdminTab = 'pricing' | 'coupons' | 'intro' | 'mail-plans' | 'abuse' | 'ticker' | 'reports' | 'overview' | 'orders' | 'reconciliation' | 'directory' | 'audit';
 
 function previewRetailMinor(
   wholesaleMinor: number,
@@ -425,6 +426,7 @@ function AdminConsoleContent() {
     { id: 'pricing', label: 'Pricing & Commissions' },
     { id: 'coupons', label: 'Coupons' },
     { id: 'intro', label: 'Intro Offers' },
+    { id: 'mail-plans', label: 'Email Plans' },
     { id: 'abuse', label: 'Abuse Reports' },
     { id: 'ticker', label: 'Site Ticker' },
     { id: 'reports', label: 'Reports' },
@@ -1404,6 +1406,7 @@ function AdminConsoleContent() {
       )}
 
       {tab === 'intro' && <IntroOffersPanel onNotice={setNotice} onError={setError} />}
+      {tab === 'mail-plans' && <MailPlansPanel onNotice={setNotice} onError={setError} />}
       {tab === 'abuse' && <AbuseReportsPanel onNotice={setNotice} onError={setError} />}
 
       {tab === 'coupons' && (

@@ -1,0 +1,49 @@
+// The mailbox provider behind Zoiko Mail (Openprovider Email Solution in production).
+// Same idea as RegistrarAdapter: ZoikoDomains' database is the record of what customers bought;
+// an adapter turns that into provider calls.
+import type { MailDnsRecordDto } from '@zoiko/shared';
+
+export class MailHostError extends Error {
+  constructor(
+    message: string,
+    /** true when retrying later may succeed (timeouts, 5xx). */
+    readonly retryable: boolean,
+    /** Provider's own error code, for logs and support. */
+    readonly providerCode?: string,
+  ) {
+    super(message);
+    this.name = 'MailHostError';
+  }
+}
+
+export interface MailHostAdapter {
+  readonly name: string;
+  /** Host name customers use for webmail, IMAP and SMTP (white-labelled). */
+  readonly mailHost: string;
+
+  /** Turn on email for a domain at the provider. Idempotent: returns the existing ref if already on. */
+  enableDomain(domainName: string): Promise<{ providerRef: string }>;
+  /** Remove a domain that has no mailboxes left. */
+  removeDomain(providerRef: string): Promise<void>;
+  /** DNS records the customer's domain needs for this provider. */
+  dnsRecords(domainName: string, providerRef: string): Promise<MailDnsRecordDto[]>;
+
+  createMailbox(input: {
+    domainRef: string;
+    address: string;
+    displayName: string;
+    password: string;
+    storageGb: number;
+  }): Promise<{ providerRef: string }>;
+  updateMailbox(providerRef: string, change: { displayName?: string; storageGb?: number }): Promise<void>;
+  setPassword(providerRef: string, password: string): Promise<void>;
+  setSuspended(providerRef: string, suspended: boolean): Promise<void>;
+  deleteMailbox(providerRef: string): Promise<void>;
+  usage(providerRef: string): Promise<{ usedMb: number }>;
+
+  addAlias(mailboxRef: string, address: string): Promise<{ providerRef: string }>;
+  removeAlias(providerRef: string): Promise<void>;
+
+  addForward(domainRef: string, source: string, targets: string[]): Promise<{ providerRef: string }>;
+  removeForward(providerRef: string): Promise<void>;
+}

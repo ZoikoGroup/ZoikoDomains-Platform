@@ -32,6 +32,7 @@ import {
   Layers,
   LayoutGrid,
   Link2,
+  Mail,
   LogOut,
   Menu,
   Plus,
@@ -453,6 +454,19 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
             { href: '/bulk?tab=transfer', label: 'Bulk Transfer' },
             { href: '/bulk?tab=dns', label: 'Bulk DNS' },
             { href: '/bulk?tab=history', label: 'Bulk History' },
+          ],
+        },
+        {
+          href: '/email',
+          label: 'Email',
+          icon: <Mail className="h-[17px] w-[17px]" strokeWidth={1.75} />,
+          matchPrefix: true,
+          children: [
+            { href: '/email', label: 'Overview' },
+            { href: '/email?tab=users', label: 'Email Users' },
+            { href: '/email?tab=forwards', label: 'Forwards' },
+            { href: '/email?tab=domains', label: 'Domains & DNS' },
+            { href: '/email?tab=billing', label: 'Plan & Billing' },
           ],
         },
         {

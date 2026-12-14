@@ -2483,7 +2483,10 @@ export interface InvoiceSnapshot {
 
 export interface InvoiceDto {
   invoiceId: string;
-  orderId: string;
+  /** Domain order the invoice is for (null for Zoiko Mail charges). */
+  orderId: string | null;
+  /** Zoiko Mail charge the invoice is for (null for domain orders). */
+  mailChargeId: string | null;
   kind: InvoiceKind;
   number: string;
   issuedAt: string;
@@ -2651,3 +2654,6 @@ export function checkRegistryEligibility(domain: string, profile: RegistrantProf
   }
   return errors;
 }
+
+// Zoiko Mail contracts
+export * from './mail.js';

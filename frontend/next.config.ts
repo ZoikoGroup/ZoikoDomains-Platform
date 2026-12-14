@@ -28,17 +28,62 @@ const csp = [
   "form-action 'self'",
 ].join('; ');
 
+/**
+ * Webmail (mail.zoikodomains.com, /webmail locally): no Stripe, and https images are allowed
+ * because email images load only after the reader clicks "Show images" (the server strips them
+ * otherwise). Email bodies render in a sandboxed srcdoc frame that cannot run scripts.
+ */
+const webmailCsp = [
+  "default-src 'self'",
+  `script-src 'self' 'unsafe-inline'${isProd ? '' : " 'unsafe-eval'"}`,
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob: https:",
+  "font-src 'self' data:",
+  `connect-src 'self'${apiOrigin ? ` ${apiOrigin}` : ''}${isProd ? '' : ' ws: http://localhost:* http://127.0.0.1:*'}`,
+  "frame-src 'self'",
+  "frame-ancestors 'none'",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+].join('; ');
+
+/** Host that serves the webmail at its root in production. */
+const webmailHost = process.env.WEBMAIL_HOST ?? 'mail.zoikodomains.com';
+
+const webmailHeaders = [
+  { key: 'X-Content-Type-Options', value: 'nosniff' },
+  { key: 'X-Frame-Options', value: 'DENY' },
+  // Links clicked inside an email must not tell the other site which message they came from.
+  { key: 'Referrer-Policy', value: 'no-referrer' },
+  { key: 'Permissions-Policy', value: 'camera=(), microphone=(), geolocation=()' },
+  { key: 'Content-Security-Policy', value: webmailCsp },
+  ...(isProd ? [{ key: 'Strict-Transport-Security', value: 'max-age=31536000; includeSubDomains' }] : []),
+];
+
 const nextConfig: NextConfig = {
   compress: true,
   poweredByHeader: false,
   transpilePackages: ['@zoiko/shared'],
+  // @zoiko/shared uses NodeNext imports ('./mail.js' for mail.ts); let webpack resolve them to the .ts source.
+  webpack(config) {
+    config.resolve.extensionAlias = { ...config.resolve.extensionAlias, '.js': ['.ts', '.tsx', '.js'] };
+    return config;
+  },
   experimental: {
     optimizePackageImports: ['lucide-react', '@zoiko/shared'],
   },
+  async rewrites() {
+    // mail.zoikodomains.com/ shows the webmail; everything else on that host works as usual.
+    return [{ source: '/', has: [{ type: 'host', value: webmailHost }], destination: '/webmail' }];
+  },
   async headers() {
     return [
+      { source: '/webmail', headers: webmailHeaders },
+      { source: '/webmail/:path*', headers: webmailHeaders },
+      { source: '/:path*', has: [{ type: 'host', value: webmailHost }], headers: webmailHeaders },
       {
-        source: '/(.*)',
+        source: '/((?!webmail).*)',
+        missing: [{ type: 'host', value: webmailHost }],
         headers: [
           { key: 'X-Content-Type-Options', value: 'nosniff' },
           { key: 'X-Frame-Options', value: 'DENY' },

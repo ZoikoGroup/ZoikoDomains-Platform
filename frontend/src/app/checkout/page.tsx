@@ -24,7 +24,9 @@ import { StripePaymentBox } from '@/features/checkout/StripePaymentBox';
 import { PurchaseStepper } from '@/features/dashboard/PurchaseStepper';
 import { RequirementsBadge } from '@/features/dashboard/RequirementsBadge';
 import { PortalShell, usePortal } from '@/features/portal/PortalShell';
-import { clearCartDomains, getCartItems, updateCartItem } from '@/lib/cart-store';
+import { clearCartDomains, getCartEmail, getCartItems, setCartEmail, updateCartItem, type CartEmailSelection } from '@/lib/cart-store';
+import { CartEmailSummaryLine } from '@/features/addons/ZoikoMailComingSoon';
+import { mailApi } from '@/lib/mail-api';
 import {
   checkoutBatch,
   createPaymentIntent,
@@ -191,6 +193,16 @@ function MultiCheckoutInner() {
     [autoRenewByQuote],
   );
 
+  // Zoiko Mail chosen in the cart for one of these domains: bought right after, on the same card.
+  const [cartEmail, setCartEmailState] = useState<CartEmailSelection | null>(null);
+  useEffect(() => {
+    const sel = getCartEmail();
+    const names = new Set(quotes.map((q) => q.domainName.toLowerCase()));
+    setCartEmailState(sel && names.has(sel.domainName.toLowerCase()) ? sel : null);
+  }, [quotes]);
+  // Email renews on the card, so it must be saved for later charges.
+  const saveCard = anyAutoRenew || Boolean(cartEmail);
+
   useEffect(() => {
     if (quotes.length === 0) return;
     let active = true;
@@ -204,7 +216,7 @@ function MultiCheckoutInner() {
         if (!cfg.configured) return;
         const intent = await createPaymentIntent({
           quoteIds: quotes.map((q) => q.quoteId),
-          savePaymentMethod: anyAutoRenew,
+          savePaymentMethod: saveCard,
           ...(appliedCoupon ? { couponCodes: appliedCoupon.codes } : {}),
         });
         if (!active) return;
@@ -222,7 +234,7 @@ function MultiCheckoutInner() {
     return () => {
       active = false;
     };
-  }, [quotes, anyAutoRenew, appliedCoupon]);
+  }, [quotes, saveCard, appliedCoupon]);
 
   useEffect(() => {
     const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
@@ -305,6 +317,28 @@ function MultiCheckoutInner() {
       );
 
       clearCartDomains(quotes.map((q) => q.domainName));
+
+      if (cartEmail) {
+        if (paymentIntentId) {
+          try {
+            const r = await mailApi.purchaseWithCheckoutCard({ ...cartEmail, paymentIntentId });
+            setCartEmail(null);
+            notify({
+              type: 'success',
+              message: r.domainEnabled
+                ? `Email is ready for ${cartEmail.domainName}. Create your mailboxes under Email.`
+                : `Email paid. Once ${cartEmail.domainName} finishes registering, add email to it under Email.`,
+            });
+          } catch (mailErr) {
+            notify({
+              type: 'error',
+              message: mailErr instanceof Error ? mailErr.message : 'Email could not be charged. Finish buying it on the Email page.',
+            });
+          }
+        } else {
+          notify({ type: 'info', message: 'Card payments are off in this environment, so email was not bought. Buy it on the Email page.' });
+        }
+      }
       for (const q of quotes) {
         try {
           sessionStorage.removeItem(`transfer-auth:${q.quoteId}`);
@@ -813,6 +847,8 @@ function MultiCheckoutInner() {
               )}
             </div>
           )}
+
+          <CartEmailSummaryLine domainNames={quotes.map((q) => q.domainName)} />
 
           <div className="mt-4 flex items-baseline justify-between gap-3 border-t border-[#e5e5e5] pt-4">
             <span className="text-[16px] font-semibold text-[#171717]">Total due today</span>
