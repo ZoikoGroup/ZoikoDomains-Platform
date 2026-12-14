@@ -11,7 +11,6 @@ import type {
   ForwardingStatusDto,
   DnssecDsRecordDto,
   OrderAddonDto,
-  TransferDomainInput,
   UpdateDnsRecordInput,
   UpdateDnssecInput,
   UpdateDomainContactsInput,

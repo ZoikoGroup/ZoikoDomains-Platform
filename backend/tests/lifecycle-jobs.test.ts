@@ -1,5 +1,4 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import type { AuthUser } from '@zoiko/shared';
 import { FakeRegistrarAdapter } from '../src/registrar/fake.js';
 import { DomainDnsService } from '../src/services/domain-dns-service.js';
 import { DomainService } from '../src/services/domain-service.js';
@@ -261,10 +260,8 @@ describe('reconciliation of unknown outcomes', () => {
 
 describe('inbound transfers', () => {
   let ctx: Ctx;
-  let actor: AuthUser;
   beforeEach(async () => {
     ctx = await setup();
-    actor = { ...ctx.user } as unknown as AuthUser;
   });
 
   it('stays pending (not owned) until the registrar completes it', async () => {

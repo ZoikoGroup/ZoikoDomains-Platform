@@ -83,8 +83,8 @@ import {
   formatInvoiceNumber,
   abuseReference,
 } from './types.js';
-import type { BulkItemStatus, BulkJobDto, BulkJobItemDto, BulkJobKind } from '@zoiko/shared';
-import { DEFAULT_ADDON_RULES, type AddonPricingRuleRecord } from '../domain/addons.js';
+import type { BulkItemStatus, BulkJobDto, BulkJobKind } from '@zoiko/shared';
+import type { AddonPricingRuleRecord } from '../domain/addons.js';
 
 const OP_COLUMNS = `operation_id, tenant_id, idempotency_key, request_hash, action, name_alabel, domain_id,
   account_id, state, years, price_minor, currency, auto_renew, external_ref, reason, version, created_at, updated_at`;

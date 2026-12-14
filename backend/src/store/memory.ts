@@ -38,14 +38,12 @@ import type {
   InvoiceDto,
   InvoiceKind,
   OrderTaxDto,
-  QuoteIntroDto,
   UpsertIntroOfferInput,
   UpdateCouponInput,
   UpdateEmailPreferencesInput,
   UpdateSiteTickerInput,
   AddonKey,
   OrderAddonDto,
-  OrderAddonStatus,
   QuoteAddonLineDto,
   UpdateAddonPricingRuleInput,
 } from '@zoiko/shared';
@@ -79,7 +77,7 @@ import {
   formatInvoiceNumber,
   abuseReference,
 } from './types.js';
-import type { BulkItemStatus, BulkJobDto, BulkJobItemDto, BulkJobKind } from '@zoiko/shared';
+import type { BulkJobDto, BulkJobItemDto } from '@zoiko/shared';
 import { DEFAULT_ADDON_RULES, type AddonPricingRuleRecord } from '../domain/addons.js';
 
 const OPEN_STATES: OperationState[] = [
