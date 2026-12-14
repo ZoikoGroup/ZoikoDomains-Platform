@@ -244,8 +244,21 @@ export function AddDomainSection({ existing, onDone, fb }: { existing: string[];
     if (!choice) return;
     setBusy(true);
     try {
-      const d = await mailApi.enableDomain(choice);
-      fb.ok(`Email added to ${d.domainName}. DNS records are being set up.`);
+      let res = await mailApi.enableDomain(choice);
+      if (res.dns === 'MX_CONFLICT') {
+        const ok = window.confirm(
+          `${res.domain.domainName} already receives email at ${res.otherMx.join(', ')}.\n\n` +
+            'Switch its email to Zoiko Mail? Mail will stop arriving at the old service once DNS updates.',
+        );
+        if (ok) res = await mailApi.applyDns(res.domain.mailDomainId, true);
+      }
+      fb.ok(
+        res.dns === 'APPLIED'
+          ? `Email added to ${res.domain.domainName}. DNS records were set up automatically.`
+          : res.dns === 'EXTERNAL'
+            ? `Email added to ${res.domain.domainName}. It uses other nameservers: add the DNS records shown under Domains & DNS.`
+            : `Email added to ${res.domain.domainName}. Its existing email was left as it is; you can switch it under Domains & DNS.`,
+      );
       onDone();
     } catch (err) {
       fb.fail(err, 'Unable to add email to this domain');
@@ -258,7 +271,7 @@ export function AddDomainSection({ existing, onDone, fb }: { existing: string[];
     <form onSubmit={(e) => void submit(e)} className={card}>
       <h2 className="text-[15px] font-semibold text-[#171717]">Add email to a domain</h2>
       <p className="mt-0.5 text-[13px] text-[#737373]">
-        Choose one of your domains. We set up its mail DNS records (MX, SPF, DKIM, DMARC) automatically.
+        Choose one of your domains. If it uses Zoiko nameservers, we set up its mail DNS records (MX, SPF, DKIM, DMARC) automatically.
       </p>
       {domains === null ? (
         <p className="mt-3 text-[13px] text-[#737373]">Loading your domains…</p>
@@ -710,19 +723,45 @@ export function DomainsSection({
   ensureStepUp: () => Promise<boolean>;
   fb: Feedback;
 }) {
-  const [records, setRecords] = useState<Record<string, MailDnsRecordDto[]>>({});
+  type Check = Awaited<ReturnType<typeof mailApi.checkDns>>;
+  const [checks, setChecks] = useState<Record<string, Check | 'error'>>({});
+  const [busy, setBusy] = useState<string | null>(null);
+
+  async function check(id: string) {
+    try {
+      const c = await mailApi.checkDns(id);
+      setChecks((prev) => ({ ...prev, [id]: c }));
+    } catch {
+      setChecks((prev) => ({ ...prev, [id]: 'error' }));
+    }
+  }
 
   useEffect(() => {
-    for (const d of overview.domains) {
-      mailApi
-        .domainDns(d.mailDomainId)
-        .then((r) => setRecords((prev) => ({ ...prev, [d.mailDomainId]: r })))
-        .catch(() => undefined);
-    }
+    for (const d of overview.domains) void check(d.mailDomainId);
   }, [overview.domains]);
 
+  async function apply(id: string, name: string, replaceMx: boolean) {
+    setBusy(id);
+    try {
+      const res = await mailApi.applyDns(id, replaceMx);
+      if (res.dns === 'MX_CONFLICT') {
+        const ok = window.confirm(
+          `${name} receives email at ${res.otherMx.join(', ')}.\n\nSwitch it to Zoiko Mail? Mail stops arriving at the old service once DNS updates.`,
+        );
+        if (ok) return void (await apply(id, name, true));
+      } else if (res.dns === 'APPLIED') fb.ok(`DNS records for ${name} are set up`);
+      else if (res.dns === 'EXTERNAL') fb.ok(`${name} uses other nameservers: add the records below at your DNS provider`);
+      await check(id);
+      await reload();
+    } catch (err) {
+      fb.fail(err, 'Unable to set up DNS records');
+    } finally {
+      setBusy(null);
+    }
+  }
+
   async function remove(id: string, name: string) {
-    if (!window.confirm(`Remove email from ${name}?`)) return;
+    if (!window.confirm(`Remove email from ${name}? Its email DNS records are removed too.`)) return;
     if (!(await ensureStepUp())) return;
     try {
       await mailApi.removeDomain(id);
@@ -736,49 +775,109 @@ export function DomainsSection({
   if (overview.domains.length === 0) {
     return <p className={`${card} text-[13px] text-[#737373]`}>No domains have email yet. Add one from the Overview.</p>;
   }
+  const pill = (state: string) => {
+    const ok = state === 'OK';
+    const label = { OK: 'OK', MISSING: 'Missing', CONFLICT: 'Different value', MISMATCH: 'Different value', UNKNOWN: '…' }[state] ?? state;
+    return (
+      <span
+        className={`rounded-full px-2 py-0.5 font-sans text-[11px] font-medium ${
+          ok ? 'bg-[#ecfccb] text-[#3f6212]' : state === 'UNKNOWN' ? 'bg-[#f5f5f5] text-[#737373]' : 'bg-[#fef3c7] text-[#92400e]'
+        }`}
+      >
+        {label}
+      </span>
+    );
+  };
   return (
     <div className="space-y-4">
-      {overview.domains.map((d) => (
-        <div key={d.mailDomainId} className={card}>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="font-mono text-[15px] font-semibold text-[#171717]">{d.domainName}</h2>
-            <div className="flex items-center gap-3">
-              <StatusPill status={d.status} />
-              <button type="button" className="text-[12.5px] font-medium text-[#dc2626] hover:underline" onClick={() => void remove(d.mailDomainId, d.domainName)}>
-                Remove email
-              </button>
+      {overview.domains.map((d) => {
+        const c = checks[d.mailDomainId];
+        const external = (c && c !== 'error' ? c.dnsMode : d.dnsMode) === 'EXTERNAL';
+        const zoneIssues = c && c !== 'error' ? c.records.some((r) => r.zone !== 'OK') : false;
+        return (
+          <div key={d.mailDomainId} className={card}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="font-mono text-[15px] font-semibold text-[#171717]">{d.domainName}</h2>
+              <div className="flex items-center gap-3">
+                <StatusPill status={d.status} />
+                <button type="button" className="text-[12.5px] font-medium text-[#dc2626] hover:underline" onClick={() => void remove(d.mailDomainId, d.domainName)}>
+                  Remove email
+                </button>
+              </div>
+            </div>
+
+            {c && c !== 'error' && (
+              <p className={`mt-2 rounded-[8px] px-3 py-2 text-[12.5px] ${c.receivingReady ? 'bg-[#f7fee7] text-[#3f6212]' : 'bg-[#fffbeb] text-[#92400e]'}`}>
+                {c.receivingReady
+                  ? c.allLive
+                    ? 'Email is fully set up: receiving, sending and security records are live.'
+                    : 'Email works. Some optional records are still updating (this can take up to 48 hours).'
+                  : external
+                    ? 'This domain uses other nameservers. Add the records below at your DNS provider, then check again.'
+                    : c.otherMx.length
+                      ? `This domain still receives email at ${c.otherMx.join(', ')}.`
+                      : 'DNS records are set up and are spreading across the internet. This usually takes a few minutes, up to 48 hours.'}
+              </p>
+            )}
+
+            <div className="mt-3 flex flex-wrap gap-2">
+              {!external && (zoneIssues || (c && c !== 'error' && c.otherMx.length > 0)) && (
+                <Button variant="primary" loading={busy === d.mailDomainId} loadingText="Setting up" onClick={() => void apply(d.mailDomainId, d.domainName, false)}>
+                  Set up DNS automatically
+                </Button>
+              )}
+              <Button variant="secondary" onClick={() => void check(d.mailDomainId)}>
+                Check DNS
+              </Button>
+              {d.domainId && (
+                <Link href={`/domains/${d.domainId}`} className="self-center text-[12.5px] font-medium text-[#4d7c0f] hover:underline">
+                  Open domain &amp; DNS manager
+                </Link>
+              )}
+            </div>
+
+            <div className="mt-3 overflow-x-auto">
+              <table className="w-full text-left text-[12.5px]">
+                <thead className="text-[11.5px] uppercase tracking-wide text-[#737373]">
+                  <tr>
+                    <th className="py-1.5 pr-3">Type</th>
+                    <th className="py-1.5 pr-3">Name</th>
+                    <th className="py-1.5 pr-3">Value</th>
+                    <th className="py-1.5 pr-3">Purpose</th>
+                    {!external && <th className="py-1.5 pr-3">In Zoiko DNS</th>}
+                    <th className="py-1.5">Live</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#f4f4f5] font-mono">
+                  {c === 'error' ? (
+                    <tr>
+                      <td colSpan={6} className="py-2 font-sans text-[#737373]">Unable to check DNS right now.</td>
+                    </tr>
+                  ) : !c ? (
+                    <tr>
+                      <td colSpan={6} className="py-2 font-sans text-[#737373]">Checking DNS…</td>
+                    </tr>
+                  ) : (
+                    c.records.map(({ record: r, zone, live }) => (
+                      <tr key={`${r.type}-${r.name}-${r.value}`}>
+                        <td className="py-1.5 pr-3">{r.type}</td>
+                        <td className="py-1.5 pr-3">{r.name}</td>
+                        <td className="break-all py-1.5 pr-3">
+                          {r.priority !== undefined ? `${r.priority} ` : ''}
+                          {r.value}
+                        </td>
+                        <td className="py-1.5 pr-3 font-sans text-[#737373]">{r.purpose}</td>
+                        {!external && <td className="py-1.5 pr-3">{pill(zone)}</td>}
+                        <td className="py-1.5">{pill(live)}</td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
             </div>
           </div>
-          <p className="mt-1 text-[12.5px] text-[#737373]">
-            These records are added to your domain&apos;s DNS automatically. Do not change them.
-          </p>
-          <div className="mt-3 overflow-x-auto">
-            <table className="w-full text-left text-[12.5px]">
-              <thead className="text-[11.5px] uppercase tracking-wide text-[#737373]">
-                <tr>
-                  <th className="py-1.5 pr-3">Type</th>
-                  <th className="py-1.5 pr-3">Name</th>
-                  <th className="py-1.5 pr-3">Value</th>
-                  <th className="py-1.5">Purpose</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#f4f4f5] font-mono">
-                {(records[d.mailDomainId] ?? []).map((r) => (
-                  <tr key={`${r.type}-${r.name}-${r.value}`}>
-                    <td className="py-1.5 pr-3">{r.type}</td>
-                    <td className="py-1.5 pr-3">{r.name}</td>
-                    <td className="break-all py-1.5 pr-3">
-                      {r.priority !== undefined ? `${r.priority} ` : ''}
-                      {r.value}
-                    </td>
-                    <td className="py-1.5 font-sans text-[#737373]">{r.purpose}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      ))}
+        );
+      })}
     </div>
   );
 }

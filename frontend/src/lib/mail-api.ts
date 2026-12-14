@@ -3,6 +3,7 @@ import type {
   MailBillingDto,
   MailboxDto,
   MailChargeDto,
+  MailDnsCheckDto,
   MailDnsRecordDto,
   MailDomainDto,
   MailForwardDto,
@@ -54,13 +55,30 @@ async function call<T>(path: string, init: RequestInit = {}, fallback = 'Request
 
 const body = (v: unknown) => JSON.stringify(v);
 
+/** What happened to the domain's DNS when email was turned on / records applied. */
+export interface MailDnsApplyResult {
+  domain: MailDomainDto;
+  dns: 'APPLIED' | 'EXTERNAL' | 'MX_CONFLICT' | 'NOT_CONFIGURED';
+  otherMx: string[];
+}
+
 export const mailApi = {
   overview: () => call<{ overview: MailOverviewDto }>('/mail/overview', {}, 'Unable to load email').then((r) => r.overview),
   plans: () => call<{ plans: MailPlanDto[] }>('/mail/plans', {}, 'Unable to load plans').then((r) => r.plans),
 
-  enableDomain: (domainName: string) =>
-    call<{ domain: MailDomainDto }>('/mail/domains', { method: 'POST', body: body({ domainName }) }, 'Unable to add email to this domain').then(
-      (r) => r.domain,
+  enableDomain: (domainName: string, replaceMx = false) =>
+    call<MailDnsApplyResult>('/mail/domains', { method: 'POST', body: body({ domainName, replaceMx }) }, 'Unable to add email to this domain'),
+  applyDns: (id: string, replaceMx = false) =>
+    call<MailDnsApplyResult>(
+      `/mail/domains/${encodeURIComponent(id)}/dns/apply`,
+      { method: 'POST', body: body({ replaceMx }) },
+      'Unable to set up DNS records',
+    ),
+  checkDns: (id: string) =>
+    call<MailDnsCheckDto & { dnsMode: MailDomainDto['dnsMode'] }>(
+      `/mail/domains/${encodeURIComponent(id)}/dns/check`,
+      {},
+      'Unable to check DNS',
     ),
   domainDns: (id: string) =>
     call<{ records: MailDnsRecordDto[] }>(`/mail/domains/${encodeURIComponent(id)}/dns`, {}, 'Unable to load DNS records').then(

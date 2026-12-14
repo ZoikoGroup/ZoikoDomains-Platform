@@ -42,3 +42,14 @@ export function brandedDefaultNameservers(): string[] {
   const list = defaultNameservers();
   return list.some((n) => OPENPROVIDER_NAMESERVERS.includes(n) || /openprovider/i.test(n)) ? [] : list;
 }
+
+/**
+ * True when the domain's DNS is served by the zone Zoiko manages (so Zoiko can write records):
+ * no custom nameservers stored, the configured default set, or the registrar's own nameservers.
+ */
+export function usesZoikoDns(nameservers: string[] | null | undefined): boolean {
+  if (!nameservers || nameservers.length === 0) return true;
+  if (isDefaultNameservers(nameservers)) return true;
+  const norm = (n: string) => n.trim().toLowerCase().replace(/\.$/, '');
+  return nameservers.every((n) => OPENPROVIDER_NAMESERVERS.includes(norm(n)));
+}

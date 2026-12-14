@@ -16,6 +16,10 @@ import { InvoiceService } from './services/invoice-service.js';
 import { MonitoringService } from './services/monitoring-service.js';
 import { FakeMailHost } from './mail/fake-host.js';
 import { GreenMailDevHost } from './mail/greenmail-dev-host.js';
+import { OpenSrsMailHost } from './mail/opensrs-host.js';
+import { OpenproviderMailHost } from './mail/openprovider-mail-host.js';
+import type { MailHostAdapter } from './mail/host.js';
+import { MailDnsLinker } from './mail/mail-dns.js';
 import { MailService } from './mail/mail-service.js';
 import { MailBillingService } from './mail/mail-billing.js';
 import { PostgresMailStore } from './mail/store-postgres.js';
@@ -142,15 +146,48 @@ async function main(): Promise<void> {
       intervalSeconds: config.MONITORING_INTERVAL_SECONDS,
     },
   );
-  // Zoiko Mail. FakeMailHost until the Openprovider Email API adapter exists.
+  // Zoiko Mail. MAIL_PROVIDER=opensrs uses OpenSRS Hosted Email; otherwise a local stand-in.
   const mailStore = new PostgresMailStore(pool);
   const mailHostOpts = { mailHost: process.env.MAIL_PUBLIC_HOST ?? 'mail.zoikodomains.com' };
-  // Local only: mirror mailboxes/passwords to the GreenMail test server so webmail sign-in works.
-  const mailHost =
-    config.NODE_ENV !== 'production' && process.env.GREENMAIL_API_URL
-      ? new GreenMailDevHost(pool, process.env.GREENMAIL_API_URL, mailHostOpts)
-      : new FakeMailHost(mailHostOpts);
-  const mailService = new MailService(mailStore, store, mailHost);
+  let mailHost: MailHostAdapter;
+  if (process.env.MAIL_PROVIDER === 'opensrs') {
+    mailHost = new OpenSrsMailHost({
+      apiUrl: process.env.OPENSRS_MAIL_API_URL ?? '',
+      user: process.env.OPENSRS_MAIL_USER ?? '',
+      password: process.env.OPENSRS_MAIL_PASSWORD ?? '',
+      mailHost: mailHostOpts.mailHost,
+      mxHost: process.env.OPENSRS_MAIL_MX_HOST ?? 'mx.a.hostedemail.com',
+      spfInclude: process.env.OPENSRS_MAIL_SPF_INCLUDE ?? '_spf.hostedemail.com',
+    });
+  } else if (process.env.MAIL_PROVIDER === 'openprovider') {
+    // Defaults to the registrar account; OPENPROVIDER_MAIL_* can point at a different one.
+    const e = process.env;
+    mailHost = new OpenproviderMailHost({
+      apiUrl: e.OPENPROVIDER_MAIL_API_URL || e.OPENPROVIDER_API_URL || '',
+      username: e.OPENPROVIDER_MAIL_USERNAME || e.OPENPROVIDER_USERNAME || '',
+      password: e.OPENPROVIDER_MAIL_PASSWORD || e.OPENPROVIDER_PASSWORD || '',
+      ownerHandle: e.OPENPROVIDER_MAIL_OWNER_HANDLE || e.OPENPROVIDER_DEFAULT_HANDLE || '',
+      mailHost: mailHostOpts.mailHost,
+      mxHost: e.OPENPROVIDER_MAIL_MX_HOST || 'mail.op-email.eu',
+      spf: e.OPENPROVIDER_MAIL_SPF || 'v=spf1 include:spf.op-email.eu ~all',
+    });
+  } else if (config.NODE_ENV !== 'production' && process.env.GREENMAIL_API_URL) {
+    // Local only: mirror mailboxes/passwords to the GreenMail test server so webmail sign-in works.
+    mailHost = new GreenMailDevHost(pool, process.env.GREENMAIL_API_URL, mailHostOpts);
+  } else {
+    if (config.NODE_ENV === 'production') {
+      console.warn('[mail] MAIL_PROVIDER is not set: Zoiko Mail is using the in-memory fake host');
+    }
+    mailHost = new FakeMailHost(mailHostOpts);
+  }
+  // Email <-> domain DNS link: writes go through DomainDnsService (history, undo, zone sync).
+  const mailDns = new MailDnsLinker({
+    list: (tenantId, domainId) => store.listDnsRecords(tenantId, domainId),
+    create: (actor, domainId, input) => domainDnsService.createDnsRecord(actor, domainId, input),
+    update: (actor, domainId, recordId, patch) => domainDnsService.updateDnsRecord(actor, domainId, recordId, patch),
+    remove: (actor, domainId, recordId) => domainDnsService.deleteDnsRecord(actor, domainId, recordId),
+  });
+  const mailService = new MailService(mailStore, store, mailHost, mailDns);
   const mailBilling = new MailBillingService(mailStore, store, paymentService, mailHost, {
     logger: console,
     invoices: invoiceService,

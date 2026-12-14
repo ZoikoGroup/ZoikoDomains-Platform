@@ -3,6 +3,7 @@ import {
   CreateMailAliasSchema,
   CreateMailboxSchema,
   CreateMailForwardSchema,
+  ApplyMailDnsSchema,
   EnableMailDomainSchema,
   SetMailboxPasswordSchema,
   UpdateMailboxSchema,
@@ -87,7 +88,7 @@ export function registerMailRoutes(app: FastifyInstance, deps: MailRouteDeps): v
       return { billing: await billing.updateSubscription(user, body) };
     });
   }
-  const actorOf = (u: AuthUser): MailActor => ({ tenantId: u.tenantId, userId: u.userId });
+  const actorOf = (u: AuthUser): MailActor => ({ tenantId: u.tenantId, userId: u.userId, email: u.email });
 
   app.get('/v1/mail/plans', async (_req, reply) => {
     reply.header('Cache-Control', 'public, max-age=60');
@@ -123,7 +124,20 @@ export function registerMailRoutes(app: FastifyInstance, deps: MailRouteDeps): v
   app.post('/v1/mail/domains', async (req, reply) => {
     const user = await requireSession(req);
     const body = EnableMailDomainSchema.parse(req.body);
-    return reply.status(201).send({ domain: await mail.enableDomain(actorOf(user), body.domainName) });
+    const replaceMx = (req.body as { replaceMx?: unknown } | undefined)?.replaceMx === true;
+    // Turns on email and sets up its DNS records in one step; dns tells the UI what happened.
+    return reply.status(201).send(await mail.enableDomainWithDns(actorOf(user), body.domainName, { replaceMx }));
+  });
+
+  app.post<{ Params: { id: string } }>('/v1/mail/domains/:id/dns/apply', async (req) => {
+    const user = await requireSession(req);
+    const body = ApplyMailDnsSchema.parse(req.body ?? {});
+    return mail.applyDns(actorOf(user), idSchema.parse(req.params.id), { replaceMx: body.replaceMx });
+  });
+
+  app.get<{ Params: { id: string } }>('/v1/mail/domains/:id/dns/check', async (req) => {
+    const user = await requireSession(req);
+    return mail.checkDns(actorOf(user), idSchema.parse(req.params.id));
   });
 
   app.get<{ Params: { id: string } }>('/v1/mail/domains/:id/dns', async (req) => {

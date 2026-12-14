@@ -10,6 +10,7 @@ import { Loader } from '@/components/ui/Loader';
 import { Input } from '@/components/ui/Input';
 import { PortalShell, usePortal } from '@/features/portal/PortalShell';
 import { DomainAddonsPanel } from '@/features/addons/DomainAddonsPanel';
+import { DomainEmailCard } from '@/features/email/DomainEmailCard';
 import { createQuote, updateDomainSettings } from '@/lib/domain-api';
 import {
   deleteManagedDomain,
@@ -417,6 +418,13 @@ function DomainDetailContent() {
               )}
             </ul>
           </div>
+
+          <DomainEmailCard
+            domainId={domain.domainId}
+            domainName={domain.nameALabel}
+            active={domain.lifecycleState === 'ACTIVE'}
+            notify={notify}
+          />
 
           {/* Ownership + Privacy + DNSSEC */}
           <div className="border-t border-[#eeeeee] pt-5 space-y-3">
