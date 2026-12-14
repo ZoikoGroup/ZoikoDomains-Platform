@@ -1,7 +1,7 @@
 # Zoiko Mail (built into ZoikoDomains, powered by Openprovider Email) — build plan
 
 Status: draft for review, updated 2026-12-10. Work happens on the local branch `feature/zoiko-mail` in the
-worktree `zoikomail-integration/` (never pushed).
+worktree `zoikomail/` (never pushed).
 
 Decisions taken:
 - Email is **part of ZoikoDomains**: same login, account, billing, DNS, admin panel and ZoikoDomains' UI design.

@@ -20,7 +20,7 @@ autoconfig) are set up automatically because ZoikoDomains already hosts the doma
 
 Read **AGENTS.md** in this folder first; it is the full rulebook. The essentials:
 
-1. Your workspace is this folder (`zoikomail-integration/`, git worktree, branch `feature/zoiko-mail`) only.
+1. Your workspace is this folder (`zoikomail/`, git worktree, branch `feature/zoiko-mail`) only.
    `f:\CodeSpace\zoikodomains\` outside this folder, `f:\CodeSpace\zoikomail\` and all other folders are off limits.
 2. Never push, never switch branches here, never touch remotes, git config or the `pre-push` hook.
 3. Never print or share secrets from `.env` or `frontend/.env.local`; never commit `.env*`.

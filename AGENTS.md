@@ -4,7 +4,7 @@ Read this whole file before doing anything.
 
 ## 1. What this folder is
 
-`zoikomail-integration/` is a **git worktree** of the ZoikoDomains repository on the local branch
+`zoikomail/` is a **git worktree** of the ZoikoDomains repository on the local branch
 **`feature/zoiko-mail`**. It is where we build **our own email service as part of ZoikoDomains**.
 
 - The main project folder `f:\CodeSpace\zoikodomains\` (branch `vigneshzoiko`) is the same repository checked out
@@ -28,7 +28,7 @@ settings, per-mailbox plans with recurring billing. Mail host: **`mail.zoikodoma
 
 ## 3. Hard rules
 
-1. **Stay inside `zoikomail-integration/`.** Do not read, edit, build, test or run git commands in
+1. **Stay inside `zoikomail/`.** Do not read, edit, build, test or run git commands in
    `f:\CodeSpace\zoikodomains\` outside this folder, in `f:\CodeSpace\zoikomail\`, or anywhere else in `f:\CodeSpace\`.
    Never `cd ..` out of this folder. Scope every search to this folder (a search from the parent finds every file twice).
 2. **Never push.** `feature/zoiko-mail` is local only; pushing it is blocked by a `pre-push` hook and a git setting.
