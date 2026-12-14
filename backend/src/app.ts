@@ -1060,6 +1060,7 @@ export function buildApp(
       .object({
         message: z.string().trim().min(1, 'Enter a message').max(1000),
         currentPath: z.string().max(200).optional(),
+        language: z.enum(['auto', 'en', 'hi', 'es', 'fr', 'ar', 'de', 'pt']).optional(),
         history: z
           .array(
             z.object({
@@ -1088,28 +1089,31 @@ export function buildApp(
     let introOffers: Parameters<typeof buildChatbotReply>[0]['introOffers'];
     let authenticated = false;
     let tenantIdForChat: string | undefined;
+    let userIdForChat: string | undefined;
     const token = readCookie(req, SESSION_COOKIE);
+    const introOffersPromise = adminStore
+      ? adminStore.listIntroOffers().catch(() => undefined)
+      : Promise.resolve(undefined);
+
     if (token) {
       try {
         const user = await authService.getSessionUser(token);
         if (user) {
           authenticated = true;
           tenantIdForChat = user.tenantId;
-          [domains, orders] = await Promise.all([
+          userIdForChat = user.userId;
+          [domains, orders, introOffers] = await Promise.all([
             service.listDomains(user.userId),
             service.listOrders(user.userId),
+            introOffersPromise,
           ]);
         }
       } catch {
         // Public visitors or expired cookies still receive full guidance.
       }
     }
-    if (adminStore) {
-      try {
-        introOffers = await adminStore.listIntroOffers();
-      } catch {
-        // Ignore if store unavailable
-      }
+    if (!introOffers) {
+      introOffers = await introOffersPromise;
     }
 
     // Live domain availability check when user asks about a specific domain or follows up with ".tld"
@@ -1228,6 +1232,7 @@ export function buildApp(
       message: body.message,
       currentPath: body.currentPath,
       authenticated,
+      language: body.language,
       domains,
       orders,
       introOffers,
@@ -1237,14 +1242,78 @@ export function buildApp(
       history: body.history,
     });
 
-    return enhanceChatbotReplyWithLlm({
+    const finalResponse = await enhanceChatbotReplyWithLlm({
       message: body.message,
       baseResponse,
       authenticated,
+      currentPath: body.currentPath,
+      language: body.language,
       domains,
       orders,
       history: body.history,
     });
+
+    const userMsgId = `u-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const assistantMsgId = `b-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    if (userIdForChat && opts.store) {
+      void opts.store
+        .appendChatbotMessages(userIdForChat, [
+          { id: userMsgId, role: 'user', text: body.message },
+          {
+            id: assistantMsgId,
+            role: 'assistant',
+            text: finalResponse.reply,
+            ...(finalResponse.action ? { action: finalResponse.action } : {}),
+          },
+        ])
+        .catch(() => undefined);
+    }
+
+    return {
+      ...finalResponse,
+      messageId: assistantMsgId,
+    };
+  });
+
+  app.get('/v1/support/chat/history', async (req) => {
+    const token = readCookie(req, SESSION_COOKIE);
+    if (!token || !opts.store) {
+      return { authenticated: false, messages: [], alerts: [] };
+    }
+    try {
+      const user = await authService.getSessionUser(token);
+      if (!user) return { authenticated: false, messages: [], alerts: [] };
+      const [messages, domains] = await Promise.all([
+        opts.store.listChatbotMessages(user.userId, 30),
+        service.listDomains(user.userId),
+      ]);
+      const now = Date.now();
+      const soonCutoff = now + 30 * 24 * 60 * 60 * 1000;
+      const alerts = domains
+        .filter((d) => d.expiresAt && new Date(d.expiresAt).getTime() > now && new Date(d.expiresAt).getTime() <= soonCutoff)
+        .slice(0, 3)
+        .map((d) => {
+          const days = Math.max(1, Math.ceil((new Date(d.expiresAt!).getTime() - now) / (24 * 60 * 60 * 1000)));
+          return `${d.nameULabel} expires in ${days} day${days === 1 ? '' : 's'}`;
+        });
+      return { authenticated: true, messages, alerts };
+    } catch {
+      return { authenticated: false, messages: [], alerts: [] };
+    }
+  });
+
+  app.delete('/v1/support/chat/history', async (req) => {
+    const token = readCookie(req, SESSION_COOKIE);
+    if (!token || !opts.store) return { ok: true };
+    try {
+      const user = await authService.getSessionUser(token);
+      if (user) {
+        await opts.store.clearChatbotMessages(user.userId);
+      }
+    } catch {
+      // Ignore
+    }
+    return { ok: true };
   });
 
   app.post('/v1/support/chat/feedback', async (req) => {
@@ -1254,6 +1323,21 @@ export function buildApp(
         helpful: z.boolean(),
       })
       .parse(req.body);
+    const token = readCookie(req, SESSION_COOKIE);
+    if (token && opts.store) {
+      try {
+        const user = await authService.getSessionUser(token);
+        if (user) {
+          await opts.store.updateChatbotFeedback(
+            user.userId,
+            body.messageId,
+            body.helpful ? 'up' : 'down',
+          );
+        }
+      } catch {
+        // Ignore
+      }
+    }
     req.log.info({ chatFeedback: body }, 'chatbot feedback recorded');
     return { ok: true };
   });

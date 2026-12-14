@@ -749,6 +749,30 @@ export interface Store {
 
   // Admin reports
   getAdminReports(days?: number): Promise<AdminReportsDto>;
+
+  // Saved chatbot history
+  listChatbotMessages(userId: string, limit?: number): Promise<ChatbotHistoryMessage[]>;
+  appendChatbotMessages(
+    userId: string,
+    entries: Array<{
+      id: string;
+      role: 'user' | 'assistant';
+      text: string;
+      action?: unknown;
+      feedback?: 'up' | 'down';
+    }>,
+  ): Promise<void>;
+  updateChatbotFeedback(userId: string, messageId: string, feedback: 'up' | 'down'): Promise<void>;
+  clearChatbotMessages(userId: string): Promise<void>;
+}
+
+export interface ChatbotHistoryMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  action?: unknown;
+  feedback?: 'up' | 'down';
+  createdAt: string;
 }
 
 export interface NewBulkJobInput {

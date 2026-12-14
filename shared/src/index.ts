@@ -2790,6 +2790,14 @@ export type ChatbotAction =
       nextValue: boolean;
     }
   | {
+      type: 'toggle_domain_setting';
+      setting: 'registrarLock' | 'privacyEnabled';
+      label: string;
+      domainId: string;
+      domainName: string;
+      nextValue: boolean;
+    }
+  | {
       type: 'open_ticket_form';
       label: string;
       suggestedSubject?: string;
@@ -2886,42 +2894,415 @@ const CHATBOT_DEFAULT_SUGGESTIONS = [
   'How do transfers and 60-day lock work?',
 ];
 
+const CHATBOT_CANONICAL_TERMS = [
+  // Domain & TLD terms
+  'domain',
+  'domains',
+  'extension',
+  'extensions',
+  'search',
+  'register',
+  'registration',
+  'purchase',
+  'price',
+  'pricing',
+  'cost',
+  'cheap',
+  'cheapest',
+  'premium',
+  'available',
+  'availability',
+  'suggest',
+  'suggestions',
+  'ideas',
+  'name',
+  'names',
+  'brand',
+  // DNS & Security
+  'records',
+  'record',
+  'cname',
+  'nameserver',
+  'nameservers',
+  'dnssec',
+  'whois',
+  'privacy',
+  'lock',
+  'unlock',
+  'registrar',
+  'security',
+  'protection',
+  'certificate',
+  'forwarding',
+  'redirect',
+  'subdomain',
+  'cloudflare',
+  'vercel',
+  'workspace',
+  'google',
+  'email',
+  'mail',
+  // Transfers & Renewals
+  'transfer',
+  'transfers',
+  'inbound',
+  'outbound',
+  'auth',
+  'code',
+  'icann',
+  'renewal',
+  'renewals',
+  'renew',
+  'expire',
+  'expiring',
+  'expiry',
+  'auto',
+  'autorenew',
+  'grace',
+  'redemption',
+  'enable',
+  'disable',
+  'toggle',
+  'status',
+  'manage',
+  'check',
+  'audit',
+  'health',
+  // Billing, Cart, Support, Account
+  'billing',
+  'order',
+  'orders',
+  'invoice',
+  'invoices',
+  'receipt',
+  'payment',
+  'payments',
+  'card',
+  'cards',
+  'refund',
+  'currency',
+  'currencies',
+  'convert',
+  'conversion',
+  'exchange',
+  'rate',
+  'rates',
+  'rupee',
+  'rupees',
+  'dollar',
+  'dollars',
+  'euro',
+  'euros',
+  'pound',
+  'pounds',
+  'cart',
+  'checkout',
+  'coupon',
+  'coupons',
+  'promo',
+  'discount',
+  'offer',
+  'offers',
+  'support',
+  'ticket',
+  'tickets',
+  'help',
+  'contact',
+  'account',
+  'profile',
+  'password',
+  'login',
+  'signin',
+  'signup',
+  'latest',
+  'recent',
+  'website',
+  'websites',
+  'connections',
+  'year',
+  'years',
+  // Zoiko Ecosystem & Group
+  'zoiko',
+  'zoikoid',
+  'zoikomail',
+  'zoikocloud',
+  'zoikogroup',
+  'zoikotech',
+  'zoikomobile',
+  'zoikoorbit',
+  'zoikotime',
+  'zoikosuite',
+  'zoikonex',
+  'zoikoshield',
+  'zoikoassure',
+  'zoikopal',
+  'zoikosema',
+  'zoikostream',
+  'zoikomeds',
+  'zoikosupply',
+  'ecosystem',
+  'subsidiaries',
+  'headquarters',
+  // Multilingual triggers
+  'namaste',
+  'kharidna',
+  'madad',
+  'hola',
+  'cuanto',
+  'precio',
+  'comprar',
+  'dominio',
+  'ayuda',
+  'factura',
+  'renovar',
+  'transferir',
+  'bonjour',
+  'salut',
+  'combien',
+  'acheter',
+  'domaine',
+  'aide',
+  'merci',
+  'renouveler',
+  'hallo',
+  'kaufen',
+  'hilfe',
+  'rechnung',
+  'quanto',
+  'ajuda',
+  'fatura',
+  'hello',
+  'morning',
+  'afternoon',
+  'evening',
+] as const;
+
+const CHATBOT_TERM_SET = new Set<string>(CHATBOT_CANONICAL_TERMS);
+const CHATBOT_PROTECTED_WORDS = new Set<string>([
+  'turn',
+  'view',
+  'free',
+  'open',
+  'show',
+  'what',
+  'when',
+  'where',
+  'which',
+  'with',
+  'from',
+  'that',
+  'this',
+  'your',
+  'have',
+  'does',
+  'will',
+  'work',
+  'works',
+  'days',
+  'make',
+  'find',
+  'give',
+  'take',
+  'want',
+  'need',
+  'some',
+  'more',
+  'many',
+  'much',
+  'here',
+  'there',
+  'they',
+  'them',
+  'then',
+  'than',
+  'just',
+  'only',
+  'also',
+  'very',
+  'good',
+  'best',
+  'like',
+  'know',
+  'tell',
+  'into',
+  'about',
+  'after',
+  'before',
+  'other',
+  'start',
+  'stop',
+]);
+
+function damerauLevenshtein(a: string, b: string): number {
+  const m = a.length;
+  const n = b.length;
+  const dp: number[][] = Array.from({ length: m + 1 }, () => new Array<number>(n + 1).fill(0));
+  for (let i = 0; i <= m; i++) dp[i]![0] = i;
+  for (let j = 0; j <= n; j++) dp[0]![j] = j;
+
+  for (let i = 1; i <= m; i++) {
+    for (let j = 1; j <= n; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      let val = Math.min(
+        dp[i - 1]![j]! + 1,
+        dp[i]![j - 1]! + 1,
+        dp[i - 1]![j - 1]! + cost,
+      );
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
+        val = Math.min(val, dp[i - 2]![j - 2]! + 1);
+      }
+      dp[i]![j] = val;
+    }
+  }
+  return dp[m]![n]!;
+}
+
+function fuzzyCorrectChatbotToken(token: string): string {
+  if (token.length < 4 || CHATBOT_TERM_SET.has(token) || CHATBOT_PROTECTED_WORDS.has(token)) {
+    return token;
+  }
+  const maxDist = token.length >= 7 ? 2 : 1;
+  let bestTerm = token;
+  let bestDist = maxDist + 1;
+
+  for (const term of CHATBOT_CANONICAL_TERMS) {
+    if (Math.abs(token.length - term.length) > maxDist) continue;
+    const dist = damerauLevenshtein(token, term);
+    if (dist > maxDist) continue;
+    if (dist === 2 && token[0] !== term[0]) continue;
+    if (
+      dist < bestDist ||
+      (dist === bestDist && Math.abs(token.length - term.length) < Math.abs(token.length - bestTerm.length))
+    ) {
+      bestDist = dist;
+      bestTerm = term;
+      if (dist === 1) break;
+    }
+  }
+  return bestTerm;
+}
+
 function normalizeChatbotQuery(raw: string): string {
-  return raw
+  const preNormalized = raw
     .toLowerCase()
     .replace(/\b(zoik|zoikp)\b/g, 'zoiko')
     .replace(/\bzoik(id|mail|cloud|group|tech|mobile|meds|time|suite|nex|shield|sema|stream|orbit|pal)\b/g, 'zoiko$1')
-    .replace(/\b(doamin|domian|doman)\b/g, 'domain')
-    .replace(/\b(tranfer|tansfer|transfr)\b/g, 'transfer')
-    .replace(/\b(renwal|reneval|renw)\b/g, 'renewal')
-    .replace(/\b(pricng|prcing)\b/g, 'pricing')
-    .replace(/\b(cupon|coupn|copon)\b/g, 'coupon')
-    .replace(/\b(invoce|invocie)\b/g, 'invoice');
+    .replace(/\b(dnss|dnsz)\b/g, 'dns')
+    .replace(/\b(tlds)\b/g, 'tld')
+    .replace(/\b(bui|byu|buiy)\b/g, 'buy')
+    .replace(/\b(renw)\b/g, 'renew');
+
+  return preNormalized
+    .split(/(\s+)/)
+    .map((part) => {
+      if (!part || /^\s+$/.test(part) || /[./@]/.test(part)) {
+        return part;
+      }
+      return part.replace(/[a-z]{4,}/g, (word) => fuzzyCorrectChatbotToken(word));
+    })
+    .join('');
 }
 
 export type ChatbotLanguage = 'en' | 'hi' | 'es' | 'fr' | 'ar' | 'de' | 'pt';
 
 export function detectChatbotLanguage(text: string): ChatbotLanguage {
-  if (/[\u0900-\u097F]/.test(text) || /\b(namaste|kaise|kya|kitna|kharidna|madad|hindi)\b/i.test(text)) {
+  if (
+    /[\u0900-\u097F]/.test(text) ||
+    /\b(namaste|kaise|kya|kitna|kharidna|madad|hindi|डोमेन|कीमत|बिलिंग)\b/i.test(text)
+  ) {
     return 'hi';
   }
   if (/[\u0600-\u06FF]/.test(text)) {
     return 'ar';
   }
-  if (/[¿¡]|\b(hola|cuanto|cuánto|precio|comprar|dominio|ayuda|gracias|espanol|español)\b/i.test(text)) {
+  if (
+    /[¿¡]|\b(hola|cuanto|cuánto|precio|comprar|dominio|ayuda|gracias|espanol|español|factura|renovar|transferir)\b/i.test(
+      text,
+    )
+  ) {
     return 'es';
   }
-  if (/\b(bonjour|salut|combien|acheter|domaine|aide|merci|francais|français)\b/i.test(text)) {
+  if (
+    /\b(bonjour|salut|combien|acheter|domaine|aide|merci|francais|français|facture|renouveler|transférer)\b/i.test(
+      text,
+    )
+  ) {
     return 'fr';
   }
-  if (/\b(hallo|guten tag|kaufen|wie viel|hilfe|danke|deutsch)\b/i.test(text)) {
+  if (/\b(hallo|guten tag|kaufen|wie viel|hilfe|danke|deutsch|rechnung|verlängern)\b/i.test(text)) {
     return 'de';
   }
-  if (/\b(ola|olá|quanto|comprar|ajuda|obrigado|obrigada|portugues|português)\b/i.test(text)) {
+  if (
+    /\b(ola|olá|quanto|comprar|domínio|ajuda|obrigado|obrigada|portugues|português|fatura|renovar)\b/i.test(
+      text,
+    )
+  ) {
     return 'pt';
   }
   return 'en';
 }
+
+type LocalizedTopicKey = 'buy' | 'dns' | 'transfers' | 'renewals' | 'billing' | 'coupons' | 'support';
+
+const LOCALIZED_TOPICS: Record<
+  Exclude<ChatbotLanguage, 'en'>,
+  Record<LocalizedTopicKey, string>
+> = {
+  hi: {
+    buy: `Zoiko Domains पर आप ${EXTENSIONS_CATALOG.length} एक्सटेंशन में डोमेन की उपलब्धता और कीमत देख सकते हैं, मुफ्त WHOIS प्राइवेसी चुन सकते हैं और सुरक्षित भुगतान कर सकते हैं।`,
+    dns: 'DNS & Security में आप A, AAAA, CNAME, MX, TXT, SRV, CAA रिकॉर्ड्स, नेमसर्वर, DNSSEC और Google Workspace या Vercel टेम्पलेट्स आसानी से सेट कर सकते हैं।',
+    transfers: 'इनबाउंड ट्रांसफर से आपके डोमेन में +1 साल जुड़ता है (अनलॉक और EPP कोड आवश्यक है)। आउटबाउंड ट्रांसफर के लिए Transfers पेज पर कोड देखें।',
+    renewals: 'आप 1+ साल के लिए मैन्युअल रिन्यू कर सकते हैं या Auto-Renew चालू कर सकते हैं। समाप्ति से 30, 7 और 1 दिन पहले रिमाइंडर भेजे जाते हैं।',
+    billing: 'Billing & Orders में आप ऑर्डर इतिहास देख सकते हैं, PDF चालान डाउनलोड कर सकते हैं, भुगतान कार्ड और टैक्स विवरण मैनेज कर सकते हैं।',
+    coupons: 'आप चेकआउट से पहले Your Cart में सक्रिय प्रोमो या कूपन कोड (प्रतिशत या निश्चित छूट) लागू कर सकते हैं।',
+    support: 'आप Help & Support पेज या यहीं चैट में सपोर्ट टिकट सबमिट कर सकते हैं।',
+  },
+  es: {
+    buy: `En Zoiko Domains puedes buscar disponibilidad en ${EXTENSIONS_CATALOG.length} extensiones, elegir de 1 a 10 años, añadir privacidad WHOIS gratis y pagar de forma segura.`,
+    dns: 'En DNS & Security puedes gestionar registros A, AAAA, CNAME, MX, TXT, SRV y CAA, servidores de nombres, DNSSEC y plantillas de Google Workspace o Vercel.',
+    transfers: 'Las transferencias entrantes añaden +1 año al dominio (requiere desbloqueo y código EPP). Puedes iniciar o gestionar transferencias en la página Transfers.',
+    renewals: 'Puedes renovar manualmente por 1 o más años o activar Auto-Renew. Enviamos recordatorios 30, 7 y 1 día antes del vencimiento.',
+    billing: 'En Billing & Orders puedes ver tu historial de pedidos, descargar facturas en PDF, gestionar tarjetas guardadas y añadir tu NIF/VAT.',
+    coupons: 'Puedes aplicar códigos promocionales o cupones activos (descuento porcentual o fijo) en Tu Carrito antes de pagar.',
+    support: 'Puedes enviar un ticket de soporte desde Help & Support o directamente desde este chat.',
+  },
+  fr: {
+    buy: `Sur Zoiko Domains, vous pouvez vérifier la disponibilité sur ${EXTENSIONS_CATALOG.length} extensions, choisir une durée de 1 à 10 ans, activer la confidentialité WHOIS gratuite et payer en toute sécurité.`,
+    dns: 'Dans DNS & Security, gérez vos enregistrements A, AAAA, CNAME, MX, TXT, SRV et CAA, serveurs de noms, DNSSEC et modèles Google Workspace ou Vercel.',
+    transfers: 'Les transferts entrants ajoutent +1 an à votre domaine (déverrouillage et code EPP requis). Gérez vos transferts sur la page Transfers.',
+    renewals: 'Vous pouvez renouveler manuellement pour 1 an ou plus, ou activer Auto-Renew. Des rappels sont envoyés 30, 7 et 1 jour avant expiration.',
+    billing: 'Dans Billing & Orders, consultez vos commandes, téléchargez vos factures PDF et gérez vos moyens de paiement ou informations fiscales.',
+    coupons: 'Vous pouvez appliquer un code promo ou coupon actif dans Votre Panier avant le paiement.',
+    support: 'Vous pouvez créer un ticket d’assistance sur la page Help & Support ou directement ici.',
+  },
+  ar: {
+    buy: `في Zoiko Domains يمكنك البحث عن توفر النطاقات عبر ${EXTENSIONS_CATALOG.length} امتداداً، واختيار مدة من 1 إلى 10 سنوات مع خصوصية WHOIS مجانية ودفع آمن.`,
+    dns: 'في صفحة DNS & Security يمكنك إدارة سجلات A وAAAA وCNAME وMX وTXT وSRV وCAA وخوادم الأسماء وDNSSEC وقوالب الإعداد السريع.',
+    transfers: 'تضيف عمليات النقل الواردة سنة إضافية لنطاقك (يتطلب إلغاء القفل ورمز EPP). يمكنك إدارة النقل من صفحة Transfers.',
+    renewals: 'يمكنك التجديد يدوياً لسنة أو أكثر أو تفعيل التجديد التلقائي (Auto-Renew). نرسل تذكيرات قبل الانتهاء بـ 30 و7 و1 يوم.',
+    billing: 'في صفحة Billing & Orders يمكنك عرض سجل الطلبات، وتنزيل فواتير PDF، وإدارة بطاقات الدفع والبيانات الضريبية.',
+    coupons: 'يمكنك تطبيق رموز الخصم أو الكوبونات الفعالة في سلة التسوق قبل إتمام الدفع.',
+    support: 'يمكنك إرسال تذكرة دعم عبر صفحة Help & Support أو مباشرة من داخل هذه المحادثة.',
+  },
+  de: {
+    buy: `Bei Zoiko Domains können Sie die Verfügbarkeit für ${EXTENSIONS_CATALOG.length} Endungen prüfen, 1–10 Jahre wählen, kostenlosen WHOIS-Schutz nutzen und sicher bezahlen.`,
+    dns: 'Unter DNS & Security verwalten Sie A-, AAAA-, CNAME-, MX-, TXT-, SRV- und CAA-Einträge, Nameserver, DNSSEC sowie 1-Klick-Vorlagen.',
+    transfers: 'Eingehende Transfers verlängern Ihre Domain um +1 Jahr (Entsperrung & EPP-Code erforderlich). Alle Transfers finden Sie auf der Transfers-Seite.',
+    renewals: 'Sie können manuell verlängern oder Auto-Renew aktivieren. Erinnerungen werden 30, 7 und 1 Tag vor Ablauf gesendet.',
+    billing: 'Unter Billing & Orders sehen Sie Ihre Bestellungen, laden PDF-Rechnungen herunter und verwalten Zahlungsmethoden sowie Steuerdaten.',
+    coupons: 'Aktive Gutscheine oder Rabattcodes können direkt im Warenkorb vor dem Bezahlen eingelöst werden.',
+    support: 'Sie können ein Support-Ticket über Help & Support oder direkt hier im Chat erstellen.',
+  },
+  pt: {
+    buy: `Na Zoiko Domains você pode pesquisar disponibilidade em ${EXTENSIONS_CATALOG.length} extensões, escolher de 1 a 10 anos, ativar privacidade WHOIS gratuita e pagar com segurança.`,
+    dns: 'Em DNS & Security você gerencia registros A, AAAA, CNAME, MX, TXT, SRV e CAA, nameservers, DNSSEC e modelos rápidos.',
+    transfers: 'Transferências de entrada adicionam +1 ano ao domínio (desbloqueio e código EPP necessários). Gerencie tudo na página Transfers.',
+    renewals: 'Você pode renovar manualmente por 1 ou mais anos ou ativar o Auto-Renew. Enviamos avisos 30, 7 e 1 dia antes do vencimento.',
+    billing: 'Em Billing & Orders você acessa o histórico de pedidos, baixa faturas em PDF e gerencia cartões e dados fiscais.',
+    coupons: 'Você pode aplicar cupons ou códigos promocionais ativos no Carrinho antes de finalizar a compra.',
+    support: 'Você pode abrir um chamado de suporte na página Help & Support ou diretamente por este chat.',
+  },
+};
 
 const LOCALIZED_GREETINGS: Record<Exclude<ChatbotLanguage, 'en'>, string> = {
   hi: 'नमस्ते! आज मैं आपकी क्या मदद कर सकता हूँ? आप मुझसे डोमेन खरीदने, कीमत, DNS, ट्रांसफर, रिन्यूअल या बिलिंग के बारे में पूछ सकते हैं।',
@@ -2963,10 +3344,80 @@ export function generateDomainIdeaCandidates(message: string): string[] {
   return Array.from(new Set(candidates)).slice(0, 5);
 }
 
+function resolveCurrencyToken(token: string): DisplayCurrency | null {
+  const t = token.trim().toLowerCase();
+  if (t === 'usd' || t === '$' || t === 'dollar' || t === 'dollars') return 'USD';
+  if (t === 'inr' || t === '₹' || t === 'rs' || t === 'rupee' || t === 'rupees') return 'INR';
+  if (t === 'eur' || t === '€' || t === 'euro' || t === 'euros') return 'EUR';
+  if (t === 'gbp' || t === '£' || t === 'pound' || t === 'pounds') return 'GBP';
+  if (t === 'cad' || t === 'ca$') return 'CAD';
+  if (t === 'aud' || t === 'a$') return 'AUD';
+  return null;
+}
+
+function parseChatbotCurrencyConversion(text: string): {
+  from: DisplayCurrency;
+  to: DisplayCurrency;
+  formattedFrom: string;
+  formattedTo: string;
+  unitRateText: string;
+} | null {
+  const symMatch = text.match(
+    /(ca\$|a\$|\$|₹|€|£)\s*(\d+(?:[.,]\d+)?)\s*(?:to|in|into|=|as)\s*(usd|inr|eur|gbp|cad|aud|dollars?|rupees?|euros?|pounds?)\b/i,
+  );
+  const wordMatch = text.match(
+    /\b(\d+(?:[.,]\d+)?)\s*(usd|inr|eur|gbp|cad|aud|dollars?|rupees?|euros?|pounds?|rs)\s*(?:to|in|into|=|as)\s*(usd|inr|eur|gbp|cad|aud|dollars?|rupees?|euros?|pounds?|rs)\b/i,
+  );
+
+  let amount = 0;
+  let from: DisplayCurrency | null = null;
+  let to: DisplayCurrency | null = null;
+
+  if (symMatch) {
+    amount = Number.parseFloat(symMatch[2]!.replace(',', '.'));
+    from = resolveCurrencyToken(symMatch[1]!);
+    to = resolveCurrencyToken(symMatch[3]!);
+  } else if (wordMatch) {
+    amount = Number.parseFloat(wordMatch[1]!.replace(',', '.'));
+    from = resolveCurrencyToken(wordMatch[2]!);
+    to = resolveCurrencyToken(wordMatch[3]!);
+  }
+
+  if (!from || !to || !Number.isFinite(amount) || amount <= 0) {
+    return null;
+  }
+
+  const fromRate = USD_DISPLAY_RATES[from] ?? 1;
+  const toRate = USD_DISPLAY_RATES[to] ?? 1;
+  const converted = (amount / fromRate) * toRate;
+  const unitRate = toRate / fromRate;
+
+  return {
+    from,
+    to,
+    formattedFrom: formatMoneyMinor(Math.round(amount * 100), from),
+    formattedTo: formatMoneyMinor(Math.round(converted * 100), to),
+    unitRateText: `1 ${from} = ${unitRate >= 10 ? unitRate.toFixed(2) : unitRate.toFixed(4)} ${to}`,
+  };
+}
+
+function extractChatbotTargetCurrency(q: string): DisplayCurrency | null {
+  const m = q.match(
+    /\b(?:in|to|into|about)\s+(usd|inr|eur|gbp|cad|aud|dollars?|rupees?|euros?|pounds?)\b/i,
+  );
+  if (m) return resolveCurrencyToken(m[1]!);
+  const trimmed = q.replace(/[?!.,]/g, '').trim();
+  if (/^(usd|inr|eur|gbp|cad|aud|dollars?|rupees?|euros?|pounds?)$/i.test(trimmed)) {
+    return resolveCurrencyToken(trimmed);
+  }
+  return null;
+}
+
 export function buildChatbotReply(input: {
   message: string;
   currentPath?: string;
   authenticated?: boolean;
+  language?: ChatbotLanguage | 'auto';
   domains?: ChatbotDomainSummary[];
   orders?: OrderDto[];
   introOffers?: IntroOfferDto[];
@@ -2976,13 +3427,18 @@ export function buildChatbotReply(input: {
   history?: Array<{ role: 'user' | 'assistant'; text: string }>;
 }): ChatbotResponseDto {
   const raw = input.message.trim();
-  const lang = detectChatbotLanguage(raw);
   const q = normalizeChatbotQuery(raw);
+  const lang: ChatbotLanguage =
+    input.language && input.language !== 'auto'
+      ? input.language
+      : detectChatbotLanguage(q);
   const authenticated = input.authenticated ?? true;
   const currentPath = input.currentPath ?? '';
   let domainMention = extractChatbotDomainCandidate(q);
-  const tldMention = extractChatbotTldMention(q);
+  let tldMention = extractChatbotTldMention(q);
   const history = input.history ?? [];
+  const targetCurrency = extractChatbotTargetCurrency(q);
+  let isCurrencyFollowUp = false;
 
   // Follow-up memory: if user asks "what about .io?" or "how much to renew it?" without repeating domain/label
   if (!domainMention && tldMention && /\b(what about|how about|try|instead|check)\b/.test(q)) {
@@ -2994,6 +3450,15 @@ export function buildChatbotReply(input: {
           domainMention = `${sld}${tldMention.tld}`;
           break;
         }
+      }
+    }
+  } else if (!domainMention && !tldMention && targetCurrency && q.split(/\s+/).length <= 6) {
+    for (let i = history.length - 1; i >= 0; i--) {
+      const prevTld = extractChatbotTldMention(history[i]!.text.toLowerCase());
+      if (prevTld) {
+        tldMention = prevTld;
+        isCurrencyFollowUp = true;
+        break;
       }
     }
   } else if (!domainMention && !tldMention && /\b(it|that domain|same|renew it|transfer it|price)\b/.test(q) && q.split(/\s+/).length <= 7) {
@@ -3147,6 +3612,51 @@ export function buildChatbotReply(input: {
         autoRedirect: false,
       },
       suggestions: ['View all orders', 'Check renewals', 'Create support ticket'],
+    });
+  }
+
+  if (
+    ownedDomain &&
+    ownedDomain.domainId &&
+    /\b(lock|unlock|registrar lock|transfer lock)\b/.test(q) &&
+    /\b(enable|turn on|lock|disable|turn off|unlock)\b/.test(q)
+  ) {
+    const wantsUnlock = /\b(unlock|disable|turn off)\b/.test(q);
+    const nextValue = !wantsUnlock;
+    return makeChatbotResult({
+      reply: `Ready to ${nextValue ? 'lock' : 'unlock'} ${ownedDomain.nameULabel}. Click below to update Registrar Lock right now.`,
+      action: {
+        type: 'toggle_domain_setting',
+        setting: 'registrarLock',
+        label: nextValue ? `Lock ${ownedDomain.nameULabel}` : `Unlock ${ownedDomain.nameULabel}`,
+        domainId: ownedDomain.domainId,
+        domainName: ownedDomain.nameULabel,
+        nextValue,
+      },
+      suggestions: ['View my domains', 'Transfer out', 'Manage DNS records'],
+    });
+  }
+
+  if (
+    ownedDomain &&
+    ownedDomain.domainId &&
+    /\b(privacy|whois privacy|whois)\b/.test(q) &&
+    /\b(enable|turn on|activate|start|disable|turn off|stop|toggle)\b/.test(q)
+  ) {
+    const wantsOff = /\b(disable|turn off|stop)\b/.test(q);
+    const wantsOn = /\b(enable|turn on|activate|start)\b/.test(q);
+    const nextValue = wantsOff ? false : wantsOn ? true : !ownedDomain.privacyEnabled;
+    return makeChatbotResult({
+      reply: `Ready to ${nextValue ? 'enable' : 'disable'} free WHOIS Privacy for ${ownedDomain.nameULabel}. Click below to apply it right now.`,
+      action: {
+        type: 'toggle_domain_setting',
+        setting: 'privacyEnabled',
+        label: `${nextValue ? 'Enable' : 'Disable'} WHOIS Privacy`,
+        domainId: ownedDomain.domainId,
+        domainName: ownedDomain.nameULabel,
+        nextValue,
+      },
+      suggestions: ['View my domains', 'Manage DNS records'],
     });
   }
 
@@ -3555,18 +4065,66 @@ export function buildChatbotReply(input: {
     });
   }
 
+  const conversion = parseChatbotCurrencyConversion(raw) ?? parseChatbotCurrencyConversion(q);
+  if (conversion) {
+    return makeChatbotResult({
+      reply: `${conversion.formattedFrom} (${conversion.from}) is approximately ${conversion.formattedTo} (${conversion.to}) at our display rate (${conversion.unitRateText}). Note: you can browse prices in ${DISPLAY_CURRENCIES.join(', ')}, while card checkout settles in USD via Stripe.`,
+      ...(authenticated
+        ? {
+            action: {
+              type: 'navigate' as const,
+              label: 'Open Currency Settings',
+              href: '/account',
+              autoRedirect: false,
+            },
+          }
+        : {}),
+      suggestions: ['How much is .com in INR?', 'What currencies do you support?', 'How do I buy a domain?'],
+    });
+  }
+
+  if (!tldMention && targetCurrency && targetCurrency !== 'USD' && q.split(/\s+/).length <= 6 && history.length > 0) {
+    for (let i = history.length - 1; i >= 0; i--) {
+      const priceMatch = history[i]!.text.match(/\$(\d+(?:\.\d{1,2})?)/);
+      if (priceMatch) {
+        const usdMinor = Math.round(Number.parseFloat(priceMatch[1]!) * 100);
+        if (usdMinor > 0) {
+          const converted = formatDisplayMoneyMinor(usdMinor, 'USD', targetCurrency);
+          return makeChatbotResult({
+            reply: `${formatChatbotUsd(usdMinor)} (USD) is approximately ${converted} (${targetCurrency}) at our display rate (1 USD = ${USD_DISPLAY_RATES[targetCurrency]} ${targetCurrency}).`,
+            ...(authenticated
+              ? {
+                  action: {
+                    type: 'navigate' as const,
+                    label: 'Open Currency Settings',
+                    href: '/account',
+                    autoRedirect: false,
+                  },
+                }
+              : {}),
+            suggestions: ['How much is .com in INR?', 'Open Cart', 'How do I buy a domain?'],
+          });
+        }
+      }
+    }
+  }
+
   if (tldMention && !domainMention) {
     const intro = activeOffers.find((o) => o.tld.toLowerCase() === tldMention.tld.toLowerCase());
+    const fmtPrice = (minor: number) =>
+      targetCurrency && targetCurrency !== 'USD'
+        ? `${formatDisplayMoneyMinor(minor, 'USD', targetCurrency)} (~${formatChatbotUsd(minor)})`
+        : formatChatbotUsd(minor);
     const introText = intro
-      ? ` Active intro offer: ${formatChatbotUsd(intro.firstYearMinor)} for year 1 (min ${intro.minYears} yrs).`
+      ? ` Active intro offer: ${fmtPrice(intro.firstYearMinor)} for year 1 (min ${intro.minYears} yrs).`
       : '';
     return makeChatbotResult({
-      reply: `${tldMention.tld} (${tldMention.category}): Registration starts at ${formatChatbotUsd(tldMention.registrationMinor)} (${tldMention.registrationTerm}), renewal is ${formatChatbotUsd(tldMention.renewalMinor)}/yr, and transfer is ${formatChatbotUsd(tldMention.transferMinor)}. Minimum term: ${tldMention.minYears} year${tldMention.minYears === 1 ? '' : 's'}. ${tldMention.requirementSummary}${introText} Taking you to Domain Search so you can search a ${tldMention.tld} name.`,
+      reply: `${tldMention.tld} (${tldMention.category}): Registration starts at ${fmtPrice(tldMention.registrationMinor)} (${tldMention.registrationTerm}), renewal is ${fmtPrice(tldMention.renewalMinor)}/yr, and transfer is ${fmtPrice(tldMention.transferMinor)}. Minimum term: ${tldMention.minYears} year${tldMention.minYears === 1 ? '' : 's'}. ${tldMention.requirementSummary}${introText}${isCurrencyFollowUp ? '' : ` Taking you to Domain Search so you can search a ${tldMention.tld} name.`}`,
       action: {
         type: 'navigate',
         label: `Search ${tldMention.tld} domains`,
         href: `/domains/search?q=${encodeURIComponent(tldMention.tld)}`,
-        autoRedirect: true,
+        autoRedirect: !isCurrencyFollowUp && !targetCurrency,
       },
       suggestions: ['What extensions do you support?', 'How do coupons work?', 'Free WHOIS privacy?'],
     });
@@ -3648,16 +4206,19 @@ export function buildChatbotReply(input: {
   }
 
   if (
-    /\b(buy|purchase|register|search|find|check availability|get a domain|new domain|price|pricing|cost|how to buy|premium)\b/.test(
+    /\b(buy|purchase|register|search|find|check availability|get a domain|new domain|price|pricing|cost|how to buy|premium|comprar|acheter|kaufen|شراء|डोमेन|खरीदना|कीमत|سعر)\b/i.test(
       q,
     )
   ) {
     const href = domainMention
       ? `/domains/search?q=${encodeURIComponent(domainMention)}`
       : '/domains/search';
-    const reply = domainMention
-      ? `Let's check live availability and pricing for ${domainMention}. Taking you to Domain Search now — select your term, choose free WHOIS privacy, and check out.`
-      : `Zoiko Domains lets you search live availability across ${EXTENSIONS_CATALOG.length} extensions, choose 1–10 year terms, add free WHOIS privacy, apply coupons, and pay securely. Taking you to Domain Search now!`;
+    const reply =
+      lang !== 'en'
+        ? LOCALIZED_TOPICS[lang].buy
+        : domainMention
+          ? `Let's check live availability and pricing for ${domainMention}. Taking you to Domain Search now — select your term, choose free WHOIS privacy, and check out.`
+          : `Zoiko Domains lets you search live availability across ${EXTENSIONS_CATALOG.length} extensions, choose 1–10 year terms, add free WHOIS privacy, apply coupons, and pay securely. Taking you to Domain Search now!`;
     return makeChatbotResult({
       reply,
       action: {
@@ -3670,10 +4231,12 @@ export function buildChatbotReply(input: {
     });
   }
 
-  if (/\b(coupons?|promos?|promo codes?|discounts?)\b/.test(q)) {
+  if (/\b(coupons?|promos?|promo codes?|discounts?|cupón|cupon|descuento|rabatt|خصم|कूपन)\b/i.test(q)) {
     return makeChatbotResult({
       reply:
-        'You can apply active promo or coupon codes in Your Cart before checkout. Zoiko Domains supports both percentage discounts (e.g. 15% off) and fixed-amount discounts, with automatic validation for expiry dates, minimum order totals, and eligible extensions. One coupon can be applied per order. Taking you to Your Cart now.',
+        lang !== 'en'
+          ? LOCALIZED_TOPICS[lang].coupons
+          : 'You can apply active promo or coupon codes in Your Cart before checkout. Zoiko Domains supports both percentage discounts (e.g. 15% off) and fixed-amount discounts, with automatic validation for expiry dates, minimum order totals, and eligible extensions. One coupon can be applied per order. Taking you to Your Cart now.',
       action: {
         type: 'navigate',
         label: 'Open Cart to Apply Coupon',
@@ -3698,7 +4261,7 @@ export function buildChatbotReply(input: {
     });
   }
 
-  if (/\b(renew|renewal|renewals|expire|expiring|expired|auto-renew|autorenew|restore|grace|redemption)\b/.test(q)) {
+  if (/\b(renew|renewal|renewals|expire|expiring|expired|auto-renew|autorenew|restore|grace|redemption|renovar|renouveler|verlängern|تجديد|रिन्यू)\b/i.test(q)) {
     const now = Date.now();
     const soon = domains.filter((d) => {
       if (!d.expiresAt) return false;
@@ -3712,7 +4275,10 @@ export function buildChatbotReply(input: {
           : ` All ${domains.length} of your domains are active with none expiring in the next 30 days.`
         : '';
     return makeChatbotResult({
-      reply: `You can renew manually for 1+ years, toggle auto-renew (runs ~14 days before expiry), or restore expired domains during the grace/redemption period (typically 30 days grace + 30 days redemption). We also send reminders 30, 7, and 1 day before expiry.${personalNote} Taking you to Renewals now.`,
+      reply:
+        lang !== 'en'
+          ? LOCALIZED_TOPICS[lang].renewals
+          : `You can renew manually for 1+ years, toggle auto-renew (runs ~14 days before expiry), or restore expired domains during the grace/redemption period (typically 30 days grace + 30 days redemption). We also send reminders 30, 7, and 1 day before expiry.${personalNote} Taking you to Renewals now.`,
       action: {
         type: 'navigate',
         label: 'Open Renewals',
@@ -3737,10 +4303,12 @@ export function buildChatbotReply(input: {
     });
   }
 
-  if (/\b(transfers?|epp|auth codes?|authcodes?|move domain|60-day|unlock)\b/.test(q)) {
+  if (/\b(transfers?|epp|auth codes?|authcodes?|move domain|60-day|unlock|transferir|transférer|نقل|ट्रांसफर)\b/i.test(q)) {
     return makeChatbotResult({
       reply:
-        'Inbound transfers add +1 year to your domain and require the domain to be unlocked with an EPP auth code. Outbound transfers require unlocking the domain, passing step-up verification, and viewing the auth code on the Transfers page (ICANN enforces a 60-day transfer lock after new registrations or owner changes). Taking you to Transfers now.',
+        lang !== 'en'
+          ? LOCALIZED_TOPICS[lang].transfers
+          : 'Inbound transfers add +1 year to your domain and require the domain to be unlocked with an EPP auth code. Outbound transfers require unlocking the domain, passing step-up verification, and viewing the auth code on the Transfers page (ICANN enforces a 60-day transfer lock after new registrations or owner changes). Taking you to Transfers now.',
       action: {
         type: 'navigate',
         label: 'Open Transfers',
@@ -3783,7 +4351,9 @@ export function buildChatbotReply(input: {
             : '/dns-security';
     return makeChatbotResult({
       reply:
-        'In DNS & Security, you can manage A, AAAA, CNAME, MX, TXT, SRV, CAA, and NS records with validation and TTL control, switch between Zoiko and custom nameservers, create child nameservers (glue), enable DNSSEC, or roll back past DNS changes. Taking you there now.',
+        lang !== 'en'
+          ? LOCALIZED_TOPICS[lang].dns
+          : 'In DNS & Security, you can manage A, AAAA, CNAME, MX, TXT, SRV, CAA, and NS records with validation and TTL control, switch between Zoiko and custom nameservers, create child nameservers (glue), enable DNSSEC, or roll back past DNS changes. Taking you there now.',
       action: {
         type: 'navigate',
         label: 'Open DNS & Security',
@@ -3794,7 +4364,7 @@ export function buildChatbotReply(input: {
     });
   }
 
-  if (/\b(billing|orders?|invoices?|receipts?|cards?|payments?|refunds?|tax|vat|gst)\b/.test(q)) {
+  if (/\b(billing|orders?|invoices?|receipts?|cards?|payments?|refunds?|tax|vat|gst|factura|facture|fatura|rechnung|فواتير|فاتورة|बिलिंग|चालान)\b/i.test(q)) {
     const href = /\b(cards?|payment methods?)\b/.test(q)
       ? '/billing/orders?tab=payment-methods'
       : /\b(refunds?)\b/.test(q)
@@ -3807,7 +4377,10 @@ export function buildChatbotReply(input: {
         ? ` You have ${orders.length} order${orders.length === 1 ? '' : 's'} on file (latest: ${orders[0]!.fulfillmentState}).`
         : '';
     return makeChatbotResult({
-      reply: `In Billing & Orders, you can view order history, download numbered PDF invoices, manage saved payment cards for auto-renew, add VAT/GST tax IDs, and request refunds.${orderNote} Taking you there now.`,
+      reply:
+        lang !== 'en'
+          ? LOCALIZED_TOPICS[lang].billing
+          : `In Billing & Orders, you can view order history, download numbered PDF invoices, manage saved payment cards for auto-renew, add VAT/GST tax IDs, and request refunds.${orderNote} Taking you there now.`,
       action: {
         type: 'navigate',
         label: 'Open Billing & Orders',
@@ -3840,10 +4413,65 @@ export function buildChatbotReply(input: {
     });
   }
 
+  if (/\b(audit|domain health|security check|security score|portfolio check|expiring soon)\b/.test(q)) {
+    if (!authenticated) {
+      return makeChatbotResult({
+        reply: 'Please login first to run a live security and expiry audit on your domains.',
+        action: { type: 'navigate', label: 'Login', href: '/login', autoRedirect: false },
+        suggestions: ['How do I buy a domain?', 'Is WHOIS privacy free?'],
+      });
+    }
+    if (domains.length === 0) {
+      return makeChatbotResult({
+        reply: 'You do not have any registered domains in your workspace yet. Search for a domain to register one with free CORE security and WHOIS privacy.',
+        action: { type: 'navigate', label: 'Search Domains', href: '/domains/search', autoRedirect: false },
+        suggestions: ['How do I buy a domain?', 'What extensions do you support?'],
+      });
+    }
+    const unlocked = domains.filter((d) => !d.registrarLock).map((d) => d.nameULabel);
+    const noPrivacy = domains.filter((d) => !d.privacyEnabled).map((d) => d.nameULabel);
+    const noDnssec = domains.filter((d) => !d.dnssecEnabled).map((d) => d.nameULabel);
+    const noAuto = domains.filter((d) => !d.autoRenew).map((d) => d.nameULabel);
+    const soonCutoff = Date.now() + 30 * 24 * 60 * 60 * 1000;
+    const expiringSoon = domains
+      .filter((d) => d.expiresAt && new Date(d.expiresAt).getTime() <= soonCutoff)
+      .map((d) => d.nameULabel);
+
+    const issues: string[] = [];
+    if (expiringSoon.length > 0) issues.push(`**Expiring within 30 days:** ${expiringSoon.join(', ')}`);
+    if (unlocked.length > 0) issues.push(`**Transfer Lock OFF:** ${unlocked.join(', ')}`);
+    if (noPrivacy.length > 0) issues.push(`**WHOIS Privacy OFF:** ${noPrivacy.join(', ')}`);
+    if (noDnssec.length > 0) issues.push(`**DNSSEC OFF:** ${noDnssec.join(', ')}`);
+    if (noAuto.length > 0) issues.push(`**Auto-Renew OFF:** ${noAuto.join(', ')}`);
+
+    const summary =
+      issues.length === 0
+        ? `**Domain Health Audit (${domains.length} domain${domains.length === 1 ? '' : 's'}): 100% Protected** — All domains have Registrar Lock, WHOIS Privacy, DNSSEC, and Auto-Renew enabled with none expiring in the next 30 days.`
+        : `**Domain Health Audit (${domains.length} domain${domains.length === 1 ? '' : 's'}):**\n- ${issues.join('\n- ')}`;
+
+    return makeChatbotResult({
+      reply: summary,
+      action: {
+        type: 'navigate',
+        label: 'Open My Domains',
+        href: '/domains',
+        autoRedirect: false,
+      },
+      suggestions: ['View my domains', 'Check renewals', 'Manage DNS records'],
+    });
+  }
+
   if (/\b(my domain|my domains|domain list|manage domain|how many domains|overview|dashboard)\b/.test(q)) {
+    const namesSample =
+      domains.length > 0
+        ? ` (${domains
+            .slice(0, 5)
+            .map((d) => d.nameULabel)
+            .join(', ')}${domains.length > 5 ? ', …' : ''})`
+        : '';
     const countText =
       input.domains !== undefined
-        ? ` You currently have ${domains.length} domain${domains.length === 1 ? '' : 's'} in your workspace.`
+        ? ` You currently have ${domains.length} domain${domains.length === 1 ? '' : 's'} in your workspace${namesSample}.`
         : '';
     return makeChatbotResult({
       reply: `You can view all of your registered domains, expiry dates, auto-renew status, and lock/DNSSEC settings on the My Domains page.${countText} Taking you there now.`,
@@ -3940,10 +4568,12 @@ export function buildChatbotReply(input: {
     });
   }
 
-  if (/\b(human|agent|ticket|support|help|talk to someone)\b/.test(q)) {
+  if (/\b(human|agent|ticket|support|help|talk to someone|ayuda|aide|hilfe|ajuda|مساعدة|मदद)\b/i.test(q)) {
     return makeChatbotResult({
       reply:
-        'You can submit a support ticket and track replies directly from our Help & Support page. Taking you to Contact Support now.',
+        lang !== 'en'
+          ? LOCALIZED_TOPICS[lang].support
+          : 'You can submit a support ticket and track replies directly from our Help & Support page. Taking you to Contact Support now.',
       action: {
         type: 'navigate',
         label: 'Contact Support',
@@ -3970,7 +4600,7 @@ export function buildChatbotReply(input: {
   return makeChatbotResult({
     reply:
       lang === 'en'
-        ? `Zoiko Domains lets you search and register ${EXTENSIONS_CATALOG.length} extensions with free CORE protection and WHOIS privacy, manage DNS & one-click templates, set up URL/email forwarding, handle transfers & renewals, run bulk tools, download PDF invoices, and secure your account with 2FA. Ask me about any feature or extension — or browse our Help Guides below.`
+        ? `I'm focused on helping with the Zoiko Domains website — including searching and registering ${EXTENSIONS_CATALOG.length} extensions with free CORE protection and WHOIS privacy, DNS & email setup, transfers, renewals, currency conversion, PDF invoices, and 2FA security. Ask me about any Zoiko Domains feature or browse our Help Guides below.`
         : LOCALIZED_FALLBACKS[lang],
     action: {
       type: 'navigate',

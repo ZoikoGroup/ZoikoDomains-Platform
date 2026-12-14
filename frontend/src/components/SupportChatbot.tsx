@@ -3,17 +3,22 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import {
+  AlertTriangle,
   ArrowRight,
   Check,
+  Copy,
   MessageCircle,
   Mic,
   MicOff,
   RotateCcw,
   Send,
   ShoppingCart,
+  Sparkles,
   ThumbsDown,
   ThumbsUp,
   Ticket,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import { buildChatbotReply, type ChatbotAction } from '@zoiko/shared';
@@ -56,6 +61,64 @@ const WELCOME_MESSAGE: ChatMessage = {
   text: 'Hi! How may I help you today? Ask me anything about buying a domain, DNS setup, transfers, renewals, or billing, and I will guide you or take you straight to the right page.',
 };
 
+const SLASH_COMMANDS = [
+  { cmd: '/search', desc: 'Find & register domains', query: 'How do I buy a domain?' },
+  { cmd: '/audit', desc: 'Run domain health & security check', query: 'Audit my domains' },
+  { cmd: '/dns', desc: 'DNS records & templates', query: 'Set up DNS or email' },
+  { cmd: '/transfers', desc: 'Transfer domains & EPP auth code', query: 'How do transfers work?' },
+  { cmd: '/renewals', desc: 'Check renewals & auto-renew', query: 'Check renewals' },
+  { cmd: '/billing', desc: 'Orders & PDF invoices', query: 'View my invoices' },
+  { cmd: '/inr', desc: 'Convert .com price to INR', query: 'How much is .com in INR?' },
+  { cmd: '/ticket', desc: 'Create a support ticket', query: 'Create a support ticket' },
+];
+
+function renderInlineFormatting(line: string): React.ReactNode[] {
+  const parts = line.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+  return parts.map((part, idx) => {
+    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+      return (
+        <strong key={idx} className="font-semibold">
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+    if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
+      return (
+        <code
+          key={idx}
+          className="rounded bg-black/5 px-1 py-0.5 font-mono text-[11.5px] dark:bg-white/10"
+        >
+          {part.slice(1, -1)}
+        </code>
+      );
+    }
+    return <React.Fragment key={idx}>{part}</React.Fragment>;
+  });
+}
+
+function renderChatText(text: string): React.ReactNode {
+  const lines = text.split('\n');
+  if (lines.length === 1) {
+    return <p dir="auto">{renderInlineFormatting(lines[0] ?? '')}</p>;
+  }
+  return (
+    <div dir="auto" className="space-y-1">
+      {lines.map((line, i) => {
+        const trimmed = line.trim();
+        if (trimmed.startsWith('- ') || trimmed.startsWith('• ')) {
+          return (
+            <div key={i} className="flex items-start gap-1.5 pl-1">
+              <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[#84d100]" />
+              <span>{renderInlineFormatting(trimmed.slice(2))}</span>
+            </div>
+          );
+        }
+        return <p key={i}>{renderInlineFormatting(line)}</p>;
+      })}
+    </div>
+  );
+}
+
 export function SupportChatbot() {
   const pathname = usePathname() ?? '/';
   const router = useRouter();
@@ -69,9 +132,16 @@ export function SupportChatbot() {
   const [ticketBody, setTicketBody] = useState('');
   const [ticketError, setTicketError] = useState<string | null>(null);
   const [listening, setListening] = useState(false);
+  const [alerts, setAlerts] = useState<string[]>([]);
+  const [copiedTranscript, setCopiedTranscript] = useState(false);
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+  const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const redirectTimerRef = useRef<number | null>(null);
   const recognitionRef = useRef<{ stop: () => void } | null>(null);
+  const historyLoadedRef = useRef(false);
+  const utteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
+  const speakTimerRef = useRef<number | null>(null);
 
   // Restore chat state across page redirects
   useEffect(() => {
@@ -97,6 +167,40 @@ export function SupportChatbot() {
       // Ignore storage errors
     }
   }, []);
+
+  // Load cross-device saved chat history only when chat is opened
+  useEffect(() => {
+    if (!open || historyLoadedRef.current) {
+      return;
+    }
+    historyLoadedRef.current = true;
+    let active = true;
+    void fetch(`${API_BASE}/support/chat/history`, {
+      method: 'GET',
+      credentials: 'include',
+      cache: 'no-store',
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { authenticated?: boolean; messages?: ChatMessage[]; alerts?: string[] } | null) => {
+        if (!active || !data?.authenticated) {
+          return;
+        }
+        if (Array.isArray(data.alerts) && data.alerts.length > 0) {
+          setAlerts(data.alerts);
+        }
+        if (Array.isArray(data.messages) && data.messages.length > 0) {
+          setMessages([
+            WELCOME_MESSAGE,
+            ...data.messages.map((m) => ({ ...m, redirecting: false })),
+          ]);
+        }
+      })
+      .catch(() => undefined);
+
+    return () => {
+      active = false;
+    };
+  }, [open]);
 
   useEffect(() => {
     try {
@@ -127,9 +231,25 @@ export function SupportChatbot() {
     };
   }, []);
 
-  // Keep admin workspace strictly admin-only
-  if (pathname.startsWith('/admin')) {
+  // Keep admin workspace and auth screens free of the floating chatbot
+  if (
+    pathname.startsWith('/admin') ||
+    pathname === '/login' ||
+    pathname === '/signup' ||
+    pathname === '/forgot-password' ||
+    pathname === '/reset-password'
+  ) {
     return null;
+  }
+
+  function copyTranscript() {
+    const text = messages
+      .map((m) => `${m.role === 'user' ? 'You' : 'Zoiko Assistant'}: ${m.text}`)
+      .join('\n\n');
+    void navigator.clipboard?.writeText(text).then(() => {
+      setCopiedTranscript(true);
+      window.setTimeout(() => setCopiedTranscript(false), 1800);
+    });
   }
 
   function resetConversation() {
@@ -146,6 +266,10 @@ export function SupportChatbot() {
     } catch {
       // Ignore storage errors
     }
+    void fetch(`${API_BASE}/support/chat/history`, {
+      method: 'DELETE',
+      credentials: 'include',
+    }).catch(() => undefined);
   }
 
   function toggleVoiceInput() {
@@ -228,6 +352,62 @@ export function SupportChatbot() {
     }
   }
 
+  function toggleSpeakMessage(msgId: string, rawText: string) {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    const synth = window.speechSynthesis;
+    if (speakTimerRef.current) {
+      window.clearTimeout(speakTimerRef.current);
+      speakTimerRef.current = null;
+    }
+    if (speakingMsgId === msgId) {
+      synth.cancel();
+      utteranceRef.current = null;
+      setSpeakingMsgId(null);
+      return;
+    }
+
+    const startSpeaking = () => {
+      const cleanText = rawText
+        .replace(/\*\*/g, '')
+        .replace(/`/g, '')
+        .replace(/\n+/g, '. ');
+      const utter = new SpeechSynthesisUtterance(cleanText);
+      utter.volume = 1;
+      utter.rate = 1;
+      utter.pitch = 1;
+      const voices = synth.getVoices();
+      const preferred =
+        voices.find((v) => v.lang.toLowerCase().startsWith('en') && v.localService) ??
+        voices.find((v) => v.lang.toLowerCase().startsWith('en')) ??
+        voices[0];
+      if (preferred) {
+        utter.voice = preferred;
+        utter.lang = preferred.lang;
+      } else {
+        utter.lang = 'en-US';
+      }
+      utter.onend = () => {
+        utteranceRef.current = null;
+        setSpeakingMsgId(null);
+      };
+      utter.onerror = () => {
+        utteranceRef.current = null;
+        setSpeakingMsgId(null);
+      };
+      utteranceRef.current = utter;
+      setSpeakingMsgId(msgId);
+      if (synth.paused) synth.resume();
+      synth.speak(utter);
+    };
+
+    if (synth.speaking || synth.pending) {
+      synth.cancel();
+      speakTimerRef.current = window.setTimeout(startSpeaking, 60);
+    } else {
+      startSpeaking();
+    }
+  }
+
   function recordFeedback(messageId: string, helpful: boolean) {
     setMessages((prev) =>
       prev.map((m) => (m.id === messageId ? { ...m, feedback: helpful ? 'up' : 'down' } : m)),
@@ -267,6 +447,7 @@ export function SupportChatbot() {
         reply: string;
         action?: ChatbotAction;
         suggestions?: string[];
+        messageId?: string;
       };
 
       try {
@@ -308,7 +489,7 @@ export function SupportChatbot() {
         !isAuthPage && navAction?.autoRedirect && navAction.href && pathname !== targetBase,
       );
 
-      const botMsgId = `b-${Date.now()}`;
+      const botMsgId = data.messageId || `b-${Date.now()}`;
       const botMsg: ChatMessage = {
         id: botMsgId,
         role: 'assistant',
@@ -344,30 +525,55 @@ export function SupportChatbot() {
         <section
           role="dialog"
           aria-label="Zoiko Domains Assistant"
-          className="flex max-h-[75vh] w-[calc(100vw-2.5rem)] flex-col overflow-hidden rounded-[16px] border border-[#e5e5e5] bg-white shadow-[0_18px_48px_rgba(0,0,0,0.16)] sm:w-[370px]"
+          className="flex max-h-[78vh] w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-[20px] border border-[#e2e5dc] bg-white shadow-[0_24px_60px_rgba(20,26,16,0.22)] dark:border-[#2a3122] dark:bg-[#141710] dark:shadow-[0_24px_60px_rgba(0,0,0,0.55)] sm:w-[392px]"
         >
-          {/* Header */}
-          <div className="flex items-center justify-between gap-3 border-b border-[#e5e5e5] bg-[#181a15] px-4 py-3 text-white">
-            <div className="flex items-center gap-2.5">
-              <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[#D8EC36] text-[#181a15]">
-                <MessageCircle className="h-4 w-4" strokeWidth={2.2} />
+          {/* Header with AI Grille */}
+          <div className="relative flex shrink-0 items-center justify-between gap-3 overflow-hidden bg-gradient-to-r from-[#12160d] via-[#1a2113] to-[#232d18] px-4 py-3.5 text-white">
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 opacity-65"
+              style={{
+                backgroundImage:
+                  'radial-gradient(rgba(216, 236, 54, 0.22) 1px, transparent 1px), radial-gradient(circle at 12% 50%, rgba(216, 236, 54, 0.18), transparent 45%)',
+                backgroundSize: '10px 10px, 100% 100%',
+              }}
+            />
+            <div className="relative flex items-center gap-3">
+              <span className="flex h-9 w-9 items-center justify-center rounded-full bg-[#D8EC36] text-[#181a15] shadow-[0_0_16px_rgba(216,236,54,0.5)] ring-2 ring-[#D8EC36]/40">
+                <Sparkles className="h-4 w-4" strokeWidth={2.3} />
               </span>
               <div>
-                <div className="text-[13.5px] font-semibold leading-tight text-white">
-                  Zoiko Assistant
+                <div className="flex items-center gap-1.5 text-[14px] font-semibold leading-tight tracking-[-0.01em] text-white">
+                  <span>Zoiko Assistant</span>
+                  <span className="rounded-full border border-[#D8EC36]/35 bg-[#D8EC36]/15 px-1.5 py-0.5 text-[9.5px] font-bold tracking-wider text-[#D8EC36]">
+                    AI
+                  </span>
                 </div>
-                <div className="text-[11px] text-[#c8cdc2]">
+                <div className="mt-0.5 text-[11px] text-[#c3cab9]">
                   Instant help &amp; page navigation
                 </div>
               </div>
             </div>
-            <div className="flex items-center gap-1">
+            <div className="relative flex items-center gap-1">
+              <button
+                type="button"
+                aria-label="Copy chat transcript"
+                title={copiedTranscript ? 'Copied!' : 'Copy chat transcript'}
+                onClick={copyTranscript}
+                className="flex h-7 w-7 items-center justify-center rounded-full text-[#c8cdc2] transition-colors hover:bg-white/12 hover:text-white cursor-pointer"
+              >
+                {copiedTranscript ? (
+                  <Check className="h-3.5 w-3.5 text-[#D8EC36]" strokeWidth={2.2} />
+                ) : (
+                  <Copy className="h-3.5 w-3.5" strokeWidth={2} />
+                )}
+              </button>
               <button
                 type="button"
                 aria-label="New chat"
                 title="New chat"
                 onClick={resetConversation}
-                className="rounded-[6px] p-1 text-[#c8cdc2] transition-colors hover:bg-white/10 hover:text-white cursor-pointer"
+                className="flex h-7 w-7 items-center justify-center rounded-full text-[#c8cdc2] transition-colors hover:bg-white/12 hover:text-white cursor-pointer"
               >
                 <RotateCcw className="h-3.5 w-3.5" strokeWidth={2} />
               </button>
@@ -375,28 +581,61 @@ export function SupportChatbot() {
                 type="button"
                 aria-label="Close chat"
                 onClick={() => setOpen(false)}
-                className="rounded-[6px] p-1 text-[#c8cdc2] transition-colors hover:bg-white/10 hover:text-white cursor-pointer"
+                className="flex h-7 w-7 items-center justify-center rounded-full text-[#c8cdc2] transition-colors hover:bg-white/12 hover:text-white cursor-pointer"
               >
                 <X className="h-4 w-4" strokeWidth={2} />
               </button>
             </div>
           </div>
 
+          {/* Proactive Expiry Reminders */}
+          {alerts.length > 0 && (
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[#fde68a] bg-[#fffbeb] px-3.5 py-2 text-[11.5px] text-[#92400e] dark:border-[#78350f] dark:bg-[#291d07] dark:text-[#fcd34d]">
+              <button
+                type="button"
+                onClick={() => navigateTo('/renewals')}
+                className="flex min-w-0 flex-1 items-center gap-1.5 text-left font-medium hover:underline cursor-pointer"
+              >
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-[#d97706] dark:text-[#fbbf24]" strokeWidth={2} />
+                <span className="truncate">{alerts[0]}</span>
+              </button>
+              <button
+                type="button"
+                aria-label="Dismiss reminder"
+                onClick={() => setAlerts([])}
+                className="shrink-0 rounded p-0.5 text-[#b45309] hover:bg-[#fef3c7] dark:text-[#fbbf24] dark:hover:bg-[#451a03] cursor-pointer"
+              >
+                <X className="h-3 w-3" strokeWidth={2} />
+              </button>
+            </div>
+          )}
+
           {/* Messages */}
-          <div ref={listRef} className="flex-1 space-y-3 overflow-y-auto bg-[#fafafa] p-3.5">
+          <div
+            ref={listRef}
+            className="min-h-0 flex-1 space-y-3.5 overflow-y-auto bg-[#f6f7f3] bg-[radial-gradient(rgba(101,163,13,0.1)_1px,transparent_1px)] [background-size:16px_16px] p-4 dark:bg-[#0e110b] dark:bg-[radial-gradient(rgba(216,236,54,0.08)_1px,transparent_1px)]"
+          >
             {messages.map((m) => (
               <div
                 key={m.id}
-                className={`flex flex-col ${m.role === 'user' ? 'items-end' : 'items-start'}`}
+                className={`flex items-end gap-2 ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}
               >
+                {m.role === 'assistant' && (
+                  <span
+                    aria-hidden="true"
+                    className="mb-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#181a15] text-[10px] font-bold text-[#D8EC36] dark:bg-[#252b1d] dark:ring-1 dark:ring-[#D8EC36]/30"
+                  >
+                    Z
+                  </span>
+                )}
                 <div
-                  className={`max-w-[85%] rounded-[12px] px-3.5 py-2.5 text-[13px] leading-[19px] ${
+                  className={`max-w-[82%] px-3.5 py-2.5 text-[13px] leading-[19.5px] ${
                     m.role === 'user'
-                      ? 'bg-[#D8EC36] font-medium text-[#181a15]'
-                      : 'border border-[#e5e5e5] bg-white text-[#171717]'
+                      ? 'rounded-[16px] rounded-br-[4px] bg-[#D8EC36] font-medium text-[#181a15] shadow-[0_2px_6px_rgba(132,209,0,0.22)]'
+                      : 'rounded-[16px] rounded-bl-[4px] border border-[#e6e8e0] bg-white text-[#171717] shadow-[0_1px_3px_rgba(0,0,0,0.05)] dark:border-[#2a3122] dark:bg-[#191d14] dark:text-[#eef2e6]'
                   }`}
                 >
-                  <p dir="auto">{m.text}</p>
+                  {renderChatText(m.text)}
                   {m.action && m.action.type === 'navigate' && (
                     <div className="mt-2.5 flex flex-wrap items-center gap-2">
                       <button
@@ -408,7 +647,7 @@ export function SupportChatbot() {
                         <ArrowRight className="h-3.5 w-3.5" strokeWidth={2} />
                       </button>
                       {m.redirecting && (
-                        <span className="text-[11px] text-[#737373]">Opening page…</span>
+                        <span className="text-[11px] text-[#737373] dark:text-[#9ca392]">Opening page…</span>
                       )}
                     </div>
                   )}
@@ -417,7 +656,7 @@ export function SupportChatbot() {
                       <div className="flex flex-wrap items-center gap-2">
                         {m.addedToCart ? (
                           <>
-                            <span className="inline-flex items-center gap-1 rounded-[7px] bg-[#ecfccb] px-2.5 py-1.5 text-[12px] font-semibold text-[#3f6212]">
+                            <span className="inline-flex items-center gap-1 rounded-[7px] bg-[#ecfccb] px-2.5 py-1.5 text-[12px] font-semibold text-[#3f6212] dark:bg-[#243610] dark:text-[#d8ec36]">
                               <Check className="h-3.5 w-3.5" strokeWidth={2.2} />
                               Added to Cart
                             </span>
@@ -455,8 +694,8 @@ export function SupportChatbot() {
                         )}
                       </div>
                       {m.action.bundles && m.action.bundles.length > 0 && (
-                        <div className="rounded-[8px] border border-[#e5e5e5] bg-[#fafafa] p-2">
-                          <div className="mb-1.5 text-[10.5px] font-semibold uppercase tracking-wide text-[#737373]">
+                        <div className="rounded-[8px] border border-[#e5e5e5] bg-[#fafafa] p-2 dark:border-[#2a3122] dark:bg-[#12160e]">
+                          <div className="mb-1.5 text-[10.5px] font-semibold uppercase tracking-wide text-[#737373] dark:text-[#9ca392]">
                             Recommended Bundles
                           </div>
                           <div className="space-y-1">
@@ -464,7 +703,7 @@ export function SupportChatbot() {
                               b.id === 'whois_privacy' ? (
                                 <label
                                   key={b.id}
-                                  className="flex cursor-pointer items-center justify-between gap-2 rounded-[6px] bg-white px-2 py-1 text-[11.5px] border border-[#eeeeee]"
+                                  className="flex cursor-pointer items-center justify-between gap-2 rounded-[6px] border border-[#eeeeee] bg-white px-2 py-1 text-[11.5px] dark:border-[#2c3324] dark:bg-[#1b2016]"
                                 >
                                   <span className="flex items-center gap-1.5 min-w-0">
                                     <input
@@ -483,11 +722,11 @@ export function SupportChatbot() {
                                       }}
                                       className="h-3.5 w-3.5 accent-[#65a30d]"
                                     />
-                                    <span className="truncate font-medium text-[#171717]">
+                                    <span className="truncate font-medium text-[#171717] dark:text-[#eef2e6]">
                                       {b.title}
                                     </span>
                                   </span>
-                                  <span className="shrink-0 rounded-full bg-[#ecfccb] px-1.5 py-0.5 text-[10px] font-semibold text-[#3f6212]">
+                                  <span className="shrink-0 rounded-full bg-[#ecfccb] px-1.5 py-0.5 text-[10px] font-semibold text-[#3f6212] dark:bg-[#243610] dark:text-[#d8ec36]">
                                     {b.badge}
                                   </span>
                                 </label>
@@ -497,17 +736,17 @@ export function SupportChatbot() {
                                   href={b.href ?? '/connections'}
                                   target="_blank"
                                   rel="noopener noreferrer"
-                                  className="flex items-center justify-between gap-2 rounded-[6px] border border-[#eeeeee] bg-white px-2 py-1 text-[11.5px] hover:bg-[#f4f9ec]"
+                                  className="flex items-center justify-between gap-2 rounded-[6px] border border-[#eeeeee] bg-white px-2 py-1 text-[11.5px] hover:bg-[#f4f9ec] dark:border-[#2c3324] dark:bg-[#1b2016] dark:hover:bg-[#22291c]"
                                 >
                                   <div className="min-w-0">
-                                    <div className="truncate font-medium text-[#171717]">
+                                    <div className="truncate font-medium text-[#171717] dark:text-[#eef2e6]">
                                       {b.title}
                                     </div>
-                                    <div className="truncate text-[10px] text-[#737373]">
+                                    <div className="truncate text-[10px] text-[#737373] dark:text-[#9ca392]">
                                       {b.subtitle}
                                     </div>
                                   </div>
-                                  <span className="shrink-0 rounded-full bg-[#f4f4f5] px-1.5 py-0.5 text-[10px] font-semibold text-[#525252]">
+                                  <span className="shrink-0 rounded-full bg-[#f4f4f5] px-1.5 py-0.5 text-[10px] font-semibold text-[#525252] dark:bg-[#272d20] dark:text-[#c7d0ba]">
                                     {b.badge} →
                                   </span>
                                 </a>
@@ -518,10 +757,65 @@ export function SupportChatbot() {
                       )}
                     </div>
                   )}
+                  {m.action && m.action.type === 'toggle_domain_setting' && (
+                    <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                      {m.actionDoneText ? (
+                        <span className="inline-flex items-center gap-1 rounded-[7px] bg-[#ecfccb] px-2.5 py-1.5 text-[12px] font-semibold text-[#3f6212] dark:bg-[#243610] dark:text-[#d8ec36]">
+                          <Check className="h-3.5 w-3.5" strokeWidth={2.2} />
+                          {m.actionDoneText}
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={m.actionBusy}
+                          onClick={async () => {
+                            if (m.action?.type !== 'toggle_domain_setting') return;
+                            const { domainId, domainName, setting, nextValue } = m.action;
+                            setMessages((prev) =>
+                              prev.map((item) =>
+                                item.id === m.id ? { ...item, actionBusy: true } : item,
+                              ),
+                            );
+                            try {
+                              await updateDomainSettings(domainId, { [setting]: nextValue });
+                              const label =
+                                setting === 'registrarLock'
+                                  ? nextValue
+                                    ? `Locked ${domainName}`
+                                    : `Unlocked ${domainName}`
+                                  : `WHOIS Privacy ${nextValue ? 'Enabled' : 'Disabled'} for ${domainName}`;
+                              setMessages((prev) =>
+                                prev.map((item) =>
+                                  item.id === m.id
+                                    ? { ...item, actionBusy: false, actionDoneText: label }
+                                    : item,
+                                ),
+                              );
+                            } catch {
+                              setMessages((prev) =>
+                                prev.map((item) =>
+                                  item.id === m.id
+                                    ? {
+                                        ...item,
+                                        actionBusy: false,
+                                        actionDoneText: 'Unable to update — open My Domains',
+                                      }
+                                    : item,
+                                ),
+                              );
+                            }
+                          }}
+                          className="inline-flex items-center gap-1.5 rounded-[7px] bg-[#D8EC36] px-3 py-1.5 text-[12px] font-semibold text-[#181a15] transition-colors hover:bg-[#cbe028] disabled:opacity-60 cursor-pointer"
+                        >
+                          <span>{m.actionBusy ? 'Updating…' : m.action.label}</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
                   {m.action && m.action.type === 'toggle_autorenew' && (
                     <div className="mt-2.5 flex flex-wrap items-center gap-2">
                       {m.actionDoneText ? (
-                        <span className="inline-flex items-center gap-1 rounded-[7px] bg-[#ecfccb] px-2.5 py-1.5 text-[12px] font-semibold text-[#3f6212]">
+                        <span className="inline-flex items-center gap-1 rounded-[7px] bg-[#ecfccb] px-2.5 py-1.5 text-[12px] font-semibold text-[#3f6212] dark:bg-[#243610] dark:text-[#d8ec36]">
                           <Check className="h-3.5 w-3.5" strokeWidth={2.2} />
                           {m.actionDoneText}
                         </span>
@@ -570,7 +864,7 @@ export function SupportChatbot() {
                   {m.action && m.action.type === 'open_ticket_form' && (
                     <div className="mt-2.5">
                       {m.ticketRef ? (
-                        <div className="inline-flex items-center gap-1.5 rounded-[7px] bg-[#ecfccb] px-2.5 py-1.5 text-[12px] font-semibold text-[#3f6212]">
+                        <div className="inline-flex items-center gap-1.5 rounded-[7px] bg-[#ecfccb] px-2.5 py-1.5 text-[12px] font-semibold text-[#3f6212] dark:bg-[#243610] dark:text-[#d8ec36]">
                           <Check className="h-3.5 w-3.5" strokeWidth={2.2} />
                           <span>Ticket {m.ticketRef} created</span>
                         </div>
@@ -589,6 +883,14 @@ export function SupportChatbot() {
                               ),
                             );
                             try {
+                              const contextSummary = messages
+                                .filter((msg) => msg.id !== 'welcome')
+                                .slice(-4)
+                                .map((msg) => `${msg.role === 'user' ? 'User' : 'Assistant'}: ${msg.text}`)
+                                .join('\n');
+                              const fullMessage = contextSummary
+                                ? `${ticketBody.trim()}\n\n--- Recent Chat Context ---\n${contextSummary}`
+                                : ticketBody.trim();
                               const res = await fetch(`${API_BASE}/support/tickets`, {
                                 method: 'POST',
                                 headers: { 'Content-Type': 'application/json' },
@@ -596,7 +898,7 @@ export function SupportChatbot() {
                                 body: JSON.stringify({
                                   category: 'domains',
                                   subject: ticketSubject.trim(),
-                                  message: ticketBody.trim(),
+                                  message: fullMessage.slice(0, 3900),
                                 }),
                               });
                               if (!res.ok) {
@@ -626,21 +928,21 @@ export function SupportChatbot() {
                               );
                             }
                           }}
-                          className="mt-1 space-y-2 rounded-[8px] border border-[#e5e5e5] bg-[#fafafa] p-2.5"
+                          className="mt-1 space-y-2 rounded-[8px] border border-[#e5e5e5] bg-[#fafafa] p-2.5 dark:border-[#2a3122] dark:bg-[#12160e]"
                         >
                           <input
                             type="text"
                             value={ticketSubject}
                             onChange={(e) => setTicketSubject(e.target.value)}
                             placeholder="Subject (e.g. DNS setup help)"
-                            className="w-full rounded-[6px] border border-[#d4d4d8] bg-white px-2.5 py-1.5 text-[12px] text-[#171717]"
+                            className="w-full rounded-[6px] border border-[#d4d4d8] bg-white px-2.5 py-1.5 text-[12px] text-[#171717] placeholder:text-[#737373] dark:border-[#323a29] dark:bg-[#191d14] dark:text-[#eef2e6] dark:placeholder:text-[#8c9482]"
                           />
                           <textarea
                             rows={2}
                             value={ticketBody}
                             onChange={(e) => setTicketBody(e.target.value)}
                             placeholder="Describe what you need help with (10+ chars)"
-                            className="w-full rounded-[6px] border border-[#d4d4d8] bg-white px-2.5 py-1.5 text-[12px] text-[#171717]"
+                            className="w-full rounded-[6px] border border-[#d4d4d8] bg-white px-2.5 py-1.5 text-[12px] text-[#171717] placeholder:text-[#737373] dark:border-[#323a29] dark:bg-[#191d14] dark:text-[#eef2e6] dark:placeholder:text-[#8c9482]"
                           />
                           {ticketError && (
                             <p className="text-[11px] text-[#dc2626]">{ticketError}</p>
@@ -662,7 +964,7 @@ export function SupportChatbot() {
                                   ),
                                 )
                               }
-                              className="text-[11.5px] text-[#737373] hover:text-[#171717] cursor-pointer"
+                              className="text-[11.5px] text-[#737373] hover:text-[#171717] dark:text-[#9ca392] dark:hover:text-white cursor-pointer"
                             >
                               Cancel
                             </button>
@@ -696,19 +998,19 @@ export function SupportChatbot() {
                         return (
                           <div
                             key={dom.domainName}
-                            className="flex items-center justify-between gap-2 rounded-[8px] border border-[#e5e5e5] bg-[#fafafa] px-2.5 py-1.5"
+                            className="flex items-center justify-between gap-2 rounded-[8px] border border-[#e5e5e5] bg-[#fafafa] px-2.5 py-1.5 dark:border-[#2a3122] dark:bg-[#12160e]"
                           >
                             <div className="min-w-0">
-                              <div className="truncate text-[12px] font-semibold text-[#171717]">
+                              <div className="truncate text-[12px] font-semibold text-[#171717] dark:text-[#eef2e6]">
                                 {dom.displayName}
                               </div>
-                              <div className="text-[11px] text-[#737373]">
+                              <div className="text-[11px] text-[#737373] dark:text-[#9ca392]">
                                 ${(dom.unitPriceMinor / 100).toFixed(2)} · {dom.years} yr
                                 {dom.years > 1 ? 's' : ''}
                               </div>
                             </div>
                             {isAdded ? (
-                              <span className="inline-flex shrink-0 items-center gap-1 rounded-[6px] bg-[#ecfccb] px-2 py-1 text-[11px] font-semibold text-[#3f6212]">
+                              <span className="inline-flex shrink-0 items-center gap-1 rounded-[6px] bg-[#ecfccb] px-2 py-1 text-[11px] font-semibold text-[#3f6212] dark:bg-[#243610] dark:text-[#d8ec36]">
                                 <Check className="h-3 w-3" strokeWidth={2.2} />
                                 Added
                               </span>
@@ -743,15 +1045,53 @@ export function SupportChatbot() {
                     </div>
                   )}
                   {m.role === 'assistant' && m.id !== 'welcome' && (
-                    <div className="mt-2 flex items-center justify-end gap-1 border-t border-[#f4f4f5] pt-1.5">
+                    <div className="mt-2 flex items-center justify-end gap-1 border-t border-[#f4f4f5] pt-1.5 dark:border-[#262c1f]">
+                      <button
+                        type="button"
+                        aria-label={speakingMsgId === m.id ? 'Stop reading' : 'Read aloud'}
+                        title={speakingMsgId === m.id ? 'Stop reading' : 'Read aloud'}
+                        onClick={() => toggleSpeakMessage(m.id, m.text)}
+                        className={`rounded p-1 transition-colors cursor-pointer ${
+                          speakingMsgId === m.id
+                            ? 'bg-[#ecfccb] text-[#3f6212] dark:bg-[#243610] dark:text-[#d8ec36]'
+                            : 'text-[#a3a3a3] hover:text-[#525252] dark:text-[#78806f] dark:hover:text-[#d4dcc9]'
+                        }`}
+                      >
+                        {speakingMsgId === m.id ? (
+                          <VolumeX className="h-3 w-3" strokeWidth={2} />
+                        ) : (
+                          <Volume2 className="h-3 w-3" strokeWidth={2} />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="Copy reply"
+                        title={copiedMsgId === m.id ? 'Copied!' : 'Copy reply'}
+                        onClick={() => {
+                          if (navigator.clipboard?.writeText) {
+                            void navigator.clipboard.writeText(m.text);
+                          }
+                          setCopiedMsgId(m.id);
+                          window.setTimeout(() => {
+                            setCopiedMsgId((cur) => (cur === m.id ? null : cur));
+                          }, 1500);
+                        }}
+                        className="rounded p-1 text-[#a3a3a3] transition-colors hover:text-[#525252] dark:text-[#78806f] dark:hover:text-[#d4dcc9] cursor-pointer"
+                      >
+                        {copiedMsgId === m.id ? (
+                          <Check className="h-3 w-3 text-[#65a30d]" strokeWidth={2.2} />
+                        ) : (
+                          <Copy className="h-3 w-3" strokeWidth={2} />
+                        )}
+                      </button>
                       <button
                         type="button"
                         aria-label="Helpful"
                         onClick={() => recordFeedback(m.id, true)}
                         className={`rounded p-1 transition-colors cursor-pointer ${
                           m.feedback === 'up'
-                            ? 'bg-[#ecfccb] text-[#3f6212]'
-                            : 'text-[#a3a3a3] hover:text-[#525252]'
+                            ? 'bg-[#ecfccb] text-[#3f6212] dark:bg-[#243610] dark:text-[#d8ec36]'
+                            : 'text-[#a3a3a3] hover:text-[#525252] dark:text-[#78806f] dark:hover:text-[#d4dcc9]'
                         }`}
                       >
                         <ThumbsUp className="h-3 w-3" strokeWidth={2} />
@@ -762,8 +1102,8 @@ export function SupportChatbot() {
                         onClick={() => recordFeedback(m.id, false)}
                         className={`rounded p-1 transition-colors cursor-pointer ${
                           m.feedback === 'down'
-                            ? 'bg-[#fee2e2] text-[#dc2626]'
-                            : 'text-[#a3a3a3] hover:text-[#525252]'
+                            ? 'bg-[#fee2e2] text-[#dc2626] dark:bg-[#3f1616] dark:text-[#f87171]'
+                            : 'text-[#a3a3a3] hover:text-[#525252] dark:text-[#78806f] dark:hover:text-[#d4dcc9]'
                         }`}
                       >
                         <ThumbsDown className="h-3 w-3" strokeWidth={2} />
@@ -774,9 +1114,17 @@ export function SupportChatbot() {
               </div>
             ))}
             {sending && (
-              <div className="flex items-start">
-                <div className="rounded-[12px] border border-[#e5e5e5] bg-white px-3.5 py-2 text-[12.5px] text-[#737373]">
-                  Thinking…
+              <div className="flex items-end gap-2">
+                <span
+                  aria-hidden="true"
+                  className="mb-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#181a15] text-[10px] font-bold text-[#D8EC36] dark:bg-[#252b1d] dark:ring-1 dark:ring-[#D8EC36]/30"
+                >
+                  Z
+                </span>
+                <div className="flex items-center gap-1.5 rounded-[16px] rounded-bl-[4px] border border-[#e6e8e0] bg-white px-4 py-3 shadow-[0_1px_3px_rgba(0,0,0,0.05)] dark:border-[#2a3122] dark:bg-[#191d14]">
+                  <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[#84d100] [animation-delay:-0.2s]" />
+                  <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[#84d100] [animation-delay:-0.1s]" />
+                  <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[#84d100]" />
                 </div>
               </div>
             )}
@@ -784,16 +1132,39 @@ export function SupportChatbot() {
 
           {/* Quick Suggestion Chips */}
           {suggestions.length > 0 && (
-            <div className="flex flex-wrap gap-1.5 border-t border-[#eeeeee] bg-white px-3 py-2">
+            <div className="flex shrink-0 flex-wrap gap-1.5 border-t border-[#eceee7] bg-white px-3.5 py-2.5 dark:border-[#262c1f] dark:bg-[#141710]">
               {suggestions.slice(0, 3).map((s) => (
                 <button
                   key={s}
                   type="button"
                   disabled={sending}
                   onClick={() => void sendMessage(s)}
-                  className="rounded-full border border-[#e5e5e5] bg-[#fafafa] px-2.5 py-1 text-[11.5px] font-medium text-[#171717] transition-colors hover:bg-[#f4f9ec] disabled:opacity-50 cursor-pointer"
+                  className="rounded-full border border-[#e2e5dc] bg-[#f8f9f5] px-2.5 py-1 text-[11.5px] font-medium text-[#1c2415] transition-colors hover:border-[#b7d93b] hover:bg-[#eef7cc] disabled:opacity-50 dark:border-[#2c3324] dark:bg-[#1c2117] dark:text-[#e4eadb] dark:hover:border-[#84d100] dark:hover:bg-[#252d1c] cursor-pointer"
                 >
                   {s}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {/* Slash Command Menu */}
+          {input.startsWith('/') && (
+            <div className="max-h-40 shrink-0 overflow-y-auto border-t border-[#eceee7] bg-white px-2 py-1.5 dark:border-[#262c1f] dark:bg-[#141710]">
+              <div className="px-2 pb-1 text-[10px] font-semibold uppercase tracking-wide text-[#737373] dark:text-[#9ca392]">
+                Quick Commands
+              </div>
+              {SLASH_COMMANDS.filter((c) => c.cmd.startsWith(input.trim().toLowerCase())).map((c) => (
+                <button
+                  key={c.cmd}
+                  type="button"
+                  onClick={() => {
+                    setInput('');
+                    void sendMessage(c.query);
+                  }}
+                  className="flex w-full items-center justify-between gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[12px] hover:bg-[#f4f9ec] dark:hover:bg-[#1f2618] cursor-pointer"
+                >
+                  <span className="font-mono font-semibold text-[#4d7c0f] dark:text-[#D8EC36]">{c.cmd}</span>
+                  <span className="truncate text-[11px] text-[#525252] dark:text-[#9ca392]">{c.desc}</span>
                 </button>
               ))}
             </div>
@@ -803,43 +1174,52 @@ export function SupportChatbot() {
           <form
             onSubmit={(e) => {
               e.preventDefault();
+              const trimmedSlash = input.trim().toLowerCase();
+              const matchedCmd = SLASH_COMMANDS.find((c) => c.cmd === trimmedSlash);
+              if (matchedCmd) {
+                setInput('');
+                void sendMessage(matchedCmd.query);
+                return;
+              }
               void sendMessage(input);
             }}
-            className="flex items-center gap-2 border-t border-[#e5e5e5] bg-white p-2.5"
+            className="shrink-0 border-t border-[#eceee7] bg-white px-3 py-2.5 dark:border-[#262c1f] dark:bg-[#141710]"
           >
-            <input
-              type="text"
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              placeholder="Ask anything (e.g. How to buy a domain?)"
-              aria-label="Ask Zoiko Assistant"
-              className="h-9 flex-1 rounded-[8px] border border-[#e5e5e5] bg-[#fafafa] px-3 text-[13px] text-[#171717] placeholder:text-[#737373] focus:border-[#181a15] focus:bg-white focus:outline-none"
-            />
-            <button
-              type="button"
-              onClick={toggleVoiceInput}
-              aria-label={listening ? 'Stop voice input' : 'Voice input'}
-              title={listening ? 'Listening… click to stop' : 'Speak your question'}
-              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-[8px] border transition-colors cursor-pointer ${
-                listening
-                  ? 'border-[#dc2626] bg-[#fee2e2] text-[#dc2626]'
-                  : 'border-[#e5e5e5] bg-[#fafafa] text-[#525252] hover:bg-[#f4f4f5] hover:text-[#171717]'
-              }`}
-            >
-              {listening ? (
-                <MicOff className="h-4 w-4" strokeWidth={2} />
-              ) : (
-                <Mic className="h-4 w-4" strokeWidth={2} />
-              )}
-            </button>
-            <button
-              type="submit"
-              disabled={sending || !input.trim()}
-              aria-label="Send message"
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[8px] bg-[#D8EC36] text-[#181a15] transition-colors hover:bg-[#cbe028] disabled:opacity-50 cursor-pointer"
-            >
-              <Send className="h-4 w-4" strokeWidth={2} />
-            </button>
+            <div className="flex items-center gap-1.5 rounded-[12px] border border-[#dfe3d8] bg-[#f8f9f5] p-1 transition-all focus-within:border-[#84d100] focus-within:bg-white focus-within:ring-2 focus-within:ring-[#D8EC36]/35 dark:border-[#2c3324] dark:bg-[#1a1f15] dark:focus-within:border-[#84d100] dark:focus-within:bg-[#1f2519]">
+              <input
+                type="text"
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                placeholder={listening ? 'Listening…' : 'Ask anything or type / for commands…'}
+                aria-label="Ask Zoiko Assistant"
+                className="h-8 flex-1 bg-transparent px-2.5 text-[13px] text-[#171717] placeholder:text-[#737373] focus:outline-none dark:text-[#eef2e6] dark:placeholder:text-[#8c9482]"
+              />
+              <button
+                type="button"
+                onClick={toggleVoiceInput}
+                aria-label={listening ? 'Stop voice input' : 'Voice input'}
+                title={listening ? 'Listening… click to stop' : 'Speak your question'}
+                className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] transition-colors cursor-pointer ${
+                  listening
+                    ? 'bg-[#fee2e2] text-[#dc2626] dark:bg-[#3f1616] dark:text-[#f87171]'
+                    : 'text-[#525252] hover:bg-[#eceee7] hover:text-[#171717] dark:text-[#9ca392] dark:hover:bg-[#262c1f] dark:hover:text-white'
+                }`}
+              >
+                {listening ? (
+                  <MicOff className="h-4 w-4" strokeWidth={2} />
+                ) : (
+                  <Mic className="h-4 w-4" strokeWidth={2} />
+                )}
+              </button>
+              <button
+                type="submit"
+                disabled={sending || !input.trim()}
+                aria-label="Send message"
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] bg-[#D8EC36] text-[#181a15] shadow-xs transition-colors hover:bg-[#cbe028] disabled:opacity-45 cursor-pointer"
+              >
+                <Send className="h-3.5 w-3.5" strokeWidth={2.2} />
+              </button>
+            </div>
           </form>
         </section>
       )}
@@ -848,7 +1228,7 @@ export function SupportChatbot() {
       {!open && (
         <div className="flex items-center gap-2.5">
           {showTeaser && (
-            <div className="flex items-center gap-2 rounded-full border border-[#e5e5e5] bg-white py-2 pl-3.5 pr-2 text-[13px] font-medium text-[#171717] shadow-[0_8px_24px_rgba(24,26,21,0.12)]">
+            <div className="flex items-center gap-2 rounded-full border border-[#e5e5e5] bg-white py-2 pl-3.5 pr-2 text-[13px] font-medium text-[#171717] shadow-[0_8px_24px_rgba(24,26,21,0.12)] dark:border-[#2c3324] dark:bg-[#191d14] dark:text-[#eef2e6] dark:shadow-[0_8px_24px_rgba(0,0,0,0.45)]">
               <button
                 type="button"
                 onClick={() => setOpen(true)}
@@ -867,7 +1247,7 @@ export function SupportChatbot() {
                     // Ignore storage errors
                   }
                 }}
-                className="flex h-5 w-5 items-center justify-center rounded-full text-[#737373] transition-colors hover:bg-[#f4f4f5] hover:text-[#171717] cursor-pointer"
+                className="flex h-5 w-5 items-center justify-center rounded-full text-[#737373] transition-colors hover:bg-[#f4f4f5] hover:text-[#171717] dark:text-[#9ca392] dark:hover:bg-[#262c1f] dark:hover:text-white cursor-pointer"
               >
                 <X className="h-3.5 w-3.5" strokeWidth={2} />
               </button>
@@ -879,9 +1259,15 @@ export function SupportChatbot() {
             onClick={() => setOpen(true)}
             aria-label="Open support chat"
             aria-expanded={false}
-            className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-[#D8EC36] text-[#181a15] shadow-[0_8px_24px_rgba(24,26,21,0.22)] ring-2 ring-[#181a15]/10 transition-transform hover:scale-105 hover:bg-[#cbe028] active:scale-95 cursor-pointer"
+            className="relative flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-[#D8EC36] text-[#181a15] shadow-[0_0_24px_rgba(216,236,54,0.45),0_8px_24px_rgba(24,26,21,0.24)] ring-2 ring-[#D8EC36]/60 transition-transform hover:scale-105 hover:bg-[#cbe028] active:scale-95 cursor-pointer"
           >
             <MessageCircle className="h-5 w-5" strokeWidth={2.25} />
+            <span
+              aria-hidden="true"
+              className="absolute -top-0.5 -right-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-[#181a15] text-[#D8EC36] ring-1 ring-[#D8EC36]"
+            >
+              <Sparkles className="h-2.5 w-2.5" strokeWidth={2.4} />
+            </span>
           </button>
         </div>
       )}

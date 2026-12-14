@@ -61,6 +61,7 @@ import {
   type Operation,
   type OperationState,
   type AutoRenewAttempt,
+  type ChatbotHistoryMessage,
   type RegistrarAccountRecord,
   type Store,
   type StoredOtpChallenge,
@@ -87,6 +88,7 @@ const OPEN_STATES: OperationState[] = [
 /** In-memory Store with the same invariants as the Postgres schema. Used by tests. */
 export class MemoryStore implements Store {
   readonly accounts = new Map<string, RegistrarAccountRecord>();
+  readonly chatbotMessages = new Map<string, ChatbotHistoryMessage[]>();
   readonly operations = new Map<string, Operation>();
   readonly domains = new Map<string, DomainRecord>();
   readonly users = new Map<string, StoredUser>();
@@ -1946,6 +1948,47 @@ export class MemoryStore implements Store {
       throw new Error(`Operation ${operationId} was changed concurrently`);
     }
     return op;
+  }
+
+  async listChatbotMessages(userId: string, limit = 30): Promise<ChatbotHistoryMessage[]> {
+    const list = this.chatbotMessages.get(userId) ?? [];
+    return list.slice(-limit).map((m) => ({ ...m }));
+  }
+
+  async appendChatbotMessages(
+    userId: string,
+    entries: Array<{
+      id: string;
+      role: 'user' | 'assistant';
+      text: string;
+      action?: unknown;
+      feedback?: 'up' | 'down';
+    }>,
+  ): Promise<void> {
+    const existing = this.chatbotMessages.get(userId) ?? [];
+    const now = new Date().toISOString();
+    for (const e of entries) {
+      existing.push({
+        id: e.id,
+        role: e.role,
+        text: e.text,
+        ...(e.action !== undefined ? { action: e.action } : {}),
+        ...(e.feedback ? { feedback: e.feedback } : {}),
+        createdAt: now,
+      });
+    }
+    this.chatbotMessages.set(userId, existing.slice(-60));
+  }
+
+  async updateChatbotFeedback(userId: string, messageId: string, feedback: 'up' | 'down'): Promise<void> {
+    const list = this.chatbotMessages.get(userId);
+    if (!list) return;
+    const item = list.find((m) => m.id === messageId);
+    if (item) item.feedback = feedback;
+  }
+
+  async clearChatbotMessages(userId: string): Promise<void> {
+    this.chatbotMessages.delete(userId);
   }
 }
 

@@ -297,3 +297,39 @@ html.dark .zoiko-brand-light {
 html.dark .zoiko-brand-dark {
   display: inline-flex !important;
 }
+
+/* Keep AuthCard consistently light with readable contrast even in dark mode */
+html.dark .zoiko-auth-light-card .bg-\[\#f8f9fa\] {
+  background-color: #f8f9fa !important;
+}
+
+html.dark .zoiko-auth-light-card .bg-\[\#f8f9fa\]:hover {
+  background-color: #eff1f4 !important;
+}
+
+html.dark .zoiko-auth-light-card .bg-white {
+  background-color: #ffffff !important;
+}
+
+html.dark .zoiko-auth-light-card .text-\[\#171717\],
+html.dark .zoiko-auth-light-card label {
+  color: #17203a !important;
+}
+
+html.dark .zoiko-auth-light-card .text-\[\#737373\],
+html.dark .zoiko-auth-light-card .text-\[\#525252\] {
+  color: #5a6474 !important;
+}
+
+html.dark .zoiko-auth-light-card input,
+html.dark .zoiko-auth-light-card select,
+html.dark .zoiko-auth-light-card textarea {
+  background-color: #f7f8f9 !important;
+  color: #17203a !important;
+  border-color: #d7dbe0 !important;
+}
+
+html.dark .zoiko-auth-light-card input::placeholder,
+html.dark .zoiko-auth-light-card textarea::placeholder {
+  color: #8a93a0 !important;
+}

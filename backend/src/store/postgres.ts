@@ -66,6 +66,7 @@ import {
   type OperationAction,
   type OperationState,
   type AutoRenewAttempt,
+  type ChatbotHistoryMessage,
   type AutoRenewOutcome,
   type RegistrarAccountRecord,
   type Store,
@@ -2536,6 +2537,71 @@ export class PostgresStore implements Store {
         .sort((a, b) => b.revenueMinor - a.revenueMinor || b.domainCount - a.domainCount)
         .slice(0, 10),
     };
+  }
+
+  async listChatbotMessages(userId: string, limit = 30): Promise<ChatbotHistoryMessage[]> {
+    const res = await this.pool.query(
+      `SELECT message_id, role, text, action_json, feedback, created_at
+       FROM (
+         SELECT message_id, role, text, action_json, feedback, created_at
+         FROM chatbot_messages
+         WHERE user_id = $1
+         ORDER BY created_at DESC
+         LIMIT $2
+       ) sub
+       ORDER BY created_at ASC`,
+      [userId, Math.max(1, Math.min(60, limit))],
+    );
+    return res.rows.map((row: Record<string, unknown>) => ({
+      id: String(row.message_id),
+      role: row.role as 'user' | 'assistant',
+      text: String(row.text),
+      ...(row.action_json !== null && row.action_json !== undefined ? { action: row.action_json } : {}),
+      ...(row.feedback === 'up' || row.feedback === 'down' ? { feedback: row.feedback } : {}),
+      createdAt: new Date(row.created_at as string).toISOString(),
+    }));
+  }
+
+  async appendChatbotMessages(
+    userId: string,
+    entries: Array<{
+      id: string;
+      role: 'user' | 'assistant';
+      text: string;
+      action?: unknown;
+      feedback?: 'up' | 'down';
+    }>,
+  ): Promise<void> {
+    const baseMs = Date.now();
+    for (let i = 0; i < entries.length; i++) {
+      const e = entries[i]!;
+      const createdAt = new Date(baseMs + i).toISOString();
+      await this.pool.query(
+        `INSERT INTO chatbot_messages (message_id, user_id, role, text, action_json, feedback, created_at)
+         VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7)
+         ON CONFLICT (message_id) DO NOTHING`,
+        [
+          e.id,
+          userId,
+          e.role,
+          e.text,
+          e.action !== undefined ? JSON.stringify(e.action) : null,
+          e.feedback ?? null,
+          createdAt,
+        ],
+      );
+    }
+  }
+
+  async updateChatbotFeedback(userId: string, messageId: string, feedback: 'up' | 'down'): Promise<void> {
+    await this.pool.query(
+      `UPDATE chatbot_messages SET feedback = $3 WHERE user_id = $1 AND message_id = $2`,
+      [userId, messageId, feedback],
+    );
+  }
+
+  async clearChatbotMessages(userId: string): Promise<void> {
+    await this.pool.query(`DELETE FROM chatbot_messages WHERE user_id = $1`, [userId]);
   }
 }
 

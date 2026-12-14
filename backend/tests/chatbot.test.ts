@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildChatbotReply } from '@zoiko/shared';
 import { buildApp } from '../src/app.js';
+import { enhanceChatbotReplyWithLlm } from '../src/services/chatbot-llm.js';
 import { FakeRegistrarAdapter } from '../src/registrar/fake.js';
 import { AuthService } from '../src/services/auth-service.js';
 import { DomainService } from '../src/services/domain-service.js';
@@ -343,5 +344,159 @@ describe('Support Chatbot (/v1/support/chat)', () => {
         expect.objectContaining({ id: 'zoiko_cloud' }),
       ]),
     });
+  });
+
+  it('persists chat history and supports registrar lock and WHOIS privacy toggles', async () => {
+    const store = new MemoryStore();
+    await store.appendChatbotMessages('user-1', [
+      { id: 'u-1', role: 'user', text: 'How much is .com?' },
+      { id: 'b-1', role: 'assistant', text: '.com starts at $12.99' },
+    ]);
+    await store.updateChatbotFeedback('user-1', 'b-1', 'up');
+
+    const saved = await store.listChatbotMessages('user-1', 30);
+    expect(saved).toHaveLength(2);
+    expect(saved[1]!.feedback).toBe('up');
+
+    await store.clearChatbotMessages('user-1');
+    expect(await store.listChatbotMessages('user-1', 30)).toHaveLength(0);
+
+    const lockRes = buildChatbotReply({
+      message: 'Unlock zoikoapp.com',
+      authenticated: true,
+      domains: [{ domainId: 'dom-1', nameULabel: 'zoikoapp.com', registrarLock: true }],
+    });
+    expect(lockRes.action).toMatchObject({
+      type: 'toggle_domain_setting',
+      setting: 'registrarLock',
+      domainId: 'dom-1',
+      nextValue: false,
+    });
+
+    const privacyRes = buildChatbotReply({
+      message: 'Enable WHOIS privacy for zoikoapp.com',
+      authenticated: true,
+      domains: [{ domainId: 'dom-1', nameULabel: 'zoikoapp.com', privacyEnabled: false }],
+    });
+    expect(privacyRes.action).toMatchObject({
+      type: 'toggle_domain_setting',
+      setting: 'privacyEnabled',
+      domainId: 'dom-1',
+      nextValue: true,
+    });
+
+    const esBuy = buildChatbotReply({ message: 'How do I buy a domain?', language: 'es' });
+    expect(esBuy.reply).toContain('Zoiko Domains');
+    expect(esBuy.reply).toContain('extensiones');
+
+    const hiDns = buildChatbotReply({ message: 'Set up DNS or email', language: 'hi' });
+    expect(hiDns.reply).toContain('DNS & Security');
+    expect(hiDns.reply).toContain('रिकॉर्ड्स');
+
+    const frBilling = buildChatbotReply({ message: 'View my invoices', language: 'fr' });
+    expect(frBilling.reply).toContain('factures PDF');
+  });
+
+  it('understands common spelling mistakes and typos across topics', () => {
+    const buyTypo = buildChatbotReply({ message: 'how to buiy a domanin?', authenticated: true });
+    expect(buyTypo.action).toMatchObject({ href: '/domains/search' });
+
+    const transferTypo = buildChatbotReply({ message: 'where is my auth code to trasnfer?', authenticated: true });
+    expect(transferTypo.action).toMatchObject({ href: '/transfers' });
+
+    const invoiceTypo = buildChatbotReply({ message: 'whre are my biling invoces?', authenticated: true });
+    expect(invoiceTypo.action).toMatchObject({ href: '/billing/orders' });
+
+    const privacyTypo = buildChatbotReply({ message: 'is whois prvacy free?', authenticated: true });
+    expect(privacyTypo.reply.toLowerCase()).toContain('whois privacy');
+
+    const extTypo = buildChatbotReply({ message: 'what exstensions do you support?', authenticated: true });
+    expect(extTypo.action).toMatchObject({ href: '/domains/search' });
+
+    const frTypo = buildChatbotReply({ message: 'bonjor' });
+    expect(frTypo.reply).toContain('Bonjour');
+
+    const usdToInr = buildChatbotReply({ message: 'convert 10 USD to INR', authenticated: true });
+    expect(usdToInr.reply).toContain('$10.00 (USD)');
+    expect(usdToInr.reply).toContain('₹850.00 (INR)');
+
+    const eurToUsd = buildChatbotReply({ message: '€9.20 in USD', authenticated: true });
+    expect(eurToUsd.reply).toContain('€9.20 (EUR)');
+    expect(eurToUsd.reply).toContain('$10.00 (USD)');
+
+    const comInInr = buildChatbotReply({ message: 'How much is .com in INR?', authenticated: true });
+    expect(comInInr.reply).toContain('₹');
+    expect(comInInr.reply).toContain('.com');
+
+    const followUpInr = buildChatbotReply({
+      message: 'in inr',
+      authenticated: true,
+      history: [{ role: 'assistant', text: '.com (Generic): Registration starts at $12.99' }],
+    });
+    expect(followUpInr.reply).toContain('₹');
+    expect(followUpInr.reply).toContain('.com');
+    expect(followUpInr.action).toMatchObject({ autoRedirect: false });
+  });
+
+  afterEach(() => {
+    delete process.env.GROQ_API_KEY;
+    delete process.env.GEMINI_API_KEY;
+    vi.unstubAllGlobals();
+  });
+
+  it('enhances open-ended replies via Groq AI JSON output and falls back safely', async () => {
+    process.env.GROQ_API_KEY = 'gsk_test_mock_key';
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        choices: [
+          {
+            message: {
+              content: JSON.stringify({
+                reply: 'You can point your domain to Vercel in one click from DNS & Security Templates.',
+                suggestions: ['Set up Google Workspace', 'Check DNS propagation'],
+                navigateHref: '/dns-security?tab=templates',
+                navigateLabel: 'Open DNS Templates',
+              }),
+            },
+          },
+        ],
+      }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const base = buildChatbotReply({ message: 'How do I connect my site to Vercel and keep email working?', authenticated: true });
+    const enhanced = await enhanceChatbotReplyWithLlm({
+      message: 'How do I connect my site to Vercel and keep email working?',
+      baseResponse: base,
+      authenticated: true,
+      currentPath: '/overview',
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(enhanced.reply).toContain('Vercel');
+    expect(enhanced.suggestions).toEqual(['Set up Google Workspace', 'Check DNS propagation']);
+
+    const offTopic = buildChatbotReply({ message: 'What is the recipe for chocolate cake?', authenticated: true });
+    expect(offTopic.reply).toContain('Zoiko Domains');
+    expect(offTopic.action).toMatchObject({ href: '/docs', autoRedirect: false });
+
+    const auditRes = buildChatbotReply({
+      message: 'Audit my domains',
+      authenticated: true,
+      domains: [
+        {
+          domainId: 'dom-1',
+          nameULabel: 'zoikoapp.com',
+          registrarLock: true,
+          privacyEnabled: false,
+          dnssecEnabled: true,
+          autoRenew: false,
+        },
+      ],
+    });
+    expect(auditRes.reply).toContain('Domain Health Audit');
+    expect(auditRes.reply).toContain('WHOIS Privacy OFF');
+    expect(auditRes.reply).toContain('Auto-Renew OFF');
   });
 });
