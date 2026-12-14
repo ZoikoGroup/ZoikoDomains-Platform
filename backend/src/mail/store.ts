@@ -132,6 +132,15 @@ export interface MailEventRecord {
 
 type New<T, K extends keyof T> = Omit<T, K>;
 
+export interface RecoveryPending {
+  mailboxId: string;
+  email: string;
+  codeHash: string;
+  expiresAt: string;
+  attempts: number;
+  createdAt: string;
+}
+
 export interface MailStore {
   listPlans(activeOnly: boolean): Promise<MailPlanRecord[]>;
   getPlan(code: string): Promise<MailPlanRecord | null>;
@@ -195,6 +204,15 @@ export interface MailStore {
   getResetCode(address: string): Promise<MailboxResetCode | null>;
   bumpResetAttempts(address: string): Promise<void>;
   deleteResetCode(address: string): Promise<void>;
+  /** Encrypted mailbox password (for one-click webmail sign-in from Zoiko Domains). */
+  saveMailboxSecret(address: string, secret: string): Promise<void>;
+  /** A recovery email waiting for its code to be entered. */
+  saveRecoveryPending(p: { mailboxId: string; email: string; codeHash: string; expiresAt: string }): Promise<void>;
+  getRecoveryPending(mailboxId: string): Promise<RecoveryPending | null>;
+  bumpRecoveryAttempts(mailboxId: string): Promise<void>;
+  deleteRecoveryPending(mailboxId: string): Promise<void>;
+  getMailboxSecret(address: string): Promise<string | null>;
+  deleteMailboxSecret(address: string): Promise<void>;
   /** True when any mailbox, alias or forward already uses this address (any workspace). */
   addressInUse(address: string): Promise<boolean>;
 
@@ -389,6 +407,31 @@ export class MemoryMailStore implements MailStore {
     return m ? clone(m) : null;
   }
   private resetCodes = new Map<string, MailboxResetCode>();
+  private secrets = new Map<string, string>();
+  private recoveryPending = new Map<string, RecoveryPending>();
+  async saveRecoveryPending(p: { mailboxId: string; email: string; codeHash: string; expiresAt: string }) {
+    this.recoveryPending.set(p.mailboxId, { ...p, attempts: 0, createdAt: now() });
+  }
+  async getRecoveryPending(mailboxId: string) {
+    const p = this.recoveryPending.get(mailboxId);
+    return p ? { ...p } : null;
+  }
+  async bumpRecoveryAttempts(mailboxId: string) {
+    const p = this.recoveryPending.get(mailboxId);
+    if (p) p.attempts += 1;
+  }
+  async deleteRecoveryPending(mailboxId: string) {
+    this.recoveryPending.delete(mailboxId);
+  }
+  async saveMailboxSecret(address: string, secret: string) {
+    this.secrets.set(address, secret);
+  }
+  async getMailboxSecret(address: string) {
+    return this.secrets.get(address) ?? null;
+  }
+  async deleteMailboxSecret(address: string) {
+    this.secrets.delete(address);
+  }
   async setRecoveryEmail(tenantId: string, id: string, email: string | null) {
     const m = this.mailboxes.find((x) => x.tenantId === tenantId && x.mailboxId === id);
     if (m) m.recoveryEmail = email;

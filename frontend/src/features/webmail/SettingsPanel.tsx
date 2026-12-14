@@ -80,7 +80,10 @@ export function SettingsPanel({
   onClose,
   accounts,
   signature,
+  security,
 }: {
+  /** Change password. */
+  security?: React.ReactNode;
   /** Signed-in accounts list (switch / add). */
   accounts?: React.ReactNode;
   /** Signature editor for the current mailbox. */
@@ -126,6 +129,12 @@ export function SettingsPanel({
             <div className={section}>
               <div className={heading}>Signature</div>
               {signature}
+            </div>
+          )}
+          {security && (
+            <div className={section}>
+              <div className={heading}>Security</div>
+              {security}
             </div>
           )}
           <div className={section}>

@@ -248,3 +248,46 @@ describe('admin-managed mail plans', () => {
     expect((await app.inject({ method: 'PUT', url: '/v1/admin/mail/plans/business', payload: {} })).statusCode).toBe(401);
   });
 });
+
+describe('recovery email verification', () => {
+  it('saves a new recovery email only after the emailed code is entered', async () => {
+    const ctx = await withMailbox();
+    const sent: Array<{ to: string; code: string }> = [];
+    ctx.mail.enableRecoveryVerification(async (m) => void sent.push(m), 'k'.repeat(40));
+    const id = ctx.box.mailboxId;
+
+    // Direct change is refused; removing is allowed.
+    await expect(ctx.mail.updateMailbox(A, id, { recoveryEmail: 'ada@gmail.com' })).rejects.toMatchObject({ code: 'RECOVERY_VERIFY_REQUIRED' });
+    await expect(ctx.mail.startRecoveryVerification(A, id, ctx.box.address)).rejects.toMatchObject({ code: 'RECOVERY_SAME_AS_MAILBOX' });
+
+    await ctx.mail.startRecoveryVerification(A, id, 'Ada@Gmail.com');
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.to).toBe('ada@gmail.com');
+    expect((await ctx.mailStore.getMailbox(A.tenantId, id))!.recoveryEmail).toBeNull();
+
+    // Resend too soon; other tenants cannot confirm.
+    await expect(ctx.mail.startRecoveryVerification(A, id, 'ada@gmail.com')).rejects.toMatchObject({ code: 'RECOVERY_CODE_RECENT' });
+    await expect(ctx.mail.confirmRecoveryVerification(B, id, sent[0]!.code)).rejects.toBeTruthy();
+
+    const wrong = sent[0]!.code === '000000' ? '111111' : '000000';
+    await expect(ctx.mail.confirmRecoveryVerification(A, id, wrong)).rejects.toMatchObject({ code: 'RECOVERY_CODE_INVALID' });
+    const box = await ctx.mail.confirmRecoveryVerification(A, id, sent[0]!.code);
+    expect(box.recoveryEmail).toBe('ada@gmail.com');
+    // Used once only.
+    await expect(ctx.mail.confirmRecoveryVerification(A, id, sent[0]!.code)).rejects.toMatchObject({ code: 'RECOVERY_CODE_INVALID' });
+
+    await ctx.mail.updateMailbox(A, id, { recoveryEmail: '' });
+    expect((await ctx.mailStore.getMailbox(A.tenantId, id))!.recoveryEmail).toBeNull();
+  });
+
+  it('locks after 5 wrong codes', async () => {
+    const ctx = await withMailbox();
+    const sent: Array<{ code: string }> = [];
+    ctx.mail.enableRecoveryVerification(async (m) => void sent.push(m), 'k'.repeat(40));
+    await ctx.mail.startRecoveryVerification(A, ctx.box.mailboxId, 'ada@gmail.com');
+    const wrong = sent[0]!.code === '000000' ? '111111' : '000000';
+    for (let i = 0; i < 4; i++) await expect(ctx.mail.confirmRecoveryVerification(A, ctx.box.mailboxId, wrong)).rejects.toMatchObject({ code: 'RECOVERY_CODE_INVALID' });
+    await expect(ctx.mail.confirmRecoveryVerification(A, ctx.box.mailboxId, wrong)).rejects.toMatchObject({ code: 'RECOVERY_CODE_LOCKED' });
+    await expect(ctx.mail.confirmRecoveryVerification(A, ctx.box.mailboxId, sent[0]!.code)).rejects.toMatchObject({ code: 'RECOVERY_CODE_INVALID' });
+  });
+});

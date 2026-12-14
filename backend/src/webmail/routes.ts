@@ -6,6 +6,8 @@ import { z } from 'zod';
 import { mailPasswordSchema } from '@zoiko/shared';
 import { ProblemError } from '../services/errors.js';
 import type { MailStore } from '../mail/store.js';
+import type { MailHostAdapter } from '../mail/host.js';
+import type { MailboxVault, WebmailTickets } from '../mail/vault.js';
 import { sanitizeEmailHtml } from './sanitize.js';
 import type { WebmailPasswordReset } from './password-reset.js';
 import { WEBMAIL_COOKIE, type WebmailSessions } from './sessions.js';
@@ -16,6 +18,7 @@ import {
   type MessageFilter,
   type WebmailCredentials,
 } from './connector.js';
+import { CalendarNotFoundError, CalendarUnsupportedError, type CalendarConnector } from './calendar.js';
 
 export interface WebmailRouteDeps {
   connector: WebmailConnector;
@@ -26,6 +29,13 @@ export interface WebmailRouteDeps {
   requireKnownMailbox?: boolean;
   /** Forgot password from the sign-in page (off when not configured). */
   passwordReset?: WebmailPasswordReset;
+  /** Calendar over CalDAV on the same mail server (off when not configured). */
+  calendar?: CalendarConnector;
+  /** One-click sign-in from Zoiko Domains + saving passwords set through webmail. */
+  vault?: MailboxVault;
+  tickets?: WebmailTickets;
+  /** For "Change password" inside webmail. */
+  mailHost?: MailHostAdapter;
 }
 
 const MAX_ATTACHMENTS_BYTES = 15 * 1024 * 1024;
@@ -65,6 +75,8 @@ async function call<T>(deps: WebmailRouteDeps, req: FastifyRequest, fn: () => Pr
       throw new ProblemError(401, 'WEBMAIL_SIGNED_OUT', 'Your session ended. Sign in again.');
     }
     if (err instanceof WebmailUnavailableError) throw new ProblemError(503, 'MAIL_SERVER_UNAVAILABLE', err.message);
+    if (err instanceof CalendarNotFoundError) throw new ProblemError(404, 'CALENDAR_NOT_FOUND', err.message);
+    if (err instanceof CalendarUnsupportedError) throw new ProblemError(422, 'CALENDAR_UNSUPPORTED', err.message);
     throw err;
   }
 }
@@ -91,6 +103,24 @@ export function registerWebmailRoutes(app: FastifyInstance, deps: WebmailRouteDe
       cookie(WEBMAIL_COOKIE, active, active ? maxAge : 0, deps.isProd),
       cookie(ACCOUNTS_COOKIE, all.join('.'), all.length ? maxAge : 0, deps.isProd),
     ]);
+  }
+
+  async function remember(address: string, password: string) {
+    await deps.vault?.save(address, password).catch((err: unknown) => console.warn('[webmail] could not save mailbox password', err));
+  }
+
+  /** Starts a session for verified credentials, replacing an older one for the same mailbox. */
+  function startSession(req: FastifyRequest, reply: FastifyReply, address: string, password: string, displayName: string) {
+    const others = liveAccounts(req).filter((a) => {
+      if (a.address !== address) return true;
+      deps.sessions.destroy(a.id);
+      return false;
+    });
+    if (others.length >= MAX_ACCOUNTS) {
+      throw new ProblemError(409, 'TOO_MANY_ACCOUNTS', `You can be signed in to at most ${MAX_ACCOUNTS} mailboxes at once.`);
+    }
+    const id = deps.sessions.create({ address, password }, displayName);
+    setCookies(reply, id, [id, ...others.map((a) => a.id)]);
   }
 
   function session(req: FastifyRequest): WebmailCredentials & { displayName: string } {
@@ -127,6 +157,7 @@ export function registerWebmailRoutes(app: FastifyInstance, deps: WebmailRouteDe
     if (result === 'EXPIRED') throw new ProblemError(410, 'RESET_CODE_EXPIRED', 'This code has expired. Request a new one.');
     if (result === 'LOCKED') throw new ProblemError(429, 'RESET_CODE_LOCKED', 'Too many wrong codes. Request a new one.');
     if (result !== 'OK') throw new ProblemError(400, 'RESET_CODE_INVALID', 'That code is not correct.');
+    await remember(body.address, body.password);
     deps.sessions.destroyForAddress(body.address);
     return { ok: true };
   });
@@ -153,18 +184,76 @@ export function registerWebmailRoutes(app: FastifyInstance, deps: WebmailRouteDe
       throw err;
     }
     const displayName = mailbox?.displayName ?? '';
+    if (mailbox) await remember(body.address, body.password);
     // Signing in again to an account already in this browser replaces its old session.
-    const others = liveAccounts(req).filter((a) => {
-      if (a.address !== body.address) return true;
-      deps.sessions.destroy(a.id);
-      return false;
-    });
-    if (others.length >= MAX_ACCOUNTS) {
-      throw new ProblemError(409, 'TOO_MANY_ACCOUNTS', `You can be signed in to at most ${MAX_ACCOUNTS} mailboxes at once.`);
-    }
-    const id = deps.sessions.create({ address: body.address, password: body.password }, displayName);
-    setCookies(reply, id, [id, ...others.map((a) => a.id)]);
+    startSession(req, reply, body.address, body.password, displayName);
     return { address: body.address, displayName };
+  });
+
+  /** One-click sign-in: a ticket from "Open webmail" in Zoiko Domains, no mailbox password typed. */
+  app.post('/v1/webmail/sso', async (req, reply) => {
+    const { ticket } = z.object({ ticket: z.string().trim().min(10).max(100) }).parse(req.body);
+    const address = deps.tickets?.redeem(ticket) ?? null;
+    if (!address || !deps.vault) {
+      throw new ProblemError(401, 'SSO_TICKET_INVALID', 'This sign-in link has expired. Open webmail again from Zoiko Domains.');
+    }
+    const mailbox = await deps.mailStore.findMailboxByAddress(address);
+    if (!mailbox || mailbox.status !== 'ACTIVE' || mailbox.suspendedByBilling) {
+      throw new ProblemError(403, 'MAILBOX_SUSPENDED', 'This mailbox is suspended. The account owner can restore it from Zoiko Domains.');
+    }
+    const needPassword = new ProblemError(409, 'WEBMAIL_PASSWORD_NEEDED', `Enter the password for ${address} once; next time it opens directly.`);
+    const password = await deps.vault.load(address);
+    if (!password) throw needPassword;
+    try {
+      await deps.connector.verify({ address, password });
+    } catch (err) {
+      if (err instanceof WebmailAuthError) {
+        await deps.vault.forget(address).catch(() => undefined);
+        throw needPassword;
+      }
+      if (err instanceof WebmailUnavailableError) throw new ProblemError(503, 'MAIL_SERVER_UNAVAILABLE', err.message);
+      throw err;
+    }
+    startSession(req, reply, address, password, mailbox.displayName ?? '');
+    return { address, displayName: mailbox.displayName ?? '' };
+  });
+
+  /** Change password while signed in (needs the current password). */
+  app.post('/v1/webmail/password/change', async (req, reply) => {
+    const s = session(req);
+    const body = z.object({ current: z.string().min(1).max(256), password: mailPasswordSchema }).parse(req.body);
+    if (!deps.mailHost) throw new ProblemError(503, 'PASSWORD_CHANGE_UNAVAILABLE', 'Changing the password is not available right now.');
+    if (body.current === body.password) {
+      throw new ProblemError(422, 'PASSWORD_UNCHANGED', 'The new password must be different from the current one.');
+    }
+    const mailbox = await deps.mailStore.findMailboxByAddress(s.address);
+    if (!mailbox?.providerRef || mailbox.status !== 'ACTIVE' || mailbox.suspendedByBilling) {
+      throw new ProblemError(403, 'MAILBOX_SUSPENDED', 'This mailbox cannot be changed right now.');
+    }
+    try {
+      await deps.connector.verify({ address: s.address, password: body.current });
+    } catch (err) {
+      if (err instanceof WebmailAuthError) throw new ProblemError(400, 'CURRENT_PASSWORD_WRONG', 'Your current password is not correct.');
+      if (err instanceof WebmailUnavailableError) throw new ProblemError(503, 'MAIL_SERVER_UNAVAILABLE', err.message);
+      throw err;
+    }
+    try {
+      await deps.mailHost.setPassword(mailbox.providerRef, body.password);
+    } catch {
+      throw new ProblemError(502, 'MAIL_PROVIDER_ERROR', 'The password could not be changed. Try again shortly.');
+    }
+    await remember(s.address, body.password);
+    // Other devices signed in with the old password are signed out; this browser stays signed in.
+    deps.sessions.destroyForAddress(s.address);
+    startSession(req, reply, s.address, body.password, s.displayName);
+    await deps.mailStore.recordEvent({
+      tenantId: mailbox.tenantId,
+      actorUserId: null,
+      action: 'MAILBOX_PASSWORD_CHANGED',
+      target: s.address,
+      detail: { via: 'webmail' },
+    });
+    return { ok: true };
   });
 
   /** Sign out of the current mailbox; switches to another signed-in mailbox if there is one. */
@@ -205,6 +294,63 @@ export function registerWebmailRoutes(app: FastifyInstance, deps: WebmailRouteDe
   app.get('/v1/webmail/session', async (req) => {
     const s = session(req);
     return { address: s.address, displayName: s.displayName };
+  });
+
+  // ---- Calendar (CalDAV) ----
+  function calendar() {
+    if (!deps.calendar) throw new ProblemError(404, 'CALENDAR_UNAVAILABLE', 'Calendar is not available for this mailbox.');
+    return deps.calendar;
+  }
+  const eventSchema = z
+    .object({
+      title: z.string().trim().min(1).max(300),
+      start: z.string().trim().min(10).max(40),
+      end: z.string().trim().min(10).max(40),
+      allDay: z.boolean().default(false),
+      location: z.string().trim().max(500).nullish(),
+      description: z.string().max(5000).nullish(),
+    })
+    .refine((e) => !Number.isNaN(Date.parse(e.start)) && !Number.isNaN(Date.parse(e.end)), 'Invalid date.')
+    .refine((e) => Date.parse(e.end) >= Date.parse(e.start), 'The end must be after the start.');
+  const hrefSchema = z.string().trim().min(1).max(1000);
+
+  app.get('/v1/webmail/calendars', async (req) => {
+    const s = session(req);
+    const cal = calendar();
+    return { calendars: await call(deps, req, () => cal.listCalendars(s)) };
+  });
+
+  app.get('/v1/webmail/calendar/events', async (req) => {
+    const s = session(req);
+    const cal = calendar();
+    const q = z
+      .object({ calendar: hrefSchema, from: z.coerce.date(), to: z.coerce.date() })
+      .refine((v) => v.to > v.from && v.to.getTime() - v.from.getTime() <= 100 * 86_400_000, 'Invalid range.')
+      .parse(req.query);
+    return { events: await call(deps, req, () => cal.listEvents(s, q.calendar, q.from, q.to)) };
+  });
+
+  app.post('/v1/webmail/calendar/events', async (req, reply) => {
+    const s = session(req);
+    const cal = calendar();
+    const b = z.object({ calendar: hrefSchema, event: eventSchema }).parse(req.body);
+    const event = await call(deps, req, () => cal.createEvent(s, b.calendar, b.event));
+    return reply.code(201).send({ event });
+  });
+
+  app.put('/v1/webmail/calendar/events', async (req) => {
+    const s = session(req);
+    const cal = calendar();
+    const b = z.object({ id: hrefSchema, event: eventSchema }).parse(req.body);
+    return { event: await call(deps, req, () => cal.updateEvent(s, b.id, b.event)) };
+  });
+
+  app.delete('/v1/webmail/calendar/events', async (req, reply) => {
+    const s = session(req);
+    const cal = calendar();
+    const q = z.object({ id: hrefSchema }).parse(req.query);
+    await call(deps, req, () => cal.deleteEvent(s, q.id));
+    return reply.code(204).send();
   });
 
   app.get('/v1/webmail/folders', async (req) => {

@@ -15,6 +15,12 @@ import type {
   MailSubscriptionDto,
   UpdateMailboxInput,
 } from '@zoiko/shared';
+import { createHmac, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
+
+const RECOVERY_TTL_MS = 10 * 60_000;
+const RECOVERY_RESEND_MS = 60_000;
+const RECOVERY_MAX_ATTEMPTS = 5;
+import type { MailboxVault, WebmailTickets } from './vault.js';
 import { ProblemError } from '../services/errors.js';
 import { usesZoikoDns } from '../domain/nameservers.js';
 import type { Store } from '../store/types.js';
@@ -332,7 +338,7 @@ export class MailService {
         usedMb: 0,
         suspendedByBilling: false,
         providerRef,
-        recoveryEmail: input.recoveryEmail ?? null,
+        recoveryEmail: null,
       });
     } catch (err) {
       // Lost a race for the address: undo at the provider so we don't pay for an orphan.
@@ -340,7 +346,14 @@ export class MailService {
       if (err instanceof MailUniqueViolation) throw addressTaken(address);
       throw err;
     }
+    await this.remember(address, input.password);
     await this.event(actor, 'MAILBOX_CREATED', address, {});
+    // A recovery email given at creation is saved once its code is entered.
+    if (input.recoveryEmail) {
+      await this.startRecoveryVerification(actor, box.mailboxId, input.recoveryEmail).catch((err: unknown) =>
+        console.warn('[mail] could not send recovery code', err),
+      );
+    }
     return mailboxDto(box, plan, []);
   }
 
@@ -353,11 +366,12 @@ export class MailService {
       await this.callHost(() => this.host.setSuspended(box.providerRef!, input.suspended!));
     }
     if (input.recoveryEmail !== undefined) {
-      const email = input.recoveryEmail || null;
-      if (email && email === box.address) {
-        throw new ProblemError(422, 'RECOVERY_SAME_AS_MAILBOX', 'Use a different email address for recovery.');
+      // Adding or changing it needs the emailed code (startRecoveryVerification); only removing is direct.
+      if (input.recoveryEmail) {
+        throw new ProblemError(422, 'RECOVERY_VERIFY_REQUIRED', 'Verify the recovery email with the code we send to it.');
       }
-      await this.mail.setRecoveryEmail(actor.tenantId, mailboxId, email);
+      await this.mail.setRecoveryEmail(actor.tenantId, mailboxId, null);
+      await this.mail.deleteRecoveryPending(mailboxId);
     }
     const updated = await this.mail.updateMailbox(actor.tenantId, mailboxId, {
       displayName: input.displayName,
@@ -374,7 +388,107 @@ export class MailService {
   async setPassword(actor: MailActor, mailboxId: string, password: string): Promise<void> {
     const box = await this.requireMailbox(actor.tenantId, mailboxId);
     if (box.providerRef) await this.callHost(() => this.host.setPassword(box.providerRef!, password));
+    await this.remember(box.address, password);
     await this.event(actor, 'MAILBOX_PASSWORD_SET', box.address, {});
+  }
+
+  // ---------------------------------------------------------------- recovery email (verified by code)
+
+  private recoverySender?: (m: { to: string; address: string; code: string }) => Promise<void>;
+  private recoverySecret = randomBytes(32).toString('hex');
+
+  enableRecoveryVerification(sender: (m: { to: string; address: string; code: string }) => Promise<void>, secret: string): void {
+    this.recoverySender = sender;
+    this.recoverySecret = secret;
+  }
+
+  private recoveryHash(mailboxId: string, email: string, code: string): string {
+    return createHmac('sha256', this.recoverySecret).update(`recovery:${mailboxId}:${email}:${code}`).digest('hex');
+  }
+
+  /** Sends a 6-digit code to the new recovery email; it is saved only when the code is entered. */
+  async startRecoveryVerification(actor: MailActor, mailboxId: string, email: string): Promise<{ email: string; expiresAt: string }> {
+    const box = await this.requireMailbox(actor.tenantId, mailboxId);
+    const to = email.trim().toLowerCase();
+    if (to === box.address) {
+      throw new ProblemError(422, 'RECOVERY_SAME_AS_MAILBOX', 'Use an email address outside this mailbox.');
+    }
+    if (to === box.recoveryEmail) throw new ProblemError(422, 'RECOVERY_UNCHANGED', 'This is already the recovery email.');
+    if (!this.recoverySender) throw new ProblemError(503, 'RECOVERY_UNAVAILABLE', 'Email codes cannot be sent right now.');
+    const pending = await this.mail.getRecoveryPending(mailboxId);
+    if (pending && Date.now() - Date.parse(pending.createdAt) < RECOVERY_RESEND_MS) {
+      throw new ProblemError(429, 'RECOVERY_CODE_RECENT', 'A code was just sent. Wait a minute before asking for another.');
+    }
+    const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
+    const expiresAt = new Date(Date.now() + RECOVERY_TTL_MS).toISOString();
+    await this.mail.saveRecoveryPending({ mailboxId, email: to, codeHash: this.recoveryHash(mailboxId, to, code), expiresAt });
+    try {
+      await this.recoverySender({ to, address: box.address, code });
+    } catch {
+      await this.mail.deleteRecoveryPending(mailboxId);
+      throw new ProblemError(502, 'RECOVERY_SEND_FAILED', 'The code could not be sent to that address. Check it and try again.');
+    }
+    await this.event(actor, 'MAILBOX_RECOVERY_CODE_SENT', box.address, {});
+    return { email: to, expiresAt };
+  }
+
+  /** Checks the code and saves the recovery email. */
+  async confirmRecoveryVerification(actor: MailActor, mailboxId: string, code: string): Promise<MailboxDto> {
+    const box = await this.requireMailbox(actor.tenantId, mailboxId);
+    const pending = await this.mail.getRecoveryPending(mailboxId);
+    if (!pending) throw new ProblemError(400, 'RECOVERY_CODE_INVALID', 'Request a new code.');
+    if (Date.parse(pending.expiresAt) < Date.now()) {
+      await this.mail.deleteRecoveryPending(mailboxId);
+      throw new ProblemError(410, 'RECOVERY_CODE_EXPIRED', 'This code has expired. Request a new one.');
+    }
+    if (pending.attempts >= RECOVERY_MAX_ATTEMPTS) {
+      await this.mail.deleteRecoveryPending(mailboxId);
+      throw new ProblemError(429, 'RECOVERY_CODE_LOCKED', 'Too many wrong codes. Request a new one.');
+    }
+    const given = Buffer.from(this.recoveryHash(mailboxId, pending.email, code.trim()), 'hex');
+    const want = Buffer.from(pending.codeHash, 'hex');
+    if (given.length !== want.length || !timingSafeEqual(given, want)) {
+      await this.mail.bumpRecoveryAttempts(mailboxId);
+      if (pending.attempts + 1 >= RECOVERY_MAX_ATTEMPTS) {
+        await this.mail.deleteRecoveryPending(mailboxId);
+        throw new ProblemError(429, 'RECOVERY_CODE_LOCKED', 'Too many wrong codes. Request a new one.');
+      }
+      throw new ProblemError(400, 'RECOVERY_CODE_INVALID', 'That code is not correct.');
+    }
+    await this.mail.setRecoveryEmail(actor.tenantId, mailboxId, pending.email);
+    await this.mail.deleteRecoveryPending(mailboxId);
+    await this.event(actor, 'MAILBOX_RECOVERY_VERIFIED', box.address, {});
+    return this.toDto(actor.tenantId, (await this.mail.getMailbox(actor.tenantId, mailboxId))!);
+  }
+
+  // ---------------------------------------------------------------- one-click webmail
+
+  private vault?: MailboxVault;
+  private tickets?: WebmailTickets;
+
+  /** Enables "Open webmail" (sign in to a mailbox from Zoiko Domains without its password). */
+  enableWebmailSso(vault: MailboxVault, tickets: WebmailTickets): void {
+    this.vault = vault;
+    this.tickets = tickets;
+  }
+
+  /** Saves the password for one-click sign-in; never blocks the action that set it. */
+  private async remember(address: string, password: string): Promise<void> {
+    await this.vault?.save(address, password).catch((err: unknown) => console.warn('[mail] could not save mailbox password', err));
+  }
+
+  /** A single-use ticket that opens this mailbox in webmail; the mailbox must belong to the caller's account. */
+  async webmailTicket(actor: MailActor, mailboxId: string): Promise<{ ticket: string; address: string; passwordKnown: boolean }> {
+    if (!this.vault || !this.tickets) {
+      throw new ProblemError(503, 'WEBMAIL_SSO_UNAVAILABLE', 'One-click webmail is not set up on this server.');
+    }
+    const box = await this.requireMailbox(actor.tenantId, mailboxId);
+    if (box.status !== 'ACTIVE' || box.suspendedByBilling) {
+      throw new ProblemError(409, 'MAILBOX_SUSPENDED', 'This mailbox is suspended. Restore it first.');
+    }
+    const passwordKnown = (await this.vault.load(box.address)) !== null;
+    await this.event(actor, 'MAILBOX_WEBMAIL_OPENED', box.address, {});
+    return { ticket: this.tickets.issue(box.address), address: box.address, passwordKnown };
   }
 
   /** Permanently delete a mailbox and its aliases. The route requires a fresh step-up. */
@@ -382,6 +496,7 @@ export class MailService {
     const box = await this.requireMailbox(actor.tenantId, mailboxId);
     if (box.providerRef) await this.callHost(() => this.host.deleteMailbox(box.providerRef!));
     await this.mail.deleteMailbox(actor.tenantId, mailboxId);
+    await this.vault?.forget(box.address).catch(() => undefined);
     await this.event(actor, 'MAILBOX_DELETED', box.address, {});
   }
 
@@ -505,6 +620,8 @@ export class MailService {
       return await fn();
     } catch (err) {
       if (err instanceof MailHostError) {
+        // Support needs the provider's own message; customers only see the generic one.
+        console.warn(`[mail] provider error ${err.providerCode ?? ''}: ${err.message}`);
         throw new ProblemError(
           err.retryable ? 503 : 502,
           err.retryable ? 'MAIL_PROVIDER_UNAVAILABLE' : 'MAIL_PROVIDER_ERROR',

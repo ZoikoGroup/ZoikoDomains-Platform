@@ -177,6 +177,25 @@ export function registerMailRoutes(app: FastifyInstance, deps: MailRouteDeps): v
     return reply.status(204).send();
   });
 
+  /** Recovery email: step 1 sends a code to the new address, step 2 saves it when the code is right. */
+  app.post<{ Params: { id: string } }>('/v1/mail/mailboxes/:id/recovery-email', async (req) => {
+    const user = await requireSession(req);
+    const body = z.object({ email: z.string().trim().toLowerCase().email('Enter a valid email address').max(254) }).parse(req.body);
+    return mail.startRecoveryVerification(actorOf(user), idSchema.parse(req.params.id), body.email);
+  });
+
+  app.post<{ Params: { id: string } }>('/v1/mail/mailboxes/:id/recovery-email/verify', async (req) => {
+    const user = await requireSession(req);
+    const body = z.object({ code: z.string().trim().regex(/^\d{6}$/, 'Enter the 6-digit code') }).parse(req.body);
+    return { mailbox: await mail.confirmRecoveryVerification(actorOf(user), idSchema.parse(req.params.id), body.code) };
+  });
+
+  /** "Open webmail": a single-use ticket that signs the owner into this mailbox without its password. */
+  app.post<{ Params: { id: string } }>('/v1/mail/mailboxes/:id/webmail-ticket', async (req) => {
+    const user = await requireSession(req);
+    return mail.webmailTicket(actorOf(user), idSchema.parse(req.params.id));
+  });
+
   app.delete<{ Params: { id: string } }>('/v1/mail/mailboxes/:id', async (req, reply) => {
     const user = await requireSession(req);
     requireStepUp(req, user);

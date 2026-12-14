@@ -82,7 +82,10 @@ async function proxyRequest(
       const v = upstream.headers.get(name);
       if (v) passHeaders[name] = v;
     }
-    const response = new NextResponse(payload, { status: upstream.status, headers: passHeaders });
+    // 204/205/304 must not carry a body: passing even an empty one makes Response throw,
+    // which turned successful "no content" replies (e.g. password set) into a false 503.
+    const noBody = upstream.status === 204 || upstream.status === 205 || upstream.status === 304;
+    const response = new NextResponse(noBody ? null : payload, { status: upstream.status, headers: passHeaders });
 
     for (const cookie of setCookies) {
       response.headers.append('set-cookie', cookie);

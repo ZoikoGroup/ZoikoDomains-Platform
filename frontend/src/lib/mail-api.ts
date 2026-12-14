@@ -95,6 +95,19 @@ export const mailApi = {
     ),
   setPassword: (id: string, password: string) =>
     call<void>(`/mail/mailboxes/${encodeURIComponent(id)}/password`, { method: 'POST', body: body({ password }) }, 'Unable to change password'),
+  /** Sends a 6-digit code to the new recovery email; verifyRecovery saves it. */
+  startRecovery: (id: string, email: string) =>
+    call<{ email: string; expiresAt: string }>(`/mail/mailboxes/${encodeURIComponent(id)}/recovery-email`, { method: 'POST', body: body({ email }) }, 'Unable to send the code'),
+  verifyRecovery: (id: string, code: string) =>
+    call<{ mailbox: MailboxDto }>(`/mail/mailboxes/${encodeURIComponent(id)}/recovery-email/verify`, { method: 'POST', body: body({ code }) }, 'Unable to verify the code').then(
+      (r) => r.mailbox,
+    ),
+  webmailTicket: (id: string) =>
+    call<{ ticket: string; address: string; passwordKnown: boolean }>(
+      `/mail/mailboxes/${encodeURIComponent(id)}/webmail-ticket`,
+      { method: 'POST', body: body({}) },
+      'Unable to open webmail',
+    ),
   deleteMailbox: (id: string) => call<void>(`/mail/mailboxes/${encodeURIComponent(id)}`, { method: 'DELETE' }, 'Unable to delete mailbox'),
 
   addAlias: (mailboxId: string, localPart: string) =>
