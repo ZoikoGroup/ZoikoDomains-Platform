@@ -4070,6 +4070,26 @@ export interface MailDnsRecordDto {
   purpose: 'RECEIVE' | 'SPF' | 'DKIM' | 'DMARC' | 'AUTOCONFIG';
 }
 
+/** Zone = the domain's Zoiko DNS records; live = what public DNS answers right now. */
+export interface MailDnsRecordStatusDto {
+  record: MailDnsRecordDto;
+  zone: 'OK' | 'MISSING' | 'CONFLICT';
+  live: 'OK' | 'MISSING' | 'MISMATCH' | 'UNKNOWN';
+}
+
+export interface MailDnsCheckDto {
+  records: MailDnsRecordStatusDto[];
+  /** MX hosts in the zone that point to another email service. */
+  otherMx: string[];
+  /** MX and SPF are live: mail can be received and sent. */
+  receivingReady: boolean;
+  allLive: boolean;
+  checkedAt: string;
+}
+
+export const ApplyMailDnsSchema = z.object({ replaceMx: z.boolean().default(false) });
+export type ApplyMailDnsInput = z.infer<typeof ApplyMailDnsSchema>;
+
 export interface MailDomainDto {
   mailDomainId: string;
   domainId: string | null;
@@ -4111,6 +4131,8 @@ export interface MailOverviewDto {
   domains: MailDomainDto[];
   /** Host customers use for webmail, IMAP and SMTP. */
   mailHost: string;
+  /** false when the email provider cannot forward to outside addresses. */
+  forwardingAvailable: boolean;
 }
 
 // ---------------------------------------------------------------------------

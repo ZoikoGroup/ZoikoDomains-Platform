@@ -5,6 +5,8 @@ import type {
   MailPlanAdminDto,
   UpsertMailPlanInput,
   MailboxDto,
+  AuthUser,
+  MailDnsCheckDto,
   MailDnsRecordDto,
   MailDomainDto,
   MailForwardDto,
@@ -14,8 +16,10 @@ import type {
   UpdateMailboxInput,
 } from '@zoiko/shared';
 import { ProblemError } from '../services/errors.js';
+import { usesZoikoDns } from '../domain/nameservers.js';
 import type { Store } from '../store/types.js';
 import { MailHostError, type MailHostAdapter } from './host.js';
+import { MailDnsConflictError, type MailDnsLinker } from './mail-dns.js';
 import {
   MailUniqueViolation,
   type MailboxRecord,
@@ -29,6 +33,15 @@ import {
 export interface MailActor {
   tenantId: string;
   userId: string | null;
+  /** Shown in the domain's DNS history when records are changed for email. */
+  email?: string;
+}
+
+/** Result of turning on email or applying its DNS records. */
+export interface MailDnsApplyResult {
+  domain: MailDomainDto;
+  dns: 'APPLIED' | 'EXTERNAL' | 'MX_CONFLICT' | 'NOT_CONFIGURED';
+  otherMx: string[];
 }
 
 /**
@@ -40,6 +53,7 @@ export class MailService {
     private readonly mail: MailStore,
     private readonly store: Store,
     private readonly host: MailHostAdapter,
+    private readonly dns?: MailDnsLinker,
   ) {}
 
   get mailHost(): string {
@@ -127,6 +141,7 @@ export class MailService {
       seatsPurchased: sub?.seats ?? 0,
       domains: domains.map((d) => domainDto(d, mailboxes)),
       mailHost: this.host.mailHost,
+      forwardingAvailable: this.host.supportsForwarding !== false,
     };
   }
 
@@ -134,6 +149,16 @@ export class MailService {
 
   /** Turn on email for a domain this workspace owns in ZoikoDomains. */
   async enableDomain(actor: MailActor, domainNameRaw: string): Promise<MailDomainDto> {
+    return (await this.enableDomainWithDns(actor, domainNameRaw, { replaceMx: false })).domain;
+  }
+
+  /** Turn on email and write its DNS records (GoDaddy-style one step). */
+  async enableDomainWithDns(actor: MailActor, domainNameRaw: string, opts: { replaceMx: boolean }): Promise<MailDnsApplyResult> {
+    const domain = await this.enableDomainOnly(actor, domainNameRaw);
+    return this.applyDns(actor, domain.mailDomainId, opts);
+  }
+
+  private async enableDomainOnly(actor: MailActor, domainNameRaw: string): Promise<MailDomainDto> {
     const domainName = domainNameRaw.trim().toLowerCase().replace(/\.$/, '');
     const owned = (await this.store.listDomains(actor.tenantId)).find((d) => d.nameALabel === domainName);
     if (!owned) {
@@ -159,7 +184,8 @@ export class MailService {
         tenantId: actor.tenantId,
         domainId: owned.domainId,
         domainName,
-        dnsMode: 'MANAGED',
+        // Zoiko DNS (no custom nameservers) = we can write the records ourselves.
+        dnsMode: usesZoikoDns(owned.nameservers) ? 'MANAGED' : 'EXTERNAL',
         status: 'PENDING_DNS',
         providerRef,
       });
@@ -178,6 +204,72 @@ export class MailService {
     return this.host.dnsRecords(d.domainName, d.providerRef ?? '');
   }
 
+  private dnsActor(actor: MailActor): AuthUser {
+    return {
+      userId: actor.userId ?? '00000000-0000-0000-0000-000000000000',
+      tenantId: actor.tenantId,
+      email: actor.email ?? 'zoiko-mail@system',
+      displayName: 'Zoiko Mail',
+    } as AuthUser;
+  }
+
+  /** Refresh MANAGED/EXTERNAL from the domain's current nameservers. */
+  private async syncDnsMode(d: MailDomainRecord): Promise<MailDomainRecord> {
+    if (!d.domainId) return d;
+    const owned = (await this.store.listDomains(d.tenantId)).find((x) => x.domainId === d.domainId);
+    if (!owned) return d;
+    const mode = usesZoikoDns(owned.nameservers) ? 'MANAGED' : 'EXTERNAL';
+    if (mode === d.dnsMode) return d;
+    return (await this.mail.updateMailDomain(d.tenantId, d.mailDomainId, { dnsMode: mode })) ?? d;
+  }
+
+  private async desiredDns(d: MailDomainRecord): Promise<MailDnsRecordDto[]> {
+    const records = await this.callHost(() => this.host.dnsRecords(d.domainName, d.providerRef ?? ''));
+    return this.dns ? this.dns.desired(records, this.host.mailHost) : records;
+  }
+
+  /** Write the email DNS records into the domain's Zoiko DNS zone. */
+  async applyDns(actor: MailActor, mailDomainId: string, opts: { replaceMx: boolean }): Promise<MailDnsApplyResult> {
+    let d = await this.syncDnsMode(await this.requireDomain(actor.tenantId, mailDomainId));
+    const dto = async () => domainDto((await this.requireDomain(actor.tenantId, mailDomainId)), await this.mail.listMailboxes(actor.tenantId));
+    if (!this.dns || !d.domainId) return { domain: await dto(), dns: 'NOT_CONFIGURED', otherMx: [] };
+    if (d.dnsMode === 'EXTERNAL') return { domain: await dto(), dns: 'EXTERNAL', otherMx: [] };
+    try {
+      await this.dns.apply(this.dnsActor(actor), d.domainId, await this.desiredDns(d), opts);
+    } catch (err) {
+      if (err instanceof MailDnsConflictError) return { domain: await dto(), dns: 'MX_CONFLICT', otherMx: err.otherMx };
+      throw err;
+    }
+    if (d.status === 'PENDING_DNS') {
+      d = (await this.mail.updateMailDomain(actor.tenantId, d.mailDomainId, { status: 'ACTIVE' })) ?? d;
+    }
+    await this.event(actor, 'DOMAIN_DNS_APPLIED', d.domainName, { replaceMx: opts.replaceMx });
+    return { domain: await dto(), dns: 'APPLIED', otherMx: [] };
+  }
+
+  /** Zone + public DNS status. Zoiko-DNS domains get missing records (e.g. a late DKIM key) filled in. */
+  async checkDns(actor: MailActor, mailDomainId: string): Promise<MailDnsCheckDto & { dnsMode: MailDomainDto['dnsMode'] }> {
+    let d = await this.syncDnsMode(await this.requireDomain(actor.tenantId, mailDomainId));
+    if (!this.dns) throw new ProblemError(503, 'MAIL_DNS_UNAVAILABLE', 'DNS checks are not available');
+    const desired = await this.desiredDns(d);
+    const zoneId = d.dnsMode === 'MANAGED' ? d.domainId : null;
+    let result = await this.dns.check(actor.tenantId, zoneId, d.domainName, desired);
+    if (zoneId && result.records.some((r) => r.zone === 'MISSING')) {
+      try {
+        await this.dns.apply(this.dnsActor(actor), zoneId, desired, { replaceMx: false });
+        result = await this.dns.check(actor.tenantId, zoneId, d.domainName, desired);
+      } catch (err) {
+        if (!(err instanceof MailDnsConflictError)) throw err;
+      }
+    }
+    const zoneReady = zoneId !== null && result.records.filter((r) => r.record.purpose !== 'AUTOCONFIG').every((r) => r.zone === 'OK');
+    const ready = result.receivingReady || zoneReady;
+    if (d.status !== 'SUSPENDED' && (d.status === 'ACTIVE') !== ready) {
+      d = (await this.mail.updateMailDomain(actor.tenantId, d.mailDomainId, { status: ready ? 'ACTIVE' : 'PENDING_DNS' })) ?? d;
+    }
+    return { ...result, dnsMode: d.dnsMode };
+  }
+
   /** Remove email from a domain. Only when no mailboxes are left (forwards go with it). */
   async removeDomain(actor: MailActor, mailDomainId: string): Promise<void> {
     const d = await this.requireDomain(actor.tenantId, mailDomainId);
@@ -185,6 +277,11 @@ export class MailService {
     if (inUse) throw new ProblemError(409, 'MAIL_DOMAIN_IN_USE', 'Delete the mailboxes on this domain first.');
     for (const f of (await this.mail.listForwards(actor.tenantId)).filter((x) => x.mailDomainId === d.mailDomainId)) {
       if (f.providerRef) await this.callHost(() => this.host.removeForward(f.providerRef!));
+    }
+    // Take our records out of Zoiko DNS before the provider forgets the domain (DKIM lookup).
+    if (this.dns && d.domainId && d.dnsMode === 'MANAGED') {
+      const desired = await this.desiredDns(d).catch(() => null);
+      if (desired) await this.dns.remove(this.dnsActor(actor), d.domainId, desired);
     }
     if (d.providerRef) await this.callHost(() => this.host.removeDomain(d.providerRef!));
     await this.mail.deleteMailDomain(actor.tenantId, d.mailDomainId);
@@ -322,6 +419,9 @@ export class MailService {
   }
 
   async createForward(actor: MailActor, input: CreateMailForwardInput): Promise<MailForwardDto> {
+    if (this.host.supportsForwarding === false) {
+      throw new ProblemError(422, 'MAIL_FORWARDING_UNAVAILABLE', 'Forwarding to outside addresses is not available. Add an alias to a mailbox instead.');
+    }
     const d = await this.requireDomain(actor.tenantId, input.mailDomainId);
     const source = `${input.localPart}@${d.domainName}`;
     const targets = [...new Set(input.targets)];

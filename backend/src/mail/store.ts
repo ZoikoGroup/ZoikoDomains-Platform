@@ -163,7 +163,7 @@ export interface MailStore {
   updateMailDomain(
     tenantId: string,
     mailDomainId: string,
-    patch: Partial<Pick<MailDomainRecord, 'status' | 'providerRef'>>,
+    patch: Partial<Pick<MailDomainRecord, 'status' | 'providerRef' | 'dnsMode'>>,
   ): Promise<MailDomainRecord | null>;
   deleteMailDomain(tenantId: string, mailDomainId: string): Promise<void>;
 
@@ -311,7 +311,7 @@ export class MemoryMailStore implements MailStore {
   async listMailDomains(tenantId: string) {
     return this.domains.filter((x) => x.tenantId === tenantId).map(clone);
   }
-  async updateMailDomain(tenantId: string, id: string, patch: Partial<Pick<MailDomainRecord, 'status' | 'providerRef'>>) {
+  async updateMailDomain(tenantId: string, id: string, patch: Partial<Pick<MailDomainRecord, 'status' | 'providerRef' | 'dnsMode'>>) {
     const d = this.domains.find((x) => x.tenantId === tenantId && x.mailDomainId === id);
     if (!d) return null;
     Object.assign(d, patch);

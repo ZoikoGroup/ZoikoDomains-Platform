@@ -258,11 +258,12 @@ export class PostgresMailStore implements MailStore {
     const r = await this.pool.query(`SELECT * FROM mail_domains WHERE tenant_id = $1 ORDER BY domain_name`, [tenantId]);
     return r.rows.map(mapDomain);
   }
-  async updateMailDomain(tenantId: string, id: string, patch: Partial<Pick<MailDomainRecord, 'status' | 'providerRef'>>) {
+  async updateMailDomain(tenantId: string, id: string, patch: Partial<Pick<MailDomainRecord, 'status' | 'providerRef' | 'dnsMode'>>) {
     const r = await this.pool.query(
-      `UPDATE mail_domains SET status = COALESCE($3, status), provider_ref = COALESCE($4, provider_ref), updated_at = now()
+      `UPDATE mail_domains SET status = COALESCE($3, status), provider_ref = COALESCE($4, provider_ref),
+              dns_mode = COALESCE($5, dns_mode), updated_at = now()
        WHERE tenant_id = $1 AND mail_domain_id = $2 RETURNING *`,
-      [tenantId, id, patch.status ?? null, patch.providerRef ?? null],
+      [tenantId, id, patch.status ?? null, patch.providerRef ?? null, patch.dnsMode ?? null],
     );
     return r.rows[0] ? mapDomain(r.rows[0]) : null;
   }
