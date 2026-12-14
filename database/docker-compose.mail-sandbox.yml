@@ -1,0 +1,36 @@
+# Email sandbox database (feature/zoiko-mail worktree only).
+# Own Docker project, container, volume and port, so it never touches the main
+# project's zoiko-domains-db (5433). Start with:
+#   docker compose -f database/docker-compose.mail-sandbox.yml up -d
+name: zoiko-int-domains
+
+services:
+  db:
+    image: postgres:16
+    container_name: zoiko-int-domains-db
+    environment:
+      POSTGRES_USER: zoiko
+      POSTGRES_PASSWORD: zoiko_local_dev
+      POSTGRES_DB: zoiko_domains
+    ports:
+      - "127.0.0.1:5443:5432"
+    volumes:
+      - zoiko_int_domains_pg:/var/lib/postgresql/data
+
+  # Local test mail server for the webmail (IMAP 3143, SMTP 3025, plain text, localhost only).
+  # Stands in for the reseller's mail servers; mail is kept in memory and lost on restart.
+  testmail:
+    image: greenmail/standalone:2.1.3
+    container_name: zoiko-int-testmail
+    environment:
+      GREENMAIL_OPTS: >-
+        -Dgreenmail.setup.test.smtp -Dgreenmail.setup.test.imap
+        -Dgreenmail.hostname=0.0.0.0 -Dgreenmail.users.login=email
+        -Dgreenmail.users=vignesh:Test-Mail-2026@thezoiko.com,friend:Test-Mail-2026@thezoiko.com
+    ports:
+      - "127.0.0.1:3025:3025"
+      - "127.0.0.1:3143:3143"
+      - "127.0.0.1:3180:8080"
+
+volumes:
+  zoiko_int_domains_pg:

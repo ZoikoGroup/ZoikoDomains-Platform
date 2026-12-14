@@ -82,6 +82,10 @@ import { brandedDefaultNameservers } from './domain/nameservers.js';
 import { z } from 'zod';
 import type { RegistrarAdapter } from './registrar/types.js';
 import { addonAvailability } from './domain/addons.js';
+import type { MailService } from './mail/mail-service.js';
+import type { MailBillingService } from './mail/mail-billing.js';
+import { registerMailRoutes } from './mail/routes.js';
+import { registerWebmailRoutes, type WebmailRouteDeps } from './webmail/routes.js';
 import { ProblemError } from './services/errors.js';
 import type { AuthService } from './services/auth-service.js';
 import type { DomainDnsService } from './services/domain-dns-service.js';
@@ -228,6 +232,11 @@ export function buildApp(
     seller?: { legalName: string; address: string | null; taxIds: string[] };
     /** Numbered PDF invoices and credit notes. */
     invoiceService?: InvoiceService;
+    /** Zoiko Mail (email for domains). */
+    mailService?: MailService;
+    mailBilling?: MailBillingService;
+    /** Zoiko webmail (mail.zoikodomains.com) backed by the reseller's IMAP/SMTP servers. */
+    webmail?: Omit<WebmailRouteDeps, 'isProd'>;
     /** Inbox alerted about public abuse reports. */
     abuseEmail?: string;
     /** Uptime monitoring & error tracking service. */
@@ -285,7 +294,8 @@ export function buildApp(
       path === '/v1/auth/signup' ||
       path.startsWith('/v1/auth/signup/') ||
       path.startsWith('/v1/auth/step-up/') ||
-      path.startsWith('/v1/auth/password')
+      path.startsWith('/v1/auth/password') ||
+      path === '/v1/webmail/login'
     ) {
       return { bucket: `auth:${path}`, limit: 20, windowMs: 60_000 };
     }
@@ -2902,6 +2912,23 @@ export function buildApp(
 
     return reply.status(202).send({ ok: true, reference: body.reference });
   });
+
+  if (opts.mailService) {
+    registerMailRoutes(app, {
+      mail: opts.mailService,
+      billing: opts.mailBilling,
+      requireSession: (req) => requireSession(req),
+      requireStepUp,
+      requireAdmin,
+      audit: async (admin, action, target, detail) => {
+        await adminStore?.createAuditLog({ actorUserId: admin.userId, actorEmail: admin.email, action, target, detail });
+      },
+    });
+  }
+
+  if (opts.webmail) {
+    registerWebmailRoutes(app, { ...opts.webmail, isProd });
+  }
 
   // Operator debug endpoint (development/test only).
   if (!isProd) {

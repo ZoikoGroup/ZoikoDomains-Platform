@@ -14,6 +14,15 @@ import { PaymentService, RealStripeGateway } from './services/payment-service.js
 import { StripeTaxGateway, TaxService } from './services/tax-service.js';
 import { InvoiceService } from './services/invoice-service.js';
 import { MonitoringService } from './services/monitoring-service.js';
+import { FakeMailHost } from './mail/fake-host.js';
+import { GreenMailDevHost } from './mail/greenmail-dev-host.js';
+import { MailService } from './mail/mail-service.js';
+import { MailBillingService } from './mail/mail-billing.js';
+import { PostgresMailStore } from './mail/store-postgres.js';
+import { ImapSmtpConnector } from './webmail/connector.js';
+import { WebmailSessions } from './webmail/sessions.js';
+import { WebmailPasswordReset } from './webmail/password-reset.js';
+import { randomBytes } from 'node:crypto';
 import { PricingService } from './services/pricing-service.js';
 import { PostgresStore } from './store/postgres.js';
 
@@ -133,11 +142,47 @@ async function main(): Promise<void> {
       intervalSeconds: config.MONITORING_INTERVAL_SECONDS,
     },
   );
+  // Zoiko Mail. FakeMailHost until the Openprovider Email API adapter exists.
+  const mailStore = new PostgresMailStore(pool);
+  const mailHostOpts = { mailHost: process.env.MAIL_PUBLIC_HOST ?? 'mail.zoikodomains.com' };
+  // Local only: mirror mailboxes/passwords to the GreenMail test server so webmail sign-in works.
+  const mailHost =
+    config.NODE_ENV !== 'production' && process.env.GREENMAIL_API_URL
+      ? new GreenMailDevHost(pool, process.env.GREENMAIL_API_URL, mailHostOpts)
+      : new FakeMailHost(mailHostOpts);
+  const mailService = new MailService(mailStore, store, mailHost);
+  const mailBilling = new MailBillingService(mailStore, store, paymentService, mailHost, {
+    logger: console,
+    invoices: invoiceService,
+  });
+  const webmailConnector = new ImapSmtpConnector({
+    imapHost: process.env.WEBMAIL_IMAP_HOST ?? '127.0.0.1',
+    imapPort: Number(process.env.WEBMAIL_IMAP_PORT ?? 3143),
+    imapSecure: process.env.WEBMAIL_IMAP_SECURE === 'true',
+    smtpHost: process.env.WEBMAIL_SMTP_HOST ?? '127.0.0.1',
+    smtpPort: Number(process.env.WEBMAIL_SMTP_PORT ?? 3025),
+    smtpSecure: process.env.WEBMAIL_SMTP_SECURE === 'true',
+    allowInsecureTls: config.NODE_ENV !== 'production' && process.env.WEBMAIL_ALLOW_INSECURE_TLS === 'true',
+  });
   const app = buildApp(domainService, authService, {
     logger: true,
     seller,
     invoiceService,
     monitoringService,
+    mailService,
+    mailBilling,
+    // Webmail reads/sends through the reseller's mail servers (local: GreenMail test server).
+    webmail: {
+      connector: webmailConnector,
+      sessions: new WebmailSessions(process.env.WEBMAIL_SESSION_KEY),
+      mailStore,
+      passwordReset: new WebmailPasswordReset(
+        mailStore,
+        mailHost,
+        (m) => emailService.sendMailboxResetCodeEmail(m),
+        process.env.WEBMAIL_SESSION_KEY || randomBytes(32).toString('hex'),
+      ),
+    },
     abuseEmail: config.ABUSE_EMAIL,
     isProduction: config.NODE_ENV === 'production',
     trustProxy: config.TRUST_PROXY,
@@ -174,6 +219,7 @@ async function main(): Promise<void> {
     );
     jobs.forwarding = forwardingService;
     jobs.invoices = invoiceService;
+    jobs.mailBilling = mailBilling;
     scheduler = new LifecycleJobScheduler(
       jobs,
       config.JOBS_INTERVAL_SECONDS * 1000,

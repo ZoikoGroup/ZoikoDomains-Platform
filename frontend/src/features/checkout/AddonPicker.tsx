@@ -14,6 +14,8 @@ interface AddonPickerProps {
   /** Disable while a re-price request is in flight. */
   busy?: boolean;
   domainLabel: string;
+  /** Cart only: Zoiko Mail can be added to this checkout. */
+  emailSelectable?: boolean;
 }
 
 /**
@@ -21,7 +23,7 @@ interface AddonPickerProps {
  * shown in the customer's display currency and billed in USD. Zoiko Mail is shown as
  * "Coming soon" and cannot be selected yet.
  */
-export function AddonPicker({ catalog, selected, onToggle, displayCurrency, busy, domainLabel }: AddonPickerProps) {
+export function AddonPicker({ catalog, selected, onToggle, displayCurrency, busy, domainLabel, emailSelectable = false }: AddonPickerProps) {
   // Add-ons the registry does not allow for this domain ending (e.g. WHOIS privacy on .us).
   const [blocked, setBlocked] = useState<Partial<Record<AddonKey, string>>>({});
   useEffect(() => {
@@ -116,7 +118,7 @@ export function AddonPicker({ catalog, selected, onToggle, displayCurrency, busy
             </label>
           );
         })}
-        <ZoikoMailComingSoon domainLabel={domainLabel} compact />
+        <ZoikoMailComingSoon domainLabel={domainLabel} compact selectable={emailSelectable} />
       </div>
       {displayCurrency !== 'USD' && catalog.some((a) => a.retailMinor > 0) && (
         <p className="mt-2 text-[11px] text-[#737373]">Add-ons are billed in USD; converted prices are estimates.</p>

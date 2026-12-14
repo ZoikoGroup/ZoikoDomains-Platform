@@ -4,6 +4,22 @@ import type { Store } from '../store/types.js';
 import { ProblemError } from './errors.js';
 import { taxForPartialMinor } from './tax-service.js';
 
+/** What the invoice service needs to know about a Zoiko Mail charge. */
+export interface MailChargeForInvoice {
+  chargeId: string;
+  tenantId: string;
+  kind: 'PURCHASE' | 'SEATS_ADD' | 'RENEWAL';
+  planName: string;
+  interval: 'MONTH' | 'YEAR';
+  seatsCharged: number;
+  periodEnd: string;
+  subtotalMinor: number;
+  taxMinor: number;
+  currency: string;
+  status: string;
+  paymentIntentId: string | null;
+}
+
 export interface InvoiceSeller {
   legalName: string;
   address: string | null;
@@ -47,7 +63,16 @@ export class InvoiceService {
   ) {}
 
   private async buyerFor(order: OrderDto): Promise<InvoiceSnapshot['buyer']> {
-    const owner = await this.store.findOwnerEmailByTenant(order.tenantId);
+    return this.buyerForTenant(order.tenantId, order.tax?.customerCountry ?? null, order.tax?.customerTaxId ?? null);
+  }
+
+  /** Buyer details from the workspace owner's profile; the tax country / ID used for the sale win. */
+  private async buyerForTenant(
+    tenantId: string,
+    saleCountry: string | null,
+    saleTaxId: string | null,
+  ): Promise<InvoiceSnapshot['buyer']> {
+    const owner = await this.store.findOwnerEmailByTenant(tenantId);
     const u = owner ? await this.store.findUserById(owner.userId) : null;
     const cityLine = [u?.city, u?.stateRegion, u?.postalCode].filter(Boolean).join(', ');
     return {
@@ -55,9 +80,9 @@ export class InvoiceService {
       companyName: u?.accountType === 'business' ? (u.companyName ?? null) : null,
       email: u?.email ?? owner?.email ?? '',
       addressLines: [u?.addressLine1, cityLine].filter((x): x is string => Boolean(x)),
-      country: order.tax?.customerCountry ?? u?.country ?? null,
+      country: saleCountry ?? u?.country ?? null,
       // The tax ID used for the sale wins over the current profile value.
-      taxId: order.tax?.customerTaxId ?? (u?.accountType === 'business' ? (u.taxId ?? null) : null),
+      taxId: saleTaxId ?? (u?.accountType === 'business' ? (u.taxId ?? null) : null),
     };
   }
 
@@ -147,7 +172,7 @@ export class InvoiceService {
   async issueDue(limit = 500): Promise<number> {
     const orders = (await this.store.listAllOrders(limit)).filter(isInvoiceable);
     const issued = await this.store.listInvoicesForOrders(orders.map((o) => o.orderId));
-    const has = new Set(issued.map((i) => `${i.orderId}:${i.kind}`));
+    const has = new Set(issued.filter((i) => i.orderId).map((i) => `${i.orderId}:${i.kind}`));
     let n = 0;
     for (const o of orders) {
       const needsInvoice = !has.has(`${o.orderId}:INVOICE`);
@@ -157,6 +182,64 @@ export class InvoiceService {
       n += (needsInvoice ? 1 : 0) + (needsCredit ? 1 : 0);
     }
     return n;
+  }
+
+  /**
+   * Issue (or return) the invoice for a paid Zoiko Mail charge. Tax comes from the calculation
+   * stored with the card authorization, so the invoice matches what was charged.
+   */
+  async ensureForMailCharge(charge: MailChargeForInvoice): Promise<InvoiceDto | null> {
+    if (charge.status !== 'PAID') return null;
+    const existing = await this.store.getMailChargeInvoice(charge.tenantId, charge.chargeId, 'INVOICE');
+    if (existing) return existing;
+    const taxRecord = charge.paymentIntentId ? await this.store.getPaymentTax(charge.paymentIntentId) : null;
+    const summary = taxRecord?.summary ?? null;
+    const until = new Date(charge.periodEnd).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+    const period = charge.interval === 'MONTH' ? 'monthly' : 'yearly';
+    const boxes = (n: number) => `${n} mailbox${n === 1 ? '' : 'es'}`;
+    const line =
+      charge.kind === 'SEATS_ADD'
+        ? { description: `${charge.planName} - ${boxes(charge.seatsCharged)} added`, detail: `Prorated, service until ${until}` }
+        : {
+            description: `${charge.planName} - ${boxes(charge.seatsCharged)}, ${period}${charge.kind === 'RENEWAL' ? ' (renewal)' : ''}`,
+            detail: `Service until ${until}`,
+          };
+    const rawTax = (summary?.lines ?? []).filter((l) => l.amountMinor > 0);
+    const taxLines =
+      rawTax.length > 0
+        ? rawTax.map((l) => ({
+            label: `${l.displayName} ${Number(l.percentage)}%${l.state ? ` (${l.state})` : ''}`,
+            amountMinor: l.amountMinor,
+          }))
+        : summary
+          ? [{ label: summary.reverseCharge ? 'VAT 0% (reverse charge)' : 'Tax', amountMinor: charge.taxMinor }]
+          : [];
+    return this.store.issueInvoice({
+      tenantId: charge.tenantId,
+      orderId: null,
+      mailChargeId: charge.chargeId,
+      kind: 'INVOICE',
+      currency: charge.currency,
+      subtotalMinor: charge.subtotalMinor,
+      taxMinor: charge.taxMinor,
+      totalMinor: charge.subtotalMinor + charge.taxMinor,
+      snapshot: {
+        seller: this.seller,
+        buyer: await this.buyerForTenant(charge.tenantId, summary?.customerCountry ?? null, summary?.customerTaxId ?? null),
+        lines: [{ ...line, amountMinor: charge.subtotalMinor }],
+        taxLines,
+        reverseCharge: Boolean(summary?.reverseCharge),
+        orderReference: `ZM-${charge.chargeId.replace(/-/g, '').slice(0, 10).toUpperCase()}`,
+        paymentReference: charge.paymentIntentId,
+        creditsInvoiceNumber: null,
+      },
+    });
+  }
+
+  async pdfForMailCharge(charge: MailChargeForInvoice): Promise<{ filename: string; bytes: Uint8Array }> {
+    const invoice = await this.ensureForMailCharge(charge);
+    if (!invoice) throw new ProblemError(404, 'INVOICE_NOT_AVAILABLE', 'An invoice is issued once the payment succeeds.');
+    return { filename: `${invoice.number}.pdf`, bytes: await renderInvoicePdf(invoice) };
   }
 
   async pdfFor(order: OrderDto, kind: InvoiceKind): Promise<{ filename: string; bytes: Uint8Array }> {

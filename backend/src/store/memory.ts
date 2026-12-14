@@ -1233,8 +1233,14 @@ export class MemoryStore implements Store {
   private invoiceCounters = new Map<string, number>();
 
   async issueInvoice(input: NewInvoiceInput): Promise<InvoiceDto> {
-    const existing = this.invoices.find((i) => i.orderId === input.orderId && i.kind === input.kind);
-    if (existing) return structuredClone(existing);
+    const mailChargeId = input.mailChargeId ?? null;
+    const existing = this.invoices.find((i) =>
+      i.kind === input.kind && (mailChargeId ? i.mailChargeId === mailChargeId : i.orderId === input.orderId),
+    );
+    if (existing) {
+      const { tenantId: _t, ...rest } = existing as InvoiceDto & { tenantId: string };
+      return structuredClone(rest);
+    }
     const now = new Date();
     const year = now.getUTCFullYear();
     const key = `${input.kind}:${year}`;
@@ -1242,7 +1248,8 @@ export class MemoryStore implements Store {
     this.invoiceCounters.set(key, next);
     const inv: InvoiceDto = {
       invoiceId: randomUUID(),
-      orderId: input.orderId,
+      orderId: mailChargeId ? null : input.orderId,
+      mailChargeId,
       kind: input.kind,
       number: formatInvoiceNumber(input.kind, year, next),
       issuedAt: now.toISOString(),
@@ -1265,9 +1272,27 @@ export class MemoryStore implements Store {
     return structuredClone(rest);
   }
 
+  async getMailChargeInvoice(tenantId: string, mailChargeId: string, kind: InvoiceKind): Promise<InvoiceDto | null> {
+    const inv = this.invoices.find(
+      (i) => i.mailChargeId === mailChargeId && i.kind === kind && (i as InvoiceDto & { tenantId: string }).tenantId === tenantId,
+    );
+    if (!inv) return null;
+    const { tenantId: _t, ...rest } = inv as InvoiceDto & { tenantId: string };
+    return structuredClone(rest);
+  }
+
+  async listInvoicesForMailCharges(ids: string[]): Promise<InvoiceDto[]> {
+    return this.invoices
+      .filter((i) => i.mailChargeId !== null && ids.includes(i.mailChargeId))
+      .map((i) => {
+        const { tenantId: _t, ...rest } = i as InvoiceDto & { tenantId: string };
+        return structuredClone(rest);
+      });
+  }
+
   async listInvoicesForOrders(orderIds: string[]): Promise<InvoiceDto[]> {
     return this.invoices
-      .filter((i) => orderIds.includes(i.orderId))
+      .filter((i) => i.orderId !== null && orderIds.includes(i.orderId))
       .map((i) => {
         const { tenantId: _t, ...rest } = i as InvoiceDto & { tenantId: string };
         return structuredClone(rest);

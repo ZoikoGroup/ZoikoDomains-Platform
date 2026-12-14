@@ -621,6 +621,32 @@ export class EmailService {
     });
   }
 
+  /** Zoiko Mail: forgotten mailbox password, code sent to the mailbox's recovery email. */
+  async sendMailboxResetCodeEmail(input: { to: string; address: string; code: string }): Promise<void> {
+    const actionLine = `Enter this 6-digit code on the Zoiko Mail sign-in page to reset the password of ${input.address}:`;
+    const bodyHtml = `<p style="margin:0 0 16px;">${esc(actionLine)}</p>
+      <div style="padding:14px 18px;background:#f4f4f5;border:1px solid #e5e5e5;border-radius:8px;text-align:center;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:26px;font-weight:700;letter-spacing:6px;color:#171717;">
+        ${esc(input.code)}
+      </div>
+      <p style="margin:14px 0 0;font-size:13px;color:#525252;">This code expires in 10 minutes.</p>`;
+    const html = this.renderZoikoEmailLayout({
+      layout: 'L1',
+      preheader: actionLine,
+      heading: 'Reset your mailbox password',
+      bodyHtml,
+      securityNotice: "If you didn't request this, ignore this email. Your password stays the same.",
+    });
+    const text = `${actionLine}\n\n${input.code}\n\nThis code expires in 10 minutes.\nIf you didn't request this, ignore this email.\n\nZoiko Mail`;
+    await this.dispatch({
+      userId: null,
+      to: input.to,
+      eventKey: 'auth.password_reset_otp',
+      subject: `Reset the password of ${input.address}`,
+      html,
+      text,
+    });
+  }
+
   async sendPasswordChangedEmail(input: {
     to: string;
     name: string;

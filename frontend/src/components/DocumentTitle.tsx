@@ -16,7 +16,7 @@ const EXACT_TITLES: Record<string, string> = {
   '/renewals': 'Renewals & Recovery',
   '/transfers': 'Transfers',
   '/dns-security': 'DNS & Security',
-  '/connections': 'Websites & Email',
+  '/connections': 'Connections',
   '/billing/orders': 'Billing & Orders',
   '/cart': 'Cart',
   '/checkout': 'Checkout',

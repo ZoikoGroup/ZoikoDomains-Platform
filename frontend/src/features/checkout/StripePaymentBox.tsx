@@ -15,10 +15,15 @@ function getStripePromise(publishableKey: string): Promise<Stripe | null> {
   return created;
 }
 
+const DEFAULT_NOTE =
+  'Your card is only charged if the domain registration succeeds. All completed purchases are final and non-refundable.';
+
 function InnerPaymentForm({
   onBindConfirm,
+  note,
 }: {
   onBindConfirm: (fn: (() => Promise<string>) | null) => void;
+  note: string;
 }) {
   const stripe = useStripe();
   const elements = useElements();
@@ -52,7 +57,7 @@ function InnerPaymentForm({
       <PaymentElement options={{ layout: 'tabs' }} />
       <p className="flex items-center gap-1.5 text-[12px] text-[#737373]">
         <Lock className="h-3.5 w-3.5 text-[#0a7c78]" strokeWidth={1.75} />
-        Your card is only charged if the domain registration succeeds. All completed purchases are final and non-refundable.
+        {note}
       </p>
     </div>
   );
@@ -65,6 +70,8 @@ interface StripePaymentBoxProps {
   loading: boolean;
   error: string | null;
   onBindConfirm: (fn: (() => Promise<string>) | null) => void;
+  /** Line under the card form; defaults to the domain checkout wording. */
+  note?: string;
 }
 
 export function StripePaymentBox({
@@ -74,6 +81,7 @@ export function StripePaymentBox({
   loading,
   error,
   onBindConfirm,
+  note = DEFAULT_NOTE,
 }: StripePaymentBoxProps) {
   const stripePromise = useMemo(
     () => (publishableKey ? getStripePromise(publishableKey) : null),
@@ -121,7 +129,7 @@ export function StripePaymentBox({
             },
           }}
         >
-          <InnerPaymentForm onBindConfirm={onBindConfirm} />
+          <InnerPaymentForm onBindConfirm={onBindConfirm} note={note} />
         </Elements>
       )}
     </section>

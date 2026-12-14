@@ -608,6 +608,95 @@ export class PaymentService {
     };
   }
 
+  /**
+   * Card authorization for a non-domain charge (e.g. Zoiko Mail). `reference` identifies the
+   * charge; it is put in the intent's metadata and used as the tax line reference.
+   */
+  async createChargeIntent(input: {
+    user: AuthUser;
+    reference: string;
+    subtotalMinor: number;
+    currency: string;
+    metadata: Record<string, string>;
+  }): Promise<{ paymentIntentId: string; clientSecret: string; subtotalMinor: number; taxMinor: number; totalMinor: number; tax: TaxSummaryDto }> {
+    if (!this.gateway) {
+      throw new ProblemError(503, 'PAYMENTS_NOT_CONFIGURED', 'Card payments are not configured');
+    }
+    const currency = input.currency.toUpperCase();
+    const nets: NetLine[] = [{ reference: input.reference, amountMinor: input.subtotalMinor }];
+    const tax = await this.taxFor(input.user.userId, currency, nets);
+    const totalMinor = tax.subtotalMinor + tax.taxMinor;
+    if (totalMinor <= 0) throw new ProblemError(422, 'INVALID_PAYMENT_AMOUNT', 'Payment amount must be greater than zero');
+    const customerId = await this.ensureCustomer(input.user);
+    const { id, clientSecret } = await this.gateway.createPaymentIntent({
+      amountMinor: totalMinor,
+      currency,
+      customerId,
+      // Saved for renewals: recurring charges reuse this card off-session.
+      savePaymentMethod: true,
+      metadata: {
+        ...input.metadata,
+        tenantId: input.user.tenantId,
+        userId: input.user.userId,
+        chargeRef: input.reference,
+        ...(tax.taxMinor > 0 ? { taxMinor: String(tax.taxMinor) } : {}),
+      },
+    });
+    await this.saveTax(id, input.user.tenantId, currency, nets, tax);
+    return {
+      paymentIntentId: id,
+      clientSecret,
+      subtotalMinor: tax.subtotalMinor,
+      taxMinor: tax.taxMinor,
+      totalMinor,
+      tax: this.summarize(currency, tax),
+    };
+  }
+
+  /** Check a non-domain charge's authorization belongs to this workspace and covers the amount. */
+  async verifyChargeIntent(input: {
+    paymentIntentId: string;
+    tenantId: string;
+    reference: string;
+    expectedTotalMinor: number;
+    currency: string;
+  }): Promise<{ paymentMethodId: string | null; status: string }> {
+    if (!this.gateway) throw new ProblemError(503, 'PAYMENTS_NOT_CONFIGURED', 'Card payments are not configured');
+    const pi = await this.gateway.retrievePaymentIntent(input.paymentIntentId);
+    if (pi.metadata.tenantId !== input.tenantId || pi.metadata.chargeRef !== input.reference) {
+      throw new ProblemError(403, 'PAYMENT_MISMATCH', 'Payment authorization does not match this charge.');
+    }
+    if (pi.status !== 'requires_capture' && pi.status !== 'succeeded') {
+      throw new ProblemError(402, 'PAYMENT_NOT_AUTHORIZED', `Payment is not ready (status: ${pi.status}). Please confirm your card again.`);
+    }
+    if (pi.currency.toUpperCase() !== input.currency.toUpperCase() || pi.amount < input.expectedTotalMinor) {
+      throw new ProblemError(409, 'PAYMENT_AMOUNT_MISMATCH', 'Authorized amount does not match the charge.');
+    }
+    return { paymentMethodId: pi.paymentMethodId, status: pi.status };
+  }
+
+  /**
+   * The card used for one of this workspace's payments (e.g. the domain checkout just completed),
+   * so a follow-up charge can reuse it without asking again.
+   */
+  async paymentMethodOf(paymentIntentId: string, tenantId: string): Promise<string> {
+    if (!this.gateway) throw new ProblemError(503, 'PAYMENTS_NOT_CONFIGURED', 'Card payments are not configured');
+    const pi = await this.gateway.retrievePaymentIntent(paymentIntentId);
+    if (pi.metadata.tenantId !== tenantId) {
+      throw new ProblemError(403, 'PAYMENT_MISMATCH', 'Payment does not belong to this account.');
+    }
+    if (!pi.paymentMethodId || !['requires_capture', 'succeeded', 'processing'].includes(pi.status)) {
+      throw new ProblemError(409, 'PAYMENT_METHOD_UNAVAILABLE', 'That card payment is not complete.');
+    }
+    return pi.paymentMethodId;
+  }
+
+  /** Tax recorded with an authorization (subtotal + tax), if any. */
+  async chargeTax(paymentIntentId: string): Promise<{ subtotalMinor: number; taxMinor: number } | null> {
+    const rec = await this.store.getPaymentTax(paymentIntentId);
+    return rec ? { subtotalMinor: rec.subtotalMinor, taxMinor: rec.taxMinor } : null;
+  }
+
   async verifyAuthorizedIntent(input: {
     paymentIntentId?: string;
     tenantId: string;
@@ -666,6 +755,8 @@ export class PaymentService {
     currency: string;
     paymentMethodId: string;
     idempotencyKey: string;
+    /** Metadata `source` (default auto_renew); also stored as chargeRef for non-domain charges. */
+    source?: string;
   }): Promise<{ ok: true; paymentIntentId: string } | { ok: false; reason: string; code: string | null }> {
     if (!this.gateway?.createOffSessionAuthorization) {
       return { ok: false, reason: 'Card payments are not configured', code: 'payments_not_configured' };
@@ -693,7 +784,8 @@ export class PaymentService {
           tenantId: input.tenantId,
           userId: input.userId,
           quoteIds: input.quoteIds.join(','),
-          source: 'auto_renew',
+          source: input.source ?? 'auto_renew',
+          ...(input.source ? { chargeRef: input.quoteIds[0] ?? '' } : {}),
         },
       });
       if (pi.status !== 'requires_capture') {

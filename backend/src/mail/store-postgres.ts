@@ -1,0 +1,426 @@
+import type pg from 'pg';
+import {
+  MailUniqueViolation,
+  type MailAliasRecord,
+  type MailDomainRecord,
+  type MailEventRecord,
+  type MailForwardRecord,
+  type MailPlanRecord,
+  type MailStore,
+  type MailSubscriptionRecord,
+  type MailboxRecord,
+  type MailChargeRecord,
+} from './store.js';
+
+type Row = Record<string, unknown>;
+const iso = (v: unknown) => new Date(v as string).toISOString();
+const str = (v: unknown) => (v === null || v === undefined ? null : String(v));
+
+function uniqueOr<T>(what: string) {
+  return (err: unknown): T => {
+    if ((err as { code?: string }).code === '23505') throw new MailUniqueViolation(what);
+    throw err;
+  };
+}
+
+const mapPlan = (r: Row): MailPlanRecord => ({
+  code: String(r.code),
+  name: String(r.name),
+  storageGb: Number(r.storage_gb),
+  priceMonthMinor: Number(r.price_month_minor),
+  priceYearMinor: Number(r.price_year_minor),
+  wholesaleMonthMinor: Number(r.wholesale_month_minor),
+  currency: String(r.currency).trim(),
+  active: Boolean(r.active),
+  sortOrder: Number(r.sort_order),
+});
+
+const mapSub = (r: Row): MailSubscriptionRecord => ({
+  subscriptionId: String(r.subscription_id),
+  tenantId: String(r.tenant_id),
+  planCode: String(r.plan_code),
+  seats: Number(r.seats),
+  interval: r.billing_interval as MailSubscriptionRecord['interval'],
+  status: r.status as MailSubscriptionRecord['status'],
+  currentPeriodEnd: iso(r.current_period_end),
+  cancelAtPeriodEnd: Boolean(r.cancel_at_period_end),
+  pastDueSince: r.past_due_since ? iso(r.past_due_since) : null,
+  suspendedAt: r.suspended_at ? iso(r.suspended_at) : null,
+  pendingSeats: r.pending_seats === null || r.pending_seats === undefined ? null : Number(r.pending_seats),
+  lastRenewalAttemptAt: r.last_renewal_attempt_at ? iso(r.last_renewal_attempt_at) : null,
+});
+
+const mapCharge = (r: Row): MailChargeRecord => ({
+  chargeId: String(r.charge_id),
+  tenantId: String(r.tenant_id),
+  kind: r.kind as MailChargeRecord['kind'],
+  planCode: String(r.plan_code),
+  interval: r.billing_interval as MailChargeRecord['interval'],
+  seats: Number(r.seats),
+  seatsCharged: Number(r.seats_charged),
+  periodEnd: iso(r.period_end),
+  subtotalMinor: Number(r.subtotal_minor),
+  taxMinor: Number(r.tax_minor),
+  currency: String(r.currency).trim(),
+  status: r.status as MailChargeRecord['status'],
+  paymentIntentId: str(r.payment_intent_id),
+  failureReason: str(r.failure_reason),
+  createdAt: iso(r.created_at),
+  paidAt: r.paid_at ? iso(r.paid_at) : null,
+});
+
+const mapDomain = (r: Row): MailDomainRecord => ({
+  mailDomainId: String(r.mail_domain_id),
+  tenantId: String(r.tenant_id),
+  domainId: str(r.domain_id),
+  domainName: String(r.domain_name),
+  dnsMode: r.dns_mode as MailDomainRecord['dnsMode'],
+  status: r.status as MailDomainRecord['status'],
+  providerRef: str(r.provider_ref),
+  createdAt: iso(r.created_at),
+});
+
+const mapMailbox = (r: Row): MailboxRecord => ({
+  mailboxId: String(r.mailbox_id),
+  tenantId: String(r.tenant_id),
+  mailDomainId: String(r.mail_domain_id),
+  localPart: String(r.local_part),
+  address: String(r.address),
+  displayName: String(r.display_name),
+  status: r.status as MailboxRecord['status'],
+  extraStorageGb: Number(r.extra_storage_gb),
+  usedMb: Number(r.used_mb),
+  suspendedByBilling: Boolean(r.suspended_by_billing),
+  recoveryEmail: (r.recovery_email as string | null) ?? null,
+  providerRef: str(r.provider_ref),
+  createdAt: iso(r.created_at),
+});
+
+const mapAlias = (r: Row): MailAliasRecord => ({
+  aliasId: String(r.alias_id),
+  tenantId: String(r.tenant_id),
+  mailboxId: String(r.mailbox_id),
+  address: String(r.address),
+  providerRef: str(r.provider_ref),
+  createdAt: iso(r.created_at),
+});
+
+const mapForward = (r: Row): MailForwardRecord => ({
+  forwardId: String(r.forward_id),
+  tenantId: String(r.tenant_id),
+  mailDomainId: String(r.mail_domain_id),
+  sourceAddress: String(r.source_address),
+  targets: (r.targets as string[]) ?? [],
+  providerRef: str(r.provider_ref),
+  createdAt: iso(r.created_at),
+});
+
+export class PostgresMailStore implements MailStore {
+  constructor(private readonly pool: pg.Pool) {}
+
+  async listPlans(activeOnly: boolean) {
+    const r = await this.pool.query(
+      `SELECT * FROM mail_plans ${activeOnly ? 'WHERE active' : ''} ORDER BY sort_order, code`,
+    );
+    return r.rows.map(mapPlan);
+  }
+  async getPlan(code: string) {
+    const r = await this.pool.query(`SELECT * FROM mail_plans WHERE code = $1`, [code]);
+    return r.rows[0] ? mapPlan(r.rows[0]) : null;
+  }
+
+  async savePlan(p: MailPlanRecord) {
+    const r = await this.pool.query(
+      `INSERT INTO mail_plans (code, name, storage_gb, price_month_minor, price_year_minor, wholesale_month_minor, currency, active, sort_order)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+       ON CONFLICT (code) DO UPDATE SET
+         name = EXCLUDED.name, storage_gb = EXCLUDED.storage_gb, price_month_minor = EXCLUDED.price_month_minor,
+         price_year_minor = EXCLUDED.price_year_minor, wholesale_month_minor = EXCLUDED.wholesale_month_minor,
+         currency = EXCLUDED.currency, active = EXCLUDED.active, sort_order = EXCLUDED.sort_order
+       RETURNING *`,
+      [p.code, p.name, p.storageGb, p.priceMonthMinor, p.priceYearMinor, p.wholesaleMonthMinor, p.currency, p.active, p.sortOrder],
+    );
+    return mapPlan(r.rows[0]);
+  }
+
+  async getLiveSubscription(tenantId: string) {
+    const r = await this.pool.query(`SELECT * FROM mail_subscriptions WHERE tenant_id = $1 AND status <> 'CANCELED'`, [
+      tenantId,
+    ]);
+    return r.rows[0] ? mapSub(r.rows[0]) : null;
+  }
+  async saveSubscription(input: Omit<MailSubscriptionRecord, 'subscriptionId'>) {
+    const r = await this.pool.query(
+      `INSERT INTO mail_subscriptions (tenant_id, plan_code, seats, billing_interval, status, current_period_end, cancel_at_period_end,
+         past_due_since, suspended_at, pending_seats, last_renewal_attempt_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+       ON CONFLICT (tenant_id) WHERE status <> 'CANCELED' DO UPDATE SET
+         plan_code = EXCLUDED.plan_code, seats = EXCLUDED.seats, billing_interval = EXCLUDED.billing_interval,
+         status = EXCLUDED.status, current_period_end = EXCLUDED.current_period_end,
+         cancel_at_period_end = EXCLUDED.cancel_at_period_end, past_due_since = EXCLUDED.past_due_since,
+         suspended_at = EXCLUDED.suspended_at, pending_seats = EXCLUDED.pending_seats,
+         last_renewal_attempt_at = EXCLUDED.last_renewal_attempt_at, updated_at = now()
+       RETURNING *`,
+      [input.tenantId, input.planCode, input.seats, input.interval, input.status, input.currentPeriodEnd, input.cancelAtPeriodEnd,
+        input.pastDueSince, input.suspendedAt, input.pendingSeats, input.lastRenewalAttemptAt],
+    );
+    return mapSub(r.rows[0]);
+  }
+
+  async updateSubscription(id: string, patch: Partial<Omit<MailSubscriptionRecord, 'subscriptionId' | 'tenantId'>>) {
+    const cols: Record<string, string> = {
+      planCode: 'plan_code', seats: 'seats', interval: 'billing_interval', status: 'status',
+      currentPeriodEnd: 'current_period_end', cancelAtPeriodEnd: 'cancel_at_period_end', pastDueSince: 'past_due_since',
+      suspendedAt: 'suspended_at', pendingSeats: 'pending_seats', lastRenewalAttemptAt: 'last_renewal_attempt_at',
+    };
+    const sets: string[] = [];
+    const values: unknown[] = [id];
+    for (const [key, value] of Object.entries(patch)) {
+      const col = cols[key];
+      if (!col || value === undefined) continue;
+      values.push(value);
+      sets.push(`${col} = $${values.length}`);
+    }
+    if (sets.length === 0) {
+      const r = await this.pool.query(`SELECT * FROM mail_subscriptions WHERE subscription_id = $1`, [id]);
+      return r.rows[0] ? mapSub(r.rows[0]) : null;
+    }
+    const r = await this.pool.query(
+      `UPDATE mail_subscriptions SET ${sets.join(', ')}, updated_at = now() WHERE subscription_id = $1 RETURNING *`,
+      values,
+    );
+    return r.rows[0] ? mapSub(r.rows[0]) : null;
+  }
+  async listSubscriptionsNeedingBilling(nowIso: string) {
+    const r = await this.pool.query(
+      `SELECT * FROM mail_subscriptions
+       WHERE status <> 'CANCELED' AND (status <> 'ACTIVE' OR current_period_end <= $1)
+       ORDER BY current_period_end LIMIT 500`,
+      [nowIso],
+    );
+    return r.rows.map(mapSub);
+  }
+
+  async createCharge(input: Omit<MailChargeRecord, 'chargeId' | 'createdAt' | 'paidAt'>) {
+    const r = await this.pool.query(
+      `INSERT INTO mail_charges (tenant_id, kind, plan_code, billing_interval, seats, seats_charged, period_end, subtotal_minor,
+         tax_minor, currency, status, payment_intent_id, failure_reason)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING *`,
+      [input.tenantId, input.kind, input.planCode, input.interval, input.seats, input.seatsCharged, input.periodEnd,
+        input.subtotalMinor, input.taxMinor, input.currency, input.status, input.paymentIntentId, input.failureReason],
+    );
+    return mapCharge(r.rows[0]);
+  }
+  async getCharge(tenantId: string, id: string) {
+    const r = await this.pool.query(`SELECT * FROM mail_charges WHERE tenant_id = $1 AND charge_id = $2`, [tenantId, id]);
+    return r.rows[0] ? mapCharge(r.rows[0]) : null;
+  }
+  async updateCharge(
+    id: string,
+    patch: Partial<Pick<MailChargeRecord, 'status' | 'paymentIntentId' | 'failureReason' | 'taxMinor' | 'paidAt'>>,
+  ) {
+    const r = await this.pool.query(
+      `UPDATE mail_charges SET
+         status = COALESCE($2, status), payment_intent_id = COALESCE($3, payment_intent_id),
+         failure_reason = COALESCE($4, failure_reason), tax_minor = COALESCE($5, tax_minor), paid_at = COALESCE($6, paid_at)
+       WHERE charge_id = $1 RETURNING *`,
+      [id, patch.status ?? null, patch.paymentIntentId ?? null, patch.failureReason ?? null, patch.taxMinor ?? null, patch.paidAt ?? null],
+    );
+    return r.rows[0] ? mapCharge(r.rows[0]) : null;
+  }
+  async listCharges(tenantId: string, limit: number) {
+    const r = await this.pool.query(`SELECT * FROM mail_charges WHERE tenant_id = $1 ORDER BY created_at DESC LIMIT $2`, [
+      tenantId,
+      limit,
+    ]);
+    return r.rows.map(mapCharge);
+  }
+
+  async createMailDomain(input: Omit<MailDomainRecord, 'mailDomainId' | 'createdAt'>) {
+    const r = await this.pool
+      .query(
+        `INSERT INTO mail_domains (tenant_id, domain_id, domain_name, dns_mode, status, provider_ref)
+         VALUES ($1,$2,$3,$4,$5,$6) RETURNING *`,
+        [input.tenantId, input.domainId, input.domainName, input.dnsMode, input.status, input.providerRef],
+      )
+      .catch(uniqueOr<pg.QueryResult>('Mail domain'));
+    return mapDomain(r.rows[0]);
+  }
+  async getMailDomain(tenantId: string, id: string) {
+    const r = await this.pool.query(`SELECT * FROM mail_domains WHERE tenant_id = $1 AND mail_domain_id = $2`, [tenantId, id]);
+    return r.rows[0] ? mapDomain(r.rows[0]) : null;
+  }
+  async findMailDomainByName(name: string) {
+    const r = await this.pool.query(`SELECT * FROM mail_domains WHERE domain_name = $1`, [name]);
+    return r.rows[0] ? mapDomain(r.rows[0]) : null;
+  }
+  async listMailDomains(tenantId: string) {
+    const r = await this.pool.query(`SELECT * FROM mail_domains WHERE tenant_id = $1 ORDER BY domain_name`, [tenantId]);
+    return r.rows.map(mapDomain);
+  }
+  async updateMailDomain(tenantId: string, id: string, patch: Partial<Pick<MailDomainRecord, 'status' | 'providerRef'>>) {
+    const r = await this.pool.query(
+      `UPDATE mail_domains SET status = COALESCE($3, status), provider_ref = COALESCE($4, provider_ref), updated_at = now()
+       WHERE tenant_id = $1 AND mail_domain_id = $2 RETURNING *`,
+      [tenantId, id, patch.status ?? null, patch.providerRef ?? null],
+    );
+    return r.rows[0] ? mapDomain(r.rows[0]) : null;
+  }
+  async deleteMailDomain(tenantId: string, id: string) {
+    await this.pool.query(`DELETE FROM mail_domains WHERE tenant_id = $1 AND mail_domain_id = $2`, [tenantId, id]);
+  }
+
+  async createMailbox(input: Omit<MailboxRecord, 'mailboxId' | 'createdAt'>) {
+    const r = await this.pool
+      .query(
+        `INSERT INTO mailboxes (tenant_id, mail_domain_id, local_part, address, display_name, status, extra_storage_gb, used_mb,
+           provider_ref, suspended_by_billing, recovery_email)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *`,
+        [input.tenantId, input.mailDomainId, input.localPart, input.address, input.displayName, input.status,
+          input.extraStorageGb, input.usedMb, input.providerRef, input.suspendedByBilling, input.recoveryEmail ?? null],
+      )
+      .catch(uniqueOr<pg.QueryResult>('Mailbox'));
+    return mapMailbox(r.rows[0]);
+  }
+  async getMailbox(tenantId: string, id: string) {
+    const r = await this.pool.query(`SELECT * FROM mailboxes WHERE tenant_id = $1 AND mailbox_id = $2`, [tenantId, id]);
+    return r.rows[0] ? mapMailbox(r.rows[0]) : null;
+  }
+  async listMailboxes(tenantId: string) {
+    const r = await this.pool.query(`SELECT * FROM mailboxes WHERE tenant_id = $1 ORDER BY address`, [tenantId]);
+    return r.rows.map(mapMailbox);
+  }
+  async updateMailbox(
+    tenantId: string,
+    id: string,
+    patch: Partial<Pick<MailboxRecord, 'displayName' | 'status' | 'extraStorageGb' | 'usedMb' | 'providerRef' | 'suspendedByBilling'>>,
+  ) {
+    const r = await this.pool.query(
+      `UPDATE mailboxes SET
+         display_name = COALESCE($3, display_name), status = COALESCE($4, status),
+         extra_storage_gb = COALESCE($5, extra_storage_gb), used_mb = COALESCE($6, used_mb),
+         provider_ref = COALESCE($7, provider_ref), suspended_by_billing = COALESCE($8, suspended_by_billing), updated_at = now()
+       WHERE tenant_id = $1 AND mailbox_id = $2 RETURNING *`,
+      [tenantId, id, patch.displayName ?? null, patch.status ?? null, patch.extraStorageGb ?? null, patch.usedMb ?? null,
+        patch.providerRef ?? null, patch.suspendedByBilling ?? null],
+    );
+    return r.rows[0] ? mapMailbox(r.rows[0]) : null;
+  }
+  async deleteMailbox(tenantId: string, id: string) {
+    await this.pool.query(`DELETE FROM mailboxes WHERE tenant_id = $1 AND mailbox_id = $2`, [tenantId, id]);
+  }
+
+  async createAlias(input: Omit<MailAliasRecord, 'aliasId' | 'createdAt'>) {
+    const r = await this.pool
+      .query(
+        `INSERT INTO mail_aliases (tenant_id, mailbox_id, address, provider_ref) VALUES ($1,$2,$3,$4) RETURNING *`,
+        [input.tenantId, input.mailboxId, input.address, input.providerRef],
+      )
+      .catch(uniqueOr<pg.QueryResult>('Alias'));
+    return mapAlias(r.rows[0]);
+  }
+  async listAliases(tenantId: string) {
+    const r = await this.pool.query(`SELECT * FROM mail_aliases WHERE tenant_id = $1 ORDER BY address`, [tenantId]);
+    return r.rows.map(mapAlias);
+  }
+  async getAlias(tenantId: string, id: string) {
+    const r = await this.pool.query(`SELECT * FROM mail_aliases WHERE tenant_id = $1 AND alias_id = $2`, [tenantId, id]);
+    return r.rows[0] ? mapAlias(r.rows[0]) : null;
+  }
+  async deleteAlias(tenantId: string, id: string) {
+    await this.pool.query(`DELETE FROM mail_aliases WHERE tenant_id = $1 AND alias_id = $2`, [tenantId, id]);
+  }
+
+  async createForward(input: Omit<MailForwardRecord, 'forwardId' | 'createdAt'>) {
+    const r = await this.pool
+      .query(
+        `INSERT INTO mail_forwards (tenant_id, mail_domain_id, source_address, targets, provider_ref)
+         VALUES ($1,$2,$3,$4,$5) RETURNING *`,
+        [input.tenantId, input.mailDomainId, input.sourceAddress, input.targets, input.providerRef],
+      )
+      .catch(uniqueOr<pg.QueryResult>('Forward'));
+    return mapForward(r.rows[0]);
+  }
+  async listForwards(tenantId: string) {
+    const r = await this.pool.query(`SELECT * FROM mail_forwards WHERE tenant_id = $1 ORDER BY source_address`, [tenantId]);
+    return r.rows.map(mapForward);
+  }
+  async getForward(tenantId: string, id: string) {
+    const r = await this.pool.query(`SELECT * FROM mail_forwards WHERE tenant_id = $1 AND forward_id = $2`, [tenantId, id]);
+    return r.rows[0] ? mapForward(r.rows[0]) : null;
+  }
+  async deleteForward(tenantId: string, id: string) {
+    await this.pool.query(`DELETE FROM mail_forwards WHERE tenant_id = $1 AND forward_id = $2`, [tenantId, id]);
+  }
+
+  async findMailboxByAddress(address: string) {
+    const r = await this.pool.query(`SELECT * FROM mailboxes WHERE address = $1`, [address]);
+    return r.rows[0] ? mapMailbox(r.rows[0]) : null;
+  }  async setRecoveryEmail(tenantId: string, id: string, email: string | null) {
+    await this.pool.query(
+      `UPDATE mailboxes SET recovery_email = $3, updated_at = now() WHERE tenant_id = $1 AND mailbox_id = $2`,
+      [tenantId, id, email],
+    );
+  }
+  async saveResetCode(code: { address: string; codeHash: string; expiresAt: string }) {
+    await this.pool.query(
+      `INSERT INTO mailbox_reset_codes (address, code_hash, expires_at) VALUES ($1, $2, $3)
+       ON CONFLICT (address) DO UPDATE SET code_hash = EXCLUDED.code_hash, expires_at = EXCLUDED.expires_at,
+         attempts = 0, created_at = now()`,
+      [code.address, code.codeHash, code.expiresAt],
+    );
+  }
+  async getResetCode(address: string) {
+    const r = await this.pool.query(`SELECT * FROM mailbox_reset_codes WHERE address = $1`, [address]);
+    const x = r.rows[0];
+    return x
+      ? {
+          address: x.address as string,
+          codeHash: x.code_hash as string,
+          expiresAt: new Date(x.expires_at).toISOString(),
+          attempts: Number(x.attempts),
+          createdAt: new Date(x.created_at).toISOString(),
+        }
+      : null;
+  }
+  async bumpResetAttempts(address: string) {
+    await this.pool.query(`UPDATE mailbox_reset_codes SET attempts = attempts + 1 WHERE address = $1`, [address]);
+  }
+  async deleteResetCode(address: string) {
+    await this.pool.query(`DELETE FROM mailbox_reset_codes WHERE address = $1`, [address]);
+  }
+
+  async addressInUse(address: string) {
+    const r = await this.pool.query(
+      `SELECT EXISTS (SELECT 1 FROM mailboxes WHERE address = $1)
+           OR EXISTS (SELECT 1 FROM mail_aliases WHERE address = $1)
+           OR EXISTS (SELECT 1 FROM mail_forwards WHERE source_address = $1) AS used`,
+      [address],
+    );
+    return Boolean(r.rows[0].used);
+  }
+
+  async recordEvent(input: Omit<MailEventRecord, 'eventId' | 'createdAt'>) {
+    await this.pool.query(
+      `INSERT INTO mail_events (tenant_id, actor_user_id, action, target, detail) VALUES ($1,$2,$3,$4,$5::jsonb)`,
+      [input.tenantId, input.actorUserId, input.action, input.target, JSON.stringify(input.detail)],
+    );
+  }
+  async listEvents(tenantId: string, limit: number) {
+    const r = await this.pool.query(
+      `SELECT * FROM mail_events WHERE tenant_id = $1 ORDER BY created_at DESC LIMIT $2`,
+      [tenantId, limit],
+    );
+    return r.rows.map(
+      (row: Row): MailEventRecord => ({
+        eventId: String(row.event_id),
+        tenantId: String(row.tenant_id),
+        actorUserId: str(row.actor_user_id),
+        action: String(row.action),
+        target: String(row.target),
+        detail: (row.detail as Record<string, unknown>) ?? {},
+        createdAt: iso(row.created_at),
+      }),
+    );
+  }
+}

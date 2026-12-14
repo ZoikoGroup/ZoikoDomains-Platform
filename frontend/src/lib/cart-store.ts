@@ -65,6 +65,7 @@ export function addToCart(item: DomainCartItem): DomainCartItem[] {
 
 export function removeFromCart(domainName: string): DomainCartItem[] {
   const key = domainName.toLowerCase();
+  if (getCartEmail()?.domainName.toLowerCase() === key) setCartEmail(null);
   const next = readStorage().filter((x) => x.domainName.toLowerCase() !== key);
   writeStorage(next);
   return next;
@@ -96,7 +97,7 @@ export function clearCartDomains(domainNames?: string[]): DomainCartItem[] {
 export function subscribeCart(listener: () => void): () => void {
   if (typeof window === 'undefined') return () => undefined;
   const onStorage = (e: StorageEvent) => {
-    if (e.key === STORAGE_KEY) listener();
+    if (e.key === STORAGE_KEY || e.key === EMAIL_KEY) listener();
   };
   const onCustom = () => listener();
   window.addEventListener('storage', onStorage);
@@ -122,4 +123,39 @@ export function summarizeCartByCurrency(
     byCurrency.set(item.currency, (byCurrency.get(item.currency) ?? 0) + subtotal);
   }
   return [...byCurrency.entries()].map(([currency, totalMinor]) => ({ currency, totalMinor }));
+}
+
+// ---------------------------------------------------------------------------
+// Zoiko Mail chosen in the cart (bought in the same checkout, charged to the same card)
+// ---------------------------------------------------------------------------
+
+export interface CartEmailSelection {
+  /** Domain the mailboxes are for (email is turned on for it after registration). */
+  domainName: string;
+  planCode: string;
+  seats: number;
+  interval: 'MONTH' | 'YEAR';
+}
+
+const EMAIL_KEY = 'zoiko_cart_email_v1';
+
+export function getCartEmail(): CartEmailSelection | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(EMAIL_KEY);
+    return raw ? (JSON.parse(raw) as CartEmailSelection) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function setCartEmail(selection: CartEmailSelection | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (selection) window.localStorage.setItem(EMAIL_KEY, JSON.stringify(selection));
+    else window.localStorage.removeItem(EMAIL_KEY);
+    window.dispatchEvent(new CustomEvent(CART_EVENT));
+  } catch {
+    // Ignore storage errors
+  }
 }
