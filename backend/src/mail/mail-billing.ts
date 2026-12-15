@@ -63,6 +63,8 @@ export class MailBillingService {
     private readonly opts: { now?: () => Date; logger?: Logger; invoices?: InvoiceService } = {},
   ) {}
 
+  private readonly pendingPurchases: Promise<unknown>[] = [];
+
   private now(): Date {
     return this.opts.now ? this.opts.now() : new Date();
   }
@@ -473,6 +475,9 @@ export class MailBillingService {
       });
     }
     if (wasBlocked) await this.restoreMailboxes(charge.tenantId);
+    // Buy the newly paid seats at the mail provider now, not when a user is created.
+    const newSeats = charge.kind === 'RENEWAL' ? 0 : charge.seats - (sub?.seats ?? 0);
+    if (newSeats > 0) this.purchaseProviderSeats(charge.tenantId, newSeats, actorUserId);
     // Invoice failures must not undo a payment; the PDF route issues it on demand later.
     await this.issueInvoice(paid).catch((err) =>
       this.opts.logger?.error(`[mail-billing] invoice for ${paid.chargeId}: ${err instanceof Error ? err.message : String(err)}`),
@@ -485,6 +490,24 @@ export class MailBillingService {
       detail: { kind: charge.kind, seats: charge.seats, totalMinor: charge.subtotalMinor + charge.taxMinor },
     });
     return paid;
+  }
+
+  /** In the background: a slow or failing provider must never fail a confirmed payment. */
+  private purchaseProviderSeats(tenantId: string, count: number, actorUserId: string | null) {
+    if (!this.host.purchaseSeats) return;
+    const done = this.host
+      .purchaseSeats(count)
+      .then(() => this.mail.recordEvent({ tenantId, actorUserId, action: 'PROVIDER_SEATS_PURCHASED', target: String(count), detail: { count } }))
+      .catch((err: unknown) => {
+        // Creating a user still buys one as a fallback, so nobody is left without a mailbox.
+        this.opts.logger?.error(`[mail-billing] buying ${count} provider seat(s) for ${tenantId}: ${err instanceof Error ? err.message : String(err)}`);
+      });
+    this.pendingPurchases.push(done);
+  }
+
+  /** For tests and shutdown: wait for background provider purchases. */
+  async settled(): Promise<void> {
+    await Promise.all(this.pendingPurchases.splice(0));
   }
 
   private async invoiceInput(charge: MailChargeRecord): Promise<MailChargeForInvoice> {

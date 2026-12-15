@@ -180,6 +180,49 @@ describe('mail billing: buying', () => {
   });
 });
 
+describe('mail billing: buying seats at the mail provider', () => {
+  it('buys the paid seats at the provider once payment is confirmed, and only the new ones later', async () => {
+    const ctx = await setup();
+    await buy(ctx, 2, 'YEAR');
+    await ctx.billing.settled();
+    expect(ctx.host.seatPurchases).toEqual([2]);
+    // Completing the same charge again buys nothing more.
+    const again = await ctx.billing.billing('t-mb');
+    await ctx.billing.completeCheckout(ctx.user, again.charges[0]!.chargeId);
+    await ctx.billing.settled();
+    expect(ctx.host.seatPurchases).toEqual([2]);
+
+    ctx.advance(30 * DAY);
+    const start = await ctx.billing.startCheckout(ctx.user, { planCode: 'business', seats: 3, interval: 'YEAR' });
+    ctx.stripe.confirm([...ctx.stripe.intents.keys()].at(-1)!);
+    await ctx.billing.completeCheckout(ctx.user, start.charge.chargeId);
+    await ctx.billing.settled();
+    expect(ctx.host.seatPurchases).toEqual([2, 1]);
+  });
+
+  it('buys nothing when unpaid, and a renewal buys nothing (the provider renews its own)', async () => {
+    const ctx = await setup();
+    await ctx.billing.startCheckout(ctx.user, { planCode: 'business', seats: 1, interval: 'MONTH' });
+    await ctx.billing.settled();
+    expect(ctx.host.seatPurchases).toEqual([]);
+    await buy(ctx, 1);
+    ctx.advance(32 * DAY);
+    await ctx.billing.runBilling();
+    await ctx.billing.settled();
+    expect(ctx.host.seatPurchases).toEqual([1]);
+  });
+
+  it('a provider failure does not undo the payment', async () => {
+    const ctx = await setup();
+    ctx.host.purchaseSeats = async () => {
+      throw new Error('provider down');
+    };
+    const paid = await buy(ctx, 1);
+    await ctx.billing.settled();
+    expect(paid.status).toBe('PAID');
+  });
+});
+
 describe('mail billing: renewals', () => {
   it('renews with the saved card and applies a scheduled seat reduction', async () => {
     const ctx = await setup();

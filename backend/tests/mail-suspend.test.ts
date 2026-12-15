@@ -71,3 +71,11 @@ describe('webmail two-step verification (admin side)', () => {
     expect(await t.mailStore.getMailboxTwoFactor(t.box.address)).toBeNull();
   });
 });
+
+describe('provider seats when deleting a user', () => {
+  it('buys one replacement, since deleting ends the provider subscription but the seat is paid', async () => {
+    const t = await setup(true);
+    await t.mail.deleteMailbox(A, t.box.mailboxId);
+    expect((t.mail as unknown as { host: FakeMailHost }).host.seatPurchases).toEqual([1]);
+  });
+});

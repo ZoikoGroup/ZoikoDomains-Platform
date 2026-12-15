@@ -56,6 +56,8 @@ export interface MailHostAdapter {
    * from another environment or the provider's panel. Optional: used to import them.
    */
   listMailboxes?(domainName: string): Promise<ExistingMailbox[]>;
+  /** Buy this many empty mailbox subscriptions now (after the customer has paid), ready for new users. */
+  purchaseSeats?(count: number): Promise<void>;
 
   addAlias(mailboxRef: string, address: string): Promise<{ providerRef: string }>;
   removeAlias(providerRef: string): Promise<void>;

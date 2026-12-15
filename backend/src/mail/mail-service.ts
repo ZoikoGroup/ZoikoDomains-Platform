@@ -411,6 +411,7 @@ export class MailService {
     } catch (err) {
       // Lost a race for the address: undo at the provider so we don't pay for an orphan.
       await this.host.deleteMailbox(providerRef).catch(() => undefined);
+      await this.replaceProviderSeat(actor.tenantId);
       if (err instanceof MailUniqueViolation) throw addressTaken(address);
       throw err;
     }
@@ -576,6 +577,22 @@ export class MailService {
     await this.vault?.forget(box.address).catch(() => undefined);
     await this.mail.deleteMailboxTwoFactor(box.address).catch(() => undefined);
     await this.event(actor, 'MAILBOX_DELETED', box.address, {});
+    if (box.providerRef) await this.replaceProviderSeat(actor.tenantId);
+  }
+
+  /**
+   * Deleting a mailbox at the provider ends its subscription (checked on the Openprovider sandbox),
+   * but the customer's paid seat remains. Buy a replacement so the next user can be created.
+   */
+  private async replaceProviderSeat(tenantId: string): Promise<void> {
+    if (!this.host.purchaseSeats) return;
+    const sub = await this.mail.getLiveSubscription(tenantId);
+    if (!sub || sub.status !== 'ACTIVE' || sub.cancelAtPeriodEnd) return;
+    const used = (await this.mail.listMailboxes(tenantId)).length;
+    if (used >= (sub.pendingSeats ?? sub.seats)) return;
+    await this.host.purchaseSeats(1).catch((err: unknown) =>
+      console.warn(`[mail] replacement seat for ${tenantId}: ${err instanceof Error ? err.message : String(err)}`),
+    );
   }
 
   /** Domain admin: turn off a user's webmail two-factor (lost phone); they can set it up again. */
@@ -716,6 +733,14 @@ export class MailService {
     try {
       return await fn();
     } catch (err) {
+      if (err instanceof MailHostError && err.providerCode === 'NO_FREE_SUBSCRIPTION') {
+        console.warn(`[mail] ${err.message}`);
+        throw new ProblemError(
+          409,
+          'MAIL_SEAT_NOT_READY',
+          'Your paid mailbox is still being set up. Please try again in a few minutes, or contact support if this continues.',
+        );
+      }
       if (err instanceof MailHostError) {
         // Support needs the provider's own message; customers only see the generic one.
         console.warn(`[mail] provider error ${err.providerCode ?? ''}: ${err.message}`);
