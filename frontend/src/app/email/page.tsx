@@ -77,7 +77,7 @@ function EmailContent() {
       </div>
 
       <nav className="flex flex-wrap gap-1 border-b border-[#e5e5e5]" aria-label="Email sections">
-        {TABS.map((t) => (
+        {TABS.filter((t) => t.id !== 'forwards' || overview?.forwardingAvailable !== false).map((t) => (
           <button
             key={t.id}
             type="button"
@@ -115,7 +115,15 @@ function EmailContent() {
             </>
           )}
           {tab === 'users' && <UsersSection overview={overview} mailboxes={mailboxes} reload={reload} ensureStepUp={ensure} fb={fb} />}
-          {tab === 'forwards' && <ForwardsSection overview={overview} fb={fb} />}
+          {tab === 'forwards' &&
+            (overview.forwardingAvailable === false ? (
+              <p className="rounded-[10px] bg-[#f5f5f5] px-4 py-3 text-[13px] text-[#525252]">
+                Forwarding to outside addresses is not available on your email plan. To receive mail for another
+                address, add it as an alias to a mailbox under Email users.
+              </p>
+            ) : (
+              <ForwardsSection overview={overview} fb={fb} />
+            ))}
           {tab === 'domains' && <DomainsSection overview={overview} reload={reload} ensureStepUp={ensure} fb={fb} />}
           {tab === 'billing' && <BillingSection billing={billing} reload={reload} ensureStepUp={ensure} fb={fb} />}
         </>

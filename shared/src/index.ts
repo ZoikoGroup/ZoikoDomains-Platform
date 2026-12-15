@@ -1485,6 +1485,46 @@ export const UpdateNameserversSchema = z.object({
 });
 export type UpdateNameserversInput = z.infer<typeof UpdateNameserversSchema>;
 
+/** "Move DNS to Zoiko": the records found at the domain's current DNS host. */
+export interface DnsMovePreviewDto {
+  domainName: string;
+  /** Already using Zoiko nameservers: nothing to move. */
+  alreadyOnZoiko: boolean;
+  currentNameservers: string[];
+  /** Nameservers the domain will use after the move ([] = Zoiko DNS, names hidden). */
+  zoikoNameservers: string[];
+  /** Answers came straight from the current DNS host (not a cache). */
+  authoritative: boolean;
+  wildcard: boolean;
+  records: Array<{ type: DnsRecordType; name: string; value: string; ttl: number; priority: number | null; problem: string | null }>;
+  /** Records already in the Zoiko zone; they are replaced by the move. */
+  zoneRecords: Array<{ type: DnsRecordType; name: string; value: string; priority: number | null }>;
+}
+
+export const MoveDnsToZoikoSchema = z.object({
+  records: z
+    .array(
+      z.object({
+        type: z.enum(DNS_RECORD_TYPES),
+        name: z.string().trim().toLowerCase().min(1).max(253),
+        value: z.string().trim().min(1).max(2000),
+        ttl: z.number().int().min(60).max(86_400).default(3600),
+        priority: z.number().int().min(0).max(65_535).nullable().default(null),
+      }),
+    )
+    .max(500),
+  /** The customer confirmed that the list is complete. */
+  confirm: z.literal(true),
+});
+export type MoveDnsToZoikoInput = z.infer<typeof MoveDnsToZoikoSchema>;
+
+export interface DnsMoveResultDto {
+  domainName: string;
+  recordsCopied: number;
+  /** True when the Zoiko nameservers were checked to serve the copied records before the switch. */
+  verified: boolean;
+}
+
 export const DomainContactSchema = z.object({
   firstName: personNameSchema('first name', 80),
   lastName: personNameSchema('last name', 80),
@@ -4700,6 +4740,26 @@ export interface MailDnsRecordDto {
   purpose: 'RECEIVE' | 'SPF' | 'DKIM' | 'DMARC' | 'AUTOCONFIG';
 }
 
+/** Zone = the domain's Zoiko DNS records; live = what public DNS answers right now. */
+export interface MailDnsRecordStatusDto {
+  record: MailDnsRecordDto;
+  zone: 'OK' | 'MISSING' | 'CONFLICT';
+  live: 'OK' | 'MISSING' | 'MISMATCH' | 'UNKNOWN';
+}
+
+export interface MailDnsCheckDto {
+  records: MailDnsRecordStatusDto[];
+  /** MX hosts in the zone that point to another email service. */
+  otherMx: string[];
+  /** MX and SPF are live: mail can be received and sent. */
+  receivingReady: boolean;
+  allLive: boolean;
+  checkedAt: string;
+}
+
+export const ApplyMailDnsSchema = z.object({ replaceMx: z.boolean().default(false) });
+export type ApplyMailDnsInput = z.infer<typeof ApplyMailDnsSchema>;
+
 export interface MailDomainDto {
   mailDomainId: string;
   domainId: string | null;
@@ -4741,6 +4801,8 @@ export interface MailOverviewDto {
   domains: MailDomainDto[];
   /** Host customers use for webmail, IMAP and SMTP. */
   mailHost: string;
+  /** false when the email provider cannot forward to outside addresses. */
+  forwardingAvailable: boolean;
 }
 
 // ---------------------------------------------------------------------------

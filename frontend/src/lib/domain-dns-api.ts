@@ -4,6 +4,9 @@ import type {
   CreateDnsRecordInput,
   CreateRedirectInput,
   DnsHistoryEntryDto,
+  DnsMovePreviewDto,
+  DnsMoveResultDto,
+  MoveDnsToZoikoInput,
   DnsRecordDto,
   DomainActivityLogDto,
   DomainContactsDto,
@@ -381,4 +384,26 @@ export async function applyDnsTemplate(
 export async function getDefaultNameservers(): Promise<string[]> {
   const data = await dnsFetch<{ nameservers: string[] }>('/dns/default-nameservers', {}, 'Unable to load default nameservers');
   return data.nameservers;
+}
+
+/** Scan the domain's current DNS host and list what would be copied into Zoiko DNS. */
+export function previewDnsMove(domainId: string): Promise<DnsMovePreviewDto> {
+  return dnsFetch<DnsMovePreviewDto>(
+    `/domains/${encodeURIComponent(domainId)}/dns/move-preview`,
+    {},
+    'Unable to scan the current DNS records',
+  );
+}
+
+/** Copy the confirmed records into Zoiko DNS, then switch the domain to Zoiko nameservers. */
+export function moveDnsToZoiko(domainId: string, input: MoveDnsToZoikoInput): Promise<DnsMoveResultDto> {
+  return dnsFetch<DnsMoveResultDto>(
+    `/domains/${encodeURIComponent(domainId)}/dns/move`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    },
+    'Unable to move DNS to Zoiko',
+  );
 }

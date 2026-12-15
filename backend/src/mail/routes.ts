@@ -3,6 +3,7 @@ import {
   CreateMailAliasSchema,
   CreateMailboxSchema,
   CreateMailForwardSchema,
+  ApplyMailDnsSchema,
   EnableMailDomainSchema,
   SetMailboxPasswordSchema,
   UpdateMailboxSchema,
@@ -87,7 +88,7 @@ export function registerMailRoutes(app: FastifyInstance, deps: MailRouteDeps): v
       return { billing: await billing.updateSubscription(user, body) };
     });
   }
-  const actorOf = (u: AuthUser): MailActor => ({ tenantId: u.tenantId, userId: u.userId });
+  const actorOf = (u: AuthUser): MailActor => ({ tenantId: u.tenantId, userId: u.userId, email: u.email });
 
   app.get('/v1/mail/plans', async (_req, reply) => {
     reply.header('Cache-Control', 'public, max-age=60');
@@ -123,7 +124,20 @@ export function registerMailRoutes(app: FastifyInstance, deps: MailRouteDeps): v
   app.post('/v1/mail/domains', async (req, reply) => {
     const user = await requireSession(req);
     const body = EnableMailDomainSchema.parse(req.body);
-    return reply.status(201).send({ domain: await mail.enableDomain(actorOf(user), body.domainName) });
+    const replaceMx = (req.body as { replaceMx?: unknown } | undefined)?.replaceMx === true;
+    // Turns on email and sets up its DNS records in one step; dns tells the UI what happened.
+    return reply.status(201).send(await mail.enableDomainWithDns(actorOf(user), body.domainName, { replaceMx }));
+  });
+
+  app.post<{ Params: { id: string } }>('/v1/mail/domains/:id/dns/apply', async (req) => {
+    const user = await requireSession(req);
+    const body = ApplyMailDnsSchema.parse(req.body ?? {});
+    return mail.applyDns(actorOf(user), idSchema.parse(req.params.id), { replaceMx: body.replaceMx });
+  });
+
+  app.get<{ Params: { id: string } }>('/v1/mail/domains/:id/dns/check', async (req) => {
+    const user = await requireSession(req);
+    return mail.checkDns(actorOf(user), idSchema.parse(req.params.id));
   });
 
   app.get<{ Params: { id: string } }>('/v1/mail/domains/:id/dns', async (req) => {
@@ -161,6 +175,25 @@ export function registerMailRoutes(app: FastifyInstance, deps: MailRouteDeps): v
     const body = SetMailboxPasswordSchema.parse(req.body);
     await mail.setPassword(actorOf(user), idSchema.parse(req.params.id), body.password);
     return reply.status(204).send();
+  });
+
+  /** Recovery email: step 1 sends a code to the new address, step 2 saves it when the code is right. */
+  app.post<{ Params: { id: string } }>('/v1/mail/mailboxes/:id/recovery-email', async (req) => {
+    const user = await requireSession(req);
+    const body = z.object({ email: z.string().trim().toLowerCase().email('Enter a valid email address').max(254) }).parse(req.body);
+    return mail.startRecoveryVerification(actorOf(user), idSchema.parse(req.params.id), body.email);
+  });
+
+  app.post<{ Params: { id: string } }>('/v1/mail/mailboxes/:id/recovery-email/verify', async (req) => {
+    const user = await requireSession(req);
+    const body = z.object({ code: z.string().trim().regex(/^\d{6}$/, 'Enter the 6-digit code') }).parse(req.body);
+    return { mailbox: await mail.confirmRecoveryVerification(actorOf(user), idSchema.parse(req.params.id), body.code) };
+  });
+
+  /** "Open webmail": a single-use ticket that signs the owner into this mailbox without its password. */
+  app.post<{ Params: { id: string } }>('/v1/mail/mailboxes/:id/webmail-ticket', async (req) => {
+    const user = await requireSession(req);
+    return mail.webmailTicket(actorOf(user), idSchema.parse(req.params.id));
   });
 
   app.delete<{ Params: { id: string } }>('/v1/mail/mailboxes/:id', async (req, reply) => {

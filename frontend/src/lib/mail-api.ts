@@ -3,6 +3,7 @@ import type {
   MailBillingDto,
   MailboxDto,
   MailChargeDto,
+  MailDnsCheckDto,
   MailDnsRecordDto,
   MailDomainDto,
   MailForwardDto,
@@ -54,13 +55,30 @@ async function call<T>(path: string, init: RequestInit = {}, fallback = 'Request
 
 const body = (v: unknown) => JSON.stringify(v);
 
+/** What happened to the domain's DNS when email was turned on / records applied. */
+export interface MailDnsApplyResult {
+  domain: MailDomainDto;
+  dns: 'APPLIED' | 'EXTERNAL' | 'MX_CONFLICT' | 'NOT_CONFIGURED';
+  otherMx: string[];
+}
+
 export const mailApi = {
   overview: () => call<{ overview: MailOverviewDto }>('/mail/overview', {}, 'Unable to load email').then((r) => r.overview),
   plans: () => call<{ plans: MailPlanDto[] }>('/mail/plans', {}, 'Unable to load plans').then((r) => r.plans),
 
-  enableDomain: (domainName: string) =>
-    call<{ domain: MailDomainDto }>('/mail/domains', { method: 'POST', body: body({ domainName }) }, 'Unable to add email to this domain').then(
-      (r) => r.domain,
+  enableDomain: (domainName: string, replaceMx = false) =>
+    call<MailDnsApplyResult>('/mail/domains', { method: 'POST', body: body({ domainName, replaceMx }) }, 'Unable to add email to this domain'),
+  applyDns: (id: string, replaceMx = false) =>
+    call<MailDnsApplyResult>(
+      `/mail/domains/${encodeURIComponent(id)}/dns/apply`,
+      { method: 'POST', body: body({ replaceMx }) },
+      'Unable to set up DNS records',
+    ),
+  checkDns: (id: string) =>
+    call<MailDnsCheckDto & { dnsMode: MailDomainDto['dnsMode'] }>(
+      `/mail/domains/${encodeURIComponent(id)}/dns/check`,
+      {},
+      'Unable to check DNS',
     ),
   domainDns: (id: string) =>
     call<{ records: MailDnsRecordDto[] }>(`/mail/domains/${encodeURIComponent(id)}/dns`, {}, 'Unable to load DNS records').then(
@@ -77,6 +95,19 @@ export const mailApi = {
     ),
   setPassword: (id: string, password: string) =>
     call<void>(`/mail/mailboxes/${encodeURIComponent(id)}/password`, { method: 'POST', body: body({ password }) }, 'Unable to change password'),
+  /** Sends a 6-digit code to the new recovery email; verifyRecovery saves it. */
+  startRecovery: (id: string, email: string) =>
+    call<{ email: string; expiresAt: string }>(`/mail/mailboxes/${encodeURIComponent(id)}/recovery-email`, { method: 'POST', body: body({ email }) }, 'Unable to send the code'),
+  verifyRecovery: (id: string, code: string) =>
+    call<{ mailbox: MailboxDto }>(`/mail/mailboxes/${encodeURIComponent(id)}/recovery-email/verify`, { method: 'POST', body: body({ code }) }, 'Unable to verify the code').then(
+      (r) => r.mailbox,
+    ),
+  webmailTicket: (id: string) =>
+    call<{ ticket: string; address: string; passwordKnown: boolean }>(
+      `/mail/mailboxes/${encodeURIComponent(id)}/webmail-ticket`,
+      { method: 'POST', body: body({}) },
+      'Unable to open webmail',
+    ),
   deleteMailbox: (id: string) => call<void>(`/mail/mailboxes/${encodeURIComponent(id)}`, { method: 'DELETE' }, 'Unable to delete mailbox'),
 
   addAlias: (mailboxId: string, localPart: string) =>

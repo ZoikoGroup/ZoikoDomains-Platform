@@ -30,6 +30,7 @@ async function wm<T>(path: string, init: RequestInit = {}): Promise<T> {
     }
     throw new WebmailApiError(message, res.status, code);
   }
+  if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
 }
 
@@ -121,6 +122,46 @@ export interface WmSession {
   displayName: string;
 }
 
+export interface WmCalendar {
+  id: string;
+  name: string;
+  color: string | null;
+}
+export interface WmEvent {
+  id: string;
+  calendarId: string;
+  uid: string;
+  title: string;
+  /** ISO time, or YYYY-MM-DD when allDay (end is exclusive). */
+  start: string;
+  end: string;
+  allDay: boolean;
+  location: string | null;
+  description: string | null;
+  recurring: boolean;
+}
+export interface WmEventInput {
+  title: string;
+  start: string;
+  end: string;
+  allDay: boolean;
+  location?: string | null;
+  description?: string | null;
+}
+
+export const calendarApi = {
+  calendars: () => wm<{ calendars: WmCalendar[] }>('/calendars').then((r) => r.calendars),
+  events: (calendar: string, from: Date, to: Date) =>
+    wm<{ events: WmEvent[] }>(
+      `/calendar/events?${new URLSearchParams({ calendar, from: from.toISOString(), to: to.toISOString() })}`,
+    ).then((r) => r.events),
+  create: (calendar: string, event: WmEventInput) =>
+    wm<{ event: WmEvent }>('/calendar/events', { method: 'POST', body: JSON.stringify({ calendar, event }) }).then((r) => r.event),
+  update: (id: string, event: WmEventInput) =>
+    wm<{ event: WmEvent }>('/calendar/events', { method: 'PUT', body: JSON.stringify({ id, event }) }).then((r) => r.event),
+  remove: (id: string) => wm<void>(`/calendar/events?${new URLSearchParams({ id })}`, { method: 'DELETE' }),
+};
+
 export const webmail = {
   /** Sends a 6-digit code to the mailbox's recovery email (same reply whether or not it exists). */
   forgotPassword: (address: string) =>
@@ -136,6 +177,10 @@ export const webmail = {
   switchAccount: (address: string) =>
     wm<WmSession>('/accounts/switch', { method: 'POST', body: JSON.stringify({ address }) }),
   session: () => wm<WmSession>('/session'),
+  /** One-click sign-in with a ticket from "Open webmail" in Zoiko Domains. */
+  sso: (ticket: string) => wm<WmSession>('/sso', { method: 'POST', body: JSON.stringify({ ticket }) }),
+  changePassword: (current: string, password: string) =>
+    wm<{ ok: boolean }>('/password/change', { method: 'POST', body: JSON.stringify({ current, password }) }),
   folders: () => wm<{ folders: WmFolder[] }>('/folders').then((r) => r.folders),
   messages: (folder: string, page: number, q?: string, filter: WmFilter = {}) =>
     wm<{ total: number; page: number; pageSize: number; messages: WmSummary[] }>(

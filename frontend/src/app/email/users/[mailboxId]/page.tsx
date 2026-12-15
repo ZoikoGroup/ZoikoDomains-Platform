@@ -1,0 +1,137 @@
+'use client';
+// One email user: everything about the mailbox on its own page (Email → Email users → address).
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
+import { useParams, useRouter } from 'next/navigation';
+import { ChevronLeft } from 'lucide-react';
+import type { MailboxDto, MailOverviewDto } from '@zoiko/shared';
+import { Loader } from '@/components/ui/Loader';
+import { MailboxDetail, StatusPill, type Feedback } from '@/features/email/EmailSections';
+import { useStepUp } from '@/features/email/useStepUp';
+import { PortalShell, usePortal } from '@/features/portal/PortalShell';
+import { mailApi } from '@/lib/mail-api';
+
+function MailboxPageContent() {
+  const { mailboxId } = useParams<{ mailboxId: string }>();
+  const router = useRouter();
+  const { user, notify } = usePortal();
+  const { ensure, dialog } = useStepUp(Boolean(user.totpConfigured));
+  const [overview, setOverview] = useState<MailOverviewDto | null>(null);
+  const [box, setBox] = useState<MailboxDto | null | undefined>(undefined);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const fb: Feedback = useMemo(
+    () => ({
+      ok: (message) => notify({ type: 'success', message }),
+      fail: (err, fallback) => notify({ type: 'error', message: err instanceof Error ? err.message : fallback }),
+    }),
+    [notify],
+  );
+
+  const reload = useCallback(async () => {
+    try {
+      const [o, list] = await Promise.all([mailApi.overview(), mailApi.mailboxes()]);
+      setOverview(o);
+      setBox(list.find((m) => m.mailboxId === mailboxId) ?? null);
+      setError(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load this email user');
+    }
+  }, [mailboxId]);
+
+  useEffect(() => {
+    void reload();
+  }, [reload]);
+
+  async function run(key: string, fn: () => Promise<unknown>, okMsg: string, fallback: string) {
+    setBusy(key);
+    try {
+      await fn();
+      fb.ok(okMsg);
+      await reload();
+      return true;
+    } catch (err) {
+      fb.fail(err, fallback);
+      return false;
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function remove(m: MailboxDto) {
+    if (!window.confirm(`Delete ${m.address}? All its mail is removed permanently.`)) return;
+    if (!(await ensure())) return;
+    setBusy('delete');
+    try {
+      await mailApi.deleteMailbox(m.mailboxId);
+      fb.ok(`${m.address} deleted`);
+      router.push('/email?tab=users');
+    } catch (err) {
+      fb.fail(err, 'Unable to delete mailbox');
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  const domainName = overview?.domains.find((d) => d.mailDomainId === box?.mailDomainId)?.domainName ?? '';
+
+  return (
+    <div className="mx-auto w-full max-w-[1000px] space-y-5 px-6 py-8">
+      <nav className="flex items-center gap-1 text-[13px] text-[#737373]" aria-label="Breadcrumb">
+        <Link href="/email" className="hover:text-[#171717] hover:underline">
+          Email
+        </Link>
+        <span>/</span>
+        <Link href="/email?tab=users" className="hover:text-[#171717] hover:underline">
+          Email users
+        </Link>
+        {box && (
+          <>
+            <span>/</span>
+            <span className="truncate text-[#171717]">{box.address}</span>
+          </>
+        )}
+      </nav>
+
+      {error ? (
+        <p className="rounded-[10px] bg-[#fef2f2] px-4 py-3 text-[13px] text-[#dc2626]">{error}</p>
+      ) : box === undefined ? (
+        <Loader />
+      ) : box === null ? (
+        <div className="rounded-[12px] border border-[#e5e5e5] bg-white p-6 text-[13.5px] text-[#525252]">
+          This email user was not found. It may have been deleted.{' '}
+          <Link href="/email?tab=users" className="font-semibold text-[#4d7c0f] hover:underline">
+            Back to Email users
+          </Link>
+        </div>
+      ) : (
+        <>
+          <div className="flex flex-wrap items-center gap-4">
+            <Link href="/email?tab=users" aria-label="Back to Email users" className="rounded-[8px] p-1.5 text-[#737373] hover:bg-[#f4f4f5]">
+              <ChevronLeft className="h-5 w-5" />
+            </Link>
+            <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-[#ecfccb] text-[18px] font-semibold uppercase text-[#3f6212]">
+              {(box.displayName || box.localPart).slice(0, 1)}
+            </span>
+            <div className="min-w-0 flex-1">
+              <h1 className="truncate font-mono text-[20px] font-semibold text-[#171717]">{box.address}</h1>
+              <p className="text-[13px] text-[#737373]">{box.displayName}</p>
+            </div>
+            <StatusPill status={box.status} />
+          </div>
+          <MailboxDetail key={box.mailboxId} m={box} busy={busy} run={run} onDelete={() => void remove(box)} domainName={domainName} />
+        </>
+      )}
+      {dialog}
+    </div>
+  );
+}
+
+export default function MailboxPage() {
+  return (
+    <PortalShell>
+      <MailboxPageContent />
+    </PortalShell>
+  );
+}

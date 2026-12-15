@@ -75,7 +75,10 @@ const nextConfig: NextConfig = {
   },
   async rewrites() {
     // mail.zoikodomains.com/ shows the webmail; everything else on that host works as usual.
-    return [{ source: '/', has: [{ type: 'host', value: webmailHost }], destination: '/webmail' }];
+    // beforeFiles: "/" is a real page (it redirects to /login), so a plain rewrite never fires.
+    return {
+      beforeFiles: [{ source: '/', has: [{ type: 'host', value: webmailHost }], destination: '/webmail' }],
+    };
   },
   async headers() {
     return [

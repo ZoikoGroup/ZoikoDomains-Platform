@@ -20,6 +20,8 @@ export interface MailHostAdapter {
   readonly name: string;
   /** Host name customers use for webmail, IMAP and SMTP (white-labelled). */
   readonly mailHost: string;
+  /** false when the provider cannot forward to outside addresses (default true). */
+  readonly supportsForwarding?: boolean;
 
   /** Turn on email for a domain at the provider. Idempotent: returns the existing ref if already on. */
   enableDomain(domainName: string): Promise<{ providerRef: string }>;

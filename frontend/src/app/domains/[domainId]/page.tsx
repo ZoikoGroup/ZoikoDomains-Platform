@@ -10,6 +10,8 @@ import { Loader } from '@/components/ui/Loader';
 import { Input } from '@/components/ui/Input';
 import { PortalShell, usePortal } from '@/features/portal/PortalShell';
 import { DomainAddonsPanel } from '@/features/addons/DomainAddonsPanel';
+import { DomainEmailCard } from '@/features/email/DomainEmailCard';
+import { MoveDnsToZoikoModal } from '@/features/dns/MoveDnsToZoiko';
 import { createQuote, updateDomainSettings } from '@/lib/domain-api';
 import {
   deleteManagedDomain,
@@ -155,6 +157,7 @@ function DomainDetailContent() {
   useEffect(() => {
     getDefaultNameservers().then(setDefaultNs).catch(() => setDefaultNs([]));
   }, []);
+  const [moveOpen, setMoveOpen] = useState(false);
   const [authCode, setAuthCode] = useState<string | null>(null);
   const [editingOwnership, setEditingOwnership] = useState(false);
   const [contact, setContact] = useState<DomainContactDto>(EMPTY_CONTACT);
@@ -416,7 +419,38 @@ function DomainDetailContent() {
                 <li>Zoiko DNS (default)</li>
               )}
             </ul>
+            {(() => {
+              const ns = (domain.nameservers ?? []).map((n) => n.toLowerCase().replace(/\.$/, ''));
+              const def = new Set(defaultNs.map((n) => n.toLowerCase()));
+              const custom = ns.length > 0 && !(ns.length === def.size && ns.every((n) => def.has(n)));
+              if (!custom || domain.lifecycleState !== 'ACTIVE') return null;
+              return (
+                <div className="mt-3 rounded-[8px] border border-[#e5e5e5] bg-[#fafafa] p-3 text-[13px] text-[#525252]">
+                  <p>This domain uses another DNS host. Move it to Zoiko DNS to manage records, email and security here.</p>
+                  <Button className="mt-2" onClick={() => setMoveOpen(true)}>
+                    Move DNS to Zoiko
+                  </Button>
+                </div>
+              );
+            })()}
+            {moveOpen && (
+              <MoveDnsToZoikoModal
+                domainId={domain.domainId}
+                onClose={() => setMoveOpen(false)}
+                onMoved={() => {
+                  notify({ type: 'success', message: 'DNS moved to Zoiko' });
+                  void loadBundle();
+                }}
+              />
+            )}
           </div>
+
+          <DomainEmailCard
+            domainId={domain.domainId}
+            domainName={domain.nameALabel}
+            active={domain.lifecycleState === 'ACTIVE'}
+            notify={notify}
+          />
 
           {/* Ownership + Privacy + DNSSEC */}
           <div className="border-t border-[#eeeeee] pt-5 space-y-3">

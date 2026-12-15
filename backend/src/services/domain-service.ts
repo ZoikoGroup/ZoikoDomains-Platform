@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import type { NameserverLookup } from '../domain/current-nameservers.js';
 import { toOpenproviderPhone } from '../registrar/contact-format.js';
 import {
   EXTENSIONS_CATALOG,
@@ -125,6 +126,13 @@ export class DomainService {
     private readonly emailService?: EmailService,
     private readonly addonService?: AddonService,
   ) {}
+
+  private nsLookup?: NameserverLookup;
+
+  /** Inbound transfers keep the domain's current nameservers (looked up with this). */
+  setNameserverLookup(lookup: NameserverLookup): void {
+    this.nsLookup = lookup;
+  }
 
   listCatalog() {
     return EXTENSIONS_CATALOG.map((ext) => ({
@@ -818,12 +826,15 @@ export class DomainService {
 
     try {
       const ownerHandle = await this.resolveCustomerHandle(input.tenantId, input.userId);
+      // Keep the domain's current nameservers so its website and email keep working.
+      const nameservers = (await this.nsLookup?.(name.aLabel).catch(() => null)) ?? undefined;
       const res = await this.registrar.transferDomain({
         domainName: name.aLabel,
         authCode,
         years: input.years,
         autoRenew: input.autoRenew,
         ownerHandle,
+        ...(nameservers ? { nameservers } : {}),
       });
       op = await this.store.updateOperation(op.operationId, op.version, {
         state: 'PENDING_EXTERNAL',

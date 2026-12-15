@@ -65,6 +65,8 @@ export interface RegistrarAdapter {
     years: number;
     autoRenew: boolean;
     ownerHandle?: string;
+    /** Keep these nameservers (the domain's current ones). Absent: the registrar's default group. */
+    nameservers?: Array<{ name: string; ip?: string }>;
   }): Promise<RegisterResult>;
   ensureCustomerHandle?(contact: DomainContactDto, extensionData?: ContactExtensionData[]): Promise<string>;
   deleteDomain?(name: string): Promise<void>;

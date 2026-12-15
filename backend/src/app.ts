@@ -65,6 +65,7 @@ import {
   UpdateDomainContactsSchema,
   UpdateEmailPreferencesSchema,
   UpdateNameserversSchema,
+  MoveDnsToZoikoSchema,
   UpdateProfileSchema,
   UpdateSiteTickerSchema,
   UpdateTldPricingRuleSchema,
@@ -295,7 +296,9 @@ export function buildApp(
       path.startsWith('/v1/auth/signup/') ||
       path.startsWith('/v1/auth/step-up/') ||
       path.startsWith('/v1/auth/password') ||
-      path === '/v1/webmail/login'
+      path === '/v1/webmail/login' ||
+      path === '/v1/webmail/sso' ||
+      path === '/v1/webmail/password/change'
     ) {
       return { bucket: `auth:${path}`, limit: 20, windowMs: 60_000 };
     }
@@ -1915,6 +1918,21 @@ export function buildApp(
     const body = UpdateNameserversSchema.parse(req.body);
     const domain = await domainDnsService.updateNameservers(user, domainId, body);
     return { domain };
+  });
+
+  /** "Move DNS to Zoiko", step 1: the records found at the domain's current DNS host. */
+  app.get<{ Params: { id: string } }>('/v1/domains/:id/dns/move-preview', async (req) => {
+    const user = await requireSession(req);
+    if (!domainDnsService) throw new ProblemError(503, 'DNS_UNAVAILABLE', 'DNS management not configured');
+    return domainDnsService.previewDnsMove(user.tenantId, uuidParamSchema.parse(req.params.id));
+  });
+
+  /** Step 2: copy the confirmed records into Zoiko DNS, verify, then switch nameservers. */
+  app.post<{ Params: { id: string } }>('/v1/domains/:id/dns/move', async (req) => {
+    const user = await requireSession(req);
+    if (!domainDnsService) throw new ProblemError(503, 'DNS_UNAVAILABLE', 'DNS management not configured');
+    const body = MoveDnsToZoikoSchema.parse(req.body);
+    return domainDnsService.moveDnsToZoiko(user, uuidParamSchema.parse(req.params.id), body);
   });
 
   app.put<{ Params: { id: string } }>('/v1/domains/:id/contacts', async (req) => {
