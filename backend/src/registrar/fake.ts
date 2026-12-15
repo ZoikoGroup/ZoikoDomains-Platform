@@ -137,6 +137,8 @@ export class FakeRegistrarAdapter implements RegistrarAdapter {
   /** Names whose inbound transfer the fake registrar refuses outright. */
   readonly refuseTransfers = new Set<string>();
   /** Nameservers sent with the last transfer request (tests). */
+  /** Last transfer's owner handle and registry data (tests). */
+  lastTransfer?: { ownerHandle?: string; domainAdditionalData?: Record<string, unknown> };
   lastTransferNameservers?: Array<{ name: string; ip?: string }>;
 
   async transferDomain(input: {
@@ -145,8 +147,11 @@ export class FakeRegistrarAdapter implements RegistrarAdapter {
     years: number;
     autoRenew: boolean;
     nameservers?: Array<{ name: string; ip?: string }>;
+    ownerHandle?: string;
+    domainAdditionalData?: Record<string, unknown>;
   }): Promise<RegisterResult> {
     this.lastTransferNameservers = input.nameservers;
+    this.lastTransfer = { ownerHandle: input.ownerHandle, domainAdditionalData: input.domainAdditionalData };
     if (this.domains.has(input.domainName)) {
       throw new RegistrarError('REJECTED', 'Domain is already in this registrar account', 409);
     }

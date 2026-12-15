@@ -20,6 +20,8 @@ import { StripePaymentBox } from '@/features/checkout/StripePaymentBox';
 import { getPaymentConfig, listManagedDomains, type ManagedDomainDto } from '@/lib/domain-api';
 import { mailApi } from '@/lib/mail-api';
 
+const WEBMAIL_URL = process.env.NEXT_PUBLIC_WEBMAIL_URL || 'https://mail.zoikodomains.com';
+
 export const card = 'rounded-[12px] border border-[#e5e5e5] bg-white p-6 shadow-[0_1px_3px_rgba(0,0,0,0.04)]';
 export const inputCls =
   'h-9 w-full rounded-[8px] border border-[#d4d4d4] bg-white px-3 text-[13px] text-[#171717] focus:border-[#65a30d] focus:outline-none';
@@ -150,15 +152,15 @@ export function OverviewSection({
           </div>
           <p className="mt-2 text-[13px] text-[#404040]">Read and send mail in your browser.</p>
           <a
-            // Production: https://mail.zoikodomains.com. Locally NEXT_PUBLIC_WEBMAIL_URL=/webmail.
-            href={process.env.NEXT_PUBLIC_WEBMAIL_URL || `https://${overview.mailHost}`}
+            // Our own webmail (mail.zoikodomains.com), never the provider's mail server. Locally NEXT_PUBLIC_WEBMAIL_URL=/webmail.
+            href={WEBMAIL_URL}
             target="_blank"
             rel="noreferrer"
             className="mt-4 inline-flex h-9 items-center rounded-[8px] bg-[#171717] px-4 text-[13px] font-semibold text-white hover:bg-[#262626]"
           >
             Open webmail
           </a>
-          <p className="mt-2 font-mono text-[12px] text-[#737373]">{overview.mailHost}</p>
+          <p className="mt-2 font-mono text-[12px] text-[#737373]">{WEBMAIL_URL.replace(/^https?:\/\//, '')}</p>
         </div>
       </div>
 
@@ -964,6 +966,20 @@ export function DomainsSection({
     }
   }
 
+  async function findExisting(id: string, name: string) {
+    setBusy(`import:${id}`);
+    try {
+      const { imported } = await mailApi.importMailboxes(id);
+      if (imported.length === 0) fb.ok(`No other mailboxes found for ${name}`);
+      else fb.ok(`Added ${imported.length} existing mailbox${imported.length === 1 ? '' : 'es'}: ${imported.join(', ')}`);
+      await reload();
+    } catch (err) {
+      fb.fail(err, 'Unable to look for existing mailboxes');
+    } finally {
+      setBusy(null);
+    }
+  }
+
   async function remove(id: string, name: string) {
     if (!window.confirm(`Remove email from ${name}? Its email DNS records are removed too.`)) return;
     if (!(await ensureStepUp())) return;
@@ -1032,6 +1048,14 @@ export function DomainsSection({
               )}
               <Button variant="secondary" onClick={() => void check(d.mailDomainId)}>
                 Check DNS
+              </Button>
+              <Button
+                variant="secondary"
+                loading={busy === `import:${d.mailDomainId}`}
+                loadingText="Looking"
+                onClick={() => void findExisting(d.mailDomainId, d.domainName)}
+              >
+                Find existing mailboxes
               </Button>
               {d.domainId && (
                 <Link href={`/domains/${d.domainId}`} className="self-center text-[12.5px] font-medium text-[#4d7c0f] hover:underline">

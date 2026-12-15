@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { MailDnsRecordDto } from '@zoiko/shared';
-import { MailHostError, type MailHostAdapter } from './host.js';
+import { MailHostError, type ExistingMailbox, type MailHostAdapter } from './host.js';
 
 interface FakeMailbox {
   address: string;
@@ -114,6 +114,22 @@ export class FakeMailHost implements MailHostAdapter {
 
   async usage(ref: string) {
     return { usedMb: this.mailbox(ref).usedMb };
+  }
+
+  async listMailboxes(domainName: string): Promise<ExistingMailbox[]> {
+    this.maybeFail();
+    const suffix = `@${domainName.toLowerCase()}`;
+    return [...this.mailboxes.entries()]
+      .filter(([, m]) => m.address.endsWith(suffix))
+      .map(([ref, m]) => ({
+        address: m.address,
+        displayName: m.displayName,
+        providerRef: ref,
+        usedMb: m.usedMb,
+        aliases: [...this.aliases.entries()]
+          .filter(([, a]) => a.mailboxRef === ref)
+          .map(([aref, a]) => ({ address: a.address, providerRef: aref })),
+      }));
   }
 
   async addAlias(mailboxRef: string, address: string) {

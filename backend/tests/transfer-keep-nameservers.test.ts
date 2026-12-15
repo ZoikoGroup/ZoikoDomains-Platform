@@ -111,3 +111,77 @@ describe('lookupCurrentNameservers', () => {
     expect(await lookupCurrentNameservers('this-domain-should-not-exist-zx81.com', 3000)).toBeNull();
   });
 });
+
+describe('pre-payment transfer check', () => {
+  it('refuses a transfer quote when the registry shows a blocker, and allows it otherwise', async () => {
+    const store = new MemoryStore();
+    await store.ensureAccount({
+      accountId: 'fake-a', providerId: 'fake', sponsorId: 'fake-sponsor-a', mode: 'SYNTHETIC', environment: 'TEST',
+    });
+    const registrar = new FakeRegistrarAdapter({ taken: ['locked-away.com', 'free-to-go.com'] });
+    const domains = new DomainService(store, registrar);
+    const user = await store.createUser({
+      email: 'q@example.com', passwordHash: 'x', displayName: 'Q', firstName: 'Q', lastName: 'R',
+    } as Parameters<MemoryStore['createUser']>[0]);
+    const base = { domainName: '', checked: true, registered: true, registrar: 'Other', createdAt: null, lastTransferredAt: null, expiresAt: null, warnings: [] };
+    domains.setTransferChecker(async (name) =>
+      name === 'locked-away.com'
+        ? { ...base, domainName: name, blockers: [{ code: 'TRANSFER_LOCKED' as const, message: 'locked at your current registrar' }] }
+        : { ...base, domainName: name, blockers: [] },
+    );
+    const quote = (domainName: string) =>
+      domains.createQuote({ tenantId: user.tenantId, userId: user.userId, domainName, operation: 'TRANSFER', years: 1 } as Parameters<DomainService['createQuote']>[0]);
+
+    await expect(quote('locked-away.com')).rejects.toMatchObject({ code: 'TRANSFER_NOT_READY', extra: { code: 'TRANSFER_LOCKED' } });
+    await expect(quote('free-to-go.com')).resolves.toMatchObject({ operation: 'TRANSFER' });
+    expect((await domains.checkTransfer('Locked-Away.com')).blockers[0]!.code).toBe('TRANSFER_LOCKED');
+  });
+});
+
+describe('registry details on transfers (.us / .ca / .eu)', () => {
+  async function setupWithHandles() {
+    const store = new MemoryStore();
+    await store.ensureAccount({
+      accountId: 'fake-a', providerId: 'fake', sponsorId: 'fake-sponsor-a', mode: 'SYNTHETIC', environment: 'TEST',
+    });
+    const registrar = new FakeRegistrarAdapter();
+    const handles: unknown[] = [];
+    (registrar as unknown as { ensureCustomerHandle: (c: unknown, ext?: unknown) => Promise<string> }).ensureCustomerHandle =
+      async (_c, ext) => {
+        handles.push(ext);
+        return `H-${handles.length}`;
+      };
+    const domains = new DomainService(store, registrar);
+    const user = await store.createUser({
+      email: 'reg@example.com', passwordHash: 'x', displayName: 'Reg', firstName: 'Reg', lastName: 'Istrant',
+      phone: '+1.5555550100', addressLine1: '1 Main St', city: 'Austin', postalCode: '73301', country: 'US',
+    } as Parameters<MemoryStore['createUser']>[0]);
+    let seq = 0;
+    const transfer = (domainName: string, registryData: Record<string, string>) =>
+      domains.transferIn({
+        tenantId: user.tenantId, userId: user.userId, idempotencyKey: `r-${++seq}`, domainName, authCode: 'Abc!12345',
+        years: 1, autoRenew: true, priceMinor: 1099, currency: 'USD', registryData,
+      });
+    return { registrar, handles, transfer };
+  }
+
+  it('creates a dedicated contact with the .us nexus answers', async () => {
+    const t = await setupWithHandles();
+    await t.transfer('shop.us', { usNexusCategory: 'C11', usPurpose: 'P1' });
+    expect(t.handles[0]).toEqual([{ name: 'us', data: { nexus_category: 'C11', applicant_purpose: 'P1' } }]);
+    expect(t.registrar.lastTransfer?.ownerHandle).toBe('H-1');
+  });
+
+  it('sends the .ca legal type as domain data', async () => {
+    const t = await setupWithHandles();
+    await t.transfer('shop.ca', { caLegalType: 'CCT' });
+    expect(t.registrar.lastTransfer?.domainAdditionalData).toEqual({ legal_type: 'CCT' });
+  });
+
+  it('sends nothing extra for endings without registry rules', async () => {
+    const t = await setupWithHandles();
+    await t.transfer('plain.com', {});
+    expect(t.handles[0]).toBeUndefined();
+    expect(t.registrar.lastTransfer?.domainAdditionalData).toBeUndefined();
+  });
+});

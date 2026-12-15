@@ -74,6 +74,12 @@ export const mailApi = {
       { method: 'POST', body: body({ replaceMx }) },
       'Unable to set up DNS records',
     ),
+  importMailboxes: (id: string) =>
+    call<{ imported: string[] }>(
+      `/mail/domains/${encodeURIComponent(id)}/import`,
+      { method: 'POST' },
+      'Unable to look for existing mailboxes',
+    ),
   checkDns: (id: string) =>
     call<MailDnsCheckDto & { dnsMode: MailDomainDto['dnsMode'] }>(
       `/mail/domains/${encodeURIComponent(id)}/dns/check`,

@@ -265,7 +265,8 @@ describe('OpenproviderMailHost', () => {
     await host.createMailbox(box());
     op.orders[0]!.quota_used = 300 * 1024 * 1024;
     expect(await host.usage('info@example.com')).toEqual({ usedMb: 300 });
-    expect(usedMbFrom(250)).toBe(250);
+    // Live value for a nearly empty mailbox: 18 KB, not 18 GB.
+    expect(usedMbFrom(18328)).toBe(0);
     expect(usedMbFrom(undefined)).toBe(0);
   });
 
@@ -338,5 +339,21 @@ describe('OpenproviderMailHost', () => {
     const { host, op } = makeHost();
     await host.configureWhiteLabelDomain('mail.zoikodomains.com');
     expect(op.calls.at(-1)).toMatchObject({ path: '/v1/mailcow/white-labels/domain/upsert', body: { domain: 'mail.zoikodomains.com' } });
+  });
+
+  it('lists the mailboxes and aliases that already exist for a domain', async () => {
+    const { host, op } = makeHost();
+    await host.enableDomain('example.com');
+    await host.enableDomain('other.com');
+    await host.createMailbox(box('info@example.com'));
+    await host.createMailbox(box('sales@other.com'));
+    await host.addAlias('info@example.com', 'hello@example.com');
+    op.orders.push({ id: 999, status: 'cancelled', mailbox: 'old', domain: { name: 'example', extension: 'com' } });
+
+    const list = await host.listMailboxes('Example.com');
+    expect(list).toHaveLength(1);
+    expect(list[0]).toMatchObject({ address: 'info@example.com', displayName: 'Info', providerRef: 'info@example.com' });
+    expect(list[0]!.aliases).toEqual([{ address: 'hello@example.com', providerRef: expect.stringMatching(/^alias:\d+$/) }]);
+    expect(await host.listMailboxes('nobody.com')).toEqual([]);
   });
 });

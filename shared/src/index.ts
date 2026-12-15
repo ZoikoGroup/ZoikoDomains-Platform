@@ -4399,3 +4399,35 @@ export const MailCheckoutPurchaseSchema = MailQuoteRequestSchema.extend({
   /** Turn on email for this domain right away if it is already active. */
   domainName: z.string().trim().toLowerCase().max(253).optional(),
 });
+
+/** Problems found before an inbound transfer is paid for (public registry data, RDAP). */
+export type TransferCheckCode =
+  | 'NOT_REGISTERED'
+  | 'ALREADY_HERE'
+  | 'TRANSFER_LOCKED'
+  | 'REGISTRY_LOCKED'
+  | 'PENDING_TRANSFER'
+  | 'PENDING_DELETE'
+  | 'TOO_NEW'
+  | 'RECENTLY_TRANSFERRED'
+  | 'EXPIRED';
+
+export interface TransferCheckIssue {
+  code: TransferCheckCode;
+  message: string;
+}
+
+export interface TransferCheckDto {
+  domainName: string;
+  /** False when the registry could not be asked; then nothing is blocked. */
+  checked: boolean;
+  registered: boolean | null;
+  registrar: string | null;
+  createdAt: string | null;
+  lastTransferredAt: string | null;
+  expiresAt: string | null;
+  /** Transfer would be refused: fix these before paying. */
+  blockers: TransferCheckIssue[];
+  /** Worth knowing, does not stop the transfer. */
+  warnings: TransferCheckIssue[];
+}
