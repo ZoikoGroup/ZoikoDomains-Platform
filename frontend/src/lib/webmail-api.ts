@@ -162,14 +162,30 @@ export const calendarApi = {
   remove: (id: string) => wm<void>(`/calendar/events?${new URLSearchParams({ id })}`, { method: 'DELETE' }),
 };
 
+export interface WmTwoFactorChallenge {
+  requiresTwoFactor: true;
+  challenge: string;
+}
+
 export const webmail = {
   /** Sends a 6-digit code to the mailbox's recovery email (same reply whether or not it exists). */
   forgotPassword: (address: string) =>
     wm<{ ok: boolean; devCode?: string }>('/password/forgot', { method: 'POST', body: JSON.stringify({ address }) }),
   resetPassword: (address: string, code: string, password: string) =>
     wm<{ ok: boolean }>('/password/reset', { method: 'POST', body: JSON.stringify({ address, code, password }) }),
+  /** Signs in, or asks for a two-factor code when the mailbox has 2FA on. */
   login: (address: string, password: string) =>
-    wm<WmSession>('/login', { method: 'POST', body: JSON.stringify({ address, password }) }),
+    wm<WmSession | WmTwoFactorChallenge>('/login', { method: 'POST', body: JSON.stringify({ address, password }) }),
+  loginTwoFactor: (challenge: string, code: string) =>
+    wm<WmSession>('/login/2fa', { method: 'POST', body: JSON.stringify({ challenge, code }) }),
+  twoFactorStatus: () => wm<{ enabled: boolean; backupCodesLeft: number }>('/2fa'),
+  twoFactorSetup: () => wm<{ secret: string; otpauthUrl: string; qrDataUrl: string }>('/2fa/setup', { method: 'POST', body: '{}' }),
+  twoFactorEnable: (secret: string, code: string) =>
+    wm<{ enabled: true; backupCodes: string[] }>('/2fa/enable', { method: 'POST', body: JSON.stringify({ secret, code }) }),
+  twoFactorDisable: (password: string, code: string) =>
+    wm<{ enabled: false }>('/2fa/disable', { method: 'POST', body: JSON.stringify({ password, code }) }),
+  twoFactorBackupCodes: (code: string) =>
+    wm<{ backupCodes: string[] }>('/2fa/backup-codes', { method: 'POST', body: JSON.stringify({ code }) }),
   /** Sign out of the current mailbox; `next` is the mailbox switched to, if another is signed in. */
   logout: () => wm<{ ok: boolean; next: WmSession | null }>('/logout', { method: 'POST', body: '{}' }),
   logoutAll: () => wm<{ ok: boolean }>('/logout-all', { method: 'POST', body: '{}' }),

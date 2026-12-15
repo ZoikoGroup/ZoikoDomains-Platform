@@ -9,6 +9,7 @@ import {
   type MailStore,
   type MailSubscriptionRecord,
   type MailboxRecord,
+  type MailboxTwoFactorRecord,
   type MailChargeRecord,
 } from './store.js';
 
@@ -437,6 +438,37 @@ export class PostgresMailStore implements MailStore {
 
   async deleteMailboxSecret(address: string) {
     await this.pool.query(`DELETE FROM mailbox_secrets WHERE address = $1`, [address]);
+  }
+
+  async getMailboxTwoFactor(address: string): Promise<MailboxTwoFactorRecord | null> {
+    const r = await this.pool.query<{ secret: string; backup_code_hashes: string[]; last_step: string; enabled_at: Date }>(
+      `SELECT secret, backup_code_hashes, last_step, enabled_at FROM mailbox_two_factor WHERE address = $1`,
+      [address],
+    );
+    const row = r.rows[0];
+    return row
+      ? { address, secret: row.secret, backupCodeHashes: row.backup_code_hashes ?? [], lastStep: Number(row.last_step), enabledAt: row.enabled_at.toISOString() }
+      : null;
+  }
+
+  async saveMailboxTwoFactor(rec: MailboxTwoFactorRecord) {
+    await this.pool.query(
+      `INSERT INTO mailbox_two_factor (address, secret, backup_code_hashes, last_step, enabled_at)
+       VALUES ($1, $2, $3, $4, $5)
+       ON CONFLICT (address) DO UPDATE SET secret = EXCLUDED.secret, backup_code_hashes = EXCLUDED.backup_code_hashes,
+         last_step = EXCLUDED.last_step, enabled_at = EXCLUDED.enabled_at`,
+      [rec.address, rec.secret, rec.backupCodeHashes, rec.lastStep, rec.enabledAt],
+    );
+  }
+
+  async deleteMailboxTwoFactor(address: string) {
+    await this.pool.query(`DELETE FROM mailbox_two_factor WHERE address = $1`, [address]);
+  }
+
+  async listTwoFactorAddresses(addresses: string[]) {
+    if (addresses.length === 0) return [];
+    const r = await this.pool.query<{ address: string }>(`SELECT address FROM mailbox_two_factor WHERE address = ANY($1)`, [addresses]);
+    return r.rows.map((x) => x.address);
   }
 
   async deleteResetCode(address: string) {

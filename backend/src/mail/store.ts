@@ -92,6 +92,17 @@ export interface MailboxRecord {
   createdAt: string;
 }
 
+/** Webmail two-factor for one mailbox. */
+export interface MailboxTwoFactorRecord {
+  address: string;
+  /** TOTP seed, sealed with DATA_ENCRYPTION_KEY. */
+  secret: string;
+  backupCodeHashes: string[];
+  /** Last accepted 30-second step (blocks reusing a code). */
+  lastStep: number;
+  enabledAt: string;
+}
+
 /** A pending forgotten-password code (only its hash is kept). */
 export interface MailboxResetCode {
   address: string;
@@ -213,6 +224,12 @@ export interface MailStore {
   deleteRecoveryPending(mailboxId: string): Promise<void>;
   getMailboxSecret(address: string): Promise<string | null>;
   deleteMailboxSecret(address: string): Promise<void>;
+  /** Webmail two-factor settings (only present while turned on). */
+  getMailboxTwoFactor(address: string): Promise<MailboxTwoFactorRecord | null>;
+  saveMailboxTwoFactor(rec: MailboxTwoFactorRecord): Promise<void>;
+  deleteMailboxTwoFactor(address: string): Promise<void>;
+  /** Which of these addresses have two-factor turned on. */
+  listTwoFactorAddresses(addresses: string[]): Promise<string[]>;
   /** True when any mailbox, alias or forward already uses this address (any workspace). */
   addressInUse(address: string): Promise<boolean>;
 
@@ -431,6 +448,20 @@ export class MemoryMailStore implements MailStore {
   }
   async deleteMailboxSecret(address: string) {
     this.secrets.delete(address);
+  }
+  private readonly twoFactor = new Map<string, MailboxTwoFactorRecord>();
+  async getMailboxTwoFactor(address: string) {
+    const r = this.twoFactor.get(address);
+    return r ? { ...r, backupCodeHashes: [...r.backupCodeHashes] } : null;
+  }
+  async saveMailboxTwoFactor(rec: MailboxTwoFactorRecord) {
+    this.twoFactor.set(rec.address, { ...rec, backupCodeHashes: [...rec.backupCodeHashes] });
+  }
+  async deleteMailboxTwoFactor(address: string) {
+    this.twoFactor.delete(address);
+  }
+  async listTwoFactorAddresses(addresses: string[]) {
+    return addresses.filter((a) => this.twoFactor.has(a));
   }
   async setRecoveryEmail(tenantId: string, id: string, email: string | null) {
     const m = this.mailboxes.find((x) => x.tenantId === tenantId && x.mailboxId === id);

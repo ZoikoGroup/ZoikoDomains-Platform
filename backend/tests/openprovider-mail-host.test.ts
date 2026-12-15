@@ -6,7 +6,8 @@ interface Order { id: number; status: string; mailbox?: string; domain?: { name:
 interface Alias { id: number; alias: string; mailbox: string; active: boolean }
 
 /** Simulates Openprovider /v1/mailcow as observed: bought orders appear only after a few polls. */
-function fakeOp(opts: { orderDelayPolls?: number } = {}) {
+function fakeOp(opts: { orderDelayPolls?: number; assignFailures?: number } = {}) {
+  let assignFailures = opts.assignFailures ?? 0;
   let nextId = 100;
   let aliasId = 1;
   const domains = new Set<string>();
@@ -53,6 +54,11 @@ function fakeOp(opts: { orderDelayPolls?: number } = {}) {
       }
       const free = orders.find((o) => !o.mailbox);
       if (!free) return err(30060, 'No free mailbox');
+      // A just-bought subscription is sometimes not assignable for a few seconds.
+      if (assignFailures > 0) {
+        assignFailures--;
+        return err(199, 'An unknown error has occurred!');
+      }
       Object.assign(free, { mailbox: body!.mailbox, domain: d, name: body!.name, password: body!.password, quota: 5120, quota_used: 0 });
       return ok({ ...free, password: undefined });
     }
@@ -165,6 +171,23 @@ function makeHost(op = fakeOp(), extra: Partial<ConstructorParameters<typeof Ope
 const box = (address = 'info@example.com') => ({ domainRef: 'example.com', address, displayName: 'Info', password: 'Pass-word1', storageGb: 5 });
 
 describe('OpenproviderMailHost', () => {
+  it('retries the assign when a just-bought subscription is not ready, without buying again', async () => {
+    const op = fakeOp({ assignFailures: 2 });
+    const { host } = makeHost(op);
+    await host.enableDomain('example.com');
+    await host.createMailbox(box());
+    expect(op.orders.filter((o) => o.mailbox === 'info')).toHaveLength(1);
+    expect(op.calls.filter((c) => c.method === 'POST' && c.path === '/v1/mailcow/orders')).toHaveLength(1);
+  });
+
+  it('gives up after the set attempts and leaves the paid subscription free for the next try', async () => {
+    const op = fakeOp({ assignFailures: 10 });
+    const { host } = makeHost(op, { assignAttempts: 2 });
+    await host.enableDomain('example.com');
+    await expect(host.createMailbox(box())).rejects.toThrow();
+    expect(op.orders.some((o) => !o.mailbox)).toBe(true);
+  });
+
   it('requires credentials and owner handle', () => {
     expect(() => makeHost(fakeOp(), { username: '' })).toThrow(/required/);
     expect(() => makeHost(fakeOp(), { ownerHandle: '' })).toThrow(/owner handle/);
@@ -355,5 +378,36 @@ describe('OpenproviderMailHost', () => {
     expect(list[0]).toMatchObject({ address: 'info@example.com', displayName: 'Info', providerRef: 'info@example.com' });
     expect(list[0]!.aliases).toEqual([{ address: 'hello@example.com', providerRef: expect.stringMatching(/^alias:\d+$/) }]);
     expect(await host.listMailboxes('nobody.com')).toEqual([]);
+  });
+
+  it('publishes the SES DKIM CNAMEs and the verification TXT (live account shape)', async () => {
+    const op = fakeOp();
+    const base = op.fetchImpl;
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).includes('/mailcow/dkim')) {
+        return new Response(
+          JSON.stringify({
+            code: 0,
+            data: {
+              dkim_text: 'v=DKIM1;k=rsa;t=s;s=email;p=LONGKEY',
+              txt_record: { name: '_amazonses.shop.co.uk', value: 'VERIFY=' },
+              dkim_record: [
+                { name: 'aaa._domainkey.shop.co.uk', record_type: 'CNAME', value: 'aaa.dkim.amazonses.com' },
+                { name: 'bbb._domainkey.shop.co.uk', record_type: 'CNAME', value: 'bbb.dkim.amazonses.com' },
+              ],
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return base(input, init);
+    }) as typeof fetch;
+    const { host } = makeHost(op, { fetchImpl });
+    const dkim = (await host.dnsRecords('shop.co.uk')).filter((r) => r.purpose === 'DKIM');
+    expect(dkim).toEqual([
+      { type: 'TXT', name: '_amazonses', value: 'VERIFY=', purpose: 'DKIM' },
+      { type: 'CNAME', name: 'aaa._domainkey', value: 'aaa.dkim.amazonses.com', purpose: 'DKIM' },
+      { type: 'CNAME', name: 'bbb._domainkey', value: 'bbb.dkim.amazonses.com', purpose: 'DKIM' },
+    ]);
   });
 });

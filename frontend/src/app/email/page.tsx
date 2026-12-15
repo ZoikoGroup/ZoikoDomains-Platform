@@ -3,6 +3,7 @@
 import React, { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import type { MailBillingDto, MailboxDto, MailOverviewDto } from '@zoiko/shared';
+import { Plus } from 'lucide-react';
 import { Loader } from '@/components/ui/Loader';
 import {
   AddDomainSection,
@@ -71,9 +72,22 @@ function EmailContent() {
 
   return (
     <div className="mx-auto w-full max-w-[1100px] space-y-5 px-6 py-8">
-      <div>
-        <h1 className="text-[26px] font-semibold tracking-[-0.02em] text-[#171717]">Email</h1>
-        <p className="mt-1 text-[14px] text-[#525252]">Professional email on your own domains: mailboxes, aliases, forwards and billing.</p>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="text-[26px] font-semibold tracking-[-0.02em] text-[#171717]">Email</h1>
+          <p className="mt-1 text-[14px] text-[#525252]">Professional email on your own domains: mailboxes, aliases, forwards and billing.</p>
+        </div>
+        <button
+          type="button"
+          onClick={() => {
+            go('overview');
+            setAddingDomain(true);
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }}
+          className="inline-flex h-10 items-center gap-1.5 rounded-[8px] bg-[#D8EC36] px-4 text-[14px] font-semibold text-[#181a15] hover:bg-[#cbe028] cursor-pointer"
+        >
+          <Plus className="h-4 w-4" strokeWidth={2.25} /> Add email to a domain
+        </button>
       </div>
 
       <nav className="flex flex-wrap gap-1 border-b border-[#e5e5e5]" aria-label="Email sections">
