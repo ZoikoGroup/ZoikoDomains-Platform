@@ -797,7 +797,7 @@ export interface AuthUser {
   emailVerified: boolean;
   onboardingCompleted: boolean;
   twoFactorEnabled: boolean;
-  twoFactorMethod?: 'authenticator' | 'sms';
+  twoFactorMethod?: 'authenticator' | 'email' | 'sms';
   totpConfigured?: boolean;
   passwordUpdatedAt?: string;
   role?: 'customer' | 'admin';
@@ -888,6 +888,13 @@ export const CreateSupportTicketSchema = z.object({
 
 export type CreateSupportTicketInput = z.infer<typeof CreateSupportTicketSchema>;
 
+export interface TicketTimelineEventDto {
+  status: string;
+  label: string;
+  note?: string | null;
+  timestamp: string;
+}
+
 export interface SupportTicketDto {
   ticketId: string;
   reference: string;
@@ -896,6 +903,8 @@ export interface SupportTicketDto {
   subject: string;
   message: string;
   status: 'OPEN' | 'IN_PROGRESS' | 'RESOLVED';
+  adminNote?: string | null;
+  timeline?: TicketTimelineEventDto[];
   createdAt: string;
 }
 
@@ -951,6 +960,7 @@ export interface AbuseReportDto {
   domainManaged: boolean;
   status: AbuseReportStatus;
   adminNote: string | null;
+  timeline?: TicketTimelineEventDto[];
   createdAt: string;
   updatedAt: string;
 }

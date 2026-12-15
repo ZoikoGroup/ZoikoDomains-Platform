@@ -167,6 +167,7 @@ html.dark .bg-\[\#f4f9ec\],
 html.dark .bg-\[\#f1f8e6\],
 html.dark .bg-\[\#f4fbf8\],
 html.dark .bg-\[\#f7faf2\],
+html.dark .bg-\[\#f7fee7\],
 html.dark .bg-\[\#e7eedb\] {
   background-color: rgba(101, 163, 13, 0.16) !important;
 }
@@ -332,4 +333,46 @@ html.dark .zoiko-auth-light-card textarea {
 html.dark .zoiko-auth-light-card input::placeholder,
 html.dark .zoiko-auth-light-card textarea::placeholder {
   color: #8a93a0 !important;
+}
+
+/*
+ * Responsive UI scale: the design reads best at 125% browser zoom on wide desktop screens,
+ * so scale the whole UI by screen width instead of asking users to zoom the browser.
+ * Viewport units are not affected by `zoom`, so they are divided by the scale below.
+ */
+:root {
+  --ui-zoom: 1;
+}
+
+@media (min-width: 1100px) {
+  :root {
+    --ui-zoom: 1.1;
+  }
+}
+
+@media (min-width: 1400px) {
+  :root {
+    --ui-zoom: 1.25;
+  }
+}
+
+html {
+  zoom: var(--ui-zoom);
+}
+
+.h-screen {
+  height: calc(100vh / var(--ui-zoom));
+}
+
+.min-h-screen {
+  min-height: calc(100vh / var(--ui-zoom));
+}
+
+.w-screen {
+  width: calc(100vw / var(--ui-zoom));
+}
+
+/* Sign-in / sign-up screens are full-viewport layouts designed at 100%: never scaled. */
+html:has([data-no-ui-zoom]) {
+  --ui-zoom: 1;
 }

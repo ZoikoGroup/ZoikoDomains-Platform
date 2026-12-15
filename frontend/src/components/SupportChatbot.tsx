@@ -525,7 +525,7 @@ export function SupportChatbot() {
         <section
           role="dialog"
           aria-label="Zoiko Domains Assistant"
-          className="flex max-h-[78vh] w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-[20px] border border-[#e2e5dc] bg-white shadow-[0_24px_60px_rgba(20,26,16,0.22)] dark:border-[#2a3122] dark:bg-[#141710] dark:shadow-[0_24px_60px_rgba(0,0,0,0.55)] sm:w-[392px]"
+          className="flex max-h-[calc((100vh-11rem)/var(--ui-zoom,1))] w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-[20px] border border-[#e2e5dc] bg-white shadow-[0_24px_60px_rgba(20,26,16,0.22)] dark:border-[#2a3122] dark:bg-[#141710] dark:shadow-[0_24px_60px_rgba(0,0,0,0.55)] sm:w-[320px]"
         >
           {/* Header with AI Grille */}
           <div className="relative flex shrink-0 items-center justify-between gap-3 overflow-hidden bg-gradient-to-r from-[#12160d] via-[#1a2113] to-[#232d18] px-4 py-3.5 text-white">

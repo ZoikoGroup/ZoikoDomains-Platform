@@ -51,7 +51,7 @@ export function OnboardingFlow() {
 
   const [profile, setProfile] = useState<ContactProfileDraft>(INITIAL_CONTACT_PROFILE);
   const [profileErrors, setProfileErrors] = useState<Record<string, string>>({});
-  const [twoFactorMethod, setTwoFactorMethod] = useState<'authenticator' | 'sms'>('authenticator');
+  const [twoFactorMethod, setTwoFactorMethod] = useState<'authenticator' | 'email'>('authenticator');
 
   useEffect(() => {
     let active = true;

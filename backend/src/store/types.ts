@@ -184,7 +184,7 @@ export interface CreateUserInput {
   emailVerified?: boolean;
   onboardingCompleted?: boolean;
   twoFactorEnabled?: boolean;
-  twoFactorMethod?: 'authenticator' | 'sms';
+  twoFactorMethod?: 'authenticator' | 'email' | 'sms';
   role?: 'customer' | 'admin';
 }
 
@@ -210,7 +210,7 @@ export interface UpdateUserPatch {
   emailVerified?: boolean;
   onboardingCompleted?: boolean;
   twoFactorEnabled?: boolean;
-  twoFactorMethod?: 'authenticator' | 'sms' | null;
+  twoFactorMethod?: 'authenticator' | 'email' | 'sms' | null;
   role?: 'customer' | 'admin';
   stripeCustomerId?: string | null;
   registrarContactHandle?: string | null;
@@ -694,6 +694,8 @@ export interface Store {
     errorMessage?: string | null;
   }): Promise<void>;
   listEmailDeliveries(userId: string, limit?: number): Promise<EmailDeliveryHistoryItemDto[]>;
+  deleteEmailDelivery(userId: string, deliveryId: string): Promise<boolean>;
+  clearEmailDeliveries(userId: string): Promise<number>;
   enqueueEmailOutbox(input: {
     userId?: string | null;
     recipient: string;
@@ -727,13 +729,20 @@ export interface Store {
   updateSupportTicketStatus(
     ticketId: string,
     status: SupportTicketDto['status'],
+    note?: string,
   ): Promise<(SupportTicketDto & { tenantId: string; userId: string }) | null>;
 
   // Public abuse reports
   createAbuseReport(
-    input: Omit<CreateAbuseReportInput, 'website'> & { domainManaged: boolean; reporterIp: string | null },
+    input: Omit<CreateAbuseReportInput, 'website'> & {
+      domainManaged: boolean;
+      reporterIp: string | null;
+      /** Signed-in reporter's customer id; anonymous reports are numbered under ABU. */
+      customerId?: string | null;
+    },
   ): Promise<AbuseReportDto>;
   listAbuseReports(limit?: number): Promise<AbuseReportDto[]>;
+  listAbuseReportsByReporterEmail(email: string, limit?: number): Promise<AbuseReportDto[]>;
   updateAbuseReport(reportId: string, status: AbuseReportStatus, adminNote?: string | null): Promise<AbuseReportDto | null>;
 
   // Coupons

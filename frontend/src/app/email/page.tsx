@@ -1,5 +1,6 @@
 'use client';
 
+import { PageBackButton } from '@/components/ui/PageBackButton';
 import React, { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import type { MailBillingDto, MailboxDto, MailOverviewDto } from '@zoiko/shared';
@@ -68,13 +69,16 @@ function EmailContent() {
     void reload();
   }, [reload]);
 
-  const go = (t: Tab) => router.replace(t === 'overview' ? '/email' : `/email?tab=${t}`, { scroll: false });
+  const go = (t: Tab) => router.push(t === 'overview' ? '/email' : `/email?tab=${t}`, { scroll: false });
 
   return (
     <div className="mx-auto w-full max-w-[1100px] space-y-5 px-6 py-8">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h1 className="text-[26px] font-semibold tracking-[-0.02em] text-[#171717]">Email</h1>
+          <h1 className="flex items-center gap-2 text-[26px] font-semibold tracking-[-0.02em] text-[#171717]">
+            <PageBackButton />
+            Email
+          </h1>
           <p className="mt-1 text-[14px] text-[#525252]">Professional email on your own domains: mailboxes, aliases, forwards and billing.</p>
         </div>
         <button

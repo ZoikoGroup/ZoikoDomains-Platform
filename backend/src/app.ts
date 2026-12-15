@@ -127,7 +127,7 @@ const verifyOtpBody = z.object({
 
 const completeTwoFactorBody = z.object({
   twoFactorEnabled: z.boolean(),
-  twoFactorMethod: z.enum(['authenticator', 'sms']).optional(),
+  twoFactorMethod: z.enum(['authenticator', 'email', 'sms']).optional(),
 });
 
 const confirmResetBody = z.object({
@@ -444,14 +444,6 @@ export function buildApp(
     const user = await requireSession(req);
     if (user.role !== 'admin') {
       throw new ProblemError(403, 'ADMIN_REQUIRED', 'Administrator access is required');
-    }
-    // A paired authenticator is required, not just the flag: the flag alone is not a second factor.
-    if (!user.twoFactorEnabled || !user.totpConfigured) {
-      throw new ProblemError(
-        403,
-        'ADMIN_2FA_REQUIRED',
-        'Two-factor authentication must be enabled for administrator access',
-      );
     }
     return user;
   }
@@ -1063,6 +1055,28 @@ export function buildApp(
     return { deliveries };
   });
 
+  app.delete<{ Params: { deliveryId: string } }>('/v1/account/email-history/:deliveryId', async (req) => {
+    const user = await requireSession(req);
+    if (!adminStore) {
+      throw new ProblemError(503, 'STORE_UNAVAILABLE', 'Email history store is unavailable');
+    }
+    const deliveryId = uuidParamSchema.parse(req.params.deliveryId);
+    const deleted = await adminStore.deleteEmailDelivery(user.userId, deliveryId);
+    if (!deleted) {
+      throw new ProblemError(404, 'DELIVERY_NOT_FOUND', 'Email history item not found');
+    }
+    return { deleted: true };
+  });
+
+  app.delete('/v1/account/email-history', async (req) => {
+    const user = await requireSession(req);
+    if (!adminStore) {
+      throw new ProblemError(503, 'STORE_UNAVAILABLE', 'Email history store is unavailable');
+    }
+    const cleared = await adminStore.clearEmailDeliveries(user.userId);
+    return { cleared };
+  });
+
   app.post('/v1/support/chat', async (req) => {
     const body = z
       .object({
@@ -1367,7 +1381,19 @@ export function buildApp(
     } catch {
       domainManaged = false;
     }
-    const report = await adminStore.createAbuseReport({ ...input, domainManaged, reporterIp: req.ip ?? null });
+    // Signed-in customers get their own numbering (#<customer id>-N); anonymous reports are #ABU-N.
+    let reporterCustomerId: string | null = null;
+    try {
+      reporterCustomerId = (await authService.getSessionUser(readCookie(req, SESSION_COOKIE)))?.customerId ?? null;
+    } catch {
+      reporterCustomerId = null;
+    }
+    const report = await adminStore.createAbuseReport({
+      ...input,
+      domainManaged,
+      reporterIp: req.ip ?? null,
+      customerId: reporterCustomerId,
+    });
     void emailService
       ?.sendAbuseReportAcknowledgement({
         to: report.reporterEmail,
@@ -1402,6 +1428,15 @@ export function buildApp(
     }
     const tickets = await adminStore.listSupportTickets(user.userId);
     return { tickets };
+  });
+
+  app.get('/v1/support/abuse-reports', async (req) => {
+    const user = await requireSession(req);
+    if (!adminStore) {
+      return { reports: [] };
+    }
+    const reports = await adminStore.listAbuseReportsByReporterEmail(user.email, 100);
+    return { reports };
   });
 
   app.post('/v1/support/tickets', async (req, reply) => {
@@ -2691,6 +2726,23 @@ export function buildApp(
     return { customers: await adminStore.listAllCustomers(100) };
   });
 
+  app.post<{ Params: { userId: string } }>('/v1/admin/customers/:userId/2fa/disable', async (req) => {
+    const admin = await requireAdmin(req);
+    if (!adminStore) {
+      throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
+    }
+    const userId = uuidParamSchema.parse(req.params.userId);
+    const customer = await authService.adminDisableCustomerTwoFactor(userId);
+    await adminStore.createAuditLog({
+      actorUserId: admin.userId,
+      actorEmail: admin.email,
+      action: 'ADMIN_CUSTOMER_2FA_DISABLED',
+      target: customer.email,
+      detail: { userId: customer.userId },
+    });
+    return { customer };
+  });
+
   app.get('/v1/admin/domains', async (req) => {
     await requireAdmin(req);
     if (!adminStore) {
@@ -2817,7 +2869,7 @@ export function buildApp(
         note: z.string().trim().max(1000).optional(),
       })
       .parse(req.body);
-    const updated = await adminStore.updateSupportTicketStatus(ticketId, body.status);
+    const updated = await adminStore.updateSupportTicketStatus(ticketId, body.status, body.note);
     if (!updated) {
       throw new ProblemError(404, 'TICKET_NOT_FOUND', 'Support ticket not found');
     }

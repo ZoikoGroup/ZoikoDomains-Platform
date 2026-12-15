@@ -1,4 +1,5 @@
 import type {
+  AbuseReportDto,
   TransferCheckDto,
   AddonAvailabilityDto,
   AddonCatalogItemDto,
@@ -488,6 +489,15 @@ export async function listSupportTickets(): Promise<SupportTicketDto[]> {
     'Unable to load support requests',
   );
   return data.tickets;
+}
+
+export async function listMyAbuseReports(): Promise<AbuseReportDto[]> {
+  const data = await apiFetch<{ reports: AbuseReportDto[] }>(
+    '/support/abuse-reports',
+    {},
+    'Unable to load abuse reports',
+  );
+  return data.reports;
 }
 
 export async function createSupportTicket(input: CreateSupportTicketInput): Promise<SupportTicketDto> {

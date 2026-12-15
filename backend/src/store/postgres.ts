@@ -1999,6 +1999,24 @@ export class PostgresStore implements Store {
     }));
   }
 
+  async deleteEmailDelivery(userId: string, deliveryId: string): Promise<boolean> {
+    const r = await this.pool.query(
+      `DELETE FROM email_delivery_logs
+       WHERE delivery_id = $1 AND user_id = $2`,
+      [deliveryId, userId],
+    );
+    return (r.rowCount ?? 0) > 0;
+  }
+
+  async clearEmailDeliveries(userId: string): Promise<number> {
+    const r = await this.pool.query(
+      `DELETE FROM email_delivery_logs
+       WHERE user_id = $1`,
+      [userId],
+    );
+    return r.rowCount ?? 0;
+  }
+
   async enqueueEmailOutbox(input: {
     userId?: string | null;
     recipient: string;
@@ -2119,23 +2137,52 @@ export class PostgresStore implements Store {
     userId: string,
     input: CreateSupportTicketInput,
   ): Promise<SupportTicketDto> {
-    const code = Math.random().toString(36).slice(2, 8).toUpperCase();
-    const reference = `ZD-SUP-${code}`;
-    const r = await this.pool.query(
-      `INSERT INTO support_tickets (tenant_id, user_id, reference, category, domain_name, subject, message)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)
-       RETURNING ticket_id, reference, category, domain_name, subject, message, status, created_at`,
-      [
-        tenantId,
-        userId,
-        reference,
-        input.category,
-        input.domainName?.trim() || null,
-        input.subject.trim(),
-        input.message.trim(),
-      ],
-    );
-    const row = r.rows[0] as Record<string, unknown>;
+    const initialTimeline = JSON.stringify([
+      { status: 'OPEN', label: 'Ticket raised', timestamp: new Date().toISOString() },
+    ]);
+    const client = await this.pool.connect();
+    let row: Record<string, unknown>;
+    try {
+      await client.query('BEGIN');
+      // References are "#<customer id>-<n>"; tickets and abuse reports share one count per customer.
+      const cu = await client.query('SELECT customer_id FROM users WHERE user_id = $1', [userId]);
+      const customerId = String(cu.rows[0]?.customer_id ?? tenantId);
+      await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [customerId]);
+      const seqRes = await client.query(
+        `SELECT COALESCE(MAX(n), 0) + 1 AS next_seq FROM (
+           SELECT (substring(reference from '-([0-9]+)$'))::int AS n FROM support_tickets
+            WHERE starts_with(reference, '#' || $1 || '-') AND substring(reference from length($1) + 3) ~ '^[0-9]+$'
+           UNION ALL
+           SELECT (substring(reference from '-([0-9]+)$'))::int FROM abuse_reports
+            WHERE starts_with(reference, '#' || $1 || '-') AND substring(reference from length($1) + 3) ~ '^[0-9]+$'
+         ) s`,
+        [customerId],
+      );
+      const nextSeq = Number(seqRes.rows[0]?.next_seq ?? 1);
+      const reference = `#${customerId}-${nextSeq}`;
+      const r = await client.query(
+        `INSERT INTO support_tickets (tenant_id, user_id, reference, category, domain_name, subject, message, timeline)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb)
+         RETURNING ticket_id, reference, category, domain_name, subject, message, status, admin_note, timeline, created_at`,
+        [
+          tenantId,
+          userId,
+          reference,
+          input.category,
+          input.domainName?.trim() || null,
+          input.subject.trim(),
+          input.message.trim(),
+          initialTimeline,
+        ],
+      );
+      await client.query('COMMIT');
+      row = r.rows[0] as Record<string, unknown>;
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      throw err;
+    } finally {
+      client.release();
+    }
     return {
       ticketId: String(row.ticket_id),
       reference: String(row.reference),
@@ -2144,13 +2191,15 @@ export class PostgresStore implements Store {
       subject: String(row.subject),
       message: String(row.message),
       status: (row.status as SupportTicketDto['status']) ?? 'OPEN',
+      adminNote: row.admin_note ? String(row.admin_note) : null,
+      timeline: Array.isArray(row.timeline) ? (row.timeline as SupportTicketDto['timeline']) : [],
       createdAt: new Date(row.created_at as string).toISOString(),
     };
   }
 
   async listSupportTickets(userId: string): Promise<SupportTicketDto[]> {
     const r = await this.pool.query(
-      `SELECT ticket_id, reference, category, domain_name, subject, message, status, created_at
+      `SELECT ticket_id, reference, category, domain_name, subject, message, status, admin_note, timeline, created_at
        FROM support_tickets
        WHERE user_id = $1
        ORDER BY created_at DESC`,
@@ -2164,31 +2213,64 @@ export class PostgresStore implements Store {
       subject: String(row.subject),
       message: String(row.message),
       status: (row.status as SupportTicketDto['status']) ?? 'OPEN',
+      adminNote: row.admin_note ? String(row.admin_note) : null,
+      timeline: Array.isArray(row.timeline) ? (row.timeline as SupportTicketDto['timeline']) : [],
       createdAt: new Date(row.created_at as string).toISOString(),
     }));
   }
 
   async createAbuseReport(
-    input: Omit<CreateAbuseReportInput, 'website'> & { domainManaged: boolean; reporterIp: string | null },
+    input: Omit<CreateAbuseReportInput, 'website'> & {
+      domainManaged: boolean;
+      reporterIp: string | null;
+      customerId?: string | null;
+    },
   ): Promise<AbuseReportDto> {
-    const r = await this.pool.query(
-      `INSERT INTO abuse_reports (reference, category, domain_name, evidence_urls, description, reporter_name,
-         reporter_email, reporter_type, reporter_ip, domain_managed)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`,
-      [
-        abuseReference(),
-        input.category,
-        input.domainName,
-        input.evidenceUrls ?? [],
-        input.description,
-        input.reporterName?.trim() || null,
-        input.reporterEmail,
-        input.reporterType ?? 'public',
-        input.reporterIp,
-        input.domainManaged,
-      ],
-    );
-    return mapAbuseReport(r.rows[0]);
+    const initialTimeline = JSON.stringify([
+      { status: 'OPEN', label: 'Report raised', timestamp: new Date().toISOString() },
+    ]);
+    const tenant = input.customerId || 'ABU';
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [tenant]);
+      const seqRes = await client.query(
+        `SELECT COALESCE(MAX(n), 0) + 1 AS next_seq FROM (
+           SELECT (substring(reference from '-([0-9]+)$'))::int AS n FROM support_tickets
+            WHERE starts_with(reference, '#' || $1 || '-') AND substring(reference from length($1) + 3) ~ '^[0-9]+$'
+           UNION ALL
+           SELECT (substring(reference from '-([0-9]+)$'))::int FROM abuse_reports
+            WHERE starts_with(reference, '#' || $1 || '-') AND substring(reference from length($1) + 3) ~ '^[0-9]+$'
+         ) s`,
+        [tenant],
+      );
+      const reference = `#${tenant}-${Number(seqRes.rows[0]?.next_seq ?? 1)}`;
+      const r = await client.query(
+        `INSERT INTO abuse_reports (reference, category, domain_name, evidence_urls, description, reporter_name,
+           reporter_email, reporter_type, reporter_ip, domain_managed, timeline)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb) RETURNING *`,
+        [
+          reference,
+          input.category,
+          input.domainName,
+          input.evidenceUrls ?? [],
+          input.description,
+          input.reporterName?.trim() || null,
+          input.reporterEmail,
+          input.reporterType ?? 'public',
+          input.reporterIp,
+          input.domainManaged,
+          initialTimeline,
+        ],
+      );
+      await client.query('COMMIT');
+      return mapAbuseReport(r.rows[0]);
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      throw err;
+    } finally {
+      client.release();
+    }
   }
 
   async listAbuseReports(limit = 100): Promise<AbuseReportDto[]> {
@@ -2201,18 +2283,49 @@ export class PostgresStore implements Store {
     return r.rows.map(mapAbuseReport);
   }
 
-  async updateAbuseReport(reportId: string, status: AbuseReportStatus, adminNote?: string | null): Promise<AbuseReportDto | null> {
+  async listAbuseReportsByReporterEmail(email: string, limit = 100): Promise<AbuseReportDto[]> {
     const r = await this.pool.query(
-      `UPDATE abuse_reports SET status = $2, admin_note = CASE WHEN $3::boolean THEN $4 ELSE admin_note END, updated_at = now()
+      `SELECT * FROM abuse_reports
+       WHERE LOWER(reporter_email) = LOWER($1)
+       ORDER BY created_at DESC
+       LIMIT $2`,
+      [email.trim(), limit],
+    );
+    return r.rows.map(mapAbuseReport);
+  }
+
+  async updateAbuseReport(reportId: string, status: AbuseReportStatus, adminNote?: string | null): Promise<AbuseReportDto | null> {
+    const label =
+      status === 'IN_PROGRESS'
+        ? 'Review started'
+        : status === 'ACTIONED'
+          ? 'Actioned'
+          : status === 'REJECTED'
+            ? 'Rejected'
+            : 'Reopened';
+    const eventJson = JSON.stringify([
+      {
+        status,
+        label,
+        note: adminNote?.trim() || null,
+        timestamp: new Date().toISOString(),
+      },
+    ]);
+    const r = await this.pool.query(
+      `UPDATE abuse_reports
+       SET status = $2,
+           admin_note = CASE WHEN $3::boolean THEN $4 ELSE admin_note END,
+           timeline = COALESCE(timeline, '[]'::jsonb) || $5::jsonb,
+           updated_at = now()
        WHERE report_id = $1 RETURNING *`,
-      [reportId, status, adminNote !== undefined, adminNote ?? null],
+      [reportId, status, adminNote !== undefined, adminNote ?? null, eventJson],
     );
     return r.rows[0] ? mapAbuseReport(r.rows[0]) : null;
   }
 
   async listAllSupportTickets(limit = 100): Promise<SupportTicketDto[]> {
     const r = await this.pool.query(
-      `SELECT ticket_id, reference, category, domain_name, subject, message, status, created_at
+      `SELECT ticket_id, reference, category, domain_name, subject, message, status, admin_note, timeline, created_at
        FROM support_tickets
        ORDER BY created_at DESC
        LIMIT $1`,
@@ -2226,6 +2339,8 @@ export class PostgresStore implements Store {
       subject: String(row.subject),
       message: String(row.message),
       status: (row.status as SupportTicketDto['status']) ?? 'OPEN',
+      adminNote: row.admin_note ? String(row.admin_note) : null,
+      timeline: Array.isArray(row.timeline) ? (row.timeline as SupportTicketDto['timeline']) : [],
       createdAt: new Date(row.created_at as string).toISOString(),
     }));
   }
@@ -2233,13 +2348,27 @@ export class PostgresStore implements Store {
   async updateSupportTicketStatus(
     ticketId: string,
     status: SupportTicketDto['status'],
+    note?: string,
   ): Promise<(SupportTicketDto & { tenantId: string; userId: string }) | null> {
+    const cleanNote = note?.trim() || null;
+    const label =
+      status === 'IN_PROGRESS' ? 'Review started' : status === 'RESOLVED' ? 'Resolved' : 'Reopened';
+    const eventJson = JSON.stringify([
+      {
+        status,
+        label,
+        note: cleanNote,
+        timestamp: new Date().toISOString(),
+      },
+    ]);
     const r = await this.pool.query(
       `UPDATE support_tickets
-       SET status = $2
+       SET status = $2,
+           admin_note = COALESCE($3, admin_note),
+           timeline = COALESCE(timeline, '[]'::jsonb) || $4::jsonb
        WHERE ticket_id = $1
-       RETURNING ticket_id, tenant_id, user_id, reference, category, domain_name, subject, message, status, created_at`,
-      [ticketId, status],
+       RETURNING ticket_id, tenant_id, user_id, reference, category, domain_name, subject, message, status, admin_note, timeline, created_at`,
+      [ticketId, status, cleanNote, eventJson],
     );
     const row = r.rows[0] as Record<string, unknown> | undefined;
     if (!row) return null;
@@ -2253,6 +2382,8 @@ export class PostgresStore implements Store {
       subject: String(row.subject),
       message: String(row.message),
       status: (row.status as SupportTicketDto['status']) ?? 'OPEN',
+      adminNote: row.admin_note ? String(row.admin_note) : null,
+      timeline: Array.isArray(row.timeline) ? (row.timeline as SupportTicketDto['timeline']) : [],
       createdAt: new Date(row.created_at as string).toISOString(),
     };
   }
@@ -2758,7 +2889,7 @@ function mapUser(row: Record<string, unknown>): StoredUser {
     emailVerified: Boolean(row.email_verified),
     onboardingCompleted: Boolean(row.onboarding_completed),
     twoFactorEnabled: Boolean(row.two_factor_enabled),
-    twoFactorMethod: (row.two_factor_method as 'authenticator' | 'sms' | null) ?? undefined,
+    twoFactorMethod: (row.two_factor_method as 'authenticator' | 'email' | 'sms' | null) ?? undefined,
     totpSecret: openSecret((row.totp_secret as string | null) ?? null),
     role: ((row.role as string | undefined) === 'admin' ? 'admin' : 'customer'),
     stripeCustomerId: (row.stripe_customer_id as string | null) ?? null,
@@ -2811,6 +2942,7 @@ function mapAbuseReport(row: Record<string, unknown>): AbuseReportDto {
     domainManaged: Boolean(row.domain_managed),
     status: row.status as AbuseReportStatus,
     adminNote: row.admin_note ? String(row.admin_note) : null,
+    timeline: Array.isArray(row.timeline) ? (row.timeline as AbuseReportDto['timeline']) : [],
     createdAt: new Date(row.created_at as string).toISOString(),
     updatedAt: new Date(row.updated_at as string).toISOString(),
   };

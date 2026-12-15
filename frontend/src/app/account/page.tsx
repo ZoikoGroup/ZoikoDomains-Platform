@@ -1,5 +1,6 @@
 'use client';
 
+import { PageBackButton } from '@/components/ui/PageBackButton';
 import React, { Suspense, useEffect, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
@@ -26,6 +27,7 @@ import {
   Phone,
   ShieldCheck,
   Smartphone,
+  Trash2,
   User,
   X,
 } from 'lucide-react';
@@ -148,8 +150,8 @@ function AccountContent() {
   const [saving, setSaving] = useState(false);
 
   // Security: 2FA & Password state
-  const [twoFactorMethod, setTwoFactorMethod] = useState<'authenticator' | 'sms'>(
-    user.twoFactorMethod === 'sms' ? 'sms' : 'authenticator',
+  const [twoFactorMethod, setTwoFactorMethod] = useState<'authenticator' | 'email'>(
+    user.twoFactorMethod === 'email' || user.twoFactorMethod === 'sms' ? 'email' : 'authenticator',
   );
   const [twoFactorSaving, setTwoFactorSaving] = useState(false);
   const [totpSetup, setTotpSetup] = useState<{
@@ -199,7 +201,9 @@ function AccountContent() {
   const [historyLoading, setHistoryLoading] = useState(true);
 
   useEffect(() => {
-    setTwoFactorMethod(user.twoFactorMethod === 'sms' ? 'sms' : 'authenticator');
+    setTwoFactorMethod(
+      user.twoFactorMethod === 'email' || user.twoFactorMethod === 'sms' ? 'email' : 'authenticator',
+    );
   }, [user.twoFactorMethod]);
 
   useEffect(() => {
@@ -317,13 +321,17 @@ function AccountContent() {
   }
 
   function runWithStepUp(reason: string, action: () => void) {
-    const stillValid =
-      stepUpVerified && (!stepUpExpiresAt || Date.parse(stepUpExpiresAt) > Date.now());
-    if (stillValid) {
-      action();
-      return;
-    }
-    openStepUpPrompt(reason, action);
+    // Ask the server: it alone knows whether the verification cookie is still valid
+    // (it expires, and is lost when the backend restarts), so local state can be stale.
+    void authAdapter
+      .getStepUpStatus()
+      .then((status) => {
+        setStepUpVerified(status.verified);
+        setStepUpExpiresAt(status.expiresAt ?? null);
+        if (status.verified) action();
+        else openStepUpPrompt(reason, action);
+      })
+      .catch(() => openStepUpPrompt(reason, action));
   }
 
   async function handleVerifyStepUp(e: React.FormEvent) {
@@ -426,7 +434,7 @@ function AccountContent() {
 
   function selectTab(tab: AccountTab) {
     if (tab !== 'profile') setEditing(false);
-    router.replace(`/account?tab=${tab}`, { scroll: false });
+    router.push(`/account?tab=${tab}`, { scroll: false });
   }
 
   function startEditing() {
@@ -514,7 +522,7 @@ function AccountContent() {
     }
   }
 
-  async function handleTwoFactorUpdate(enabled: boolean, method: 'authenticator' | 'sms') {
+  async function handleTwoFactorUpdate(enabled: boolean, method: 'authenticator' | 'email') {
     setTwoFactorSaving(true);
     try {
       await authAdapter.completeTwoFactor(
@@ -692,14 +700,14 @@ function AccountContent() {
   }
 
   return (
-    <div className="space-y-5">
+    <div className="mx-auto w-full max-w-[1100px] space-y-5 px-6 py-8">
       {/* Page Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-[20px] font-semibold tracking-[-0.015em] text-[#171717]">
+          <h1 className="flex items-center gap-2 text-[26px] font-semibold tracking-[-0.02em] text-[#171717]"><PageBackButton />
             Account
           </h1>
-          <p className="mt-0.5 text-[13px] text-[#525252]">
+          <p className="mt-1 text-[14px] text-[#525252]">
             Manage your profile, account security, and email notification preferences
           </p>
         </div>
@@ -721,7 +729,6 @@ function AccountContent() {
       <nav aria-label="Account sections" className="border-b border-[#e5e5e5]">
         <div className="-mb-px flex flex-wrap gap-1.5 sm:gap-2">
           {ACCOUNT_TABS.map((tab) => {
-            const Icon = tab.icon;
             const isActive = activeTab === tab.id;
             return (
               <button
@@ -730,16 +737,12 @@ function AccountContent() {
                 role="tab"
                 aria-selected={isActive}
                 onClick={() => selectTab(tab.id)}
-                className={`inline-flex items-center gap-2 border-b-2 px-3 py-2.5 text-[13.5px] font-medium transition-colors cursor-pointer ${
+                className={`border-b-2 px-3 py-2 text-[13.5px] font-medium cursor-pointer ${
                   isActive
-                    ? 'border-[#181a15] text-[#171717]'
-                    : 'border-transparent text-[#737373] hover:border-[#d4d4d8] hover:text-[#171717]'
+                    ? 'border-[#84cc16] text-[#171717]'
+                    : 'border-transparent text-[#737373] hover:text-[#171717]'
                 }`}
               >
-                <Icon
-                  className={`h-4 w-4 ${isActive ? 'text-[#4d7c0f]' : 'text-[#737373]'}`}
-                  strokeWidth={1.9}
-                />
                 <span>{tab.label}</span>
               </button>
             );
@@ -791,13 +794,17 @@ function AccountContent() {
                   label: 'Full name',
                   value: user.displayName || '—',
                 },
-                {
-                  icon: Hash,
-                  label: 'Customer ID',
-                  value: user.customerId ?? '—',
-                  mono: true,
-                  readOnlyCopy: true,
-                },
+                ...(user.role === 'admin'
+                  ? []
+                  : [
+                      {
+                        icon: Hash,
+                        label: 'Customer ID',
+                        value: user.customerId ?? '—',
+                        mono: true,
+                        readOnlyCopy: true,
+                      },
+                    ]),
                 {
                   icon: MapPin,
                   label: 'Address',
@@ -1070,41 +1077,43 @@ function AccountContent() {
             </div>
 
             <div className="divide-y divide-[#eeeeee]">
-              {/* Customer ID (read-only + copy) */}
-              <div className="flex items-center justify-between gap-4 py-3.5">
-                <div className="flex items-start gap-3.5">
-                  <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] bg-[#f4f4f5] text-[#525252]">
-                    <Hash className="h-4 w-4" strokeWidth={1.75} />
-                  </div>
-                  <div>
-                    <div className="text-[13.5px] font-medium text-[#171717]">Customer ID</div>
-                    <div className="mt-0.5 font-[family-name:var(--font-mono)] text-[13px] text-[#525252] tabular-nums">
-                      {user.customerId ?? '—'}{' '}
-                      <span className="font-sans text-[11.5px] text-[#a3a3a3]">
-                        (Unique · cannot be edited)
-                      </span>
+              {/* Customer ID (read-only + copy, customers only) */}
+              {user.role !== 'admin' && (
+                <div className="flex items-center justify-between gap-4 py-3.5">
+                  <div className="flex items-start gap-3.5">
+                    <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] bg-[#f4f4f5] text-[#525252]">
+                      <Hash className="h-4 w-4" strokeWidth={1.75} />
+                    </div>
+                    <div>
+                      <div className="text-[13.5px] font-medium text-[#171717]">Customer ID</div>
+                      <div className="mt-0.5 font-[family-name:var(--font-mono)] text-[13px] text-[#525252] tabular-nums">
+                        {user.customerId ?? '—'}{' '}
+                        <span className="font-sans text-[11.5px] text-[#a3a3a3]">
+                          (Unique · cannot be edited)
+                        </span>
+                      </div>
                     </div>
                   </div>
+                  <button
+                    type="button"
+                    onClick={handleCopyCustomerId}
+                    aria-label="Copy Customer ID"
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-[6px] border border-[#e5e5e5] px-2.5 py-1 text-[12px] font-medium text-[#525252] transition-colors hover:bg-[#fafafa] hover:text-[#171717] cursor-pointer"
+                  >
+                    {copiedCustomerId ? (
+                      <>
+                        <Check className="h-3.5 w-3.5 text-[#4d7c0f]" strokeWidth={2} />
+                        <span className="text-[#4d7c0f]">Copied</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3.5 w-3.5" strokeWidth={1.75} />
+                        <span>Copy</span>
+                      </>
+                    )}
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={handleCopyCustomerId}
-                  aria-label="Copy Customer ID"
-                  className="inline-flex shrink-0 items-center gap-1.5 rounded-[6px] border border-[#e5e5e5] px-2.5 py-1 text-[12px] font-medium text-[#525252] transition-colors hover:bg-[#fafafa] hover:text-[#171717] cursor-pointer"
-                >
-                  {copiedCustomerId ? (
-                    <>
-                      <Check className="h-3.5 w-3.5 text-[#4d7c0f]" strokeWidth={2} />
-                      <span className="text-[#4d7c0f]">Copied</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="h-3.5 w-3.5" strokeWidth={1.75} />
-                      <span>Copy</span>
-                    </>
-                  )}
-                </button>
-              </div>
+              )}
 
               {/* Username (editable) */}
               <div className="py-3.5">
@@ -1314,11 +1323,11 @@ function AccountContent() {
                       detail: 'Use a time-based code from your authenticator app.',
                     },
                     {
-                      id: 'sms' as const,
-                      title: 'SMS verification',
-                      detail: user.phone
-                        ? `Receive verification codes on ${user.phone}.`
-                        : 'Receive verification codes via text message.',
+                      id: 'email' as const,
+                      title: 'Email OTP',
+                      detail: user.email
+                        ? `Receive 6-digit verification codes at ${user.email}.`
+                        : 'Receive 6-digit verification codes via email.',
                     },
                   ].map((option) => {
                     const selected = twoFactorMethod === option.id;
@@ -1350,11 +1359,7 @@ function AccountContent() {
                       <div className="rounded-[10px] border border-[#bbf7d0] bg-[#f0fdf4] px-4 py-3 text-[13px] text-[#166534]">
                         Authenticator app is configured and enforced on every sign-in.
                       </div>
-                      {user.role === 'admin' ? (
-                        <p className="text-[12.5px] text-[#737373]">
-                          Two-factor authentication is mandatory for administrator accounts and cannot be disabled.
-                        </p>
-                      ) : (
+                      {(
                         <div className="flex flex-wrap items-end justify-between gap-3">
                           <div className="w-full max-w-[240px]">
                             <Input
@@ -1462,15 +1467,17 @@ function AccountContent() {
                       Disable 2FA
                     </Button>
                   )}
-                  <Button
-                    type="button"
-                    variant="primary"
-                    loading={twoFactorSaving}
-                    loadingText="Saving"
-                    onClick={() => runWithStepUp('changing two-factor settings', () => void handleTwoFactorUpdate(true, twoFactorMethod))}
-                  >
-                    {user.twoFactorEnabled ? 'Update 2FA method' : 'Enable 2FA'}
-                  </Button>
+                  {!user.twoFactorEnabled && (
+                    <Button
+                      type="button"
+                      variant="primary"
+                      loading={twoFactorSaving}
+                      loadingText="Saving"
+                      onClick={() => runWithStepUp('changing two-factor settings', () => void handleTwoFactorUpdate(true, twoFactorMethod))}
+                    >
+                      Enable 2FA
+                    </Button>
+                  )}
                 </div>
               )}
             </div>
@@ -1793,10 +1800,35 @@ function AccountContent() {
           </div>
 
           <div className="mt-8 border-t border-[#eeeeee] pt-6">
-            <h3 className="text-[14px] font-semibold text-[#171717]">Recent Email History</h3>
-            <p className="mt-0.5 text-[12px] text-[#737373]">
-              Read-only log of emails sent to your account so you can verify authentic Zoiko Domains messages.
-            </p>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-[14px] font-semibold text-[#171717]">Recent Email History</h3>
+                <p className="mt-0.5 text-[12px] text-[#737373]">
+                  Log of emails sent to your account so you can verify authentic Zoiko Domains messages.
+                </p>
+              </div>
+              {emailHistory.length > 0 && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await authAdapter.clearEmailHistory();
+                      setEmailHistory([]);
+                      notify({ type: 'success', message: 'Email history cleared.' });
+                    } catch (err) {
+                      notify({
+                        type: 'error',
+                        message: err instanceof Error ? err.message : 'Unable to clear email history',
+                      });
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-[8px] border border-[#e5e5e5] bg-white px-3 py-1.5 text-[12px] font-medium text-[#525252] transition-colors hover:bg-[#fef2f2] hover:border-[#fecaca] hover:text-[#b91c1c] cursor-pointer"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  Clear all
+                </button>
+              )}
+            </div>
             {historyLoading ? (
               <div className="py-5">
                 <Loader size="sm" label="Loading email history" />
@@ -1828,9 +1860,35 @@ function AccountContent() {
                           To {item.recipient} &middot; {new Date(item.createdAt).toLocaleString()}
                         </div>
                       </div>
-                      <span className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${statusTone}`}>
-                        {statusLabel}
-                      </span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${statusTone}`}>
+                          {statusLabel}
+                        </span>
+                        <button
+                          type="button"
+                          aria-label={`Delete ${item.subject}`}
+                          title="Delete email entry"
+                          onClick={async () => {
+                            try {
+                              await authAdapter.deleteEmailHistoryItem(item.deliveryId);
+                              setEmailHistory((prev) =>
+                                prev.filter((x) => x.deliveryId !== item.deliveryId),
+                              );
+                            } catch (err) {
+                              notify({
+                                type: 'error',
+                                message:
+                                  err instanceof Error
+                                    ? err.message
+                                    : 'Unable to delete email entry',
+                              });
+                            }
+                          }}
+                          className="rounded-[6px] p-1.5 text-[#737373] transition-colors hover:bg-[#fef2f2] hover:text-[#b91c1c] cursor-pointer"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
                     </div>
                   );
                 })}

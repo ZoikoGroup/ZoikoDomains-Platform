@@ -192,51 +192,50 @@ export class AuthService {
 
   async completeTwoFactorSetup(
     userId: string,
-    input: { twoFactorEnabled: boolean; twoFactorMethod?: 'authenticator' | 'sms' },
+    input: { twoFactorEnabled: boolean; twoFactorMethod?: 'authenticator' | 'email' | 'sms' },
   ): Promise<AuthUser> {
     const current = await this.store.findUserById(userId);
     if (!current) throw new ProblemError(404, 'USER_NOT_FOUND', 'User not found');
-    if (!input.twoFactorEnabled && current.role === 'admin') {
-      throw new ProblemError(403, 'ADMIN_2FA_REQUIRED', 'Administrator accounts cannot disable two-factor authentication');
-    }
     if (!input.twoFactorEnabled && current.totpSecret) {
       // Turning off an authenticator must go through /2fa/totp/disable, which checks a current code.
       throw new ProblemError(409, 'TOTP_DISABLE_REQUIRES_CODE', 'Enter a code from your authenticator app to turn off two-factor authentication');
     }
+    const normalizedMethod =
+      input.twoFactorMethod === 'sms' ? 'email' : (input.twoFactorMethod ?? 'authenticator');
     const updated = await this.store.updateUser(userId, {
       onboardingCompleted: true,
       twoFactorEnabled: input.twoFactorEnabled,
-      twoFactorMethod: input.twoFactorEnabled ? (input.twoFactorMethod ?? 'authenticator') : null,
+      twoFactorMethod: input.twoFactorEnabled ? normalizedMethod : null,
     });
 
     if (updated.twoFactorEnabled) {
-      await this.store.createNotification({
+      void this.store.createNotification({
         tenantId: updated.tenantId,
         category: 'security',
         title: 'Two-factor authentication enabled',
         detail: `Protected via ${updated.twoFactorMethod ?? 'authenticator'} verification.`,
         targetRoute: '/account',
         actionRequired: false,
-      });
+      }).catch(() => undefined);
     } else {
-      await this.store.createNotification({
+      void this.store.createNotification({
         tenantId: updated.tenantId,
         category: 'security',
         title: 'Two-factor authentication recommended',
         detail: 'Enable 2FA to safeguard domain transfers and DNS configuration.',
         targetRoute: '/account',
         actionRequired: true,
-      });
+      }).catch(() => undefined);
     }
 
-    await this.store.createNotification({
+    if (!current.onboardingCompleted) void this.store.createNotification({
       tenantId: updated.tenantId,
       category: 'account',
       title: 'Welcome to Zoiko Domains',
       detail: 'Your workspace is verified and ready for domain search and registrations.',
       targetRoute: '/domains/search',
       actionRequired: false,
-    });
+    }).catch(() => undefined);
 
     return toPublicUser(updated);
   }
@@ -308,7 +307,8 @@ export class AuthService {
       throw new ProblemError(403, 'EMAIL_NOT_VERIFIED', 'Verify your email address before signing in');
     }
 
-    if (user.twoFactorEnabled && user.totpSecret) {
+    const usesEmail2Fa = user.twoFactorEnabled && (user.twoFactorMethod === 'email' || user.twoFactorMethod === 'sms');
+    if (user.twoFactorEnabled && (user.totpSecret || usesEmail2Fa)) {
       const challengeToken = randomBytes(32).toString('hex');
       await this.store.createTwoFactorChallenge({
         userId: user.userId,
@@ -316,6 +316,22 @@ export class AuthService {
         rememberMe: Boolean(parsed.rememberMe),
         expiresAt: new Date(Date.now() + TWO_FACTOR_CHALLENGE_TTL_MS).toISOString(),
       });
+      if (usesEmail2Fa) {
+        const otpCode = generateOtp();
+        await this.store.createOtpChallenge({
+          email: user.email,
+          purpose: 'step_up',
+          codeHash: hashOtp(otpCode),
+          expiresAt: new Date(Date.now() + OTP_TTL_MS).toISOString(),
+        });
+        await this.emailService?.sendOtpEmail({
+          userId: user.userId,
+          to: user.email,
+          name: user.displayName,
+          code: otpCode,
+          purpose: 'step_up',
+        });
+      }
       return { requiresTwoFactor: true, challengeToken };
     }
 
@@ -368,11 +384,8 @@ export class AuthService {
     if (!user.emailVerified) {
       throw new ProblemError(403, 'EMAIL_NOT_VERIFIED', 'Verify your email address before signing in');
     }
-    if (!user.twoFactorEnabled) {
-      throw new ProblemError(403, 'ADMIN_2FA_REQUIRED', 'Two-factor authentication must be enabled for administrator access');
-    }
-
-    if (user.totpSecret) {
+    const usesEmail2Fa = user.twoFactorEnabled && (user.twoFactorMethod === 'email' || user.twoFactorMethod === 'sms');
+    if (user.twoFactorEnabled && (user.totpSecret || usesEmail2Fa)) {
       const challengeToken = randomBytes(32).toString('hex');
       await this.store.createTwoFactorChallenge({
         userId: user.userId,
@@ -380,6 +393,22 @@ export class AuthService {
         rememberMe: Boolean(parsed.rememberMe),
         expiresAt: new Date(Date.now() + TWO_FACTOR_CHALLENGE_TTL_MS).toISOString(),
       });
+      if (usesEmail2Fa) {
+        const otpCode = generateOtp();
+        await this.store.createOtpChallenge({
+          email: user.email,
+          purpose: 'step_up',
+          codeHash: hashOtp(otpCode),
+          expiresAt: new Date(Date.now() + OTP_TTL_MS).toISOString(),
+        });
+        await this.emailService?.sendOtpEmail({
+          userId: user.userId,
+          to: user.email,
+          name: user.displayName,
+          code: otpCode,
+          purpose: 'step_up',
+        });
+      }
       return { requiresTwoFactor: true, challengeToken };
     }
 
@@ -431,7 +460,9 @@ export class AuthService {
     }
 
     const user = await this.store.findUserById(challenge.userId);
-    if (!user || !user.totpSecret) {
+    const usesEmail2Fa =
+      user?.twoFactorMethod === 'email' || user?.twoFactorMethod === 'sms';
+    if (!user || (!user.totpSecret && !usesEmail2Fa)) {
       throw new ProblemError(401, 'TWO_FACTOR_CHALLENGE_INVALID', 'Your verification session is invalid');
     }
     if (input.scope === 'admin' && user.role !== 'admin') {
@@ -441,7 +472,18 @@ export class AuthService {
       throw new ProblemError(403, 'USE_ADMIN_SIGNIN', 'Administrator accounts must sign in via /admin/signin');
     }
 
-    if (!verifyTotpCode(user.totpSecret, parsed.code)) {
+    if (usesEmail2Fa) {
+      const otpChallenge = await this.store.getLatestOtpChallenge(user.email, 'step_up');
+      try {
+        await this.validateAndConsumeOtp(otpChallenge, parsed.code);
+      } catch {
+        const attempts = await this.store.incrementTwoFactorAttempts(challenge.challengeId);
+        if (attempts >= MAX_TWO_FACTOR_ATTEMPTS) {
+          await this.store.consumeTwoFactorChallenge(challenge.challengeId);
+        }
+        throw new ProblemError(401, 'INVALID_TWO_FACTOR_CODE', 'Invalid 6-digit email verification code');
+      }
+    } else if (!user.totpSecret || !verifyTotpCode(user.totpSecret, parsed.code)) {
       const attempts = await this.store.incrementTwoFactorAttempts(challenge.challengeId);
       if (attempts >= MAX_TWO_FACTOR_ATTEMPTS) {
         await this.store.consumeTwoFactorChallenge(challenge.challengeId);
@@ -535,11 +577,33 @@ export class AuthService {
     if (!user) {
       throw new ProblemError(404, 'USER_NOT_FOUND', 'User not found');
     }
-    if (user.role === 'admin') {
-      throw new ProblemError(403, 'ADMIN_2FA_REQUIRED', 'Administrator accounts cannot disable two-factor authentication');
-    }
     if (user.totpSecret && !verifyTotpCode(user.totpSecret, parsed.code)) {
       throw new ProblemError(401, 'INVALID_TOTP_CODE', 'Invalid 6-digit authenticator code');
+    }
+    const updated = await this.store.updateUser(userId, {
+      totpSecret: null,
+      twoFactorEnabled: false,
+      twoFactorMethod: null,
+    });
+    void this.emailService
+      ?.sendTotpStatusEmail({
+        userId: updated.userId,
+        to: updated.email,
+        name: updated.displayName,
+        enabled: false,
+        timestamp: new Date().toISOString(),
+      })
+      .catch(() => undefined);
+    return toPublicUser(updated);
+  }
+
+  async adminDisableCustomerTwoFactor(userId: string): Promise<AuthUser> {
+    const user = await this.store.findUserById(userId);
+    if (!user) {
+      throw new ProblemError(404, 'USER_NOT_FOUND', 'User not found');
+    }
+    if (user.role === 'admin') {
+      throw new ProblemError(403, 'ADMIN_2FA_REQUIRED', 'Administrator accounts cannot disable two-factor authentication');
     }
     const updated = await this.store.updateUser(userId, {
       totpSecret: null,

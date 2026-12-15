@@ -238,7 +238,7 @@ function OverviewContent() {
   }, [notifications, orders]);
 
   return (
-    <div className="space-y-4">
+    <div className="mx-auto w-full max-w-[1100px] space-y-5 px-6 py-8">
       {/* Breadcrumb + Header + Action Banner */}
       <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-center">
         <div>
@@ -247,7 +247,7 @@ function OverviewContent() {
             <ChevronRight className="h-3.5 w-3.5" strokeWidth={1.75} />
             <span className="font-medium text-[#171717]">Overview</span>
           </nav>
-          <h1 className="mt-1 text-[24px] font-semibold tracking-[-0.02em] text-[#171717] sm:text-[26px]">
+          <h1 className="mt-1 text-[26px] font-semibold tracking-[-0.02em] text-[#171717]">
             Your Domain Overview
           </h1>
           <p className="mt-0.5 text-[13.5px] text-[#525252]">

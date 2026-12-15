@@ -17,12 +17,12 @@ function DomainSearchInner() {
   }, [q]);
 
   return (
-    <div className="space-y-5">
-      <div className="border-b border-[#e5e5e5] pb-3.5">
-        <h1 className="text-[20px] font-semibold tracking-[-0.015em] text-[#171717]">
+    <div className="mx-auto w-full max-w-[1100px] space-y-5 px-6 py-8">
+      <div>
+        <h1 className="text-[26px] font-semibold tracking-[-0.02em] text-[#171717]">
           Domain search
         </h1>
-        <p className="mt-0.5 text-[13px] text-[#525252]">
+        <p className="mt-1 text-[14px] text-[#525252]">
           Search a domain or brand name to check live availability, compare supported extensions, and create a checkout quote
         </p>
       </div>

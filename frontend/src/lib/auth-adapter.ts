@@ -32,7 +32,7 @@ export interface SignupPayload {
 
 export interface TwoFactorOptions {
   twoFactorEnabled: boolean;
-  twoFactorMethod?: 'authenticator' | 'sms';
+  twoFactorMethod?: 'authenticator' | 'email' | 'sms';
 }
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL
@@ -269,6 +269,26 @@ class ApiAuthAdapter {
     }
     const data = (await res.json()) as { deliveries: EmailDeliveryHistoryItemDto[] };
     return data.deliveries ?? [];
+  }
+
+  async deleteEmailHistoryItem(deliveryId: string): Promise<void> {
+    const res = await fetch(`${API_BASE}/account/email-history/${encodeURIComponent(deliveryId)}`, {
+      method: 'DELETE',
+      credentials: 'include',
+    });
+    if (!res.ok) {
+      throw await parseError(res, 'Unable to delete email history item');
+    }
+  }
+
+  async clearEmailHistory(): Promise<void> {
+    const res = await fetch(`${API_BASE}/account/email-history`, {
+      method: 'DELETE',
+      credentials: 'include',
+    });
+    if (!res.ok) {
+      throw await parseError(res, 'Unable to clear email history');
+    }
   }
 
   async updateEmailPreferences(input: UpdateEmailPreferencesInput): Promise<EmailPreferencesDto> {

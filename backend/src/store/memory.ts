@@ -1599,6 +1599,26 @@ export class MemoryStore implements Store {
       }));
   }
 
+  async deleteEmailDelivery(userId: string, deliveryId: string): Promise<boolean> {
+    const idx = this.emailDeliveryLogs.findIndex(
+      (d) => d.userId === userId && d.deliveryId === deliveryId,
+    );
+    if (idx === -1) return false;
+    this.emailDeliveryLogs.splice(idx, 1);
+    return true;
+  }
+
+  async clearEmailDeliveries(userId: string): Promise<number> {
+    let removed = 0;
+    for (let i = this.emailDeliveryLogs.length - 1; i >= 0; i--) {
+      if (this.emailDeliveryLogs[i]!.userId === userId) {
+        this.emailDeliveryLogs.splice(i, 1);
+        removed++;
+      }
+    }
+    return removed;
+  }
+
   async enqueueEmailOutbox(input: {
     userId?: string | null;
     recipient: string;
@@ -1672,7 +1692,9 @@ export class MemoryStore implements Store {
     input: CreateSupportTicketInput,
   ): Promise<SupportTicketDto> {
     const ticketId = randomUUID();
-    const reference = `ZD-SUP-${ticketId.slice(0, 6).toUpperCase()}`;
+    const customerId = this.users.get(userId)?.customerId ?? tenantId;
+    const reference = `#${customerId}-${this.nextCustomerSeq(customerId)}`;
+    const now = new Date().toISOString();
     const ticket: SupportTicketDto & { tenantId: string; userId: string } = {
       ticketId,
       tenantId,
@@ -1683,7 +1705,8 @@ export class MemoryStore implements Store {
       subject: input.subject.trim(),
       message: input.message.trim(),
       status: 'OPEN',
-      createdAt: new Date().toISOString(),
+      timeline: [{ status: 'OPEN', label: 'Ticket raised', timestamp: now }],
+      createdAt: now,
     };
     this.supportTickets.unshift(ticket);
     const { tenantId: _t, userId: _ignored, ...dto } = ticket;
@@ -1705,22 +1728,56 @@ export class MemoryStore implements Store {
   async updateSupportTicketStatus(
     ticketId: string,
     status: SupportTicketDto['status'],
+    note?: string,
   ): Promise<(SupportTicketDto & { tenantId: string; userId: string }) | null> {
     const ticket = this.supportTickets.find((t) => t.ticketId === ticketId);
     if (!ticket) return null;
     ticket.status = status;
+    if (note?.trim()) {
+      ticket.adminNote = note.trim();
+    }
+    const label =
+      status === 'IN_PROGRESS' ? 'Review started' : status === 'RESOLVED' ? 'Resolved' : 'Reopened';
+    ticket.timeline = [
+      ...(ticket.timeline ?? []),
+      {
+        status,
+        label,
+        note: note?.trim() || null,
+        timestamp: new Date().toISOString(),
+      },
+    ];
     return { ...ticket };
   }
 
   readonly abuseReports: AbuseReportDto[] = [];
 
+  /** Support tickets and abuse reports of one customer share a single 1, 2, 3... sequence. */
+  private nextCustomerSeq(customerId: string): number {
+    const prefix = `#${customerId}-`;
+    const nums = [
+      ...this.supportTickets.map((t) => t.reference),
+      ...this.abuseReports.map((r) => r.reference),
+    ]
+      .filter((ref) => ref.startsWith(prefix))
+      .map((ref) => /-(\d+)$/.exec(ref)?.[1])
+      .filter((n): n is string => Boolean(n))
+      .map(Number);
+    return (nums.length ? Math.max(...nums) : 0) + 1;
+  }
+
   async createAbuseReport(
-    input: Omit<CreateAbuseReportInput, 'website'> & { domainManaged: boolean; reporterIp: string | null },
+    input: Omit<CreateAbuseReportInput, 'website'> & {
+      domainManaged: boolean;
+      reporterIp: string | null;
+      customerId?: string | null;
+    },
   ): Promise<AbuseReportDto> {
     const now = new Date().toISOString();
+    const tenant = input.customerId || 'ABU';
     const report: AbuseReportDto = {
       reportId: randomUUID(),
-      reference: abuseReference(),
+      reference: `#${tenant}-${this.nextCustomerSeq(tenant)}`,
       category: input.category,
       domainName: input.domainName,
       evidenceUrls: [...(input.evidenceUrls ?? [])],
@@ -1731,6 +1788,7 @@ export class MemoryStore implements Store {
       domainManaged: input.domainManaged,
       status: 'OPEN',
       adminNote: null,
+      timeline: [{ status: 'OPEN', label: 'Report raised', timestamp: now }],
       createdAt: now,
       updatedAt: now,
     };
@@ -1742,12 +1800,38 @@ export class MemoryStore implements Store {
     return this.abuseReports.slice(0, limit).map((r) => structuredClone(r));
   }
 
+  async listAbuseReportsByReporterEmail(email: string, limit = 100): Promise<AbuseReportDto[]> {
+    const normalized = email.trim().toLowerCase();
+    return this.abuseReports
+      .filter((r) => r.reporterEmail.trim().toLowerCase() === normalized)
+      .slice(0, limit)
+      .map((r) => structuredClone(r));
+  }
+
   async updateAbuseReport(reportId: string, status: AbuseReportStatus, adminNote?: string | null): Promise<AbuseReportDto | null> {
     const r = this.abuseReports.find((x) => x.reportId === reportId);
     if (!r) return null;
     r.status = status;
     if (adminNote !== undefined) r.adminNote = adminNote;
-    r.updatedAt = new Date().toISOString();
+    const now = new Date().toISOString();
+    r.updatedAt = now;
+    const label =
+      status === 'IN_PROGRESS'
+        ? 'Review started'
+        : status === 'ACTIONED'
+          ? 'Actioned'
+          : status === 'REJECTED'
+            ? 'Rejected'
+            : 'Reopened';
+    r.timeline = [
+      ...(r.timeline ?? []),
+      {
+        status,
+        label,
+        note: adminNote?.trim() || null,
+        timestamp: now,
+      },
+    ];
     return structuredClone(r);
   }
 

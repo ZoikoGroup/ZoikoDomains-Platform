@@ -29,13 +29,13 @@ function DomainsListContent() {
   }, []);
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#e5e5e5] pb-3.5">
+    <div className="mx-auto w-full max-w-[1100px] space-y-5 px-6 py-8">
+      <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-[20px] font-semibold tracking-[-0.015em] text-[#171717]">
+          <h1 className="text-[26px] font-semibold tracking-[-0.02em] text-[#171717]">
             My domains
           </h1>
-          <p className="mt-0.5 text-[13px] text-[#525252]">
+          <p className="mt-1 text-[14px] text-[#525252]">
             Manage your registered domains, renewals, and security settings
           </p>
         </div>
