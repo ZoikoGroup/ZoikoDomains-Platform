@@ -576,6 +576,7 @@ export class OpenproviderAdapter implements RegistrarAdapter {
     autoRenew: boolean;
     ownerHandle?: string;
     nameservers?: Array<{ name: string; ip?: string }>;
+    domainAdditionalData?: Record<string, unknown>;
   }): Promise<RegisterResult> {
     const handle = this.requireOwner(input.ownerHandle);
     // Keep the domain's current nameservers when known, so DNS (website, email) is untouched.
@@ -593,6 +594,7 @@ export class OpenproviderAdapter implements RegistrarAdapter {
       tech_handle: handle,
       billing_handle: handle,
       ...ns,
+      ...(input.domainAdditionalData ? { additional_data: input.domainAdditionalData } : {}),
       autorenew: 'off',
     });
     return {

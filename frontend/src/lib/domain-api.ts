@@ -1,4 +1,5 @@
 import type {
+  TransferCheckDto,
   AddonAvailabilityDto,
   AddonCatalogItemDto,
   AddonKey,
@@ -539,4 +540,14 @@ export async function setQuoteRegistryData(quoteId: string, data: import('@zoiko
     'Unable to save registry details',
   );
   return res.quote;
+}
+
+/** Pre-payment transfer check: registered, unlocked, outside the 60-day rule. */
+export async function checkTransfer(domainName: string, signal?: AbortSignal): Promise<TransferCheckDto> {
+  const data = await apiFetch<{ check: TransferCheckDto }>(
+    `/domains/transfer-check?domain=${encodeURIComponent(domainName)}`,
+    { signal },
+    'Unable to check this domain',
+  );
+  return data.check;
 }

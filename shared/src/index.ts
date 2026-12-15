@@ -4782,6 +4782,8 @@ export interface MailboxDto {
   aliases: Array<{ aliasId: string; address: string }>;
   /** Where a forgotten-password code is sent. */
   recoveryEmail: string | null;
+  /** Webmail two-factor turned on by the user (direct sign-in asks for a code). */
+  twoFactorEnabled?: boolean;
   createdAt: string;
 }
 
@@ -5029,3 +5031,38 @@ export const MailCheckoutPurchaseSchema = MailQuoteRequestSchema.extend({
   /** Turn on email for this domain right away if it is already active. */
   domainName: z.string().trim().toLowerCase().max(253).optional(),
 });
+
+/** Problems found before an inbound transfer is paid for (public registry data, RDAP). */
+export type TransferCheckCode =
+  | 'NOT_REGISTERED'
+  | 'ALREADY_HERE'
+  | 'TRANSFER_LOCKED'
+  | 'REGISTRY_LOCKED'
+  | 'PENDING_TRANSFER'
+  | 'PENDING_DELETE'
+  | 'TOO_NEW'
+  | 'RECENTLY_TRANSFERRED'
+  | 'EXPIRED';
+
+export interface TransferCheckIssue {
+  code: TransferCheckCode;
+  message: string;
+}
+
+export interface TransferCheckDto {
+  domainName: string;
+  /** False when the registry could not be asked; then nothing is blocked. */
+  checked: boolean;
+  registered: boolean | null;
+  registrar: string | null;
+  createdAt: string | null;
+  lastTransferredAt: string | null;
+  expiresAt: string | null;
+  /** Transfer would be refused: fix these before paying. */
+  blockers: TransferCheckIssue[];
+  /** Worth knowing, does not stop the transfer. */
+  warnings: TransferCheckIssue[];
+}
+
+/** Shown wherever a suspended mailbox tries to sign in or recover its password. */
+export const MAILBOX_SUSPENDED_MESSAGE = 'This mailbox has been suspended. Contact your domain admin to restore access.';

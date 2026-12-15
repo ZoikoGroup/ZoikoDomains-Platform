@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import type { MailDnsRecordDto } from '@zoiko/shared';
-import { MailHostError, type MailHostAdapter } from './host.js';
+import { MailHostError, type ExistingMailbox, type MailHostAdapter } from './host.js';
 
 /**
  * Openprovider Email (Mailcow-based) adapter, REST API /v1/mailcow/*.
@@ -37,6 +37,8 @@ export interface OpenproviderMailConfig {
   spf: string;
   /** How long to wait for a newly bought subscription to appear (ms). */
   orderWaitMs?: number;
+  /** How many times to try assigning a mailbox to a subscription (default 4). */
+  assignAttempts?: number;
   pollIntervalMs?: number;
   timeoutMs?: number;
   fetchImpl?: typeof fetch;
@@ -95,11 +97,11 @@ function orderAddress(o: OpOrder): string | null {
   return n && e ? `${mb}@${n}.${e}`.toLowerCase() : null;
 }
 
-/** quota_used unit is not documented: Mailcow reports bytes; treat large values as bytes, small as MB. */
+/** quota_used is in bytes (checked on the live account: quota 16106127360 = 15 GB). */
 export function usedMbFrom(value: unknown): number {
   const n = Number(value ?? 0);
   if (!Number.isFinite(n) || n <= 0) return 0;
-  return n > 1_000_000 ? Math.round(n / (1024 * 1024)) : Math.round(n);
+  return Math.round(n / (1024 * 1024));
 }
 
 export class OpenproviderMailHost implements MailHostAdapter {
@@ -269,14 +271,23 @@ export class OpenproviderMailHost implements MailHostAdapter {
         dkim_selector?: string;
         dkim_text?: string;
         txt_record?: { name?: string; value?: string };
+        /** Outgoing mail is signed by Amazon SES: its DKIM keys are published as these CNAMEs. */
+        dkim_record?: Array<{ name?: string; record_type?: string; value?: string }>;
       }>('GET', `/mailcow/dkim?domain.name=${encodeURIComponent(d.name)}&domain.extension=${encodeURIComponent(d.extension)}`);
-      const value = env.data?.txt_record?.value || env.data?.dkim_text;
-      const selector = env.data?.dkim_selector || 'dkim';
-      let name = env.data?.txt_record?.name || `${selector}._domainkey`;
-      // Show the host relative to the customer's domain.
+      // Show hosts relative to the customer's domain.
       const suffix = `.${domainName.toLowerCase()}`;
-      if (name.toLowerCase().endsWith(suffix)) name = name.slice(0, -suffix.length);
-      if (value) records.push({ type: 'TXT', name, value, purpose: 'DKIM' });
+      const relative = (n: string) => (n.toLowerCase().endsWith(suffix) ? n.slice(0, -suffix.length) : n).replace(/\.$/, '');
+      const selector = env.data?.dkim_selector || 'dkim';
+      // txt_record: the sending domain's TXT (SES verification on the live account, a DKIM key elsewhere).
+      const txtValue = env.data?.txt_record?.value || (env.data?.dkim_record?.length ? '' : env.data?.dkim_text);
+      if (txtValue) {
+        records.push({ type: 'TXT', name: relative(env.data?.txt_record?.name || `${selector}._domainkey`), value: txtValue, purpose: 'DKIM' });
+      }
+      for (const r of env.data?.dkim_record ?? []) {
+        const type = (r.record_type ?? '').toUpperCase();
+        if (!r.name || !r.value || (type !== 'CNAME' && type !== 'TXT')) continue;
+        records.push({ type, name: relative(r.name), value: r.value.replace(/\.$/, ''), purpose: 'DKIM' });
+      }
     } catch {
       // DKIM key not available yet (domain just added): MX/SPF are still correct.
     }
@@ -307,17 +318,36 @@ export class OpenproviderMailHost implements MailHostAdapter {
     // Use a free subscription if one exists (e.g. after a failed attempt), otherwise buy one.
     if (!(await this.listOrders()).some(OpenproviderMailHost.isFree)) await this.buySubscription();
 
-    const env = await this.call<OpOrder>('POST', '/mailcow/orders/assign', {
-      name: input.displayName,
-      domain: splitDomain(domain),
-      mailbox: local,
-      password: input.password,
-      // Must be a number with reset_password present (as Openprovider's own panel sends it);
-      // the documented string form fails with "unknown error" (code 199).
-      reset_password: false,
-      subscription_period: 1,
-    });
-    const assigned = env.data;
+    // Mailboxes made in Openprovider's panel carry the domain's owner handle; send it too.
+    const ownerHandle = (await this.domainOwnerHandle(domain)) ?? this.cfg.ownerHandle;
+    const assign = () =>
+      this.call<OpOrder>('POST', '/mailcow/orders/assign', {
+        name: input.displayName,
+        owner_handle: ownerHandle,
+        domain: splitDomain(domain),
+        mailbox: local,
+        password: input.password,
+        // Must be a number with reset_password present (as Openprovider's own panel sends it);
+        // the documented string form fails with "unknown error" (code 199).
+        reset_password: false,
+        subscription_period: 1,
+      });
+    // A just-bought subscription shows "active" a little before Openprovider accepts an assign:
+    // retry a few times (never buying again) instead of failing with a paid, unused subscription.
+    let env: Awaited<ReturnType<typeof assign>> | null = null;
+    const attempts = this.cfg.assignAttempts ?? 4;
+    for (let i = 1; ; i++) {
+      try {
+        env = await assign();
+        break;
+      } catch (err) {
+        if (await this.findOrder(address)) break; // it worked despite the error
+        const definite = err instanceof MailHostError && err.providerCode === 'EXISTS';
+        if (definite || i >= attempts) throw err;
+        await this.sleep(this.cfg.pollIntervalMs ?? 5_000);
+      }
+    }
+    const assigned = env?.data;
     if (!assigned?.id && !(await this.findOrder(address))) {
       throw new MailHostError(`Openprovider did not create ${address}`, true, 'ASSIGN_UNCONFIRMED');
     }
@@ -368,6 +398,32 @@ export class OpenproviderMailHost implements MailHostAdapter {
   async usage(providerRef: string) {
     const order = await this.requireOrder(providerRef);
     return { usedMb: usedMbFrom(order.quota_used) };
+  }
+
+  async listMailboxes(domainName: string): Promise<ExistingMailbox[]> {
+    const domain = domainName.trim().toLowerCase().replace(/\.$/, '');
+    const suffix = `@${domain}`;
+    const boxes = (await this.listOrders())
+      .map((o) => ({ o, address: orderAddress(o) }))
+      .filter((x): x is { o: OpOrder; address: string } => !!x.address && x.address.endsWith(suffix))
+      // Cancelled/expired subscriptions are not usable mailboxes.
+      .filter(({ o }) => !/cancel|delet|expir/i.test(`${o.status ?? ''} ${o.mailbox_status ?? ''}`));
+    if (boxes.length === 0) return [];
+    const aliases = await this.listAliases();
+    return boxes.map(({ o, address }) => ({
+      address,
+      displayName: (o.name ?? '').trim(),
+      providerRef: address,
+      usedMb: usedMbFrom(o.quota_used),
+      aliases: aliases
+        .filter((a) => (a.mailbox ?? '').toLowerCase() === address || (a.mailbox ?? '').toLowerCase() === splitAddress(address).local)
+        .map((a) => {
+          const v = (a.alias ?? '').toLowerCase();
+          const full = v.includes('@') ? v : `${v}@${domain}`;
+          return { address: full, providerRef: a.id != null ? `alias:${a.id}` : `addr:${full}` };
+        })
+        .filter((a) => a.address.endsWith(suffix) && a.address !== address),
+    }));
   }
 
   // ---------------------------------------------------------------- aliases

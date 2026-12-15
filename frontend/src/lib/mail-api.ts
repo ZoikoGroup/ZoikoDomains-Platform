@@ -74,6 +74,12 @@ export const mailApi = {
       { method: 'POST', body: body({ replaceMx }) },
       'Unable to set up DNS records',
     ),
+  importMailboxes: (id: string) =>
+    call<{ imported: string[] }>(
+      `/mail/domains/${encodeURIComponent(id)}/import`,
+      { method: 'POST' },
+      'Unable to look for existing mailboxes',
+    ),
   checkDns: (id: string) =>
     call<MailDnsCheckDto & { dnsMode: MailDomainDto['dnsMode'] }>(
       `/mail/domains/${encodeURIComponent(id)}/dns/check`,
@@ -107,6 +113,11 @@ export const mailApi = {
       `/mail/mailboxes/${encodeURIComponent(id)}/webmail-ticket`,
       { method: 'POST', body: body({}) },
       'Unable to open webmail',
+    ),
+  /** Turns off a user's webmail two-step verification (lost phone). Needs step-up. */
+  resetTwoFactor: (id: string) =>
+    call<{ mailbox: MailboxDto }>(`/mail/mailboxes/${encodeURIComponent(id)}/2fa/reset`, { method: 'POST', body: body({}) }, 'Unable to reset two-step verification').then(
+      (r) => r.mailbox,
     ),
   deleteMailbox: (id: string) => call<void>(`/mail/mailboxes/${encodeURIComponent(id)}`, { method: 'DELETE' }, 'Unable to delete mailbox'),
 

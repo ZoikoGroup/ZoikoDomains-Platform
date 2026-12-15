@@ -298,6 +298,8 @@ export function buildApp(
       path.startsWith('/v1/auth/password') ||
       path === '/v1/webmail/login' ||
       path === '/v1/webmail/sso' ||
+      path === '/v1/webmail/login/2fa' ||
+      path.startsWith('/v1/webmail/2fa/') ||
       path === '/v1/webmail/password/change'
     ) {
       return { bucket: `auth:${path}`, limit: 20, windowMs: 60_000 };
@@ -310,6 +312,9 @@ export function buildApp(
     }
     if (path === '/v1/support/chat') {
       return { bucket: 'support-chat', limit: 30, windowMs: 60_000 };
+    }
+    if (path === '/v1/domains/transfer-check') {
+      return { bucket: 'transfer-check', limit: 30, windowMs: 60_000 };
     }
     if (path === '/v1/domains/availability') {
       return { bucket: 'availability', limit: 120, windowMs: 60_000 };
@@ -2120,6 +2125,13 @@ export function buildApp(
     const domainId = uuidParamSchema.parse(req.params.id);
     const authCode = await domainDnsService.getAuthCode(user, domainId);
     return { authCode };
+  });
+
+  /** Pre-payment transfer check: registered, unlocked, outside the 60-day rule (public registry data). */
+  app.get<{ Querystring: { domain?: string } }>('/v1/domains/transfer-check', async (req) => {
+    await requireSession(req);
+    const domain = z.string().trim().min(3).max(253).parse(req.query.domain ?? '');
+    return { check: await service.checkTransfer(domain) };
   });
 
   // Inbound transfers are paid: create a TRANSFER quote, authorize, then POST /v1/orders with authCode.

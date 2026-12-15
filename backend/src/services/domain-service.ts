@@ -27,7 +27,7 @@ import { taxForPartialMinor } from './tax-service.js';
 import { evaluateFraudLimits } from '../domain/fraud.js';
 import { RegistrarError, type AvailabilityResult, type ContactExtensionData, type RegistrarAdapter } from '../registrar/types.js';
 import { OpenOperationConflict, type DomainRecord, type Operation, type Store } from '../store/types.js';
-import { transferRuleFor, type AddonKey, type QuoteAddonLineDto } from '@zoiko/shared';
+import { transferRuleFor, type AddonKey, type QuoteAddonLineDto, type TransferCheckDto } from '@zoiko/shared';
 import { ProblemError } from './errors.js';
 import type { EmailService } from './email-service.js';
 import type { PaymentService } from './payment-service.js';
@@ -128,6 +128,21 @@ export class DomainService {
   ) {}
 
   private nsLookup?: NameserverLookup;
+  private transferChecker?: (domainName: string) => Promise<TransferCheckDto>;
+
+  /** Pre-payment transfer check (registry lock, 60-day rule...). Without it, the registrar decides. */
+  setTransferChecker(checker: (domainName: string) => Promise<TransferCheckDto>): void {
+    this.transferChecker = checker;
+  }
+
+  /** What the customer sees while typing a domain on the transfer page. */
+  async checkTransfer(domainName: string): Promise<TransferCheckDto> {
+    const name = this.normalize(domainName);
+    if (!this.transferChecker) {
+      return { domainName: name.aLabel, checked: false, registered: null, registrar: null, createdAt: null, lastTransferredAt: null, expiresAt: null, blockers: [], warnings: [] };
+    }
+    return this.transferChecker(name.aLabel);
+  }
 
   /** Inbound transfers keep the domain's current nameservers (looked up with this). */
   setNameserverLookup(lookup: NameserverLookup): void {
@@ -457,6 +472,11 @@ export class DomainService {
         `${name.uLabel} is not registered yet, so it cannot be transferred. Register it instead.`,
       );
     }
+    if (this.transferChecker) {
+      const check = await this.transferChecker(name.aLabel).catch(() => null);
+      const blocker = check?.blockers[0];
+      if (blocker) throw new ProblemError(422, 'TRANSFER_NOT_READY', blocker.message, { code: blocker.code });
+    }
     const price = await this.callRegistrar(() => this.registrar.getTransferPrice!(name.aLabel));
     if (!price) {
       throw new ProblemError(422, 'PRICE_UNAVAILABLE', `Transfer pricing is unavailable for ${name.uLabel}`);
@@ -676,6 +696,7 @@ export class DomainService {
           autoRenew: input.autoRenew,
           priceMinor: registrarExpectedMinor,
           currency: quote.currency,
+          registryData: quote.registryData ?? null,
         });
       } else if (quote.operation === 'RENEW') {
         const domain = (await this.store.listDomains(input.tenantId)).find(
@@ -780,6 +801,8 @@ export class DomainService {
     autoRenew: boolean;
     priceMinor: number;
     currency: string;
+    /** Registry answers (.us / .ca / .eu) collected at checkout; registries check them on transfer too. */
+    registryData?: RegistryData | null;
   }): Promise<Operation> {
     const name = this.normalize(input.domainName);
     if (!this.registrar.transferDomain) {
@@ -825,7 +848,9 @@ export class DomainService {
     }
 
     try {
-      const ownerHandle = await this.resolveCustomerHandle(input.tenantId, input.userId);
+      const registryRule = registryRuleFor(name.aLabel);
+      const contactExtension = registryContactExtension(registryRule, input.registryData);
+      const ownerHandle = await this.resolveCustomerHandle(input.tenantId, input.userId, contactExtension);
       // Keep the domain's current nameservers so its website and email keep working.
       const nameservers = (await this.nsLookup?.(name.aLabel).catch(() => null)) ?? undefined;
       const res = await this.registrar.transferDomain({
@@ -835,6 +860,9 @@ export class DomainService {
         autoRenew: input.autoRenew,
         ownerHandle,
         ...(nameservers ? { nameservers } : {}),
+        ...(registryRule === 'ca' && input.registryData?.caLegalType
+          ? { domainAdditionalData: { legal_type: input.registryData.caLegalType } }
+          : {}),
       });
       op = await this.store.updateOperation(op.operationId, op.version, {
         state: 'PENDING_EXTERNAL',

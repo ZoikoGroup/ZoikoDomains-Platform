@@ -153,6 +153,13 @@ export class MailService {
 
   // ---------------------------------------------------------------- domains
 
+  private onSuspended?: (address: string) => void;
+
+  /** Called with a mailbox address when it is suspended (ends its webmail sessions). */
+  setSuspendHandler(fn: (address: string) => void): void {
+    this.onSuspended = fn;
+  }
+
   /** Turn on email for a domain this workspace owns in ZoikoDomains. */
   async enableDomain(actor: MailActor, domainNameRaw: string): Promise<MailDomainDto> {
     return (await this.enableDomainWithDns(actor, domainNameRaw, { replaceMx: false })).domain;
@@ -179,7 +186,10 @@ export class MailService {
     }
     const existing = await this.mail.findMailDomainByName(domainName);
     if (existing) {
-      if (existing.tenantId === actor.tenantId) return domainDto(existing, await this.mail.listMailboxes(actor.tenantId));
+      if (existing.tenantId === actor.tenantId) {
+        await this.importExistingMailboxes(actor, existing).catch(() => undefined);
+        return domainDto(existing, await this.mail.listMailboxes(actor.tenantId));
+      }
       throw new ProblemError(409, 'MAIL_DOMAIN_TAKEN', 'Email for this domain is already set up in another account.');
     }
 
@@ -202,7 +212,61 @@ export class MailService {
       throw err;
     }
     await this.event(actor, 'DOMAIN_ENABLED', domainName, {});
-    return domainDto(created, []);
+    // Mailboxes that already exist at the provider for this domain join this account.
+    await this.importExistingMailboxes(actor, created).catch((err: unknown) => {
+      console.warn(`[mail] importing existing mailboxes for ${domainName} failed: ${String(err)}`);
+    });
+    return domainDto(created, await this.mail.listMailboxes(actor.tenantId));
+  }
+
+  /**
+   * Add mailboxes (and their aliases) that exist at the provider for this domain but not in this
+   * account: created from another environment or the provider's panel. Nothing is changed at the
+   * provider, and addresses already used anywhere in this database are left alone.
+   */
+  async importExistingMailboxes(actor: MailActor, d: MailDomainRecord): Promise<{ imported: string[] }> {
+    if (!this.host.listMailboxes) return { imported: [] };
+    const existing = await this.callHost(() => this.host.listMailboxes!(d.domainName));
+    const imported: string[] = [];
+    for (const box of existing) {
+      const address = box.address.toLowerCase();
+      if (!address.endsWith(`@${d.domainName}`) || (await this.mail.addressInUse(address))) continue;
+      let rec: MailboxRecord;
+      try {
+        rec = await this.mail.createMailbox({
+          tenantId: actor.tenantId,
+          mailDomainId: d.mailDomainId,
+          localPart: address.slice(0, address.lastIndexOf('@')),
+          address,
+          displayName: box.displayName || address.slice(0, address.lastIndexOf('@')),
+          status: 'ACTIVE',
+          extraStorageGb: 0,
+          usedMb: box.usedMb,
+          suspendedByBilling: false,
+          providerRef: box.providerRef,
+          recoveryEmail: null,
+        });
+      } catch (err) {
+        if (err instanceof MailUniqueViolation) continue; // raced with another import/create
+        throw err;
+      }
+      for (const alias of box.aliases) {
+        if (await this.mail.addressInUse(alias.address)) continue;
+        await this.mail
+          .createAlias({ tenantId: actor.tenantId, mailboxId: rec.mailboxId, address: alias.address, providerRef: alias.providerRef })
+          .catch((err: unknown) => {
+            if (!(err instanceof MailUniqueViolation)) throw err;
+          });
+      }
+      imported.push(address);
+    }
+    if (imported.length > 0) await this.event(actor, 'MAILBOXES_IMPORTED', d.domainName, { addresses: imported });
+    return { imported };
+  }
+
+  /** "Find existing mailboxes" for a domain that already has email in this account. */
+  async importForDomain(actor: MailActor, mailDomainId: string): Promise<{ imported: string[] }> {
+    return this.importExistingMailboxes(actor, await this.requireDomain(actor.tenantId, mailDomainId));
   }
 
   async dnsRecords(tenantId: string, mailDomainId: string): Promise<MailDnsRecordDto[]> {
@@ -302,8 +366,12 @@ export class MailService {
       this.mail.listAliases(tenantId),
       this.mail.getLiveSubscription(tenantId),
     ]);
-    const plan = sub ? await this.mail.getPlan(sub.planCode) : null;
-    return boxes.map((m) => mailboxDto(m, plan, aliases.filter((a) => a.mailboxId === m.mailboxId)));
+    const plan = await this.storagePlan(sub);
+    const twoFactor = new Set(await this.mail.listTwoFactorAddresses(boxes.map((m) => m.address)));
+    return boxes.map((m) => ({
+      ...mailboxDto(m, plan, aliases.filter((a) => a.mailboxId === m.mailboxId)),
+      twoFactorEnabled: twoFactor.has(m.address),
+    }));
   }
 
   async createMailbox(actor: MailActor, input: CreateMailboxInput): Promise<MailboxDto> {
@@ -364,6 +432,15 @@ export class MailService {
     }
     if (input.suspended !== undefined && (box.status === 'SUSPENDED') !== input.suspended && box.providerRef) {
       await this.callHost(() => this.host.setSuspended(box.providerRef!, input.suspended!));
+      if (input.suspended) {
+        // Open webmail sessions end now, not when they next touch the mail server.
+        this.onSuspended?.(box.address);
+      } else {
+        // Suspending replaced the password at the provider: put the saved one back so the user
+        // signs in as before. Without a saved copy they set a new one (page shows how).
+        const saved = await this.vault?.load(box.address).catch(() => null);
+        if (saved) await this.callHost(() => this.host.setPassword(box.providerRef!, saved));
+      }
     }
     if (input.recoveryEmail !== undefined) {
       // Adding or changing it needs the emailed code (startRecoveryVerification); only removing is direct.
@@ -497,7 +574,16 @@ export class MailService {
     if (box.providerRef) await this.callHost(() => this.host.deleteMailbox(box.providerRef!));
     await this.mail.deleteMailbox(actor.tenantId, mailboxId);
     await this.vault?.forget(box.address).catch(() => undefined);
+    await this.mail.deleteMailboxTwoFactor(box.address).catch(() => undefined);
     await this.event(actor, 'MAILBOX_DELETED', box.address, {});
+  }
+
+  /** Domain admin: turn off a user's webmail two-factor (lost phone); they can set it up again. */
+  async resetTwoFactor(actor: MailActor, mailboxId: string): Promise<MailboxDto> {
+    const box = await this.requireMailbox(actor.tenantId, mailboxId);
+    await this.mail.deleteMailboxTwoFactor(box.address);
+    await this.event(actor, 'MAILBOX_2FA_RESET', box.address, {});
+    return this.toDto(actor.tenantId, box);
   }
 
   // ---------------------------------------------------------------- aliases
@@ -604,14 +690,25 @@ export class MailService {
     return { sub, plan };
   }
 
+  /**
+   * Plan whose storage a mailbox shows: the workspace's plan, or (no plan yet, e.g. imported
+   * mailboxes) the standard plan, which is what the provider gives every mailbox.
+   */
+  private async storagePlan(sub: MailSubscriptionRecord | null): Promise<MailPlanRecord | null> {
+    if (sub) return this.mail.getPlan(sub.planCode);
+    const plans = await this.mail.listPlans(true);
+    return [...plans].sort((x, y) => x.priceMonthMinor - y.priceMonthMinor)[0] ?? null;
+  }
+
   private async requireFreeAddress(address: string): Promise<void> {
     if (await this.mail.addressInUse(address)) throw addressTaken(address);
   }
 
   private async toDto(tenantId: string, box: MailboxRecord): Promise<MailboxDto> {
     const [aliases, sub] = await Promise.all([this.mail.listAliases(tenantId), this.mail.getLiveSubscription(tenantId)]);
-    const plan = sub ? await this.mail.getPlan(sub.planCode) : null;
-    return mailboxDto(box, plan, aliases.filter((a) => a.mailboxId === box.mailboxId));
+    const plan = await this.storagePlan(sub);
+    const twoFactorEnabled = (await this.mail.listTwoFactorAddresses([box.address])).length > 0;
+    return { ...mailboxDto(box, plan, aliases.filter((a) => a.mailboxId === box.mailboxId)), twoFactorEnabled };
   }
 
   /** Provider failures become clean API errors; no provider names leak to customers. */

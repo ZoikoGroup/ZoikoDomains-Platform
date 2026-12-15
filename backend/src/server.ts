@@ -23,6 +23,8 @@ import { MailDnsLinker } from './mail/mail-dns.js';
 import { MailService } from './mail/mail-service.js';
 import { MailBillingService } from './mail/mail-billing.js';
 import { PostgresMailStore } from './mail/store-postgres.js';
+import { WebmailLoginChallenges, WebmailTwoFactor } from './webmail/two-factor.js';
+import { checkTransferReadiness } from './domain/transfer-check.js';
 import { lookupCurrentNameservers } from './domain/current-nameservers.js';
 import { CalDavConnector } from './webmail/calendar.js';
 import { MailboxVault, WebmailTickets } from './mail/vault.js';
@@ -120,6 +122,7 @@ async function main(): Promise<void> {
   );
   // Inbound transfers keep the domain's current nameservers (website and email keep working).
   domainService.setNameserverLookup((name) => lookupCurrentNameservers(name));
+  domainService.setTransferChecker((name) => checkTransferReadiness(name));
 
   const seller = {
     legalName: config.SELLER_LEGAL_NAME,
@@ -207,6 +210,9 @@ async function main(): Promise<void> {
     logger: console,
     invoices: invoiceService,
   });
+  const webmailSessions = new WebmailSessions(process.env.WEBMAIL_SESSION_KEY);
+  // Suspending a mailbox signs it out of webmail right away.
+  mailService.setSuspendHandler((address) => webmailSessions.destroyForAddress(address));
   const webmailConnector = new ImapSmtpConnector({
     imapHost: process.env.WEBMAIL_IMAP_HOST ?? '127.0.0.1',
     imapPort: Number(process.env.WEBMAIL_IMAP_PORT ?? 3143),
@@ -226,7 +232,9 @@ async function main(): Promise<void> {
     // Webmail reads/sends through the reseller's mail servers (local: GreenMail test server).
     webmail: {
       connector: webmailConnector,
-      sessions: new WebmailSessions(process.env.WEBMAIL_SESSION_KEY),
+      sessions: webmailSessions,
+      twoFactor: new WebmailTwoFactor(mailStore),
+      loginChallenges: new WebmailLoginChallenges(),
       // Calendar: CalDAV on the mail server (Openprovider/SOGo: https://mail.op-email.eu/SOGo/dav/).
       calendar: process.env.WEBMAIL_CALDAV_URL ? new CalDavConnector({ baseUrl: process.env.WEBMAIL_CALDAV_URL }) : undefined,
       mailStore,

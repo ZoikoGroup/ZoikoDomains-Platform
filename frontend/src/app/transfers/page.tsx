@@ -10,7 +10,11 @@ import {
   KeyRound,
   Lock,
   Unlock,
+  CheckCircle2,
+  AlertTriangle,
+  XCircle,
 } from 'lucide-react';
+import type { TransferCheckDto } from '@zoiko/shared';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { Loader } from '@/components/ui/Loader';
@@ -22,7 +26,7 @@ import {
   type ManagedDomainDto,
   type OperationDto,
 } from '@/lib/domain-api';
-import { createQuote } from '@/lib/domain-api';
+import { checkTransfer, createQuote } from '@/lib/domain-api';
 import { getDomainAuthCode } from '@/lib/domain-dns-api';
 import { transferRuleFor } from '@zoiko/shared';
 
@@ -46,6 +50,33 @@ function TransfersContent() {
   const [authCode, setAuthCode] = useState('');
   const transferRule = /\.[a-z]{2,}$/i.test(transferDomain.trim()) ? transferRuleFor(transferDomain) : null;
   const [transferring, setTransferring] = useState(false);
+  const [check, setCheck] = useState<TransferCheckDto | null>(null);
+  const [checking, setChecking] = useState(false);
+
+  // Check the registry while the customer types (debounced), before they pay.
+  useEffect(() => {
+    const name = transferDomain.trim().toLowerCase();
+    setCheck(null);
+    if (!/^[^\s.]+(\.[^\s.]+)+$/.test(name)) {
+      setChecking(false);
+      return;
+    }
+    const ctrl = new AbortController();
+    setChecking(true);
+    const t = setTimeout(() => {
+      checkTransfer(name, ctrl.signal)
+        .then((r) => setCheck(r))
+        .catch(() => setCheck(null))
+        .finally(() => {
+          if (!ctrl.signal.aborted) setChecking(false);
+        });
+    }, 700);
+    return () => {
+      clearTimeout(t);
+      ctrl.abort();
+    };
+  }, [transferDomain]);
+  const blocked = (check?.blockers.length ?? 0) > 0;
   const [lockBusyId, setLockBusyId] = useState<string | null>(null);
   const [authCodeBusyId, setAuthCodeBusyId] = useState<string | null>(null);
   const [revealedCodes, setRevealedCodes] = useState<Record<string, string>>({});
@@ -248,9 +279,45 @@ function TransfersContent() {
               </p>
             </div>
           )}
-          <Button type="submit" loading={transferring} loadingText="Preparing checkout">
+          {checking && (
+            <div className="flex items-center gap-2 text-[12.5px] text-[#737373]">
+              <span className="h-3 w-3 animate-spin rounded-full border-2 border-[#d4d4d4] border-t-[#4d7c0f]" />
+              Checking {transferDomain.trim().toLowerCase()} with the registry…
+            </div>
+          )}
+          {!checking && check?.checked && (
+            <div className="space-y-2">
+              {check.blockers.map((b) => (
+                <div key={b.code} className="flex gap-2 rounded-[10px] border border-[#fecaca] bg-[#fef2f2] px-4 py-3 text-[12.5px] text-[#991b1b]">
+                  <XCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>{b.message}</span>
+                </div>
+              ))}
+              {check.warnings.map((w) => (
+                <div key={w.code} className="flex gap-2 rounded-[10px] border border-[#fde68a] bg-[#fffbeb] px-4 py-3 text-[12.5px] text-[#92400e]">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>{w.message}</span>
+                </div>
+              ))}
+              {!blocked && (
+                <div className="flex gap-2 rounded-[10px] border border-[#d9f99d] bg-[#f7fee7] px-4 py-3 text-[12.5px] text-[#3f6212]">
+                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>
+                    {check.domainName} is ready to transfer
+                    {check.registrar ? ` from ${check.registrar}` : ''}.
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
+          <Button type="submit" loading={transferring} loadingText="Preparing checkout" disabled={blocked || checking}>
             Continue to Payment
           </Button>
+          {blocked && (
+            <p className="text-[12px] text-[#737373]">
+              Fix the issue above at your current registrar, then type the domain again to re-check.
+            </p>
+          )}
         </form>
       )}
 
