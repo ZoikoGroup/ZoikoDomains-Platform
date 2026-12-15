@@ -22,6 +22,8 @@ export class FakeMailHost implements MailHostAdapter {
   readonly mailboxes = new Map<string, FakeMailbox>();
   readonly aliases = new Map<string, { mailboxRef: string; address: string }>();
   readonly forwards = new Map<string, { domainRef: string; source: string; targets: string[] }>();
+  /** Seats bought after payment (purchaseSeats calls). */
+  readonly seatPurchases: number[] = [];
   /** Make the next call(s) fail, for error-path tests. */
   failNext: MailHostError | null = null;
 
@@ -114,6 +116,10 @@ export class FakeMailHost implements MailHostAdapter {
 
   async usage(ref: string) {
     return { usedMb: this.mailbox(ref).usedMb };
+  }
+
+  async purchaseSeats(count: number): Promise<void> {
+    this.seatPurchases.push(count);
   }
 
   async listMailboxes(domainName: string): Promise<ExistingMailbox[]> {

@@ -6,12 +6,14 @@ interface Order { id: number; status: string; mailbox?: string; domain?: { name:
 interface Alias { id: number; alias: string; mailbox: string; active: boolean }
 
 /** Simulates Openprovider /v1/mailcow as observed: bought orders appear only after a few polls. */
-function fakeOp(opts: { orderDelayPolls?: number; assignFailures?: number } = {}) {
+function fakeOp(opts: { orderDelayPolls?: number; assignFailures?: number; freeSeats?: number } = {}) {
   let assignFailures = opts.assignFailures ?? 0;
   let nextId = 100;
   let aliasId = 1;
   const domains = new Set<string>();
   const orders: Order[] = [];
+  // Seats bought after payment, waiting to be used (default 5).
+  for (let i = 0; i < (opts.freeSeats ?? 5); i++) orders.push({ id: nextId++, status: 'active' });
   const aliases: Alias[] = [];
   const dkim = new Map<string, string>();
   const pending: { order: Order; pollsLeft: number }[] = [];
@@ -42,15 +44,17 @@ function fakeOp(opts: { orderDelayPolls?: number; assignFailures?: number } = {}
       return ok({ results: list.slice(off, off + lim).map(({ password: _p, ...o }) => o), total: list.length });
     }
     if (path === '/mailcow/orders' && method === 'POST') {
-      pending.push({ order: { id: nextId++, status: 'active' }, pollsLeft: opts.orderDelayPolls ?? 2 });
+      for (let i = 0; i < Number(body!.quantity ?? 1); i++) {
+        pending.push({ order: { id: nextId++, status: 'active' }, pollsLeft: opts.orderDelayPolls ?? 2 });
+      }
       return ok({ success: true });
     }
     if (path === '/mailcow/orders/assign') {
       const d = body!.domain as { name: string; extension: string };
       if (!domains.has(dn(d))) return err(199, 'An unknown error has occurred!');
-      // Live behaviour: period must be a number and reset_password must be sent.
-      if (typeof body!.subscription_period !== 'number' || body!.reset_password === undefined) {
-        return err(199, 'An unknown error has occurred!');
+      // Live behaviour (Dec 2026): period must be a string, else "Invalid request" (80).
+      if (typeof body!.subscription_period !== 'string' || body!.reset_password === undefined) {
+        return err(80, 'Invalid request');
       }
       const free = orders.find((o) => !o.mailbox);
       if (!free) return err(30060, 'No free mailbox');
@@ -171,13 +175,13 @@ function makeHost(op = fakeOp(), extra: Partial<ConstructorParameters<typeof Ope
 const box = (address = 'info@example.com') => ({ domainRef: 'example.com', address, displayName: 'Info', password: 'Pass-word1', storageGb: 5 });
 
 describe('OpenproviderMailHost', () => {
-  it('retries the assign when a just-bought subscription is not ready, without buying again', async () => {
+  it('retries the assign when the subscription is not ready yet, without buying', async () => {
     const op = fakeOp({ assignFailures: 2 });
     const { host } = makeHost(op);
     await host.enableDomain('example.com');
     await host.createMailbox(box());
     expect(op.orders.filter((o) => o.mailbox === 'info')).toHaveLength(1);
-    expect(op.calls.filter((c) => c.method === 'POST' && c.path === '/v1/mailcow/orders')).toHaveLength(1);
+    expect(op.calls.filter((c) => c.method === 'POST' && c.path === '/v1/mailcow/orders')).toHaveLength(0);
   });
 
   it('gives up after the set attempts and leaves the paid subscription free for the next try', async () => {
@@ -221,28 +225,23 @@ describe('OpenproviderMailHost', () => {
     expect(op.domains.has('zoikodomains.co.uk')).toBe(true);
   });
 
-  it('buys a subscription, waits for it, then creates the mailbox', async () => {
-    const { host, op } = makeHost(fakeOp({ orderDelayPolls: 3 }));
-    await host.enableDomain('example.com');
-    expect(await host.createMailbox(box('Info@Example.com'))).toEqual({ providerRef: 'info@example.com' });
-    expect(op.calls.filter((c) => c.method === 'POST' && c.path === '/v1/mailcow/orders')).toHaveLength(1);
-    expect(op.orders[0]).toMatchObject({ mailbox: 'info', name: 'Info', password: 'Pass-word1' });
-  });
-
-  it('reuses a free subscription instead of buying another', async () => {
-    const op = fakeOp({ orderDelayPolls: 0 });
-    op.orders.push({ id: 5, status: 'active' });
+  it('creates the mailbox on a seat bought after payment, and never buys one itself', async () => {
+    const op = fakeOp({ freeSeats: 1 });
     const { host } = makeHost(op);
     await host.enableDomain('example.com');
-    await host.createMailbox(box());
+    expect(await host.createMailbox(box('Info@Example.com'))).toEqual({ providerRef: 'info@example.com' });
+    expect(op.orders.find((o) => o.mailbox === 'info')).toMatchObject({ name: 'Info', password: 'Pass-word1' });
+    // No seat left: refuses instead of buying.
+    await expect(host.createMailbox(box('bob@example.com'))).rejects.toMatchObject({ providerCode: 'NO_FREE_SUBSCRIPTION' });
     expect(op.calls.some((c) => c.method === 'POST' && c.path === '/v1/mailcow/orders')).toBe(false);
-    expect(op.orders[0]!.mailbox).toBe('info');
   });
 
-  it('reports a retryable error when the bought subscription never appears', async () => {
-    const { host } = makeHost(fakeOp({ orderDelayPolls: 10_000 }), { orderWaitMs: 1 });
-    await host.enableDomain('example.com');
-    await expect(host.createMailbox(box())).rejects.toMatchObject({ retryable: true, providerCode: 'ORDER_PENDING' });
+  it('purchaseSeats buys the paid quantity in one order', async () => {
+    const op = fakeOp({ freeSeats: 0, orderDelayPolls: 0 });
+    const { host } = makeHost(op);
+    await host.purchaseSeats(3);
+    const buys = op.calls.filter((c) => c.method === 'POST' && c.path === '/v1/mailcow/orders');
+    expect(buys).toEqual([expect.objectContaining({ body: { quantity: '3', period: '1' } })]);
   });
 
   it('refuses to create an address that already exists', async () => {
@@ -313,7 +312,7 @@ describe('OpenproviderMailHost', () => {
     await host.createMailbox(box());
     await host.deleteMailbox('info@example.com');
     await host.deleteMailbox('info@example.com');
-    expect(op.orders).toHaveLength(0);
+    expect(op.orders.some((o) => o.mailbox === 'info')).toBe(false);
   });
 
   it('removes a domain, idempotently', async () => {

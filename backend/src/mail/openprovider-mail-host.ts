@@ -8,7 +8,7 @@ import { MailHostError, type ExistingMailbox, type MailHostAdapter } from './hos
  * How Openprovider sells mailboxes: you buy a mailbox *subscription* (POST /mailcow/orders),
  * which appears after a short delay as an unassigned order; POST /mailcow/orders/assign then
  * turns a free subscription into a real mailbox (address + password). Deleting the order
- * removes the mailbox and ends its subscription.
+ * removes the mailbox and ends its subscription (checked on the sandbox).
  *
  * Provider references:
  *  - domain:  "example.com"
@@ -103,6 +103,9 @@ export function usedMbFrom(value: unknown): number {
   if (!Number.isFinite(n) || n <= 0) return 0;
   return Math.round(n / (1024 * 1024));
 }
+
+/** No paid, unallocated mailbox is waiting at Openprovider. */
+export const NO_FREE_SUBSCRIPTION = 'NO_FREE_SUBSCRIPTION';
 
 export class OpenproviderMailHost implements MailHostAdapter {
   readonly name = 'openprovider';
@@ -298,6 +301,12 @@ export class OpenproviderMailHost implements MailHostAdapter {
   // ---------------------------------------------------------------- mailboxes
 
   /** Buy one mailbox subscription and wait until it shows up as a free order. */
+  /** Called once a payment is confirmed: buys the paid seats so creating a user never buys anything. */
+  async purchaseSeats(count: number): Promise<void> {
+    if (count < 1) return;
+    await this.call('POST', '/mailcow/orders', { quantity: String(count), period: '1' });
+  }
+
   private async buySubscription(): Promise<void> {
     const before = new Set((await this.listOrders()).map((o) => o.id));
     await this.call('POST', '/mailcow/orders', { quantity: '1', period: '1' });
@@ -315,8 +324,10 @@ export class OpenproviderMailHost implements MailHostAdapter {
     if (await this.findOrder(address)) {
       throw new MailHostError(`Mailbox ${address} already exists at Openprovider`, false, 'EXISTS');
     }
-    // Use a free subscription if one exists (e.g. after a failed attempt), otherwise buy one.
-    if (!(await this.listOrders()).some(OpenproviderMailHost.isFree)) await this.buySubscription();
+    // Never buys here: seats are bought once the payment is confirmed (purchaseSeats).
+    if (!(await this.listOrders()).some(OpenproviderMailHost.isFree)) {
+      throw new MailHostError('Openprovider: no unallocated mailbox subscription', false, NO_FREE_SUBSCRIPTION);
+    }
 
     // Mailboxes made in Openprovider's panel carry the domain's owner handle; send it too.
     const ownerHandle = (await this.domainOwnerHandle(domain)) ?? this.cfg.ownerHandle;
@@ -327,10 +338,10 @@ export class OpenproviderMailHost implements MailHostAdapter {
         domain: splitDomain(domain),
         mailbox: local,
         password: input.password,
-        // Must be a number with reset_password present (as Openprovider's own panel sends it);
-        // the documented string form fails with "unknown error" (code 199).
         reset_password: false,
-        subscription_period: 1,
+        // Must be a string: since Dec 2026 a number fails with "Invalid request" (code 80),
+        // verified against the Openprovider sandbox.
+        subscription_period: '1',
       });
     // A just-bought subscription shows "active" a little before Openprovider accepts an assign:
     // retry a few times (never buying again) instead of failing with a paid, unused subscription.
