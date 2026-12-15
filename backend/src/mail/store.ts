@@ -230,6 +230,10 @@ export interface MailStore {
   deleteMailboxTwoFactor(address: string): Promise<void>;
   /** Which of these addresses have two-factor turned on. */
   listTwoFactorAddresses(addresses: string[]): Promise<string[]>;
+  /** Paid seats not yet used by a mailbox, summed over every workspace still paying (ACTIVE or PAST_DUE). */
+  countPaidUnusedSeats(): Promise<number>;
+  /** Every mail domain in every workspace (for daily checks such as domain expiry). */
+  listAllMailDomains(): Promise<MailDomainRecord[]>;
   /** True when any mailbox, alias or forward already uses this address (any workspace). */
   addressInUse(address: string): Promise<boolean>;
 
@@ -462,6 +466,18 @@ export class MemoryMailStore implements MailStore {
   }
   async listTwoFactorAddresses(addresses: string[]) {
     return addresses.filter((a) => this.twoFactor.has(a));
+  }
+  async countPaidUnusedSeats() {
+    let total = 0;
+    for (const sub of this.subscriptions) {
+      if (sub.status !== 'ACTIVE' && sub.status !== 'PAST_DUE') continue;
+      const used = this.mailboxes.filter((m) => m.tenantId === sub.tenantId).length;
+      total += Math.max(0, sub.seats - used);
+    }
+    return total;
+  }
+  async listAllMailDomains() {
+    return this.domains.map((d) => ({ ...d }));
   }
   async setRecoveryEmail(tenantId: string, id: string, email: string | null) {
     const m = this.mailboxes.find((x) => x.tenantId === tenantId && x.mailboxId === id);

@@ -209,6 +209,9 @@ async function main(): Promise<void> {
   const mailBilling = new MailBillingService(mailStore, store, paymentService, mailHost, {
     logger: console,
     invoices: invoiceService,
+    email: emailService,
+    // Only production owns the live Openprovider mail account; a dev copy must never cancel its seats.
+    releaseUnusedSeats: config.NODE_ENV === 'production' && process.env.MAIL_RELEASE_UNUSED_SEATS !== 'false',
   });
   const webmailSessions = new WebmailSessions(process.env.WEBMAIL_SESSION_KEY);
   // Suspending a mailbox signs it out of webmail right away.

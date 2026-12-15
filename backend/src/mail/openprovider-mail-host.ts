@@ -105,6 +105,13 @@ export function usedMbFrom(value: unknown): number {
 }
 
 /** No paid, unallocated mailbox is waiting at Openprovider. */
+/** Openprovider gives "2027-01-14 10:40:51" (UTC). */
+function toIso(v: string | undefined): string | null {
+  if (!v) return null;
+  const d = new Date(v.includes('T') ? v : `${v.replace(' ', 'T')}Z`);
+  return Number.isNaN(d.getTime()) ? null : d.toISOString();
+}
+
 export const NO_FREE_SUBSCRIPTION = 'NO_FREE_SUBSCRIPTION';
 
 export class OpenproviderMailHost implements MailHostAdapter {
@@ -305,6 +312,18 @@ export class OpenproviderMailHost implements MailHostAdapter {
   async purchaseSeats(count: number): Promise<void> {
     if (count < 1) return;
     await this.call('POST', '/mailcow/orders', { quantity: String(count), period: '1' });
+  }
+
+  async listUnusedSeats(): Promise<{ id: string; renewAt: string | null }[]> {
+    return (await this.listOrders())
+      .filter(OpenproviderMailHost.isFree)
+      .map((o) => ({ id: String(o.id), renewAt: toIso((o as { renew_at?: string }).renew_at) }));
+  }
+
+  async releaseSeat(id: string): Promise<void> {
+    const order = (await this.listOrders()).find((o) => String(o.id) === id);
+    if (!order || !OpenproviderMailHost.isFree(order)) return; // gone, or a mailbox took it meanwhile
+    await this.call('DELETE', `/mailcow/orders/${order.id}`);
   }
 
   private async buySubscription(): Promise<void> {

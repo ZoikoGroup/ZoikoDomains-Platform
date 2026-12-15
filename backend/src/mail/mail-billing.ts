@@ -1,3 +1,4 @@
+import type { EmailService } from '../services/email-service.js';
 import {
   MAIL_PAST_DUE_GRACE_DAYS,
   MAIL_SUSPENDED_DAYS,
@@ -19,6 +20,12 @@ import type { MailChargeRecord, MailStore, MailSubscriptionRecord } from './stor
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** Retry a failed renewal at most once a day. */
 const RETRY_EVERY_MS = DAY_MS;
+/** Release an extra unused provider subscription only this close to its own renewal. */
+const RELEASE_BEFORE_RENEWAL_MS = 2 * DAY_MS;
+/** Days before a domain expires that we warn its email will stop. */
+const DOMAIN_WARN_DAYS = 14;
+/** After this many days expired, a domain is treated as lost (past grace and redemption). */
+export const DOMAIN_LOST_DAYS = 40;
 /** Card networks will not take less than this; small prorations are rounded up to it. */
 const MIN_CHARGE_MINOR = 50;
 
@@ -37,6 +44,8 @@ function subtractInterval(fromIso: string, interval: MailBillingInterval): strin
 }
 
 export interface MailBillingRunSummary {
+  /** Unused provider subscriptions cancelled before they renewed. */
+  released?: number;
   renewed: number;
   failed: number;
   suspended: number;
@@ -60,7 +69,18 @@ export class MailBillingService {
     private readonly store: Store,
     private readonly payments: PaymentService,
     private readonly host: MailHostAdapter,
-    private readonly opts: { now?: () => Date; logger?: Logger; invoices?: InvoiceService } = {},
+    private readonly opts: {
+      now?: () => Date;
+      logger?: Logger;
+      invoices?: InvoiceService;
+      /** Emails the workspace owner the same notices (plan active, ending, domain expiry...). */
+      email?: Pick<EmailService, 'sendMailPlanNoticeEmail'>;
+      /**
+       * Cancel unused provider subscriptions nobody pays for, just before they renew. Only for the
+       * one environment that owns the provider account (production), never a dev copy of it.
+       */
+      releaseUnusedSeats?: boolean;
+    } = {},
   ) {}
 
   private readonly pendingPurchases: Promise<unknown>[] = [];
@@ -345,7 +365,10 @@ export class MailBillingService {
         }
         if (sub.status === 'ACTIVE' && sub.currentPeriodEnd > nowIso) continue;
         if (sub.cancelAtPeriodEnd) {
-          await this.suspend(sub, 'Your email plan was cancelled. Mailboxes are suspended and will be deleted in 30 days.');
+          // The customer cancelled: end on the renewal date, so the provider does not renew either.
+          await this.deleteAllMailboxes(sub.tenantId);
+          await this.mail.updateSubscription(sub.subscriptionId, { status: 'CANCELED' });
+          await this.notify(sub.tenantId, 'Email plan ended', 'Your email plan was cancelled and has ended. Its mailboxes were deleted.');
           summary.canceled += 1;
           continue;
         }
@@ -369,7 +392,95 @@ export class MailBillingService {
         this.opts.logger?.error(`[mail-billing] ${sub.subscriptionId}: ${err instanceof Error ? err.message : String(err)}`);
       }
     }
+    try {
+      await this.domainExpiryNotices();
+    } catch (err) {
+      summary.errors += 1;
+      this.opts.logger?.error(`[mail-billing] domain notices: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    try {
+      summary.released = await this.releaseUnpaidProviderSeats();
+    } catch (err) {
+      summary.errors += 1;
+      this.opts.logger?.error(`[mail-billing] release seats: ${err instanceof Error ? err.message : String(err)}`);
+    }
     return summary;
+  }
+
+  /**
+   * Provider subscriptions renew until cancelled. Keep exactly as many unused ones as customers have
+   * paid for (cancelled plans, reduced seats and lost domains leave extras) and cancel each extra one
+   * just before its own renewal date, never earlier, so a payment in flight is never undercut.
+   */
+  private async releaseUnpaidProviderSeats(): Promise<number> {
+    if (!this.opts.releaseUnusedSeats || !this.host.listUnusedSeats || !this.host.releaseSeat) return 0;
+    const [unused, paidUnused] = await Promise.all([this.host.listUnusedSeats(), this.mail.countPaidUnusedSeats()]);
+    let extra = unused.length - paidUnused;
+    if (extra <= 0) return 0;
+    const cutoff = this.now().getTime() + RELEASE_BEFORE_RENEWAL_MS;
+    const due = unused
+      .filter((u) => u.renewAt && new Date(u.renewAt).getTime() <= cutoff)
+      .sort((a, b) => a.renewAt!.localeCompare(b.renewAt!));
+    let released = 0;
+    for (const u of due) {
+      if (extra <= 0) break;
+      await this.host.releaseSeat(u.id);
+      this.opts.logger?.error(`[mail-billing] (info) released unused provider subscription ${u.id} (renews ${u.renewAt})`);
+      extra -= 1;
+      released += 1;
+    }
+    return released;
+  }
+
+  /** Warn before a mail domain's registration expires, and when it has expired (email stops working). */
+  private async domainExpiryNotices(): Promise<void> {
+    const now = this.now().getTime();
+    for (const md of await this.mail.listAllMailDomains()) {
+      const reg = await this.store.findDomainByName(md.domainName);
+      if (!reg || reg.tenantId !== md.tenantId || !reg.expiresAt) continue; // registered elsewhere: unknown
+      const exp = new Date(reg.expiresAt).getTime();
+      const days = (exp - now) / DAY_MS;
+      let kind: string | null = null;
+      let title = '';
+      let detail = '';
+      if (days <= 0 && days > -DOMAIN_LOST_DAYS) {
+        kind = 'expired';
+        title = `Email on ${md.domainName} has stopped`;
+        detail = `${md.domainName} has expired, so its email cannot send or receive. Renew the domain to restore email. If it is not renewed, its mailboxes are deleted at your next email renewal after ${DOMAIN_LOST_DAYS} days.`;
+      } else if (days > 0 && days <= DOMAIN_WARN_DAYS) {
+        kind = 'expiring';
+        title = `${md.domainName} expires soon`;
+        detail = `${md.domainName} expires on ${reg.expiresAt.slice(0, 10)}. If it expires, its email stops working too. Renew the domain to keep your email.`;
+      }
+      if (!kind) continue;
+      const target = `${md.domainName}:${kind}:${reg.expiresAt.slice(0, 10)}`;
+      const seen = (await this.mail.listEvents(md.tenantId, 200)).some((e) => e.action === 'DOMAIN_EXPIRY_NOTICE' && e.target === target);
+      if (seen) continue;
+      await this.notify(md.tenantId, title, detail, kind === 'expired');
+      await this.mail.recordEvent({ tenantId: md.tenantId, actorUserId: null, action: 'DOMAIN_EXPIRY_NOTICE', target, detail: { kind } });
+    }
+  }
+
+  /** On the renewal date: mailboxes on a domain that expired long ago (lost) are deleted, not renewed. */
+  private async deleteLostDomainMailboxes(tenantId: string): Promise<void> {
+    const now = this.now().getTime();
+    const lost = new Set<string>();
+    for (const md of await this.mail.listMailDomains(tenantId)) {
+      const reg = await this.store.findDomainByName(md.domainName);
+      if (!reg || reg.tenantId !== tenantId || !reg.expiresAt) continue;
+      if (now - new Date(reg.expiresAt).getTime() >= DOMAIN_LOST_DAYS * DAY_MS) lost.add(md.mailDomainId);
+    }
+    if (lost.size === 0) return;
+    const names: string[] = [];
+    for (const box of await this.mail.listMailboxes(tenantId)) {
+      if (!lost.has(box.mailDomainId)) continue;
+      if (box.providerRef) await this.host.deleteMailbox(box.providerRef);
+      await this.mail.deleteMailbox(tenantId, box.mailboxId);
+      names.push(box.address);
+    }
+    if (names.length) {
+      await this.notify(tenantId, 'Mailboxes deleted', `These mailboxes were on an expired domain and were deleted at renewal: ${names.join(', ')}.`);
+    }
   }
 
   /** Charge the saved card for the next period. Returns false (and marks past due) on failure. */
@@ -377,6 +488,7 @@ export class MailBillingService {
     const nowIso = this.now().toISOString();
     const plan = await this.mail.getPlan(sub.planCode);
     if (!plan) throw new Error(`plan ${sub.planCode} missing`);
+    await this.deleteLostDomainMailboxes(sub.tenantId);
     const used = (await this.mail.listMailboxes(sub.tenantId)).length;
     const seats = Math.max(sub.pendingSeats ?? sub.seats, used);
     if (seats === 0) {
@@ -475,6 +587,13 @@ export class MailBillingService {
       });
     }
     if (wasBlocked) await this.restoreMailboxes(charge.tenantId);
+    if (charge.kind === 'PURCHASE') {
+      await this.notify(
+        charge.tenantId,
+        'Email plan active',
+        `Your email plan renews automatically on ${charge.periodEnd.slice(0, 10)}. To stop it, cancel in Email → Plan & billing; it keeps working until the renewal date.`,
+      );
+    }
     // Buy the newly paid seats at the mail provider now, not when a user is created.
     const newSeats = charge.kind === 'RENEWAL' ? 0 : charge.seats - (sub?.seats ?? 0);
     if (newSeats > 0) this.purchaseProviderSeats(charge.tenantId, newSeats, actorUserId);
@@ -553,10 +672,17 @@ export class MailBillingService {
     }
   }
 
+  /** In-app notification, plus an email to the workspace owner. */
   private async notify(tenantId: string, title: string, detail: string, actionRequired = false): Promise<void> {
     await this.store
       .createNotification({ tenantId, category: 'billing', title, detail, targetRoute: '/email', actionRequired })
       .catch(() => undefined);
+    if (!this.opts.email) return;
+    const owner = await this.store.findOwnerEmailByTenant(tenantId).catch(() => null);
+    if (!owner) return;
+    await this.opts.email
+      .sendMailPlanNoticeEmail({ userId: owner.userId, to: owner.email, name: owner.displayName, heading: title, summary: detail })
+      .catch((err: unknown) => this.opts.logger?.error(`[mail-billing] email "${title}" to ${tenantId}: ${err instanceof Error ? err.message : String(err)}`));
   }
 }
 

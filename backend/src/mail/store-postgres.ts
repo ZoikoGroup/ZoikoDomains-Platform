@@ -465,6 +465,21 @@ export class PostgresMailStore implements MailStore {
     await this.pool.query(`DELETE FROM mailbox_two_factor WHERE address = $1`, [address]);
   }
 
+  async countPaidUnusedSeats() {
+    const r = await this.pool.query<{ n: string | null }>(
+      `SELECT COALESCE(SUM(GREATEST(s.seats - COALESCE(m.cnt, 0), 0)), 0) AS n
+       FROM mail_subscriptions s
+       LEFT JOIN (SELECT tenant_id, COUNT(*) AS cnt FROM mailboxes GROUP BY tenant_id) m ON m.tenant_id = s.tenant_id
+       WHERE s.status IN ('ACTIVE', 'PAST_DUE')`,
+    );
+    return Number(r.rows[0]?.n ?? 0);
+  }
+
+  async listAllMailDomains() {
+    const r = await this.pool.query(`SELECT * FROM mail_domains ORDER BY domain_name`);
+    return r.rows.map(mapDomain);
+  }
+
   async listTwoFactorAddresses(addresses: string[]) {
     if (addresses.length === 0) return [];
     const r = await this.pool.query<{ address: string }>(`SELECT address FROM mailbox_two_factor WHERE address = ANY($1)`, [addresses]);
