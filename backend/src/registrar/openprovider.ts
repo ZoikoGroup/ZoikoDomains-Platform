@@ -575,8 +575,14 @@ export class OpenproviderAdapter implements RegistrarAdapter {
     years: number;
     autoRenew: boolean;
     ownerHandle?: string;
+    nameservers?: Array<{ name: string; ip?: string }>;
   }): Promise<RegisterResult> {
     const handle = this.requireOwner(input.ownerHandle);
+    // Keep the domain's current nameservers when known, so DNS (website, email) is untouched.
+    const ns =
+      input.nameservers && input.nameservers.length >= 2
+        ? { name_servers: input.nameservers.map((n, i) => ({ name: n.name, ...(n.ip ? { ip: n.ip } : {}), seq_nr: i })) }
+        : { ns_group: this.nsGroup };
     const data = await this.call<OpDomain>('POST', '/domains/transfer', {
       domain: splitDomain(input.domainName),
       // .uk (IPS tag) transfers have no code: Openprovider then waits for the tag change.
@@ -586,7 +592,7 @@ export class OpenproviderAdapter implements RegistrarAdapter {
       admin_handle: handle,
       tech_handle: handle,
       billing_handle: handle,
-      ns_group: this.nsGroup,
+      ...ns,
       autorenew: 'off',
     });
     return {

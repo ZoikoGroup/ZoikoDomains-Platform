@@ -22,7 +22,9 @@ import type { EmailService } from './email-service.js';
 import { ProblemError } from './errors.js';
 import { dnsRecordProblem } from '../domain/dns-validation.js';
 import { isPrivacyAllowed, privacyUnavailableReason, tldOf } from '../domain/addons.js';
-import { defaultNameservers, presentNameservers } from '../domain/nameservers.js';
+import { brandedDefaultNameservers, defaultNameservers, isDefaultNameservers, presentNameservers } from '../domain/nameservers.js';
+import { recordsMissingOn, scanDomainDns, type DnsScanner } from '../domain/dns-scan.js';
+import type { DnsMovePreviewDto, DnsMoveResultDto, MoveDnsToZoikoInput } from '@zoiko/shared';
 
 
 export interface DomainManagementBundle {
@@ -122,6 +124,127 @@ export class DomainDnsService {
     private readonly emailService?: EmailService,
     private readonly opts: { forwardingIpv4?: string } = {},
   ) {}
+
+  private scanner: DnsScanner = scanDomainDns;
+  private zoneCheck: typeof recordsMissingOn = recordsMissingOn;
+
+  /** Tests: replace the DNS scan and the "do the Zoiko nameservers serve it yet" check. */
+  setDnsMoveTools(tools: { scanner?: DnsScanner; zoneCheck?: typeof recordsMissingOn }): void {
+    if (tools.scanner) this.scanner = tools.scanner;
+    if (tools.zoneCheck) this.zoneCheck = tools.zoneCheck;
+  }
+
+  /** Step 1 of "Move DNS to Zoiko": read the records at the domain's current DNS host. */
+  async previewDnsMove(tenantId: string, domainId: string): Promise<DnsMovePreviewDto> {
+    const domain = await this.requireDomain(tenantId, domainId);
+    const zone = await this.store.listDnsRecords(tenantId, domainId);
+    const onZoiko = !domain.nameservers || domain.nameservers.length === 0 || isDefaultNameservers(domain.nameservers);
+    const zoneRecords = zone.map((r) => ({ type: r.type, name: r.name, value: r.value, priority: r.priority }));
+    if (onZoiko) {
+      return {
+        domainName: domain.nameALabel,
+        alreadyOnZoiko: true,
+        currentNameservers: [],
+        zoikoNameservers: brandedDefaultNameservers(),
+        authoritative: true,
+        wildcard: false,
+        records: [],
+        zoneRecords,
+      };
+    }
+    const scan = await this.scanner(domain.nameALabel);
+    return {
+      domainName: domain.nameALabel,
+      alreadyOnZoiko: false,
+      currentNameservers: scan.nameservers.length ? scan.nameservers : (domain.nameservers ?? []),
+      zoikoNameservers: brandedDefaultNameservers(),
+      authoritative: scan.authoritative,
+      wildcard: scan.wildcard,
+      records: scan.records.map((r) => ({ ...r, problem: dnsRecordProblem(r.type, r.name, r.value) })),
+      zoneRecords,
+    };
+  }
+
+  /**
+   * Step 2: copy the confirmed records into the Zoiko zone, check the Zoiko nameservers serve
+   * them, then switch the domain to Zoiko nameservers. If the check fails, nameservers are NOT
+   * changed (the website and email keep working on the old DNS host).
+   */
+  async moveDnsToZoiko(actor: AuthUser, domainId: string, input: MoveDnsToZoikoInput): Promise<DnsMoveResultDto> {
+    const domain = await this.requireDomain(actor.tenantId, domainId);
+    if (!domain.nameservers || domain.nameservers.length === 0 || isDefaultNameservers(domain.nameservers)) {
+      throw new ProblemError(409, 'ALREADY_ON_ZOIKO_DNS', 'This domain already uses Zoiko DNS.');
+    }
+    const seen = new Set<string>();
+    const records = input.records.filter((r) => {
+      const k = `${r.type}|${r.name}|${r.value}|${r.priority ?? ''}`;
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    });
+    for (const r of records) {
+      if (r.type === 'NS' && r.name === '@') throw new ProblemError(422, 'INVALID_DNS_RECORD', 'Nameserver records for the domain itself are set by the move.');
+      const problem = dnsRecordProblem(r.type, r.name, r.value);
+      if (problem) throw new ProblemError(422, 'INVALID_DNS_RECORD', `${r.type} ${r.name}: ${problem}`);
+      if ((r.type === 'MX' || r.type === 'SRV') && r.priority == null) {
+        throw new ProblemError(422, 'INVALID_DNS_RECORD', `${r.type} ${r.name}: a priority is required.`);
+      }
+    }
+    const cnameNames = new Set(records.filter((r) => r.type === 'CNAME').map((r) => r.name));
+    const clash = records.find((r) => r.type !== 'CNAME' && cnameNames.has(r.name));
+    if (clash) throw new ProblemError(422, 'INVALID_DNS_RECORD', `${clash.name} has a CNAME, so it cannot have other records too.`);
+
+    // 1. Copy into the Zoiko zone (kept in history, so it can be undone).
+    const replaced = await this.store.replaceDnsRecords(
+      actor.tenantId,
+      domainId,
+      records.map((r) => ({ type: r.type, name: r.name, value: r.value, ttl: r.ttl, priority: r.priority })),
+    );
+    await this.syncZoneSafely(domain.nameALabel, replaced);
+    const summary = `Copied ${replaced.length} DNS records from the previous DNS host`;
+    await this.store.createDnsHistory({
+      tenantId: actor.tenantId,
+      domainId,
+      actorUserId: actor.userId,
+      actorEmail: actor.email,
+      changeType: 'ZONE_IMPORTED',
+      summary,
+      snapshot: replaced,
+    });
+
+    // 2. Live account only: make sure the Zoiko nameservers already answer with the copied
+    // records (the sandbox zone is not served by the real nameservers, so it can't be checked).
+    let verified = false;
+    if (this.registrar.accountId === 'openprovider-live') {
+      let missing: Array<{ type: string }> = records;
+      for (let attempt = 0; attempt < 4 && missing.length > 0; attempt++) {
+        if (attempt > 0) await new Promise((r) => setTimeout(r, 3000));
+        missing = await this.zoneCheck(defaultNameservers(), domain.nameALabel, records);
+      }
+      if (missing.length > 0) {
+        throw new ProblemError(
+          409,
+          'ZONE_NOT_READY',
+          `Your records were copied, but Zoiko DNS is not serving ${missing.length} of them yet, so your nameservers were not changed. Try again in a few minutes.`,
+        );
+      }
+      verified = true;
+    }
+
+    // 3. Switch to Zoiko nameservers.
+    await this.updateNameservers(actor, domainId, { mode: 'ZOIKO_DEFAULT' });
+    await this.store.createDomainActivityLog({
+      tenantId: actor.tenantId,
+      domainId,
+      actorUserId: actor.userId,
+      actorEmail: actor.email,
+      category: 'NAMESERVERS',
+      action: 'DNS_MOVED_TO_ZOIKO',
+      summary: `Moved DNS to Zoiko (${replaced.length} records copied)`,
+      detail: { recordsCopied: replaced.length, verified, previousNameservers: domain.nameservers ?? [] },
+    });
+    return { domainName: domain.nameALabel, recordsCopied: replaced.length, verified };
+  }
 
   private async requireDomain(tenantId: string, domainId: string): Promise<DomainRecord> {
     const domain = await this.store.getDomain(tenantId, domainId);

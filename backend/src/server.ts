@@ -23,6 +23,7 @@ import { MailDnsLinker } from './mail/mail-dns.js';
 import { MailService } from './mail/mail-service.js';
 import { MailBillingService } from './mail/mail-billing.js';
 import { PostgresMailStore } from './mail/store-postgres.js';
+import { lookupCurrentNameservers } from './domain/current-nameservers.js';
 import { CalDavConnector } from './webmail/calendar.js';
 import { MailboxVault, WebmailTickets } from './mail/vault.js';
 import { ImapSmtpConnector } from './webmail/connector.js';
@@ -117,6 +118,8 @@ async function main(): Promise<void> {
     emailService,
     addonService,
   );
+  // Inbound transfers keep the domain's current nameservers (website and email keep working).
+  domainService.setNameserverLookup((name) => lookupCurrentNameservers(name));
 
   const seller = {
     legalName: config.SELLER_LEGAL_NAME,
