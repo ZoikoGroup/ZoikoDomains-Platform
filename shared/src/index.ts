@@ -4175,6 +4175,8 @@ export interface MailOverviewDto {
   mailHost: string;
   /** false when the email provider cannot forward to outside addresses. */
   forwardingAvailable: boolean;
+  /** Mail domains registered with us that expire within 14 days or have expired (email stops with them). */
+  domainWarnings?: { domainName: string; expiresAt: string; expired: boolean }[];
 }
 
 // ---------------------------------------------------------------------------

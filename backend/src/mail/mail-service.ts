@@ -133,6 +133,20 @@ export class MailService {
     return subscriptionDto(sub);
   }
 
+  /** Mail domains whose registration (with us) expires within 14 days or has expired. */
+  private async domainWarnings(tenantId: string, domains: { domainName: string }[]) {
+    if (domains.length === 0) return [];
+    const owned = await this.store.listDomains(tenantId);
+    const soon = Date.now() + 14 * 24 * 60 * 60 * 1000;
+    const out: { domainName: string; expiresAt: string; expired: boolean }[] = [];
+    for (const d of domains) {
+      const reg = owned.find((o) => o.nameALabel === d.domainName);
+      if (!reg?.expiresAt || new Date(reg.expiresAt).getTime() > soon) continue;
+      out.push({ domainName: d.domainName, expiresAt: reg.expiresAt, expired: new Date(reg.expiresAt).getTime() <= Date.now() });
+    }
+    return out;
+  }
+
   async overview(tenantId: string): Promise<MailOverviewDto> {
     const [sub, domains, mailboxes] = await Promise.all([
       this.mail.getLiveSubscription(tenantId),
@@ -148,6 +162,7 @@ export class MailService {
       domains: domains.map((d) => domainDto(d, mailboxes)),
       mailHost: this.host.mailHost,
       forwardingAvailable: this.host.supportsForwarding !== false,
+      domainWarnings: await this.domainWarnings(tenantId, domains),
     };
   }
 

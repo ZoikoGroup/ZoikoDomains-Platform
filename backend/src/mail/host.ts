@@ -58,6 +58,10 @@ export interface MailHostAdapter {
   listMailboxes?(domainName: string): Promise<ExistingMailbox[]>;
   /** Buy this many empty mailbox subscriptions now (after the customer has paid), ready for new users. */
   purchaseSeats?(count: number): Promise<void>;
+  /** Paid subscriptions at the provider with no mailbox yet, and when each renews. */
+  listUnusedSeats?(): Promise<{ id: string; renewAt: string | null }[]>;
+  /** Cancel one unused subscription so it does not renew. */
+  releaseSeat?(id: string): Promise<void>;
 
   addAlias(mailboxRef: string, address: string): Promise<{ providerRef: string }>;
   removeAlias(providerRef: string): Promise<void>;

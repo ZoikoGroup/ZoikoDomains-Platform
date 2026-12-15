@@ -78,9 +78,38 @@ export function BillingBanner({ billing }: { billing: MailBillingDto | null }) {
     );
   }
   if (s.cancelAtPeriodEnd) {
-    return <Banner tone="info">Your email plan ends on {day(s.currentPeriodEnd)}. You can resume it in Billing.</Banner>;
+    return (
+      <Banner tone="warn">
+        Your email plan ends on <strong>{day(s.currentPeriodEnd)}</strong>. On that date its mailboxes and mail are deleted.
+        Back up anything you need, or <Link href="/email?tab=billing" className="font-semibold underline">resume the plan</Link>.
+      </Banner>
+    );
   }
   return null;
+}
+
+/** A domain the email runs on is about to expire, or has: email stops working with it. */
+export function DomainExpiryBanner({ overview }: { overview: MailOverviewDto | null }) {
+  const list = overview?.domainWarnings ?? [];
+  if (list.length === 0) return null;
+  return (
+    <>
+      {list.map((w) =>
+        w.expired ? (
+          <Banner key={w.domainName} tone="crit">
+            <strong>{w.domainName}</strong> has expired, so its email cannot send or receive.{' '}
+            <Link href="/domains" className="font-semibold underline">Renew the domain</Link> to restore email. If it is not
+            renewed, its mailboxes are deleted at your next email renewal.
+          </Banner>
+        ) : (
+          <Banner key={w.domainName} tone="warn">
+            <strong>{w.domainName}</strong> expires on <strong>{day(w.expiresAt)}</strong>. If it expires, its email stops
+            working too. <Link href="/domains" className="font-semibold underline">Renew the domain</Link>
+          </Banner>
+        ),
+      )}
+    </>
+  );
 }
 
 function Banner({ tone, children }: { tone: 'warn' | 'crit' | 'info'; children: React.ReactNode }) {
@@ -1296,7 +1325,7 @@ export function BillingSection({
                       onClick={() => {
                         if (
                           window.confirm(
-                            `Cancel email at the end of the period (${day(sub.currentPeriodEnd)})?\n\nUntil then everything keeps working. After that, mailboxes are suspended and deleted 30 days later.`,
+                            `Cancel email on your renewal date (${day(sub.currentPeriodEnd)})?\n\nEverything keeps working until then. On that date your mailboxes and all their mail are deleted, so back up anything you need first. You can resume the plan any time before then.`,
                           )
                         ) {
                           void update({ cancelAtPeriodEnd: true }, `Your email plan will end on ${day(sub.currentPeriodEnd)}`);
@@ -1627,7 +1656,10 @@ function BuyMailboxes({ billing, plans, onPaid, fb }: { billing: MailBillingDto;
             <Button className="mt-4 w-full" variant="primary" loading={busy} loadingText="Preparing" disabled={!ready} onClick={() => void startPayment()}>
               Continue to payment
             </Button>
-            <p className="mt-2 text-center text-[11.5px] text-[#a3a3a3]">Renews automatically. Cancel any time.</p>
+            <p className="mt-2 text-center text-[11.5px] text-[#737373]">
+              Your email plan renews automatically. To stop it, cancel any time in Plan &amp; billing. It keeps working until
+              the renewal date.
+            </p>
           </div>
         </div>
       ) : (
@@ -1648,7 +1680,7 @@ function BuyMailboxes({ billing, plans, onPaid, fb }: { billing: MailBillingDto;
             loading={false}
             error={null}
             onBindConfirm={bindConfirm}
-            note="Your card is saved for automatic renewals. You can cancel any time before the renewal date."
+            note="Your email plan renews automatically with this card. To stop it, cancel in Plan & billing before the renewal date. Email keeps working until then."
           />
           <div className="flex flex-wrap justify-end gap-2">
             <Button variant="secondary" disabled={busy} onClick={() => setPayment(null)}>

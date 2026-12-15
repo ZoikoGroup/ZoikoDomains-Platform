@@ -29,6 +29,7 @@ export type EmailEventKey =
   | 'billing.renewal_receipt'
   | 'billing.refund_issued'
   | 'billing.autorenew_payment_failed'
+  | 'billing.mail_plan_notice'
   | 'domain.registered'
   | 'domain.expiring_reminder'
   | 'domain.registrant_verification'
@@ -59,6 +60,7 @@ const MANDATORY_EVENTS = new Set<EmailEventKey>([
   'billing.renewal_receipt',
   'billing.refund_issued',
   'billing.autorenew_payment_failed',
+  'billing.mail_plan_notice',
   'domain.expiring_reminder',
   'domain.registrant_verification',
   'domain.transfer_initiated',
@@ -1220,6 +1222,29 @@ export class EmailService {
       subject,
       html,
       text,
+    });
+  }
+
+  /** Email plan changes the owner must know about: activation, ending, deletion, domain expiry. */
+  async sendMailPlanNoticeEmail(input: { userId: string; to: string; name: string; heading: string; summary: string }): Promise<void> {
+    const bodyHtml = `<p style="margin:0 0 12px;">Hi ${esc(input.name || 'there')},</p>
+      <p style="margin:0;">${esc(input.summary)}</p>`;
+    const html = this.renderZoikoEmailLayout({
+      layout: 'L2',
+      preheader: input.summary,
+      heading: input.heading,
+      bodyHtml,
+      ctaLabel: 'Open Email',
+      ctaUrl: `${this.appUrl}/email?tab=billing`,
+      isOptional: false,
+    });
+    await this.dispatch({
+      userId: input.userId,
+      to: input.to,
+      eventKey: 'billing.mail_plan_notice',
+      subject: input.heading,
+      html,
+      text: `${input.heading}\n\n${input.summary}\n\n${this.appUrl}/email?tab=billing`,
     });
   }
 

@@ -8,6 +8,7 @@ import { Loader } from '@/components/ui/Loader';
 import {
   AddDomainSection,
   BillingBanner,
+  DomainExpiryBanner,
   BillingSection,
   DomainsSection,
   ForwardsSection,
@@ -106,6 +107,7 @@ function EmailContent() {
       </nav>
 
       <BillingBanner billing={billing} />
+      <DomainExpiryBanner overview={overview} />
 
       {error ? (
         <p className="rounded-[10px] bg-[#fef2f2] px-4 py-3 text-[13px] text-[#dc2626]">{error}</p>

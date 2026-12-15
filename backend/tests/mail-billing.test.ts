@@ -288,14 +288,109 @@ describe('mail billing: renewals', () => {
     expect([...ctx.host.mailboxes.values()][0]?.suspended).toBe(false);
   });
 
-  it('suspends at period end after a cancellation', async () => {
+  it('a cancellation ends on the renewal date: no charge, mailboxes deleted', async () => {
     const ctx = await setup();
-    await buy(ctx, 1);
+    await buy(ctx, 2);
+    await addMailboxes(ctx, ['ada']);
     await ctx.billing.updateSubscription(ctx.user, { cancelAtPeriodEnd: true });
-    ctx.advance(32 * DAY);
+    ctx.advance(10 * DAY);
+    expect(await ctx.billing.runBilling()).toMatchObject({ canceled: 0 }); // still paid until the renewal date
+    expect(await ctx.mailStore.listMailboxes('t-mb')).toHaveLength(1);
+    ctx.advance(22 * DAY);
     expect(await ctx.billing.runBilling()).toMatchObject({ canceled: 1, renewed: 0 });
     expect(ctx.stripe.offSession).toHaveLength(0);
-    expect((await ctx.billing.billing('t-mb')).subscription?.status).toBe('SUSPENDED');
+    expect(await ctx.mailStore.listMailboxes('t-mb')).toHaveLength(0);
+    expect(ctx.host.mailboxes.size).toBe(0);
+    expect((await ctx.billing.billing('t-mb')).subscription).toBeNull();
+  });
+});
+
+describe('mail billing: unused provider subscriptions', () => {
+  const at = (ctx: Awaited<ReturnType<typeof setup>>, days: number) => new Date(ctx.getNow().getTime() + days * DAY).toISOString();
+  const withRelease = (ctx: Awaited<ReturnType<typeof setup>>) =>
+    new MailBillingService(ctx.mailStore, ctx.store, new PaymentService(ctx.store, ctx.stripe), ctx.host, {
+      now: () => ctx.getNow(),
+      releaseUnusedSeats: true,
+    });
+
+  it('keeps what customers paid for, and cancels extras only just before they renew', async () => {
+    const ctx = await setup();
+    await buy(ctx, 2); // 2 paid, 0 used -> 2 unused are paid for
+    ctx.host.unusedSeats.push(
+      { id: 'a', renewAt: at(ctx, 1) },
+      { id: 'b', renewAt: at(ctx, 1.5) },
+      { id: 'c', renewAt: at(ctx, 1.8) },
+      { id: 'd', renewAt: at(ctx, 20) },
+    );
+    const billing = withRelease(ctx);
+    // 4 unused, 2 paid for -> 2 extra; the two renewing soonest go, the far one waits.
+    expect((await billing.runBilling()).released).toBe(2);
+    expect(ctx.host.releasedSeats).toEqual(['a', 'b']);
+    expect(ctx.host.unusedSeats.map((x) => x.id)).toEqual(['c', 'd']);
+    expect((await billing.runBilling()).released).toBe(0);
+  });
+
+  it('never releases when turned off (dev copies of the provider account)', async () => {
+    const ctx = await setup();
+    ctx.host.unusedSeats.push({ id: 'a', renewAt: at(ctx, 1) });
+    expect((await ctx.billing.runBilling()).released ?? 0).toBe(0);
+    expect(ctx.host.releasedSeats).toEqual([]);
+  });
+});
+
+describe('mail billing: emails to the owner', () => {
+  it('emails the owner when the plan starts (with auto-renew info) and when a cancelled plan ends', async () => {
+    const ctx = await setup();
+    const sent: { to: string; heading: string; summary: string }[] = [];
+    const email = { sendMailPlanNoticeEmail: async (m: { to: string; heading: string; summary: string }) => void sent.push(m) };
+    const billing = new MailBillingService(ctx.mailStore, ctx.store, new PaymentService(ctx.store, ctx.stripe), ctx.host, {
+      now: () => ctx.getNow(),
+      email,
+    });
+    const start = await billing.startCheckout(ctx.user, { planCode: 'business', seats: 1, interval: 'MONTH' });
+    ctx.stripe.confirm([...ctx.stripe.intents.keys()].at(-1)!);
+    await billing.completeCheckout(ctx.user, start.charge.chargeId);
+    expect(sent[0]).toMatchObject({ to: 'owner@acme.example', heading: 'Email plan active' });
+    expect(sent[0]!.summary).toMatch(/renews automatically/);
+
+    await billing.updateSubscription(ctx.user, { cancelAtPeriodEnd: true });
+    ctx.advance(32 * DAY);
+    await billing.runBilling();
+    expect(sent.map((m) => m.heading)).toContain('Email plan ended');
+  });
+});
+
+describe('mail billing: domain expiry', () => {
+  const setExpiry = (ctx: Awaited<ReturnType<typeof setup>>, iso: string) => {
+    for (const d of ctx.store.domains.values()) if (d.nameALabel === 'acme.com') d.expiresAt = iso;
+  };
+
+  it('warns once before expiry and once when expired', async () => {
+    const ctx = await setup();
+    await buy(ctx, 1);
+    await addMailboxes(ctx, ['ada']);
+    setExpiry(ctx, new Date(ctx.getNow().getTime() + 10 * DAY).toISOString());
+    await ctx.billing.runBilling();
+    await ctx.billing.runBilling();
+    const events = (await ctx.mailStore.listEvents('t-mb', 50)).filter((e) => e.action === 'DOMAIN_EXPIRY_NOTICE');
+    expect(events.map((e) => e.target)).toEqual([expect.stringMatching(/^acme\.com:expiring:/)]);
+    ctx.advance(11 * DAY);
+    await ctx.billing.runBilling();
+    await ctx.billing.runBilling();
+    const after = (await ctx.mailStore.listEvents('t-mb', 50)).filter((e) => e.action === 'DOMAIN_EXPIRY_NOTICE');
+    expect(after).toHaveLength(2);
+    expect(await ctx.mailStore.listMailboxes('t-mb')).toHaveLength(1); // not deleted yet
+  });
+
+  it('deletes mailboxes on a lost domain at the next renewal, and charges for what is left', async () => {
+    const ctx = await setup();
+    await buy(ctx, 1);
+    await addMailboxes(ctx, ['ada']);
+    setExpiry(ctx, new Date(ctx.getNow().getTime() - 45 * DAY).toISOString());
+    ctx.advance(32 * DAY);
+    await ctx.billing.runBilling();
+    expect(await ctx.mailStore.listMailboxes('t-mb')).toHaveLength(0);
+    expect(ctx.host.mailboxes.size).toBe(0);
   });
 });
 

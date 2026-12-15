@@ -118,8 +118,22 @@ export class FakeMailHost implements MailHostAdapter {
     return { usedMb: this.mailbox(ref).usedMb };
   }
 
+  /** Unused provider subscriptions (tests set renewAt). */
+  readonly unusedSeats: { id: string; renewAt: string | null }[] = [];
+  readonly releasedSeats: string[] = [];
+
   async purchaseSeats(count: number): Promise<void> {
     this.seatPurchases.push(count);
+  }
+
+  async listUnusedSeats() {
+    return this.unusedSeats.map((x) => ({ ...x }));
+  }
+
+  async releaseSeat(id: string): Promise<void> {
+    const i = this.unusedSeats.findIndex((x) => x.id === id);
+    if (i >= 0) this.unusedSeats.splice(i, 1);
+    this.releasedSeats.push(id);
   }
 
   async listMailboxes(domainName: string): Promise<ExistingMailbox[]> {
