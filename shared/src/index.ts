@@ -4152,6 +4152,8 @@ export interface MailboxDto {
   aliases: Array<{ aliasId: string; address: string }>;
   /** Where a forgotten-password code is sent. */
   recoveryEmail: string | null;
+  /** Webmail two-factor turned on by the user (direct sign-in asks for a code). */
+  twoFactorEnabled?: boolean;
   createdAt: string;
 }
 
@@ -4431,3 +4433,6 @@ export interface TransferCheckDto {
   /** Worth knowing, does not stop the transfer. */
   warnings: TransferCheckIssue[];
 }
+
+/** Shown wherever a suspended mailbox tries to sign in or recover its password. */
+export const MAILBOX_SUSPENDED_MESSAGE = 'This mailbox has been suspended. Contact your domain admin to restore access.';

@@ -202,6 +202,13 @@ export function registerMailRoutes(app: FastifyInstance, deps: MailRouteDeps): v
     return mail.webmailTicket(actorOf(user), idSchema.parse(req.params.id));
   });
 
+  /** Lost phone: the domain admin turns off the user's webmail two-factor. */
+  app.post<{ Params: { id: string } }>('/v1/mail/mailboxes/:id/2fa/reset', async (req) => {
+    const user = await requireSession(req);
+    requireStepUp(req, user);
+    return { mailbox: await mail.resetTwoFactor(actorOf(user), idSchema.parse(req.params.id)) };
+  });
+
   app.delete<{ Params: { id: string } }>('/v1/mail/mailboxes/:id', async (req, reply) => {
     const user = await requireSession(req);
     requireStepUp(req, user);

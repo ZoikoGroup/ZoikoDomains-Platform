@@ -63,6 +63,7 @@ import {
 import { ForgotPassword } from '@/features/webmail/ForgotPassword';
 import { CalendarPane } from '@/features/webmail/CalendarPane';
 import { ChangePassword } from '@/features/webmail/ChangePassword';
+import { TwoFactorSettings } from '@/features/webmail/TwoFactorSettings';
 
 const PAGE_SIZE = 50;
 
@@ -100,6 +101,90 @@ function sizeLabel(bytes: number): string {
 
 // ------------------------------------------------------------------------------------ sign in
 
+/** Second sign-in step: a code from the authenticator app, or a one-time backup code. */
+function TwoFactorStep({
+  address,
+  challenge,
+  onSignedIn,
+  onBack,
+}: {
+  address: string;
+  challenge: string;
+  onSignedIn: (s: WmSession) => void;
+  onBack: (message?: string) => void;
+}) {
+  const [code, setCode] = useState('');
+  const [backup, setBackup] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      onSignedIn(await webmail.loginTwoFactor(challenge, code.trim()));
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'That code is not correct.';
+      // The sign-in expired (time or too many tries): start again from the password.
+      if (/expired/i.test(message)) onBack(message);
+      else setError(message);
+      setCode('');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form onSubmit={submit}>
+      <h1 className="mt-6 text-[22px] font-semibold tracking-[-0.01em] text-[#171717]">Two-step verification</h1>
+      <p className="mt-1 text-[13px] text-[#737373]">
+        {backup
+          ? `Enter one of the backup codes you saved for ${address}. Each code works once.`
+          : `Open your authenticator app and enter the 6-digit code for ${address}.`}
+      </p>
+      <label className="mt-6 block text-[13px] font-medium text-[#404040]">
+        {backup ? 'Backup code' : 'Code'}
+        <input
+          autoFocus
+          required
+          inputMode={backup ? 'text' : 'numeric'}
+          autoComplete="one-time-code"
+          maxLength={backup ? 20 : 6}
+          value={code}
+          onChange={(e) => setCode(backup ? e.target.value : e.target.value.replace(/\D/g, ''))}
+          placeholder={backup ? 'xxxxx-xxxxx' : '123456'}
+          className="mt-1.5 h-10 w-full rounded-[8px] border border-[#d4d4d4] px-3 text-[14px] tracking-[0.2em] outline-none focus:border-[#171717]"
+        />
+      </label>
+      {error && <p className="mt-3 text-[13px] text-[#b91c1c]">{error}</p>}
+      <button
+        type="submit"
+        disabled={busy || code.trim().length < 6}
+        className="mt-5 h-10 w-full rounded-[8px] bg-[#171717] text-[14px] font-medium text-white disabled:opacity-50"
+      >
+        {busy ? 'Checking…' : 'Verify'}
+      </button>
+      <div className="mt-4 flex justify-between text-[13px]">
+        <button type="button" onClick={() => onBack()} className="text-[#737373] hover:text-[#171717]">
+          Back
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setBackup(!backup);
+            setCode('');
+            setError(null);
+          }}
+          className="text-[#171717] underline-offset-2 hover:underline"
+        >
+          {backup ? 'Use authenticator app' : 'Use a backup code'}
+        </button>
+      </div>
+    </form>
+  );
+}
+
 function SignIn({
   onSignedIn,
   adding = false,
@@ -121,6 +206,8 @@ function SignIn({
   const [error, setError] = useState<string | null>(null);
   const [forgot, setForgot] = useState(false);
   const [notice, setNotice] = useState<string | null>(initialNotice);
+  /** Set once the password is right and the mailbox has two-factor on. */
+  const [challenge, setChallenge] = useState<string | null>(null);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -128,7 +215,9 @@ function SignIn({
     setNotice(null);
     setError(null);
     try {
-      onSignedIn(await webmail.login(address.trim(), password));
+      const res = await webmail.login(address.trim(), password);
+      if ('requiresTwoFactor' in res) setChallenge(res.challenge);
+      else onSignedIn(res);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Sign in failed');
     } finally {
@@ -156,7 +245,17 @@ function SignIn({
           </button>
         )}
         <BrandMark />
-        {forgot ? (
+        {challenge ? (
+          <TwoFactorStep
+            address={address.trim()}
+            challenge={challenge}
+            onSignedIn={onSignedIn}
+            onBack={(message) => {
+              setChallenge(null);
+              setError(message ?? null);
+            }}
+          />
+        ) : forgot ? (
           <ForgotPassword
             initialAddress={address}
             onBack={() => setForgot(false)}
@@ -1258,7 +1357,12 @@ function Mailbox({
             onSignOut();
           }}
           onClose={() => setSettingsOpen(false)}
-          security={<ChangePassword onDone={(m) => setNotice(m)} />}
+          security={
+            <>
+              <ChangePassword onDone={(m) => setNotice(m)} />
+              <TwoFactorSettings onDone={(m) => setNotice(m)} />
+            </>
+          }
           signature={
             <SignatureEditor
               value={signature}

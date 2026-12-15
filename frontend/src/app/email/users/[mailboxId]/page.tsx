@@ -120,7 +120,13 @@ function MailboxPageContent() {
             </div>
             <StatusPill status={box.status} />
           </div>
-          <MailboxDetail key={box.mailboxId} m={box} busy={busy} run={run} onDelete={() => void remove(box)} domainName={domainName} />
+          <MailboxDetail key={box.mailboxId} m={box} busy={busy} run={run} onDelete={() => void remove(box)}
+            onResetTwoFactor={async () => {
+              if (!window.confirm(`Turn off two-step verification for ${box.address}?\n\nUse this if they lost their phone. They can turn it on again in webmail settings.`)) return;
+              if (!(await ensure())) return;
+              await run('2fa-reset', () => mailApi.resetTwoFactor(box.mailboxId), 'Two-step verification turned off', 'Unable to reset two-step verification');
+            }}
+            domainName={domainName} />
         </>
       )}
       {dialog}

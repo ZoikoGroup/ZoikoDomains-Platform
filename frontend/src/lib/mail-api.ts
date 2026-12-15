@@ -114,6 +114,11 @@ export const mailApi = {
       { method: 'POST', body: body({}) },
       'Unable to open webmail',
     ),
+  /** Turns off a user's webmail two-step verification (lost phone). Needs step-up. */
+  resetTwoFactor: (id: string) =>
+    call<{ mailbox: MailboxDto }>(`/mail/mailboxes/${encodeURIComponent(id)}/2fa/reset`, { method: 'POST', body: body({}) }, 'Unable to reset two-step verification').then(
+      (r) => r.mailbox,
+    ),
   deleteMailbox: (id: string) => call<void>(`/mail/mailboxes/${encodeURIComponent(id)}`, { method: 'DELETE' }, 'Unable to delete mailbox'),
 
   addAlias: (mailboxId: string, localPart: string) =>

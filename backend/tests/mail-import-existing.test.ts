@@ -45,6 +45,9 @@ describe('import mailboxes that already exist at the provider', () => {
     expect((await prod.mailStore.listAliases(P.tenantId)).map((a) => a.address)).toEqual(['help@shop.co.uk']);
     // Nothing was created or removed at the provider.
     expect(host.mailboxes.size).toBe(1);
+    // No plan yet: storage shows the standard plan size, not 0 GB.
+    const [dto] = await prod.mail.listMailboxes(P.tenantId);
+    expect(dto!.storageGb).toBeGreaterThan(0);
   });
 
   it('is safe to run again and never takes an address already used in this database', async () => {

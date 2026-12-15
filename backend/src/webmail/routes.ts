@@ -3,12 +3,13 @@
 // against the reseller's IMAP server. Only mailboxes Zoiko sold, and that are active, may sign in.
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { mailPasswordSchema } from '@zoiko/shared';
+import { mailPasswordSchema, MAILBOX_SUSPENDED_MESSAGE } from '@zoiko/shared';
 import { ProblemError } from '../services/errors.js';
 import type { MailStore } from '../mail/store.js';
 import type { MailHostAdapter } from '../mail/host.js';
 import type { MailboxVault, WebmailTickets } from '../mail/vault.js';
 import { sanitizeEmailHtml } from './sanitize.js';
+import type { WebmailLoginChallenges, WebmailTwoFactor } from './two-factor.js';
 import type { WebmailPasswordReset } from './password-reset.js';
 import { WEBMAIL_COOKIE, type WebmailSessions } from './sessions.js';
 import {
@@ -36,6 +37,9 @@ export interface WebmailRouteDeps {
   tickets?: WebmailTickets;
   /** For "Change password" inside webmail. */
   mailHost?: MailHostAdapter;
+  /** Optional two-factor for direct sign-in (one-click from Zoiko Domains skips it). */
+  twoFactor?: WebmailTwoFactor;
+  loginChallenges?: WebmailLoginChallenges;
 }
 
 const MAX_ATTACHMENTS_BYTES = 15 * 1024 * 1024;
@@ -138,9 +142,13 @@ export function registerWebmailRoutes(app: FastifyInstance, deps: WebmailRouteDe
 
   /** Step 1: send a code to the mailbox's recovery email. Same answer whether or not it exists. */
   app.post('/v1/webmail/password/forgot', async (req) => {
+    const body = z.object({ address: addressSchema }).parse(req.body);
+    const box = await deps.mailStore.findMailboxByAddress(body.address);
+    if (box && (box.status !== 'ACTIVE' || box.suspendedByBilling)) {
+      throw new ProblemError(403, 'MAILBOX_SUSPENDED', MAILBOX_SUSPENDED_MESSAGE);
+    }
     const reset = deps.passwordReset;
     if (!reset) throw new ProblemError(503, 'RESET_UNAVAILABLE', 'Password reset is not available. Ask your account owner.');
-    const body = z.object({ address: addressSchema }).parse(req.body);
     const code = await reset.request(body.address);
     // Local development has no outgoing email: hand the code back so the flow can be tested.
     return { ok: true, ...(!deps.isProd && code ? { devCode: code } : {}) };
@@ -170,11 +178,7 @@ export function registerWebmailRoutes(app: FastifyInstance, deps: WebmailRouteDe
     const mailbox = await deps.mailStore.findMailboxByAddress(body.address);
     if (requireKnown && !mailbox) throw generic;
     if (mailbox && (mailbox.status !== 'ACTIVE' || mailbox.suspendedByBilling)) {
-      throw new ProblemError(
-        403,
-        'MAILBOX_SUSPENDED',
-        'This mailbox is suspended. The account owner can restore it from the Email section of Zoiko Domains.',
-      );
+      throw new ProblemError(403, 'MAILBOX_SUSPENDED', MAILBOX_SUSPENDED_MESSAGE);
     }
     try {
       await deps.connector.verify({ address: body.address, password: body.password });
@@ -184,11 +188,106 @@ export function registerWebmailRoutes(app: FastifyInstance, deps: WebmailRouteDe
       throw err;
     }
     const displayName = mailbox?.displayName ?? '';
+    // Two-factor turned on: the password was right, now the code (session starts in /login/2fa).
+    if (deps.twoFactor && deps.loginChallenges && (await deps.twoFactor.isEnabled(body.address))) {
+      const challenge = deps.loginChallenges.create({ address: body.address, password: body.password, displayName });
+      return { requiresTwoFactor: true, challenge };
+    }
     if (mailbox) await remember(body.address, body.password);
     // Signing in again to an account already in this browser replaces its old session.
     startSession(req, reply, body.address, body.password, displayName);
     return { address: body.address, displayName };
   });
+
+  /** Second step of a direct sign-in: authenticator code or a backup code. */
+  app.post('/v1/webmail/login/2fa', async (req, reply) => {
+    const body = z.object({ challenge: z.string().trim().min(10).max(100), code: z.string().trim().min(6).max(20) }).parse(req.body);
+    if (!deps.twoFactor || !deps.loginChallenges) throw new ProblemError(404, 'NOT_FOUND', 'Not found');
+    const pending = deps.loginChallenges.take(body.challenge);
+    if (!pending) {
+      throw new ProblemError(401, 'TWO_FACTOR_EXPIRED', 'This sign-in has expired. Enter your email and password again.');
+    }
+    if (!(await deps.twoFactor.verify(pending.address, body.code))) {
+      throw new ProblemError(401, 'INVALID_TWO_FACTOR_CODE', 'That code is not correct. Try the current code from your authenticator app.');
+    }
+    deps.loginChallenges.finish(body.challenge);
+    const mailbox = await deps.mailStore.findMailboxByAddress(pending.address);
+    if (mailbox && (mailbox.status !== 'ACTIVE' || mailbox.suspendedByBilling)) {
+      throw new ProblemError(403, 'MAILBOX_SUSPENDED', MAILBOX_SUSPENDED_MESSAGE);
+    }
+    if (mailbox) await remember(pending.address, pending.password);
+    startSession(req, reply, pending.address, pending.password, pending.displayName);
+    return { address: pending.address, displayName: pending.displayName };
+  });
+
+  // ---- Two-factor settings (inside webmail, for the signed-in mailbox) ----
+  const requireTwoFactor = () => {
+    if (!deps.twoFactor) throw new ProblemError(503, 'TWO_FACTOR_UNAVAILABLE', 'Two-factor authentication is not available.');
+    return deps.twoFactor;
+  };
+  const codeSchema = z.string().trim().min(6).max(20);
+
+  app.get('/v1/webmail/2fa', async (req) => {
+    const s = session(req);
+    return requireTwoFactor().status(s.address);
+  });
+
+  app.post('/v1/webmail/2fa/setup', async (req) => {
+    const s = session(req);
+    const tf = requireTwoFactor();
+    if (await tf.isEnabled(s.address)) throw new ProblemError(409, 'TWO_FACTOR_ALREADY_ON', 'Two-factor authentication is already on.');
+    return tf.setup(s.address);
+  });
+
+  app.post('/v1/webmail/2fa/enable', async (req) => {
+    const s = session(req);
+    const body = z.object({ secret: z.string().trim().min(16).max(64), code: z.string().trim().length(6) }).parse(req.body);
+    const tf = requireTwoFactor();
+    if (await tf.isEnabled(s.address)) throw new ProblemError(409, 'TWO_FACTOR_ALREADY_ON', 'Two-factor authentication is already on.');
+    const backupCodes = await tf.enable(s.address, body.secret, body.code);
+    if (!backupCodes) {
+      throw new ProblemError(400, 'INVALID_TWO_FACTOR_CODE', 'The code did not match. Check the time on your phone and try the newest code.');
+    }
+    await twoFactorEvent(s.address, 'MAILBOX_2FA_ENABLED');
+    return { enabled: true, backupCodes };
+  });
+
+  app.post('/v1/webmail/2fa/disable', async (req) => {
+    const s = session(req);
+    const body = z.object({ password: z.string().min(1).max(256), code: codeSchema }).parse(req.body);
+    const tf = requireTwoFactor();
+    try {
+      await deps.connector.verify({ address: s.address, password: body.password });
+    } catch (err) {
+      if (err instanceof WebmailAuthError) throw new ProblemError(400, 'CURRENT_PASSWORD_WRONG', 'Your password is not correct.');
+      if (err instanceof WebmailUnavailableError) throw new ProblemError(503, 'MAIL_SERVER_UNAVAILABLE', err.message);
+      throw err;
+    }
+    if (!(await tf.verify(s.address, body.code))) {
+      throw new ProblemError(400, 'INVALID_TWO_FACTOR_CODE', 'That code is not correct.');
+    }
+    await tf.disable(s.address);
+    await twoFactorEvent(s.address, 'MAILBOX_2FA_DISABLED');
+    return { enabled: false };
+  });
+
+  app.post('/v1/webmail/2fa/backup-codes', async (req) => {
+    const s = session(req);
+    const body = z.object({ code: codeSchema }).parse(req.body);
+    const tf = requireTwoFactor();
+    if (!(await tf.verify(s.address, body.code))) throw new ProblemError(400, 'INVALID_TWO_FACTOR_CODE', 'That code is not correct.');
+    const backupCodes = await tf.regenerateBackupCodes(s.address);
+    if (!backupCodes) throw new ProblemError(409, 'TWO_FACTOR_OFF', 'Two-factor authentication is not on.');
+    return { backupCodes };
+  });
+
+  async function twoFactorEvent(address: string, action: string) {
+    const box = await deps.mailStore.findMailboxByAddress(address);
+    if (!box) return;
+    await deps.mailStore
+      .recordEvent({ tenantId: box.tenantId, actorUserId: null, action, target: address, detail: { via: 'webmail' } })
+      .catch(() => undefined);
+  }
 
   /** One-click sign-in: a ticket from "Open webmail" in Zoiko Domains, no mailbox password typed. */
   app.post('/v1/webmail/sso', async (req, reply) => {
@@ -199,7 +298,7 @@ export function registerWebmailRoutes(app: FastifyInstance, deps: WebmailRouteDe
     }
     const mailbox = await deps.mailStore.findMailboxByAddress(address);
     if (!mailbox || mailbox.status !== 'ACTIVE' || mailbox.suspendedByBilling) {
-      throw new ProblemError(403, 'MAILBOX_SUSPENDED', 'This mailbox is suspended. The account owner can restore it from Zoiko Domains.');
+      throw new ProblemError(403, 'MAILBOX_SUSPENDED', MAILBOX_SUSPENDED_MESSAGE);
     }
     const needPassword = new ProblemError(409, 'WEBMAIL_PASSWORD_NEEDED', `Enter the password for ${address} once; next time it opens directly.`);
     const password = await deps.vault.load(address);
@@ -228,7 +327,7 @@ export function registerWebmailRoutes(app: FastifyInstance, deps: WebmailRouteDe
     }
     const mailbox = await deps.mailStore.findMailboxByAddress(s.address);
     if (!mailbox?.providerRef || mailbox.status !== 'ACTIVE' || mailbox.suspendedByBilling) {
-      throw new ProblemError(403, 'MAILBOX_SUSPENDED', 'This mailbox cannot be changed right now.');
+      throw new ProblemError(403, 'MAILBOX_SUSPENDED', MAILBOX_SUSPENDED_MESSAGE);
     }
     try {
       await deps.connector.verify({ address: s.address, password: body.current });

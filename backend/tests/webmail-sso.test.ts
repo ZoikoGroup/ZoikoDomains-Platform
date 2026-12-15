@@ -86,7 +86,7 @@ async function setup() {
     const set = ([] as string[]).concat(res.headers['set-cookie'] as string[]);
     return set.map((c) => c.split(';')[0]).join('; ');
   };
-  return { app, vault, tickets, sessions, cookieOf, serverPassword: () => serverPassword };
+  return { app, vault, tickets, sessions, mailStore, cookieOf, serverPassword: () => serverPassword };
 }
 
 describe('one-click webmail and change password', () => {
@@ -143,5 +143,23 @@ describe('one-click webmail and change password', () => {
     // One-click still works with the new password.
     res = await t.app.inject({ method: 'POST', url: '/v1/webmail/sso', payload: { ticket: t.tickets.issue(ADDRESS) } });
     expect(res.statusCode).toBe(200);
+  });
+});
+
+describe('suspended mailboxes', () => {
+  it('tell the user to contact their domain admin on sign-in, one-click and forgotten password', async () => {
+    const t = await setup();
+    await t.app.inject({ method: 'POST', url: '/v1/webmail/login', payload: { address: ADDRESS, password: 'Old-pass-123' } });
+    const [box] = await t.mailStore.listMailboxes('t1');
+    await t.mailStore.updateMailbox('t1', box!.mailboxId, { status: 'SUSPENDED' });
+
+    const expectSuspended = (res: { statusCode: number; json: () => { title: string; detail: string } }) => {
+      expect(res.statusCode).toBe(403);
+      expect(res.json().title).toBe('MAILBOX_SUSPENDED');
+      expect(res.json().detail).toMatch(/Contact your domain admin/);
+    };
+    expectSuspended(await t.app.inject({ method: 'POST', url: '/v1/webmail/login', payload: { address: ADDRESS, password: 'Old-pass-123' } }));
+    expectSuspended(await t.app.inject({ method: 'POST', url: '/v1/webmail/sso', payload: { ticket: t.tickets.issue(ADDRESS) } }));
+    expectSuspended(await t.app.inject({ method: 'POST', url: '/v1/webmail/password/forgot', payload: { address: ADDRESS } }));
   });
 });
