@@ -16,6 +16,14 @@ export class MailHostError extends Error {
   }
 }
 
+export interface ExistingMailbox {
+  address: string;
+  displayName: string;
+  providerRef: string;
+  usedMb: number;
+  aliases: Array<{ address: string; providerRef: string }>;
+}
+
 export interface MailHostAdapter {
   readonly name: string;
   /** Host name customers use for webmail, IMAP and SMTP (white-labelled). */
@@ -42,6 +50,12 @@ export interface MailHostAdapter {
   setSuspended(providerRef: string, suspended: boolean): Promise<void>;
   deleteMailbox(providerRef: string): Promise<void>;
   usage(providerRef: string): Promise<{ usedMb: number }>;
+
+  /**
+   * Mailboxes (with their aliases) that already exist at the provider for a domain, e.g. created
+   * from another environment or the provider's panel. Optional: used to import them.
+   */
+  listMailboxes?(domainName: string): Promise<ExistingMailbox[]>;
 
   addAlias(mailboxRef: string, address: string): Promise<{ providerRef: string }>;
   removeAlias(providerRef: string): Promise<void>;

@@ -179,7 +179,10 @@ export class MailService {
     }
     const existing = await this.mail.findMailDomainByName(domainName);
     if (existing) {
-      if (existing.tenantId === actor.tenantId) return domainDto(existing, await this.mail.listMailboxes(actor.tenantId));
+      if (existing.tenantId === actor.tenantId) {
+        await this.importExistingMailboxes(actor, existing).catch(() => undefined);
+        return domainDto(existing, await this.mail.listMailboxes(actor.tenantId));
+      }
       throw new ProblemError(409, 'MAIL_DOMAIN_TAKEN', 'Email for this domain is already set up in another account.');
     }
 
@@ -202,7 +205,61 @@ export class MailService {
       throw err;
     }
     await this.event(actor, 'DOMAIN_ENABLED', domainName, {});
-    return domainDto(created, []);
+    // Mailboxes that already exist at the provider for this domain join this account.
+    await this.importExistingMailboxes(actor, created).catch((err: unknown) => {
+      console.warn(`[mail] importing existing mailboxes for ${domainName} failed: ${String(err)}`);
+    });
+    return domainDto(created, await this.mail.listMailboxes(actor.tenantId));
+  }
+
+  /**
+   * Add mailboxes (and their aliases) that exist at the provider for this domain but not in this
+   * account: created from another environment or the provider's panel. Nothing is changed at the
+   * provider, and addresses already used anywhere in this database are left alone.
+   */
+  async importExistingMailboxes(actor: MailActor, d: MailDomainRecord): Promise<{ imported: string[] }> {
+    if (!this.host.listMailboxes) return { imported: [] };
+    const existing = await this.callHost(() => this.host.listMailboxes!(d.domainName));
+    const imported: string[] = [];
+    for (const box of existing) {
+      const address = box.address.toLowerCase();
+      if (!address.endsWith(`@${d.domainName}`) || (await this.mail.addressInUse(address))) continue;
+      let rec: MailboxRecord;
+      try {
+        rec = await this.mail.createMailbox({
+          tenantId: actor.tenantId,
+          mailDomainId: d.mailDomainId,
+          localPart: address.slice(0, address.lastIndexOf('@')),
+          address,
+          displayName: box.displayName || address.slice(0, address.lastIndexOf('@')),
+          status: 'ACTIVE',
+          extraStorageGb: 0,
+          usedMb: box.usedMb,
+          suspendedByBilling: false,
+          providerRef: box.providerRef,
+          recoveryEmail: null,
+        });
+      } catch (err) {
+        if (err instanceof MailUniqueViolation) continue; // raced with another import/create
+        throw err;
+      }
+      for (const alias of box.aliases) {
+        if (await this.mail.addressInUse(alias.address)) continue;
+        await this.mail
+          .createAlias({ tenantId: actor.tenantId, mailboxId: rec.mailboxId, address: alias.address, providerRef: alias.providerRef })
+          .catch((err: unknown) => {
+            if (!(err instanceof MailUniqueViolation)) throw err;
+          });
+      }
+      imported.push(address);
+    }
+    if (imported.length > 0) await this.event(actor, 'MAILBOXES_IMPORTED', d.domainName, { addresses: imported });
+    return { imported };
+  }
+
+  /** "Find existing mailboxes" for a domain that already has email in this account. */
+  async importForDomain(actor: MailActor, mailDomainId: string): Promise<{ imported: string[] }> {
+    return this.importExistingMailboxes(actor, await this.requireDomain(actor.tenantId, mailDomainId));
   }
 
   async dnsRecords(tenantId: string, mailDomainId: string): Promise<MailDnsRecordDto[]> {

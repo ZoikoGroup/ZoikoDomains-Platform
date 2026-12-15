@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import type { MailDnsRecordDto } from '@zoiko/shared';
-import { MailHostError, type MailHostAdapter } from './host.js';
+import { MailHostError, type ExistingMailbox, type MailHostAdapter } from './host.js';
 
 /**
  * Openprovider Email (Mailcow-based) adapter, REST API /v1/mailcow/*.
@@ -95,11 +95,11 @@ function orderAddress(o: OpOrder): string | null {
   return n && e ? `${mb}@${n}.${e}`.toLowerCase() : null;
 }
 
-/** quota_used unit is not documented: Mailcow reports bytes; treat large values as bytes, small as MB. */
+/** quota_used is in bytes (checked on the live account: quota 16106127360 = 15 GB). */
 export function usedMbFrom(value: unknown): number {
   const n = Number(value ?? 0);
   if (!Number.isFinite(n) || n <= 0) return 0;
-  return n > 1_000_000 ? Math.round(n / (1024 * 1024)) : Math.round(n);
+  return Math.round(n / (1024 * 1024));
 }
 
 export class OpenproviderMailHost implements MailHostAdapter {
@@ -368,6 +368,32 @@ export class OpenproviderMailHost implements MailHostAdapter {
   async usage(providerRef: string) {
     const order = await this.requireOrder(providerRef);
     return { usedMb: usedMbFrom(order.quota_used) };
+  }
+
+  async listMailboxes(domainName: string): Promise<ExistingMailbox[]> {
+    const domain = domainName.trim().toLowerCase().replace(/\.$/, '');
+    const suffix = `@${domain}`;
+    const boxes = (await this.listOrders())
+      .map((o) => ({ o, address: orderAddress(o) }))
+      .filter((x): x is { o: OpOrder; address: string } => !!x.address && x.address.endsWith(suffix))
+      // Cancelled/expired subscriptions are not usable mailboxes.
+      .filter(({ o }) => !/cancel|delet|expir/i.test(`${o.status ?? ''} ${o.mailbox_status ?? ''}`));
+    if (boxes.length === 0) return [];
+    const aliases = await this.listAliases();
+    return boxes.map(({ o, address }) => ({
+      address,
+      displayName: (o.name ?? '').trim(),
+      providerRef: address,
+      usedMb: usedMbFrom(o.quota_used),
+      aliases: aliases
+        .filter((a) => (a.mailbox ?? '').toLowerCase() === address || (a.mailbox ?? '').toLowerCase() === splitAddress(address).local)
+        .map((a) => {
+          const v = (a.alias ?? '').toLowerCase();
+          const full = v.includes('@') ? v : `${v}@${domain}`;
+          return { address: full, providerRef: a.id != null ? `alias:${a.id}` : `addr:${full}` };
+        })
+        .filter((a) => a.address.endsWith(suffix) && a.address !== address),
+    }));
   }
 
   // ---------------------------------------------------------------- aliases

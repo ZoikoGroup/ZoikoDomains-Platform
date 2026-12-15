@@ -129,6 +129,12 @@ export function registerMailRoutes(app: FastifyInstance, deps: MailRouteDeps): v
     return reply.status(201).send(await mail.enableDomainWithDns(actorOf(user), body.domainName, { replaceMx }));
   });
 
+  /** Add mailboxes that already exist at the provider for this domain (nothing is changed there). */
+  app.post<{ Params: { id: string } }>('/v1/mail/domains/:id/import', async (req) => {
+    const user = await requireSession(req);
+    return mail.importForDomain(actorOf(user), idSchema.parse(req.params.id));
+  });
+
   app.post<{ Params: { id: string } }>('/v1/mail/domains/:id/dns/apply', async (req) => {
     const user = await requireSession(req);
     const body = ApplyMailDnsSchema.parse(req.body ?? {});

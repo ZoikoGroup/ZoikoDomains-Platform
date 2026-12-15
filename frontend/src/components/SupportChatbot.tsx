@@ -5,7 +5,6 @@ import { usePathname, useRouter } from 'next/navigation';
 import {
   ArrowRight,
   Check,
-  MessageCircle,
   Mic,
   MicOff,
   RotateCcw,
@@ -55,6 +54,28 @@ const WELCOME_MESSAGE: ChatMessage = {
   role: 'assistant',
   text: 'Hi! How may I help you today? Ask me anything about buying a domain, DNS setup, transfers, renewals, or billing, and I will guide you or take you straight to the right page.',
 };
+
+/** Chat bubble outline with the Zoiko Domains ":/" mark (from the favicon) inside, in the current colour. */
+function ZoikoMark({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
+      <path
+        d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth={2.1}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <svg x="7.1" y="6.5" width="10.2" height="10.9" viewBox="560 520 840 900" fill="currentColor">
+        <rect x="595" y="721" width="149" height="132" rx="22" />
+        <rect x="595" y="985" width="149" height="132" rx="22" />
+        <path d="M1046 541h75c12 0 16 7 12 18L868 1370c-6 17-9 20-24 20h-70c-12 0-16-7-12-18l264-811c6-17 9-20 20-20z" />
+        <path d="M1282 541h75c12 0 16 7 12 18l-265 811c-6 17-9 20-24 20h-70c-12 0-16-7-12-18l264-811c6-17 9-20 20-20z" />
+      </svg>
+    </svg>
+  );
+}
 
 export function SupportChatbot() {
   const pathname = usePathname() ?? '/';
@@ -344,13 +365,13 @@ export function SupportChatbot() {
         <section
           role="dialog"
           aria-label="Zoiko Domains Assistant"
-          className="flex max-h-[75vh] w-[calc(100vw-2.5rem)] flex-col overflow-hidden rounded-[16px] border border-[#e5e5e5] bg-white shadow-[0_18px_48px_rgba(0,0,0,0.16)] sm:w-[370px]"
+          className="flex h-[min(640px,calc(100vh-7rem))] w-[calc(100vw-2.5rem)] flex-col overflow-hidden rounded-[16px] border border-[#e5e5e5] bg-white shadow-[0_18px_48px_rgba(0,0,0,0.16)] sm:w-[390px]"
         >
           {/* Header */}
           <div className="flex items-center justify-between gap-3 border-b border-[#e5e5e5] bg-[#181a15] px-4 py-3 text-white">
             <div className="flex items-center gap-2.5">
               <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[#D8EC36] text-[#181a15]">
-                <MessageCircle className="h-4 w-4" strokeWidth={2.2} />
+                <ZoikoMark className="h-[18px] w-[18px]" />
               </span>
               <div>
                 <div className="text-[13.5px] font-semibold leading-tight text-white">
@@ -383,7 +404,7 @@ export function SupportChatbot() {
           </div>
 
           {/* Messages */}
-          <div ref={listRef} className="flex-1 space-y-3 overflow-y-auto bg-[#fafafa] p-3.5">
+          <div ref={listRef} className="flex-1 space-y-3 overflow-y-auto bg-white p-4">
             {messages.map((m) => (
               <div
                 key={m.id}
@@ -393,7 +414,7 @@ export function SupportChatbot() {
                   className={`max-w-[85%] rounded-[12px] px-3.5 py-2.5 text-[13px] leading-[19px] ${
                     m.role === 'user'
                       ? 'bg-[#D8EC36] font-medium text-[#181a15]'
-                      : 'border border-[#e5e5e5] bg-white text-[#171717]'
+                      : 'bg-[#f4f4f2] text-[#171717]'
                   }`}
                 >
                   <p dir="auto">{m.text}</p>
@@ -775,7 +796,7 @@ export function SupportChatbot() {
             ))}
             {sending && (
               <div className="flex items-start">
-                <div className="rounded-[12px] border border-[#e5e5e5] bg-white px-3.5 py-2 text-[12.5px] text-[#737373]">
+                <div className="rounded-[12px] bg-[#f4f4f2] px-3.5 py-2 text-[12.5px] text-[#737373]">
                   Thinking…
                 </div>
               </div>
@@ -784,7 +805,7 @@ export function SupportChatbot() {
 
           {/* Quick Suggestion Chips */}
           {suggestions.length > 0 && (
-            <div className="flex flex-wrap gap-1.5 border-t border-[#eeeeee] bg-white px-3 py-2">
+            <div className="flex flex-wrap gap-1.5 bg-white px-4 pb-2 pt-1">
               {suggestions.slice(0, 3).map((s) => (
                 <button
                   key={s}
@@ -805,7 +826,7 @@ export function SupportChatbot() {
               e.preventDefault();
               void sendMessage(input);
             }}
-            className="flex items-center gap-2 border-t border-[#e5e5e5] bg-white p-2.5"
+            className="flex items-center gap-2 border-t border-[#f0f0f0] bg-white p-3"
           >
             <input
               type="text"
@@ -881,7 +902,7 @@ export function SupportChatbot() {
             aria-expanded={false}
             className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-[#D8EC36] text-[#181a15] shadow-[0_8px_24px_rgba(24,26,21,0.22)] ring-2 ring-[#181a15]/10 transition-transform hover:scale-105 hover:bg-[#cbe028] active:scale-95 cursor-pointer"
           >
-            <MessageCircle className="h-5 w-5" strokeWidth={2.25} />
+            <ZoikoMark className="h-6 w-6" />
           </button>
         </div>
       )}

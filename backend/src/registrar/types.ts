@@ -67,6 +67,8 @@ export interface RegistrarAdapter {
     ownerHandle?: string;
     /** Keep these nameservers (the domain's current ones). Absent: the registrar's default group. */
     nameservers?: Array<{ name: string; ip?: string }>;
+    /** Registry-specific domain data (e.g. .ca legal_type). */
+    domainAdditionalData?: Record<string, unknown>;
   }): Promise<RegisterResult>;
   ensureCustomerHandle?(contact: DomainContactDto, extensionData?: ContactExtensionData[]): Promise<string>;
   deleteDomain?(name: string): Promise<void>;
