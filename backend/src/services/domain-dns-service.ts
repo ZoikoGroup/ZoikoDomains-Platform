@@ -26,6 +26,7 @@ import { isPrivacyAllowed, privacyUnavailableReason, tldOf } from '../domain/add
 import { brandedDefaultNameservers, defaultNameservers, isDefaultNameservers, presentNameservers, usesZoikoDns, OPENPROVIDER_NAMESERVERS } from '../domain/nameservers.js';
 import { recordsMissingOn, scanDomainDns, type DnsScanner } from '../domain/dns-scan.js';
 import { verifyRecords, type HostExists, type LiveLookup } from '../domain/dns-verify.js';
+import { whiteLabel } from '../domain/white-label.js';
 import type { DnsMovePreviewDto, DnsMoveResultDto, DnsVerifyResultDto, MoveDnsToZoikoInput } from '@zoiko/shared';
 
 
@@ -341,8 +342,16 @@ export class DomainDnsService {
     const records = recordId ? all.filter((r) => r.recordId === recordId) : all;
     if (recordId && records.length === 0) throw new ProblemError(404, 'RECORD_NOT_FOUND', 'DNS record not found');
     const delegationProblem = await this.delegationProblem(domain);
-    const results = await verifyRecords(domain.nameALabel, records, { delegationProblem, ...this.verifyTools });
-    return { domainName: domain.nameULabel || domain.nameALabel, delegationProblem, results, checkedAt: new Date().toISOString() };
+    const results = (await verifyRecords(domain.nameALabel, records, { delegationProblem, ...this.verifyTools })).map((r) => ({
+      ...r,
+      reason: whiteLabel(r.reason),
+    }));
+    return {
+      domainName: domain.nameULabel || domain.nameALabel,
+      delegationProblem: whiteLabel(delegationProblem),
+      results,
+      checkedAt: new Date().toISOString(),
+    };
   }
 
   /** Why records in our zone are not in use (nameservers elsewhere / not live yet); null when they are. */

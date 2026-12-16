@@ -1422,6 +1422,27 @@ export default function WebmailPage() {
   const [ssoPrompt, setSsoPrompt] = useState<{ address: string; notice: string } | null>(null);
 
   useEffect(() => {
+    // Webmail is a full-window app with its own light/dark theme (Settings): keep the portal's
+    // page zoom and dark-mode colour overrides out of it, and put them back when leaving.
+    const root = document.documentElement;
+    const hadDark = root.classList.contains('dark');
+    const prevScheme = root.style.colorScheme;
+    root.classList.remove('dark');
+    root.style.colorScheme = '';
+    root.setAttribute('data-webmail', '');
+    const keepLight = new MutationObserver(() => {
+      if (root.classList.contains('dark')) root.classList.remove('dark');
+    });
+    keepLight.observe(root, { attributes: true, attributeFilter: ['class'] });
+    return () => {
+      keepLight.disconnect();
+      root.removeAttribute('data-webmail');
+      if (hadDark) root.classList.add('dark');
+      root.style.colorScheme = prevScheme;
+    };
+  }, []);
+
+  useEffect(() => {
     // "Open webmail" from Zoiko Domains: #sso=<single-use ticket>. Remove it from the URL at once.
     const ticket = new URLSearchParams(window.location.hash.slice(1)).get('sso');
     if (ticket) {

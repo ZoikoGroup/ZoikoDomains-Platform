@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { whiteLabel } from '../domain/white-label.js';
 import type { NameserverLookup } from '../domain/current-nameservers.js';
 import { toOpenproviderPhone } from '../registrar/contact-format.js';
 import {
@@ -1389,7 +1390,7 @@ export class DomainService {
     if (op.accountId !== this.registrar.accountId) {
       return this.store.updateOperation(op.operationId, op.version, {
         state: 'REVIEW_REQUIRED',
-        reason: `Operation was sent via ${op.accountId}; current adapter is ${this.registrar.accountId}`,
+        reason: 'Sent through a different registrar connection than the one now active; needs manual review',
       });
     }
 
@@ -1468,7 +1469,7 @@ export class DomainService {
     if (op.accountId !== this.registrar.accountId) {
       return this.store.updateOperation(op.operationId, op.version, {
         state: 'REVIEW_REQUIRED',
-        reason: `Transfer was sent via ${op.accountId}; current adapter is ${this.registrar.accountId}`,
+        reason: 'Sent through a different registrar connection than the one now active; needs manual review',
       });
     }
 
@@ -1637,7 +1638,7 @@ export class DomainService {
         domainName: order.domainName,
         totalFormatted: formatMoneyMinor(order.totalMinor + (order.taxMinor ?? 0), order.currency),
         orderId: order.orderId,
-        reason: op.reason ?? 'Transfer did not complete.',
+        reason: whiteLabel(op.reason) ?? 'Transfer did not complete.',
       });
     } catch {
       // Non-blocking
@@ -1765,7 +1766,7 @@ export class DomainService {
         tenantId,
         category: 'billing',
         title: `Order not completed: ${op.nameALabel}`,
-        detail: op.reason ?? 'This domain could not be registered, so your card was not charged.',
+        detail: whiteLabel(op.reason) ?? 'This domain could not be registered, so your card was not charged.',
         targetRoute: `/billing/orders/${order.orderId}`,
         actionRequired: true,
       });
@@ -1815,7 +1816,7 @@ export class DomainService {
               to: owner.email,
               name: owner.displayName,
               domainName: op.nameALabel,
-              reason: op.reason ?? 'Domain registration was rejected; authorization hold released.',
+              reason: whiteLabel(op.reason) ?? 'Domain registration was rejected; authorization hold released.',
             });
           }
         }
