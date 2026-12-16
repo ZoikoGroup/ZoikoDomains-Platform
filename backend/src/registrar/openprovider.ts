@@ -2,6 +2,7 @@ import type { Money } from '../domain/money.js';
 import { splitStreetNumber, toOpenproviderPhone } from './contact-format.js';
 import { resolveNs, resolveSoa } from 'node:dns/promises';
 import {
+  normalizePostalCode,
   findTldPolicy,
   type DnssecDsRecordDto,
   type DomainContactDto,
@@ -688,7 +689,7 @@ export class OpenproviderAdapter implements RegistrarAdapter {
         ...splitStreetNumber(c.addressLine1),
         city: c.city,
         state: c.stateRegion || undefined,
-        zipcode: c.postalCode,
+        zipcode: normalizePostalCode(c.postalCode, c.country),
         country: c.country,
       },
     });

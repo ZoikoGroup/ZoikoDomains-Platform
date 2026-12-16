@@ -17,3 +17,12 @@ describe('white label: provider help links', () => {
     expect(out).toBe('An error has occurred.');
   });
 });
+
+describe('white label: already-branded help links', () => {
+  it('removes a help link even after a previous pass rewrote the provider name', async () => {
+    const { whiteLabel } = await import('../src/domain/white-label.js');
+    const once = whiteLabel('Error below. For more information please check https://openprovider.help/books/x Registry message: bad postcode');
+    expect(whiteLabel(once)).toBe('Error below. Registry message: bad postcode');
+    expect(whiteLabel('Error below. https://Zoiko Domains.help/books/quick-start/page/x Registry message: y')).toBe('Error below. Registry message: y');
+  });
+});
