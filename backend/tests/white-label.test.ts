@@ -9,3 +9,11 @@ describe('whiteLabel', () => {
     expect(whiteLabel(null)).toBeNull();
   });
 });
+
+describe('white label: provider help links', () => {
+  it('drops provider knowledge-base links instead of mangling them', async () => {
+    const { whiteLabel } = await import('../src/domain/white-label.js');
+    const out = whiteLabel('An error has occurred. For more information please check https://openprovider.help/books/quick-start/page/whoops');
+    expect(out).toBe('An error has occurred.');
+  });
+});
