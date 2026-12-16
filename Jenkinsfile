@@ -94,6 +94,9 @@ pipeline {
   }
 
   post {
+    always {
+      sh 'docker image prune -af --filter "until=24h" || true; docker builder prune -af --filter "until=24h" || true'
+    }
     failure { echo 'Deploy failed. On the app VM: cd /opt/zoiko && docker compose logs --tail=100' }
   }
 }
