@@ -27,3 +27,18 @@ describe('registrant contact formatting', () => {
     expect(profileGaps({ ...full, phone: '9876543210', city: '' })).toEqual(['phone country code', 'city']);
   });
 });
+
+describe('postcodes', () => {
+  it('formats UK postcodes the way Nominet requires', async () => {
+    const { normalizePostalCode: formatPostcode } = await import('@zoiko/shared');
+    expect(formatPostcode('BR29RN', 'GB')).toBe('BR2 9RN');
+    expect(formatPostcode(' sw1a1aa ', 'GB')).toBe('SW1A 1AA');
+    expect(formatPostcode('EC1A 1BB', 'GB')).toBe('EC1A 1BB');
+    expect(formatPostcode('500 001', 'IN')).toBe('500001');
+    expect(formatPostcode('1234ab', 'NL')).toBe('1234 AB');
+    expect(formatPostcode('00950', 'PL')).toBe('00-950');
+    expect(formatPostcode('k1a0b1', 'CA')).toBe('K1A 0B1');
+    expect(formatPostcode('1000001', 'JP')).toBe('100-0001');
+    expect(formatPostcode(formatPostcode('BR29RN', 'GB'), 'GB')).toBe('BR2 9RN'); // idempotent
+  });
+});

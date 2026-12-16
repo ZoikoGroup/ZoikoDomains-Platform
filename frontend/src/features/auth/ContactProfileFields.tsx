@@ -5,6 +5,8 @@ import { Check } from 'lucide-react';
 import {
   getPhoneDigitBounds,
   getPostalCodeSpec,
+  isStateRequired,
+  normalizePostalCode,
   trimPostalCodeToCountry,
 } from '@zoiko/shared';
 import { Input } from '@/components/ui/Input';
@@ -283,7 +285,7 @@ export function ContactProfileFields({
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <SearchableSelect
-          label="State / Region"
+          label={isStateRequired(value.country) ? 'State / Region' : 'State / Region (optional)'}
           value={value.stateRegion}
           options={stateOptions}
           loading={statesLoading}
@@ -327,6 +329,7 @@ export function ContactProfileFields({
             onChange((prev) => ({ ...prev, postalCode: v }));
             onClearError('postalCode');
           }}
+          onBlur={() => onChange((prev) => ({ ...prev, postalCode: normalizePostalCode(prev.postalCode, prev.country) }))}
           error={errors.postalCode}
         />
       </div>

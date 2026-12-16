@@ -59,3 +59,4 @@ export function splitStreetNumber(line: string): { street: string; number?: stri
   if (trailing) return { street: trailing[1]!, number: trailing[2]! };
   return { street: text };
 }
+

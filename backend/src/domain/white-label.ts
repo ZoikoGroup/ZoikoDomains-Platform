@@ -11,6 +11,8 @@ export function whiteLabel(text: string | null): string | null {
   if (!text) return text;
   return text
     // Provider help links and "see our knowledge base" sentences mean nothing to our customers.
-    .replace(/\s*For more information,? please (?:check|see|visit|refer to)\s+\S+/gi, '')
-    .replace(/https?:\/\/\S*(?:openprovider|registrar\.eu)\S*/gi, '').replace(NS_HOSTS, 'Zoiko DNS nameservers').replace(PROVIDERS, 'Zoiko Domains');
+    .replace(/\s*For more information,? please (?:check|see|visit|refer to)\s+(?:https?:\/\/)?(?:Zoiko Domains)?\S*/gi, '')
+    .replace(/(?:https?:\/\/)?(?:Zoiko Domains|[\w.-]*openprovider|registrar\.eu)[\w.-]*\.(?:help|eu|nl|com)\/\S*/gi, '')
+    .replace(/(?:^|\s)Domains\.help\/\S*/gi, '')
+    .replace(/ {2,}/g, ' ').replace(NS_HOSTS, 'Zoiko DNS nameservers').replace(PROVIDERS, 'Zoiko Domains');
 }

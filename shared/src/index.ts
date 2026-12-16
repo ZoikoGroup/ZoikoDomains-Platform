@@ -612,6 +612,67 @@ export function trimPostalCodeToCountry(raw: string, countryCode?: string): stri
 }
 
 /**
+ * The official written form of a postal code, as registries and couriers expect it
+ * (e.g. GB "BR29RN" -> "BR2 9RN", NL "1234AB" -> "1234 AB", PL "00950" -> "00-950").
+ * Unknown formats are returned trimmed and upper-cased. Safe to run more than once.
+ */
+export function normalizePostalCode(postalCode: string | null | undefined, countryCode?: string | null): string {
+  const cc = (countryCode ?? '').trim().toUpperCase();
+  const raw = (postalCode ?? '').trim().replace(/\s+/g, ' ').toUpperCase();
+  if (!raw) return '';
+  const compact = raw.replace(/[\s-]/g, '');
+  const split = (at: number, sep = ' ') => `${compact.slice(0, at)}${sep}${compact.slice(at)}`;
+  switch (cc) {
+    case 'GB': case 'IM': case 'JE': case 'GG':
+      if (/^(GIR0AA|[A-Z]{1,2}\d[A-Z\d]?\d[A-Z]{2})$/.test(compact)) return split(compact.length - 3);
+      break;
+    case 'CA':
+      if (/^[A-Z]\d[A-Z]\d[A-Z]\d$/.test(compact)) return split(3);
+      break;
+    case 'NL':
+      if (/^\d{4}[A-Z]{2}$/.test(compact)) return split(4);
+      break;
+    case 'IE':
+      if (/^[A-Z0-9]{3}[A-Z0-9]{4}$/.test(compact)) return split(3);
+      break;
+    case 'MT':
+      if (/^[A-Z]{3}\d{4}$/.test(compact)) return split(3);
+      break;
+    case 'SE': case 'CZ': case 'SK': case 'GR':
+      if (/^\d{5}$/.test(compact)) return split(3);
+      break;
+    case 'PL':
+      if (/^\d{5}$/.test(compact)) return split(2, '-');
+      break;
+    case 'PT':
+      if (/^\d{7}$/.test(compact)) return split(4, '-');
+      break;
+    case 'JP':
+      if (/^\d{7}$/.test(compact)) return split(3, '-');
+      break;
+    case 'BR':
+      if (/^\d{8}$/.test(compact)) return split(5, '-');
+      break;
+    case 'US':
+      if (/^\d{9}$/.test(compact)) return split(5, '-');
+      if (/^\d{5}$/.test(compact)) return compact;
+      break;
+    default:
+      if (getPostalCodeSpec(cc).numericOnly) return raw.replace(/\D/g, '');
+  }
+  return raw;
+}
+
+/**
+ * Countries whose addresses (and registries) need a state / province. Elsewhere it is optional,
+ * because many countries have no states, or none that are used in postal addresses.
+ */
+export const STATE_REQUIRED_COUNTRIES: ReadonlySet<string> = new Set(['US', 'CA', 'AU', 'IN', 'BR', 'MX', 'AR', 'MY', 'CN', 'IT', 'ES']);
+export function isStateRequired(countryCode?: string | null): boolean {
+  return STATE_REQUIRED_COUNTRIES.has((countryCode ?? '').trim().toUpperCase());
+}
+
+/**
  * Validates a postal code against the selected country's format and length rules.
  * Returns null when valid, or a user-facing error message when invalid.
  */
@@ -644,13 +705,16 @@ export const SignupProfileSchema = z
       .regex(/^[0-9\s-]+$/, 'Use digits, spaces, or hyphens only'),
     addressLine1: z.string().trim().min(3, 'Enter your street address').max(160),
     city: z.string().trim().min(1, 'Select or enter your city').max(80),
-    stateRegion: z.string().trim().min(1, 'Select or enter state or region').max(80),
+    stateRegion: z.string().trim().max(80),
     postalCode: z.string().trim().max(24),
     acceptedTerms: z.literal(true, {
       error: 'Accept the Terms of Service and Registration Agreement to continue',
     }),
   })
   .superRefine((val, ctx) => {
+    if (isStateRequired(val.country) && !val.stateRegion) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['stateRegion'], message: 'Select or enter state or region' });
+    }
     const localDigits = val.phoneNumber.replace(/\D/g, '');
     const bounds = getPhoneDigitBounds(val.phoneCountryCode ?? val.country, val.phoneDialCode);
     if (localDigits.length < bounds.min || localDigits.length > bounds.max) {
@@ -679,7 +743,9 @@ export const SignupProfileSchema = z
         message: postalError,
       });
     }
-  });
+  })
+  // Save the official written form (e.g. "BR29RN" -> "BR2 9RN") so registries accept it.
+  .transform((val) => ({ ...val, postalCode: normalizePostalCode(val.postalCode, val.country) }));
 
 export type SignupProfileInput = z.infer<typeof SignupProfileSchema>;
 
@@ -699,7 +765,7 @@ export const UpdateProfileSchema = z
       .regex(/^[0-9\s-]+$/, 'Use digits, spaces, or hyphens only'),
     addressLine1: z.string().trim().min(3, 'Enter your street address').max(160),
     city: z.string().trim().min(1, 'Select or enter your city').max(80),
-    stateRegion: z.string().trim().min(1, 'Select or enter state or region').max(80),
+    stateRegion: z.string().trim().max(80),
     postalCode: z.string().trim().max(24),
     secondaryPhone: z
       .string()
@@ -711,6 +777,9 @@ export const UpdateProfileSchema = z
     taxId: z.string().trim().max(32).optional(),
   })
   .superRefine((val, ctx) => {
+    if (isStateRequired(val.country) && !val.stateRegion) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['stateRegion'], message: 'Select or enter state or region' });
+    }
     if (val.taxId) {
       const taxIdError = validateTaxId(val.taxId, val.country);
       if (taxIdError) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['taxId'], message: taxIdError });
@@ -743,7 +812,9 @@ export const UpdateProfileSchema = z
         message: postalError,
       });
     }
-  });
+  })
+  // Save the official written form (e.g. "BR29RN" -> "BR2 9RN") so registries accept it.
+  .transform((val) => ({ ...val, postalCode: normalizePostalCode(val.postalCode, val.country) }));
 
 export type UpdateProfileInput = z.infer<typeof UpdateProfileSchema>;
 
@@ -1547,9 +1618,14 @@ export const DomainContactSchema = z.object({
   addressLine1: z.string().trim().min(2).max(160),
   city: z.string().trim().min(1).max(100),
   stateRegion: z.string().trim().max(100).optional().default(''),
-  postalCode: z.string().trim().min(2).max(24),
+  postalCode: z.string().trim().max(24).optional().default(''),
   country: z.string().trim().length(2, 'Use 2-letter ISO country code').transform((c) => c.toUpperCase()),
-});
+})
+  .superRefine((val, ctx) => {
+    const postalError = validatePostalCode(val.postalCode, val.country);
+    if (postalError) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['postalCode'], message: postalError });
+  })
+  .transform((val) => ({ ...val, postalCode: normalizePostalCode(val.postalCode, val.country) }));
 export type DomainContactDto = z.infer<typeof DomainContactSchema>;
 
 export interface DomainContactsDto {
