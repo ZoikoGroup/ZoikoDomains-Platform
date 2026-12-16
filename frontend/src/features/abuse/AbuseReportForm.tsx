@@ -1,5 +1,6 @@
 'use client';
 
+import { Select } from '@/components/ui/ListSelect';
 import React, { useState } from 'react';
 import { ABUSE_CATEGORIES, type AbuseCategory } from '@zoiko/shared';
 
@@ -86,13 +87,13 @@ export function AbuseReportForm({ defaultEmail = '', defaultName = '' }: { defau
         </label>
         <label className="text-[12.5px] font-medium text-[#404040]">
           Type of abuse *
-          <select className={fieldCls} value={category} onChange={(e) => setCategory(e.target.value as AbuseCategory)}>
+          <Select className={fieldCls} value={category} onChange={(e) => setCategory(e.target.value as AbuseCategory)}>
             {Object.entries(ABUSE_CATEGORIES).map(([k, v]) => (
               <option key={k} value={k}>
                 {v}
               </option>
             ))}
-          </select>
+          </Select>
         </label>
       </div>
       <label className="block text-[12.5px] font-medium text-[#404040]">

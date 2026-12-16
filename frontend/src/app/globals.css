@@ -61,6 +61,12 @@ body {
   animation: stepEnterBack 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
+/* Browser-drawn checkboxes and radio buttons use the brand green instead of the default blue. */
+input[type="checkbox"],
+input[type="radio"] {
+  accent-color: #65a30d;
+}
+
 .scrollbar-none {
   -ms-overflow-style: none;
   scrollbar-width: none;
@@ -126,7 +132,7 @@ body {
 }
 
 /* Site-wide Dark Mode Theme */
-html.dark {
+html.dark:not(:has([data-no-ui-zoom])) {
   --bg-canvas: #11130f;
   --bg-card: #191c16;
   --bg-raised: #22261e;
@@ -137,201 +143,201 @@ html.dark {
   --hairline-strong: rgba(255, 255, 255, 0.18);
 }
 
-html.dark body {
+html.dark:not(:has([data-no-ui-zoom])) body {
   background-color: #11130f;
   color: #f3f4f1;
 }
 
-html.dark .bg-\[\#fafafa\],
-html.dark .bg-\[\#fafafa\]\/70,
-html.dark .bg-\[\#f8f9fa\],
-html.dark .bg-\[\#f6f8f4\],
-html.dark .bg-\[\#f4f5f4\] {
+html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#fafafa\],
+html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#fafafa\]\/70,
+html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#f8f9fa\],
+html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#f6f8f4\],
+html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#f4f5f4\] {
   background-color: #11130f !important;
 }
 
-html.dark .bg-white,
-html.dark .bg-white\/95 {
+html.dark:not(:has([data-no-ui-zoom])) .bg-white,
+html.dark:not(:has([data-no-ui-zoom])) .bg-white\/95 {
   background-color: #191c16 !important;
 }
 
-html.dark .bg-\[\#f4f4f5\],
-html.dark .bg-\[\#f4f5f7\],
-html.dark .bg-\[\#f3f5f0\],
-html.dark .bg-\[\#f8fafc\],
-html.dark .bg-\[\#eceff4\] {
+html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#f4f4f5\],
+html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#f4f5f7\],
+html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#f3f5f0\],
+html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#f8fafc\],
+html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#eceff4\] {
   background-color: #22261e !important;
 }
 
-html.dark .bg-\[\#f4f9ec\],
-html.dark .bg-\[\#f1f8e6\],
-html.dark .bg-\[\#f4fbf8\],
-html.dark .bg-\[\#f7faf2\],
-html.dark .bg-\[\#f7fee7\],
-html.dark .bg-\[\#e7eedb\] {
+html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#f4f9ec\],
+html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#f1f8e6\],
+html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#f4fbf8\],
+html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#f7faf2\],
+html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#f7fee7\],
+html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#e7eedb\] {
   background-color: rgba(101, 163, 13, 0.16) !important;
 }
 
-html.dark .bg-\[\#ecfccb\],
-html.dark .bg-\[\#ecfccb\]\/70 {
+html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#ecfccb\],
+html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#ecfccb\]\/70 {
   background-color: rgba(216, 236, 54, 0.16) !important;
 }
 
-html.dark .bg-\[\#e0f2fe\] {
+html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#e0f2fe\] {
   background-color: rgba(14, 165, 233, 0.16) !important;
 }
 
-html.dark .text-\[\#0369a1\] {
+html.dark:not(:has([data-no-ui-zoom])) .text-\[\#0369a1\] {
   color: #7dd3fc !important;
 }
 
-html.dark .bg-\[\#fffbeb\],
-html.dark .bg-\[\#fefce8\],
-html.dark .bg-\[\#fef9c3\],
-html.dark .bg-\[\#fef3c7\] {
+html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#fffbeb\],
+html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#fefce8\],
+html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#fef9c3\],
+html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#fef3c7\] {
   background-color: #272213 !important;
   border-color: rgba(245, 158, 11, 0.35) !important;
   color: #fde68a !important;
 }
 
-html.dark .text-\[\#713f12\],
-html.dark .text-\[\#a16207\] {
+html.dark:not(:has([data-no-ui-zoom])) .text-\[\#713f12\],
+html.dark:not(:has([data-no-ui-zoom])) .text-\[\#a16207\] {
   color: #fde68a !important;
 }
 
-html.dark .hover\:bg-\[\#f4f4f5\]:hover,
-html.dark .hover\:bg-\[\#eeeeee\]:hover,
-html.dark .hover\:bg-\[\#fafafa\]:hover,
-html.dark .hover\:bg-\[\#f7faf2\]:hover,
-html.dark .hover\:bg-\[\#f4f9ec\]:hover,
-html.dark .hover\:bg-\[\#ecfccb\]\/40:hover {
+html.dark:not(:has([data-no-ui-zoom])) .hover\:bg-\[\#f4f4f5\]:hover,
+html.dark:not(:has([data-no-ui-zoom])) .hover\:bg-\[\#eeeeee\]:hover,
+html.dark:not(:has([data-no-ui-zoom])) .hover\:bg-\[\#fafafa\]:hover,
+html.dark:not(:has([data-no-ui-zoom])) .hover\:bg-\[\#f7faf2\]:hover,
+html.dark:not(:has([data-no-ui-zoom])) .hover\:bg-\[\#f4f9ec\]:hover,
+html.dark:not(:has([data-no-ui-zoom])) .hover\:bg-\[\#ecfccb\]\/40:hover {
   background-color: #282d23 !important;
 }
 
-html.dark .text-\[\#171717\],
-html.dark .text-\[\#181a15\],
-html.dark .text-\[\#0e1a12\],
-html.dark .text-\[\#1e2a21\],
-html.dark .text-\[\#252820\],
-html.dark .text-\[\#334155\] {
+html.dark:not(:has([data-no-ui-zoom])) .text-\[\#171717\],
+html.dark:not(:has([data-no-ui-zoom])) .text-\[\#181a15\],
+html.dark:not(:has([data-no-ui-zoom])) .text-\[\#0e1a12\],
+html.dark:not(:has([data-no-ui-zoom])) .text-\[\#1e2a21\],
+html.dark:not(:has([data-no-ui-zoom])) .text-\[\#252820\],
+html.dark:not(:has([data-no-ui-zoom])) .text-\[\#334155\] {
   color: #f3f4f1 !important;
 }
 
-html.dark .bg-\[\#D8EC36\],
-html.dark .bg-\[\#D8EC36\] *,
-html.dark .bg-\[\#cff104\],
-html.dark .bg-\[\#cff104\] * {
+html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#D8EC36\],
+html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#D8EC36\] *,
+html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#cff104\],
+html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#cff104\] * {
   color: #181a15 !important;
 }
 
-html.dark .text-\[\#525252\],
-html.dark .text-\[\#404040\],
-html.dark .text-\[\#4b564d\],
-html.dark .text-\[\#3c4a3f\],
-html.dark .text-\[\#525866\] {
+html.dark:not(:has([data-no-ui-zoom])) .text-\[\#525252\],
+html.dark:not(:has([data-no-ui-zoom])) .text-\[\#404040\],
+html.dark:not(:has([data-no-ui-zoom])) .text-\[\#4b564d\],
+html.dark:not(:has([data-no-ui-zoom])) .text-\[\#3c4a3f\],
+html.dark:not(:has([data-no-ui-zoom])) .text-\[\#525866\] {
   color: #b6bcb0 !important;
 }
 
-html.dark .text-\[\#737373\],
-html.dark .text-\[\#6b7280\],
-html.dark .text-\[\#9aa39b\] {
+html.dark:not(:has([data-no-ui-zoom])) .text-\[\#737373\],
+html.dark:not(:has([data-no-ui-zoom])) .text-\[\#6b7280\],
+html.dark:not(:has([data-no-ui-zoom])) .text-\[\#9aa39b\] {
   color: #8b9185 !important;
 }
 
-html.dark .text-\[\#4d7c0f\],
-html.dark .text-\[\#2f6b12\],
-html.dark .text-\[\#22301f\],
-html.dark .text-\[\#3f6212\] {
+html.dark:not(:has([data-no-ui-zoom])) .text-\[\#4d7c0f\],
+html.dark:not(:has([data-no-ui-zoom])) .text-\[\#2f6b12\],
+html.dark:not(:has([data-no-ui-zoom])) .text-\[\#22301f\],
+html.dark:not(:has([data-no-ui-zoom])) .text-\[\#3f6212\] {
   color: #bfe64a !important;
 }
 
-html.dark .text-\[\#dc2626\] {
+html.dark:not(:has([data-no-ui-zoom])) .text-\[\#dc2626\] {
   color: #f87171 !important;
 }
 
-html.dark .bg-\[\#dc2626\]\/\[0\.05\] {
+html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#dc2626\]\/\[0\.05\] {
   background-color: rgba(220, 38, 38, 0.14) !important;
 }
 
-html.dark .bg-\[\#e6eae3\],
-html.dark .bg-\[\#cdd3c8\] {
+html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#e6eae3\],
+html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#cdd3c8\] {
   background-color: #2c3127 !important;
 }
 
-html.dark .border-\[\#e5e5e5\],
-html.dark .border-\[\#eeeeee\],
-html.dark .border-\[\#e6eae3\],
-html.dark .border-\[\#d4d4d4\],
-html.dark .border-\[\#d4d4d8\],
-html.dark .border-\[\#d5dad2\],
-html.dark .border-\[\#d9e8c5\],
-html.dark .border-\[\#f0f0f0\],
-html.dark .border-\[\#f4f4f5\] {
+html.dark:not(:has([data-no-ui-zoom])) .border-\[\#e5e5e5\],
+html.dark:not(:has([data-no-ui-zoom])) .border-\[\#eeeeee\],
+html.dark:not(:has([data-no-ui-zoom])) .border-\[\#e6eae3\],
+html.dark:not(:has([data-no-ui-zoom])) .border-\[\#d4d4d4\],
+html.dark:not(:has([data-no-ui-zoom])) .border-\[\#d4d4d8\],
+html.dark:not(:has([data-no-ui-zoom])) .border-\[\#d5dad2\],
+html.dark:not(:has([data-no-ui-zoom])) .border-\[\#d9e8c5\],
+html.dark:not(:has([data-no-ui-zoom])) .border-\[\#f0f0f0\],
+html.dark:not(:has([data-no-ui-zoom])) .border-\[\#f4f4f5\] {
   border-color: #2c3127 !important;
 }
 
-html.dark .divide-\[\#e5e5e5\] > :not(:last-child),
-html.dark .divide-\[\#eeeeee\] > :not(:last-child),
-html.dark .divide-\[\#d5dad2\] > :not(:last-child),
-html.dark .divide-\[\#f4f4f5\] > :not(:last-child),
-html.dark .divide-\[\#f0f0f0\] > :not(:last-child) {
+html.dark:not(:has([data-no-ui-zoom])) .divide-\[\#e5e5e5\] > :not(:last-child),
+html.dark:not(:has([data-no-ui-zoom])) .divide-\[\#eeeeee\] > :not(:last-child),
+html.dark:not(:has([data-no-ui-zoom])) .divide-\[\#d5dad2\] > :not(:last-child),
+html.dark:not(:has([data-no-ui-zoom])) .divide-\[\#f4f4f5\] > :not(:last-child),
+html.dark:not(:has([data-no-ui-zoom])) .divide-\[\#f0f0f0\] > :not(:last-child) {
   border-color: #2c3127 !important;
 }
 
-html.dark input,
-html.dark select,
-html.dark textarea {
+html.dark:not(:has([data-no-ui-zoom])) input,
+html.dark:not(:has([data-no-ui-zoom])) select,
+html.dark:not(:has([data-no-ui-zoom])) textarea {
   background-color: #141711 !important;
   color: #f3f4f1 !important;
   border-color: #343a2e !important;
 }
 
-html.dark input::placeholder,
-html.dark textarea::placeholder {
+html.dark:not(:has([data-no-ui-zoom])) input::placeholder,
+html.dark:not(:has([data-no-ui-zoom])) textarea::placeholder {
   color: #7c8276 !important;
 }
 
-html.dark .zoiko-brand-light {
+html.dark:not(:has([data-no-ui-zoom])) .zoiko-brand-light {
   display: none !important;
 }
 
-html.dark .zoiko-brand-dark {
+html.dark:not(:has([data-no-ui-zoom])) .zoiko-brand-dark {
   display: inline-flex !important;
 }
 
 /* Keep AuthCard consistently light with readable contrast even in dark mode */
-html.dark .zoiko-auth-light-card .bg-\[\#f8f9fa\] {
+html.dark:not(:has([data-no-ui-zoom])) .zoiko-auth-light-card .bg-\[\#f8f9fa\] {
   background-color: #f8f9fa !important;
 }
 
-html.dark .zoiko-auth-light-card .bg-\[\#f8f9fa\]:hover {
+html.dark:not(:has([data-no-ui-zoom])) .zoiko-auth-light-card .bg-\[\#f8f9fa\]:hover {
   background-color: #eff1f4 !important;
 }
 
-html.dark .zoiko-auth-light-card .bg-white {
+html.dark:not(:has([data-no-ui-zoom])) .zoiko-auth-light-card .bg-white {
   background-color: #ffffff !important;
 }
 
-html.dark .zoiko-auth-light-card .text-\[\#171717\],
-html.dark .zoiko-auth-light-card label {
+html.dark:not(:has([data-no-ui-zoom])) .zoiko-auth-light-card .text-\[\#171717\],
+html.dark:not(:has([data-no-ui-zoom])) .zoiko-auth-light-card label {
   color: #17203a !important;
 }
 
-html.dark .zoiko-auth-light-card .text-\[\#737373\],
-html.dark .zoiko-auth-light-card .text-\[\#525252\] {
+html.dark:not(:has([data-no-ui-zoom])) .zoiko-auth-light-card .text-\[\#737373\],
+html.dark:not(:has([data-no-ui-zoom])) .zoiko-auth-light-card .text-\[\#525252\] {
   color: #5a6474 !important;
 }
 
-html.dark .zoiko-auth-light-card input,
-html.dark .zoiko-auth-light-card select,
-html.dark .zoiko-auth-light-card textarea {
+html.dark:not(:has([data-no-ui-zoom])) .zoiko-auth-light-card input,
+html.dark:not(:has([data-no-ui-zoom])) .zoiko-auth-light-card select,
+html.dark:not(:has([data-no-ui-zoom])) .zoiko-auth-light-card textarea {
   background-color: #f7f8f9 !important;
   color: #17203a !important;
   border-color: #d7dbe0 !important;
 }
 
-html.dark .zoiko-auth-light-card input::placeholder,
-html.dark .zoiko-auth-light-card textarea::placeholder {
+html.dark:not(:has([data-no-ui-zoom])) .zoiko-auth-light-card input::placeholder,
+html.dark:not(:has([data-no-ui-zoom])) .zoiko-auth-light-card textarea::placeholder {
   color: #8a93a0 !important;
 }
 
@@ -342,17 +348,14 @@ html.dark .zoiko-auth-light-card textarea::placeholder {
  */
 :root {
   --ui-zoom: 1;
+  --ui-zoom-target: 1;
 }
 
-@media (min-width: 1100px) {
-  :root {
-    --ui-zoom: 1.1;
-  }
-}
-
+/* Wide screens (1400px and up, as the browser reports it) get 125%; smaller ones stay at 100%. */
 @media (min-width: 1400px) {
   :root {
     --ui-zoom: 1.25;
+    --ui-zoom-target: 1.25;
   }
 }
 
@@ -372,7 +375,20 @@ html {
   width: calc(100vw / var(--ui-zoom));
 }
 
+.max-h-\[90vh\] {
+  max-height: calc(90vh / var(--ui-zoom));
+}
+
+.max-h-\[85vh\] {
+  max-height: calc(85vh / var(--ui-zoom));
+}
+
 /* Sign-in / sign-up screens are full-viewport layouts designed at 100%: never scaled. */
+/* Pages that keep the normal size (no zoom) but still support dark mode, e.g. the public docs. */
+html:has([data-ui-zoom-off]) {
+  --ui-zoom: 1;
+}
+
 html:has([data-no-ui-zoom]) {
   --ui-zoom: 1;
 }
@@ -380,4 +396,36 @@ html:has([data-no-ui-zoom]) {
 /* Webmail fills the window like a desktop mail app (fixed panels, full-height compose): never scaled. */
 html[data-webmail] {
   --ui-zoom: 1;
+}
+
+/* The chatbot keeps the same on-screen size everywhere, even on pages that opt out of the page zoom. */
+html:has([data-ui-zoom-off]) .zoiko-chatbot-root {
+  --ui-zoom: var(--ui-zoom-target);
+  zoom: var(--ui-zoom-target);
+}
+
+/* Keep browser-drawn parts (autofill, checkboxes, scrollbars) light on these screens even in dark mode. */
+html:has([data-no-ui-zoom]) {
+  color-scheme: light !important;
+}
+
+html:has([data-no-ui-zoom]) input:-webkit-autofill,
+html:has([data-no-ui-zoom]) input:-webkit-autofill:hover,
+html:has([data-no-ui-zoom]) input:-webkit-autofill:focus {
+  -webkit-text-fill-color: #171717;
+  -webkit-box-shadow: 0 0 0 1000px #ffffff inset;
+  caret-color: #171717;
+}
+
+/* Custom checkboxes: keep the box visible in dark mode (unchecked outline, checked fill). */
+html.dark:not(:has([data-no-ui-zoom])) input.peer.sr-only[type="checkbox"]:not(:checked) + span {
+  border-color: #8a9180 !important;
+  background-color: #0f110c !important;
+}
+html.dark:not(:has([data-no-ui-zoom])) input.peer.sr-only[type="checkbox"]:checked + span {
+  border-color: #65a30d !important;
+  background-color: #65a30d !important;
+}
+html.dark:not(:has([data-no-ui-zoom])) input.peer.sr-only[type="checkbox"]:focus-visible + span {
+  box-shadow: 0 0 0 2px rgba(216, 236, 54, 0.5);
 }

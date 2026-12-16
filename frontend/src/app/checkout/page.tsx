@@ -26,7 +26,7 @@ import { PurchaseStepper } from '@/features/dashboard/PurchaseStepper';
 import { RequirementsBadge } from '@/features/dashboard/RequirementsBadge';
 import { PortalShell, usePortal } from '@/features/portal/PortalShell';
 import { clearCartDomains, getCartEmail, getCartItems, setCartEmail, updateCartItem, type CartEmailSelection } from '@/lib/cart-store';
-import { CartEmailSummaryLine } from '@/features/addons/ZoikoMailComingSoon';
+import { CartEmailSummaryLine, loadMailPlans } from '@/features/addons/ZoikoMailComingSoon';
 import { mailApi } from '@/lib/mail-api';
 import {
   checkoutBatch,
@@ -201,6 +201,10 @@ function MultiCheckoutInner() {
     const names = new Set(quotes.map((q) => q.domainName.toLowerCase()));
     setCartEmailState(sel && names.has(sel.domainName.toLowerCase()) ? sel : null);
   }, [quotes]);
+  const [mailPlans, setMailPlans] = useState<import('@zoiko/shared').MailPlanDto[]>([]);
+  useEffect(() => {
+    void loadMailPlans().then(setMailPlans);
+  }, []);
   // Email renews on the card, so it must be saved for later charges.
   const saveCard = anyAutoRenew || Boolean(cartEmail);
 
@@ -460,12 +464,22 @@ function MultiCheckoutInner() {
 
   const mm = String(Math.floor(secondsLeft / 60)).padStart(2, '0');
   const ss = String(secondsLeft % 60).padStart(2, '0');
-  const effectiveTotals = taxSummary
+  const effectiveTotals: Array<{ currency: string; totalMinor: number }> = (taxSummary
     ? [{ currency: taxSummary.currency, totalMinor: taxSummary.totalMinor }]
     : appliedCoupon
       ? [{ currency: appliedCoupon.currency, totalMinor: appliedCoupon.finalTotalMinor }]
-      : totalsByCurrency;
+      : totalsByCurrency).map((t) => ({ ...t }));
   const showTax = taxSummary?.mode === 'stripe';
+  const formattedDomainsTotal = effectiveTotals
+    .map((t) => formatDisplayMoneyMinor(t.totalMinor, t.currency, displayCurrency))
+    .join(' + ');
+  const mailPlan = cartEmail ? mailPlans.find((p) => p.code === cartEmail.planCode) : undefined;
+  const mailMinor = cartEmail && mailPlan ? (cartEmail.interval === 'YEAR' ? mailPlan.priceYearMinor : mailPlan.priceMonthMinor) * cartEmail.seats : 0;
+  if (mailPlan && mailMinor > 0) {
+    const i = effectiveTotals.findIndex((t) => t.currency === mailPlan.currency);
+    if (i >= 0) effectiveTotals[i] = { ...effectiveTotals[i]!, totalMinor: effectiveTotals[i]!.totalMinor + mailMinor };
+    else effectiveTotals.push({ currency: mailPlan.currency, totalMinor: mailMinor });
+  }
   const formattedBilledTotal = effectiveTotals
     .map((t) => formatMoneyMinor(t.totalMinor, t.currency))
     .join(' + ');
@@ -860,7 +874,23 @@ function MultiCheckoutInner() {
             </div>
           )}
 
-          <CartEmailSummaryLine domainNames={quotes.map((q) => q.domainName)} />
+          <CartEmailSummaryLine domainNames={quotes.map((q) => q.domainName)} displayCurrency={displayCurrency} />
+
+          {mailPlan && mailMinor > 0 && cartEmail && (
+            <div className="mt-4 space-y-1.5 border-t border-[#e5e5e5] pt-3 text-[13px] text-[#525252]">
+              <div className="text-[12px] font-semibold uppercase tracking-wide text-[#737373]">Price breakdown</div>
+              <div className="flex justify-between gap-3">
+                <span>Domain{quotes.length === 1 ? '' : 's'} ({quotes.length} item{quotes.length === 1 ? '' : 's'}{showTax ? ', incl. tax' : ''})</span>
+                <span className="font-mono tabular-nums">{formattedDomainsTotal}</span>
+              </div>
+              <div className="flex justify-between gap-3">
+                <span>
+                  {mailPlan.name}: {cartEmail.seats} mailbox{cartEmail.seats === 1 ? '' : 'es'} ({cartEmail.interval === 'YEAR' ? 'yearly' : 'monthly'}, + tax)
+                </span>
+                <span className="font-mono tabular-nums">{formatDisplayMoneyMinor(mailMinor, mailPlan.currency, displayCurrency)}</span>
+              </div>
+            </div>
+          )}
 
           <div className="mt-4 flex items-baseline justify-between gap-3 border-t border-[#e5e5e5] pt-4">
             <span className="text-[16px] font-semibold text-[#171717]">Total due today</span>

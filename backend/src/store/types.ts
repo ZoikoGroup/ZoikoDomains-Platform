@@ -159,6 +159,10 @@ export interface StoredUser extends AuthUser {
   stripeCustomerId?: string | null;
   registrarContactHandle?: string | null;
   totpSecret?: string | null;
+  /** Set while an admin has suspended the account (sign-in and sessions are blocked). */
+  suspendedAt?: string | null;
+  suspendedReason?: string | null;
+  suspendedBy?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -392,6 +396,15 @@ export interface EmailOutboxItem {
   lastError: string | null;
 }
 
+/** Internal admin note about a customer. */
+export interface AdminCustomerNote {
+  noteId: string;
+  userId: string;
+  authorEmail: string;
+  note: string;
+  createdAt: string;
+}
+
 export interface Store {
   ensureAccount(acc: RegistrarAccountRecord): Promise<void>;
   findOperationByKey(tenantId: string, key: string): Promise<Operation | null>;
@@ -560,6 +573,11 @@ export interface Store {
   revokeSessionByTokenHash(tokenHash: string): Promise<void>;
   revokeUserSessionById(userId: string, sessionId: string): Promise<boolean>;
   revokeAllUserSessions(userId: string, exceptTokenHash?: string): Promise<void>;
+  /** All administrator accounts (newest first). */
+  listAdminUsers(): Promise<StoredUser[]>;
+  setAdminRole(userId: string, adminRole: 'super_admin' | 'support' | 'finance'): Promise<StoredUser>;
+  /** Suspends (reason + admin) or reactivates (null) an account. Suspension also ends every session. */
+  setUserSuspension(userId: string, suspension: { reason: string; by: string } | null): Promise<StoredUser>;
   createOtpChallenge(input: {
     email: string;
     purpose: 'signup_verify' | 'password_reset' | 'step_up';
@@ -664,8 +682,12 @@ export interface Store {
   listAllOrders(limit?: number): Promise<OrderDto[]>;
   findOrderByIdAdmin(orderId: string): Promise<OrderDto | null>;
   listAllDomains(limit?: number): Promise<DomainRecord[]>;
+  /** Admin lookup: matches name, email, username, customer id, tenant id or phone number (digits, any format). */
+  searchCustomers(query: string, limit?: number): Promise<AuthUser[]>;
   listAllCustomers(limit?: number): Promise<AuthUser[]>;
   countAdmins(): Promise<number>;
+  addAdminCustomerNote(input: { userId: string; authorUserId: string; authorEmail: string; note: string }): Promise<AdminCustomerNote>;
+  listAdminCustomerNotes(userId: string, limit?: number): Promise<AdminCustomerNote[]>;
   getOperationById(operationId: string): Promise<Operation | null>;
   /** A registration or transfer for this name that has not finished yet (any workspace). */
   findOpenOperationByName(aLabel: string): Promise<Operation | null>;
@@ -732,6 +754,11 @@ export interface Store {
   ): Promise<SupportTicketDto>;
   listSupportTickets(userId: string): Promise<SupportTicketDto[]>;
   listAllSupportTickets(limit?: number): Promise<SupportTicketDto[]>;
+  /** Adds a support reply to the ticket's activity log (moves an OPEN ticket to IN_PROGRESS). */
+  addSupportTicketReply(
+    ticketId: string,
+    message: string,
+  ): Promise<(SupportTicketDto & { tenantId: string; userId: string }) | null>;
   updateSupportTicketStatus(
     ticketId: string,
     status: SupportTicketDto['status'],
@@ -777,7 +804,7 @@ export interface Store {
       feedback?: 'up' | 'down';
     }>,
   ): Promise<void>;
-  updateChatbotFeedback(userId: string, messageId: string, feedback: 'up' | 'down'): Promise<void>;
+  updateChatbotFeedback(userId: string, messageId: string, feedback: 'up' | 'down' | null): Promise<void>;
   clearChatbotMessages(userId: string): Promise<void>;
 }
 

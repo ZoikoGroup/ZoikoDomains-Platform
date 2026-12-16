@@ -1,9 +1,10 @@
 'use client';
 
+import { Select } from '@/components/ui/ListSelect';
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { Check, Mail } from 'lucide-react';
-import { formatMoneyMinor, type MailPlanDto } from '@zoiko/shared';
+import { formatDisplayMoneyMinor, formatMoneyMinor, type MailPlanDto } from '@zoiko/shared';
 import { getCartEmail, setCartEmail, subscribeCart, type CartEmailSelection } from '@/lib/cart-store';
 import { mailApi } from '@/lib/mail-api';
 
@@ -132,7 +133,7 @@ export function ZoikoMailComingSoon({
                   className="h-7 w-16 rounded-[6px] border border-[#d4d4d4] bg-white px-2 text-[12.5px]"
                 />
               </label>
-              <select
+              <Select
                 value={mine.interval}
                 onChange={(e) => setCartEmail({ ...mine, interval: e.target.value as 'MONTH' | 'YEAR' })}
                 className="h-7 rounded-[6px] border border-[#d4d4d4] bg-white px-2 text-[12.5px]"
@@ -140,9 +141,9 @@ export function ZoikoMailComingSoon({
               >
                 <option value="YEAR">Yearly</option>
                 <option value="MONTH">Monthly</option>
-              </select>
+              </Select>
               {plans.length > 1 && (
-                <select
+                <Select
                   value={mine.planCode}
                   onChange={(e) => setCartEmail({ ...mine, planCode: e.target.value })}
                   className="h-7 rounded-[6px] border border-[#d4d4d4] bg-white px-2 text-[12.5px]"
@@ -153,7 +154,7 @@ export function ZoikoMailComingSoon({
                       {p.name} · {p.storageGb} GB
                     </option>
                   ))}
-                </select>
+                </Select>
               )}
               {priceLine && <span className="font-medium text-[#3f6212]">{priceLine}</span>}
             </span>
@@ -165,7 +166,13 @@ export function ZoikoMailComingSoon({
 }
 
 /** Order-summary line for email chosen in the cart (cart and checkout). Renders nothing if none. */
-export function CartEmailSummaryLine({ domainNames }: { domainNames?: string[] }) {
+export function CartEmailSummaryLine({
+  domainNames,
+  displayCurrency,
+}: {
+  domainNames?: string[];
+  displayCurrency?: string;
+}) {
   const selection = useCartEmail();
   const [plans, setPlans] = useState<MailPlanDto[]>([]);
   useEffect(() => {
@@ -182,11 +189,14 @@ export function CartEmailSummaryLine({ domainNames }: { domainNames?: string[] }
         <span className="flex items-center gap-1.5">
           <Mail className="h-3.5 w-3.5" strokeWidth={1.75} /> {plan.name}
         </span>
-        <span className="tabular-nums">{formatMoneyMinor(unit * selection.seats, plan.currency)}</span>
+        <span className="tabular-nums">{displayCurrency
+            ? formatDisplayMoneyMinor(unit * selection.seats, plan.currency, displayCurrency)
+            : formatMoneyMinor(unit * selection.seats, plan.currency)}
+        </span>
       </div>
       <div className="mt-0.5 text-[#4d7c0f]">
-        {selection.seats} mailbox{selection.seats === 1 ? '' : 'es'} for {selection.domainName}, billed{' '}
-        {selection.interval === 'YEAR' ? 'yearly' : 'monthly'} + tax. Charged to the same card as a separate payment.
+        {selection.seats} mailbox{selection.seats === 1 ? '' : 'es'} × {displayCurrency ? formatDisplayMoneyMinor(unit, plan.currency, displayCurrency) : formatMoneyMinor(unit, plan.currency)} per{' '}
+        {selection.interval === 'YEAR' ? 'year' : 'month'} for {selection.domainName} + tax. Included in your total below and charged to the same card as a separate payment.
       </div>
     </div>
   );

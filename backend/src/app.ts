@@ -78,6 +78,8 @@ import {
   type AuthUser,
   UpsertIntroOfferSchema,
   EXTENSIONS_CATALOG,
+  extractChatbotDomainsFromText,
+  isChatbotRedirectRequest,
   findTldPolicy,
   generateDomainIdeaCandidates,
   transferRuleFor,
@@ -97,6 +99,15 @@ import type { DomainService } from './services/domain-service.js';
 import type { EmailService } from './services/email-service.js';
 import type { PaymentService } from './services/payment-service.js';
 import { calculateRetailMinor, type PricingService } from './services/pricing-service.js';
+import {
+  ADMIN_ROLES,
+  adminCan,
+  adminPermissionList,
+  effectiveAdminRole,
+  type AdminPermission,
+  type AdminRole,
+} from './services/admin-permissions.js';
+import { buildCustomerReportPdf, type CustomerReportData } from './services/customer-report-pdf.js';
 import type { InvoiceService } from './services/invoice-service.js';
 import type { Store } from './store/types.js';
 import { refundWouldBeForDeliveredDomain, verifyTransfer } from './services/transfer-verify.js';
@@ -319,6 +330,9 @@ export function buildApp(
     if (path === '/v1/monitoring/client-errors') {
       return { bucket: 'client-errors', limit: 30, windowMs: 60_000 };
     }
+    if (path === '/v1/support/chat/transcribe') {
+      return { bucket: 'support-transcribe', limit: 20, windowMs: 60_000 };
+    }
     if (path === '/v1/support/chat') {
       return { bucket: 'support-chat', limit: 30, windowMs: 60_000 };
     }
@@ -450,10 +464,17 @@ export function buildApp(
     return user;
   }
 
-  async function requireAdmin(req: FastifyRequest): Promise<AuthUser> {
+  async function requireAdmin(req: FastifyRequest, permission: AdminPermission): Promise<AuthUser> {
     const user = await requireSession(req);
     if (user.role !== 'admin') {
       throw new ProblemError(403, 'ADMIN_REQUIRED', 'Administrator access is required');
+    }
+    if (!adminCan(user, permission)) {
+      throw new ProblemError(
+        403,
+        'ADMIN_ROLE_FORBIDDEN',
+        'Your administrator role does not allow this action. Ask a super admin if you need access.',
+      );
     }
     return user;
   }
@@ -1088,6 +1109,79 @@ export function buildApp(
     return { cleared };
   });
 
+  // Speech-to-text fallback for browsers without built-in speech recognition (e.g. Brave).
+  app.post('/v1/support/chat/transcribe', { bodyLimit: 8 * 1024 * 1024 }, async (req) => {
+    const body = z
+      .object({
+        audio: z.string().min(100).max(7 * 1024 * 1024),
+        mimeType: z.string().max(80).optional(),
+        language: z.string().max(8).optional(),
+      })
+      .parse(req.body);
+    const apiKey = process.env.GROQ_API_KEY?.trim();
+    if (!apiKey) {
+      throw new ProblemError(503, 'VOICE_UNAVAILABLE', 'Voice input is not available right now. Please type your question.');
+    }
+    const mime = (body.mimeType ?? 'audio/webm').split(';')[0]!.trim();
+    const ext = mime.includes('mp4') ? 'mp4' : mime.includes('ogg') ? 'ogg' : mime.includes('wav') ? 'wav' : 'webm';
+    const form = new FormData();
+    form.append('file', new Blob([Buffer.from(body.audio, 'base64')], { type: mime }), `voice.${ext}`);
+    form.append('model', process.env.GROQ_STT_MODEL?.trim() || 'whisper-large-v3-turbo');
+    form.append('response_format', 'json');
+    form.append('temperature', '0');
+    // Default to English so accented speech is not auto-detected as another language and written in its script.
+    form.append('language', body.language && body.language !== 'auto' ? body.language : 'en');
+    form.append('prompt', 'Zoiko Domains support: domains, DNS, renewals, transfers, billing, contact support.');
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 20_000);
+    try {
+      const res = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${apiKey}` },
+        body: form,
+        signal: controller.signal,
+      });
+      if (!res.ok) {
+        throw new ProblemError(502, 'VOICE_FAILED', 'Could not understand the recording. Please try again or type your question.');
+      }
+      const data = (await res.json()) as { text?: string };
+      return { text: (data.text ?? '').trim().slice(0, 1000) };
+    } catch (err) {
+      if (err instanceof ProblemError) throw err;
+      throw new ProblemError(502, 'VOICE_FAILED', 'Could not understand the recording. Please try again or type your question.');
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
+  /**
+   * Is the platform under maintenance or having an outage right now? Used by the chatbot so it
+   * tells people instead of trying to help with things that will not work.
+   * Sources: an active admin announcement (site ticker) that mentions maintenance or an issue,
+   * or a live monitoring check reporting an outage.
+   */
+  async function currentServiceNotice(): Promise<string | null> {
+    try {
+      if (adminStore) {
+        const ticker = await adminStore.getSiteTicker();
+        const live = ticker.enabled && !(ticker.expiresAt && new Date(ticker.expiresAt).getTime() <= Date.now());
+        if (live) {
+          const lines = ticker.messages?.length ? ticker.messages : [ticker.message];
+          const hit = lines.map((m) => m.trim()).find((m) => /maintenan|downtime|outage|incident|degrad|unavailable|upgrade|issue/i.test(m));
+          if (hit) return hit;
+        }
+      }
+      const snap = monitoringService?.getSnapshot();
+      if (snap && snap.overall === 'outage') {
+        const down = snap.components.filter((c) => c.status === 'outage').map((c) => c.name);
+        return down.length ? `We are having a temporary problem with: ${down.join(', ')}.` : null;
+      }
+    } catch {
+      // Never let a status lookup break the chatbot.
+    }
+    return null;
+  }
+
   app.post('/v1/support/chat', async (req) => {
     const body = z
       .object({
@@ -1152,7 +1246,8 @@ export function buildApp(
     // Live domain availability check when user asks about a specific domain or follows up with ".tld"
     let availabilityCheck: Parameters<typeof buildChatbotReply>[0]['availabilityCheck'] = null;
     const msgLower = body.message.trim().toLowerCase();
-    const directDomain = msgLower.match(/\b([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.[a-z]{2,24})\b/i)?.[1]?.toLowerCase();
+    // Redirect / forwarding requests are not purchases: skip the availability lookup for them.
+    const directDomain = isChatbotRedirectRequest(msgLower) ? undefined : extractChatbotDomainsFromText(msgLower)[0];
     let candidateDomain = directDomain;
     if (!candidateDomain && /\b(what about|how about|try|instead|check)\b/.test(msgLower) && body.history?.length) {
       const sortedExts = [...EXTENSIONS_CATALOG].sort((a, b) => b.tld.length - a.tld.length);
@@ -1275,7 +1370,14 @@ export function buildApp(
       history: body.history,
     });
 
-    const finalResponse = await enhanceChatbotReplyWithLlm({
+    const serviceNotice = await currentServiceNotice();
+    const finalResponse = serviceNotice
+      ? {
+          reply: `Zoiko Domains is currently under maintenance or having a temporary issue, so some features may not work right now. ${serviceNotice.replace(/\s+$/, '').replace(/[.!]?$/, '.')} Please try again in a little while. You can follow live updates on the Service Status page.`,
+          action: { type: 'navigate' as const, label: 'View service status', href: '/status', autoRedirect: false },
+          suggestions: ['Contact support', 'Report an issue'],
+        }
+      : await enhanceChatbotReplyWithLlm({
       message: body.message,
       baseResponse,
       authenticated,
@@ -1353,7 +1455,8 @@ export function buildApp(
     const body = z
       .object({
         messageId: z.string().min(1).max(80),
-        helpful: z.boolean(),
+        // null = the customer took their like/dislike back.
+        helpful: z.boolean().nullable(),
       })
       .parse(req.body);
     const token = readCookie(req, SESSION_COOKIE);
@@ -1364,7 +1467,7 @@ export function buildApp(
           await opts.store.updateChatbotFeedback(
             user.userId,
             body.messageId,
-            body.helpful ? 'up' : 'down',
+            body.helpful === null ? null : body.helpful ? 'up' : 'down',
           );
         }
       } catch {
@@ -2323,7 +2426,7 @@ export function buildApp(
   });
 
   app.get('/v1/admin/reports', async (req) => {
-    await requireAdmin(req);
+    await requireAdmin(req, 'billing.manage');
     if (!adminStore) {
       throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
     }
@@ -2336,7 +2439,7 @@ export function buildApp(
   });
 
   app.get('/v1/admin/overview', async (req) => {
-    await requireAdmin(req);
+    await requireAdmin(req, 'overview.view');
     if (!adminStore) {
       throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
     }
@@ -2399,7 +2502,7 @@ export function buildApp(
   });
 
   app.get('/v1/admin/pricing', async (req) => {
-    await requireAdmin(req);
+    await requireAdmin(req, 'pricing');
     if (!pricingService) {
       throw new ProblemError(503, 'PRICING_UNAVAILABLE', 'Pricing service is not configured');
     }
@@ -2407,7 +2510,7 @@ export function buildApp(
   });
 
   app.patch<{ Params: { tld: string } }>('/v1/admin/pricing/:tld', async (req) => {
-    const admin = await requireAdmin(req);
+    const admin = await requireAdmin(req, 'pricing');
     if (!pricingService || !adminStore) {
       throw new ProblemError(503, 'PRICING_UNAVAILABLE', 'Pricing service is not configured');
     }
@@ -2445,7 +2548,7 @@ export function buildApp(
   };
 
   app.get('/v1/admin/intro-offers', async (req) => {
-    await requireAdmin(req);
+    await requireAdmin(req, 'pricing');
     if (!adminStore) throw new ProblemError(503, 'PRICING_UNAVAILABLE', 'Pricing service is not configured');
     return { offers: await adminStore.listIntroOffers() };
   });
@@ -2455,7 +2558,7 @@ export function buildApp(
   app.get<{ Params: { tld: string }; Querystring: { firstYearMinor?: string; minYears?: string } }>(
     '/v1/admin/intro-offers/:tld/preview',
     async (req) => {
-      await requireAdmin(req);
+      await requireAdmin(req, 'pricing');
       if (!registrar || !pricingService) {
         throw new ProblemError(503, 'PRICING_UNAVAILABLE', 'Pricing service is not configured');
       }
@@ -2511,7 +2614,7 @@ export function buildApp(
   );
 
   app.put<{ Params: { tld: string } }>('/v1/admin/intro-offers/:tld', async (req) => {
-    const admin = await requireAdmin(req);
+    const admin = await requireAdmin(req, 'pricing');
     if (!adminStore) throw new ProblemError(503, 'PRICING_UNAVAILABLE', 'Pricing service is not configured');
     const tld = introTld(req.params.tld);
     const body = UpsertIntroOfferSchema.parse(req.body);
@@ -2530,7 +2633,7 @@ export function buildApp(
   });
 
   app.delete<{ Params: { tld: string } }>('/v1/admin/intro-offers/:tld', async (req) => {
-    const admin = await requireAdmin(req);
+    const admin = await requireAdmin(req, 'pricing');
     if (!adminStore) throw new ProblemError(503, 'PRICING_UNAVAILABLE', 'Pricing service is not configured');
     const tld = introTld(req.params.tld);
     if (!(await adminStore.deleteIntroOffer(tld))) {
@@ -2547,7 +2650,7 @@ export function buildApp(
   });
 
   app.get('/v1/admin/addon-pricing', async (req) => {
-    await requireAdmin(req);
+    await requireAdmin(req, 'pricing');
     if (!pricingService) {
       throw new ProblemError(503, 'PRICING_UNAVAILABLE', 'Pricing service is not configured');
     }
@@ -2555,7 +2658,7 @@ export function buildApp(
   });
 
   app.put<{ Params: { addonKey: string } }>('/v1/admin/addon-pricing/:addonKey', async (req) => {
-    const admin = await requireAdmin(req);
+    const admin = await requireAdmin(req, 'pricing');
     if (!pricingService || !adminStore) {
       throw new ProblemError(503, 'PRICING_UNAVAILABLE', 'Pricing service is not configured');
     }
@@ -2592,7 +2695,7 @@ export function buildApp(
   });
 
   app.get('/v1/admin/orders', async (req) => {
-    await requireAdmin(req);
+    await requireAdmin(req, 'orders.view');
     if (!adminStore) {
       throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
     }
@@ -2601,7 +2704,7 @@ export function buildApp(
 
   /** Inbound transfers across all customers, with the method (EPP code / IPS tag) and registrar state. */
   app.get('/v1/admin/transfers', async (req) => {
-    await requireAdmin(req);
+    await requireAdmin(req, 'orders.view');
     if (!adminStore) throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
     const orders = (await adminStore.listAllOrders(2000)).filter((o) => o.orderType === 'TRANSFER').slice(0, 300);
     const emails = new Map<string, string | null>();
@@ -2638,7 +2741,7 @@ export function buildApp(
 
   /** Ask the registrar now (instead of waiting for the lifecycle job) whether a transfer finished. */
   app.post<{ Params: { id: string } }>('/v1/admin/transfers/:id/recheck', async (req) => {
-    const admin = await requireAdmin(req);
+    const admin = await requireAdmin(req, 'domains.operate');
     if (!adminStore) throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
     const orderId = uuidParamSchema.parse(req.params.id);
     const order = await adminStore.findOrderByIdAdmin(orderId);
@@ -2686,7 +2789,7 @@ export function buildApp(
    */
   /** Attach a domain already in our registrar account (e.g. .uk tag changed before ordering) to a customer. */
   app.post('/v1/admin/domains/attach', async (req) => {
-    const admin = await requireAdmin(req);
+    const admin = await requireAdmin(req, 'domains.operate');
     if (!adminStore) throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
     const body = z.object({ domainName: z.string().trim().min(3).max(253), customerEmail: z.string().trim().email() }).parse(req.body);
     const customer = await adminStore.findUserByEmail(body.customerEmail.toLowerCase());
@@ -2703,7 +2806,7 @@ export function buildApp(
   });
 
   app.get<{ Params: { id: string } }>('/v1/admin/orders/:id/evidence', async (req, reply) => {
-    const admin = await requireAdmin(req);
+    const admin = await requireAdmin(req, 'billing.manage');
     if (!adminStore) throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
     const orderId = uuidParamSchema.parse(req.params.id);
     const order = await adminStore.findOrderByIdAdmin(orderId);
@@ -2753,7 +2856,7 @@ export function buildApp(
   });
 
   app.get<{ Params: { id: string } }>('/v1/admin/transfers/:id/verify', async (req) => {
-    const admin = await requireAdmin(req);
+    const admin = await requireAdmin(req, 'domains.operate');
     if (!adminStore) throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
     const orderId = uuidParamSchema.parse(req.params.id);
     const order = await adminStore.findOrderByIdAdmin(orderId);
@@ -2808,7 +2911,7 @@ export function buildApp(
    * Re-checks Stripe live first and uses the order's refund idempotency key, so it cannot pay twice.
    */
   app.post<{ Params: { id: string } }>('/v1/admin/orders/:id/complete-refund', async (req) => {
-    const admin = await requireAdmin(req);
+    const admin = await requireAdmin(req, 'billing.manage');
     if (!adminStore || !paymentService?.isConfigured()) throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Payments are not configured');
     const orderId = uuidParamSchema.parse(req.params.id);
     const order = await adminStore.findOrderByIdAdmin(orderId);
@@ -2838,7 +2941,7 @@ export function buildApp(
 
   /** Refund a captured order (its own amount only: batch orders share one Stripe payment). */
   app.post<{ Params: { id: string } }>('/v1/admin/orders/:id/refund', async (req) => {
-    const admin = await requireAdmin(req);
+    const admin = await requireAdmin(req, 'billing.manage');
     if (!adminStore) throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
     const orderId = uuidParamSchema.parse(req.params.id);
     const body = z
@@ -3008,7 +3111,7 @@ export function buildApp(
   }
 
   app.get('/v1/admin/reconciliation', async (req) => {
-    await requireAdmin(req);
+    await requireAdmin(req, 'billing.manage');
     return collectReconciliationIssues();
   });
 
@@ -3045,15 +3148,317 @@ export function buildApp(
   }
 
   app.get('/v1/admin/customers', async (req) => {
-    await requireAdmin(req);
+    await requireAdmin(req, 'customers.view');
     if (!adminStore) {
       throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
     }
     return { customers: await adminStore.listAllCustomers(100) };
   });
 
+  /** Customer lookup by name, email, mobile number, customer id (also username / company). */
+  app.get('/v1/admin/customers/search', async (req) => {
+    await requireAdmin(req, 'customers.view');
+    if (!adminStore) {
+      throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
+    }
+    const { q } = z.object({ q: z.string().trim().min(2).max(100) }).parse(req.query);
+    return { customers: await adminStore.searchCustomers(q, 25) };
+  });
+
+  /** Everything we hold about one customer: profile, domains, orders, support tickets and abuse reports. */
+  async function loadCustomerDetail(userId: string, action: string, actor: { userId: string; email: string }) {
+    if (!adminStore) {
+      throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
+    }
+    const user = await adminStore.findUserById(userId);
+    if (!user) {
+      throw new ProblemError(404, 'CUSTOMER_NOT_FOUND', 'Customer not found');
+    }
+    const {
+      passwordHash: _pw,
+      stripeCustomerId: _sc,
+      registrarContactHandle: _rch,
+      totpSecret,
+      updatedAt: _updated,
+      ...profile
+    } = user;
+    const [domains, orders, tickets, abuseReports, notes] = await Promise.all([
+      adminStore.listDomains(user.tenantId),
+      adminStore.listOrders(user.tenantId),
+      adminStore.listSupportTickets(user.userId),
+      adminStore.listAbuseReportsByReporterEmail(user.email, 100),
+      adminStore.listAdminCustomerNotes(user.userId, 50),
+    ]);
+    await adminStore.createAuditLog({
+      actorUserId: actor.userId,
+      actorEmail: actor.email,
+      action,
+      target: user.email,
+      detail: { userId: user.userId, customerId: user.customerId },
+    });
+    return {
+      customer: { ...profile, totpConfigured: Boolean(totpSecret) },
+      domains,
+      orders,
+      tickets,
+      abuseReports,
+      notes,
+    };
+  }
+
+  app.get<{ Params: { userId: string } }>('/v1/admin/customers/:userId', async (req) => {
+    const admin = await requireAdmin(req, 'customers.view');
+    return loadCustomerDetail(uuidParamSchema.parse(req.params.userId), 'ADMIN_CUSTOMER_VIEWED', admin);
+  });
+
+  app.get<{ Params: { userId: string } }>('/v1/admin/customers/:userId/export.pdf', async (req, reply) => {
+    const admin = await requireAdmin(req, 'customers.export');
+    const detail = await loadCustomerDetail(uuidParamSchema.parse(req.params.userId), 'ADMIN_CUSTOMER_EXPORTED', admin);
+    const bytes = await buildCustomerReportPdf(detail as unknown as CustomerReportData);
+    const id = String(detail.customer.customerId ?? 'customer');
+    return reply
+      .header('Content-Type', 'application/pdf')
+      .header('Content-Disposition', `attachment; filename="customer-${id}.pdf"`)
+      .header('Cache-Control', 'no-store')
+      .send(Buffer.from(bytes));
+  });
+
+  // --- Admin actions on a customer's domains and account (always audit-logged, customer is told) ---
+  const adminReasonSchema = z.string().trim().min(5, 'Give a short reason (5+ characters)').max(500);
+
+  async function adminDomainContext(
+    req: FastifyRequest,
+    params: { userId: string; domainId: string },
+    permission: AdminPermission,
+  ) {
+    const admin = await requireAdmin(req, permission);
+    if (!adminStore) {
+      throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
+    }
+    const customer = await adminStore.findUserById(uuidParamSchema.parse(params.userId));
+    if (!customer) throw new ProblemError(404, 'CUSTOMER_NOT_FOUND', 'Customer not found');
+    const domainId = uuidParamSchema.parse(params.domainId);
+    // Tenant-scoped lookup: the domain must belong to this customer's workspace.
+    const domain = await adminStore.getDomain(customer.tenantId, domainId);
+    if (!domain) throw new ProblemError(404, 'DOMAIN_NOT_FOUND', 'This domain does not belong to this customer');
+    return { admin, customer, domain, domainId, store: adminStore };
+  }
+
+  async function recordAdminDomainAction(
+    ctx: Awaited<ReturnType<typeof adminDomainContext>>,
+    input: { action: string; category: 'LOCK' | 'NAMESERVERS' | 'LIFECYCLE'; summary: string; reason: string; detail?: Record<string, unknown> },
+  ) {
+    const { admin, customer, domain, domainId, store } = ctx;
+    await store.createDomainActivityLog({
+      tenantId: customer.tenantId,
+      domainId,
+      actorUserId: admin.userId,
+      actorEmail: admin.email,
+      category: input.category,
+      action: input.action,
+      summary: `Zoiko support: ${input.summary}`,
+      detail: { reason: input.reason, ...(input.detail ?? {}) },
+    });
+    await store.createAuditLog({
+      actorUserId: admin.userId,
+      actorEmail: admin.email,
+      action: input.action,
+      target: domain.nameALabel,
+      detail: { customerUserId: customer.userId, customerId: customer.customerId, domainId, reason: input.reason, ...(input.detail ?? {}) },
+    });
+    await store.createNotification({
+      tenantId: customer.tenantId,
+      category: 'account',
+      title: `Zoiko support updated ${domain.nameULabel}`,
+      detail: input.summary,
+      targetRoute: `/domains/${domainId}`,
+      actionRequired: false,
+    });
+  }
+
+  app.post<{ Params: { userId: string; domainId: string } }>('/v1/admin/customers/:userId/domains/:domainId/lock', async (req) => {
+    const ctx = await adminDomainContext(req, req.params, 'domains.manage');
+    const body = z.object({ locked: z.boolean(), reason: adminReasonSchema }).parse(req.body);
+    const customerActor = ctx.customer as unknown as AuthUser;
+    const domain = domainDnsService
+      ? await domainDnsService.updateSettingsWithLog(customerActor, ctx.domainId, { registrarLock: body.locked })
+      : await service.updateDomainSettings(ctx.customer.tenantId, ctx.domainId, { registrarLock: body.locked });
+    await recordAdminDomainAction(ctx, {
+      action: body.locked ? 'ADMIN_DOMAIN_LOCKED' : 'ADMIN_DOMAIN_UNLOCKED',
+      category: 'LOCK',
+      summary: body.locked ? `Transfer lock turned on for ${domain.nameULabel}.` : `Transfer lock turned off for ${domain.nameULabel}.`,
+      reason: body.reason,
+    });
+    return { domain };
+  });
+
+  app.post<{ Params: { userId: string; domainId: string } }>('/v1/admin/customers/:userId/domains/:domainId/nameservers', async (req) => {
+    const ctx = await adminDomainContext(req, req.params, 'domains.manage');
+    if (!domainDnsService) throw new ProblemError(503, 'DNS_UNAVAILABLE', 'DNS management not configured');
+    const body = UpdateNameserversSchema.extend({ reason: adminReasonSchema }).parse(req.body);
+    const { reason, ...input } = body;
+    const domain = await domainDnsService.updateNameservers(ctx.customer as unknown as AuthUser, ctx.domainId, input);
+    await recordAdminDomainAction(ctx, {
+      action: 'ADMIN_DOMAIN_NAMESERVERS_CHANGED',
+      category: 'NAMESERVERS',
+      summary: input.mode === 'ZOIKO_DEFAULT' ? `Nameservers reset to Zoiko default for ${domain.nameULabel}.` : `Nameservers changed for ${domain.nameULabel}.`,
+      reason,
+      detail: { mode: input.mode, nameservers: input.nameservers ?? [] },
+    });
+    return { domain };
+  });
+
+  /** Complimentary extension (support goodwill): renews at the registrar without charging the customer. */
+  app.post<{ Params: { userId: string; domainId: string } }>('/v1/admin/customers/:userId/domains/:domainId/extend', async (req) => {
+    const ctx = await adminDomainContext(req, req.params, 'domains.extend');
+    const body = z.object({ years: z.number().int().min(1).max(2), reason: adminReasonSchema }).parse(req.body);
+    const operation = await service.extendDomainComplimentary(ctx.customer.tenantId, ctx.domainId, body.years);
+    if (operation.state !== 'CONFIRMED') {
+      throw new ProblemError(502, 'EXTEND_FAILED', operation.reason || 'The registrar did not confirm the extension. Check Reconciliation before retrying.');
+    }
+    const domain = await ctx.store.getDomain(ctx.customer.tenantId, ctx.domainId);
+    await recordAdminDomainAction(ctx, {
+      action: 'ADMIN_DOMAIN_EXTENDED',
+      category: 'LIFECYCLE',
+      summary: `${ctx.domain.nameULabel} was extended by ${body.years} year${body.years === 1 ? '' : 's'} at no charge.`,
+      reason: body.reason,
+      detail: { years: body.years, previousExpiry: ctx.domain.expiresAt, newExpiry: domain?.expiresAt ?? null },
+    });
+    return { domain };
+  });
+
+  app.post<{ Params: { userId: string } }>('/v1/admin/customers/:userId/notes', async (req) => {
+    const admin = await requireAdmin(req, 'customers.notes');
+    if (!adminStore) {
+      throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
+    }
+    const userId = uuidParamSchema.parse(req.params.userId);
+    const body = z.object({ note: z.string().trim().min(1, 'Write a note').max(2000) }).parse(req.body);
+    const customer = await adminStore.findUserById(userId);
+    if (!customer) throw new ProblemError(404, 'CUSTOMER_NOT_FOUND', 'Customer not found');
+    const note = await adminStore.addAdminCustomerNote({ userId, authorUserId: admin.userId, authorEmail: admin.email, note: body.note });
+    await adminStore.createAuditLog({
+      actorUserId: admin.userId,
+      actorEmail: admin.email,
+      action: 'ADMIN_CUSTOMER_NOTE_ADDED',
+      target: customer.email,
+      detail: { userId, customerId: customer.customerId },
+    });
+    return { note };
+  });
+
+  /** Account safety controls: suspend, reactivate, and sign out of every device. Always audit-logged with a reason. */
+  async function adminAccountAction(
+    req: FastifyRequest,
+    params: { userId: string },
+    action: 'suspend' | 'reactivate' | 'sign-out-everywhere',
+  ) {
+    const admin = await requireAdmin(req, action === 'sign-out-everywhere' ? 'accounts.signout' : 'accounts.security');
+    if (!adminStore) throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
+    const userId = uuidParamSchema.parse(params.userId);
+    const { reason } = z.object({ reason: adminReasonSchema }).parse(req.body);
+    const customer = await adminStore.findUserById(userId);
+    if (!customer) throw new ProblemError(404, 'CUSTOMER_NOT_FOUND', 'Customer not found');
+    if (action !== 'reactivate' && (customer.role === 'admin' || customer.userId === admin.userId)) {
+      throw new ProblemError(403, 'CANNOT_RESTRICT_ADMIN', 'Administrator accounts cannot be suspended or signed out from here');
+    }
+    if (action === 'suspend' && customer.suspendedAt) {
+      throw new ProblemError(409, 'ALREADY_SUSPENDED', 'This account is already suspended');
+    }
+    if (action === 'reactivate' && !customer.suspendedAt) {
+      throw new ProblemError(409, 'NOT_SUSPENDED', 'This account is not suspended');
+    }
+    let updated = customer;
+    if (action === 'suspend') updated = await adminStore.setUserSuspension(userId, { reason, by: admin.email });
+    else if (action === 'reactivate') updated = await adminStore.setUserSuspension(userId, null);
+    else await adminStore.revokeAllUserSessions(userId);
+    if (action !== 'sign-out-everywhere') {
+      void emailService
+        ?.sendAccountStatusEmail({
+          userId,
+          to: customer.email,
+          name: customer.displayName,
+          suspended: action === 'suspend',
+        })
+        .catch(() => undefined);
+    }
+    await adminStore.addAdminCustomerNote({
+      userId,
+      authorUserId: admin.userId,
+      authorEmail: admin.email,
+      note: `${action === 'suspend' ? 'Account suspended' : action === 'reactivate' ? 'Account reactivated' : 'Signed out of all devices'}: ${reason}`,
+    });
+    await adminStore.createAuditLog({
+      actorUserId: admin.userId,
+      actorEmail: admin.email,
+      action:
+        action === 'suspend' ? 'ADMIN_ACCOUNT_SUSPENDED' : action === 'reactivate' ? 'ADMIN_ACCOUNT_REACTIVATED' : 'ADMIN_ACCOUNT_SIGNED_OUT_EVERYWHERE',
+      target: customer.email,
+      detail: { userId, customerId: customer.customerId, reason },
+    });
+    return {
+      ok: true,
+      suspendedAt: updated.suspendedAt ?? null,
+      suspendedReason: updated.suspendedReason ?? null,
+    };
+  }
+
+  app.post<{ Params: { userId: string } }>('/v1/admin/customers/:userId/suspend', (req) =>
+    adminAccountAction(req, req.params, 'suspend'),
+  );
+  app.post<{ Params: { userId: string } }>('/v1/admin/customers/:userId/reactivate', (req) =>
+    adminAccountAction(req, req.params, 'reactivate'),
+  );
+  app.post<{ Params: { userId: string } }>('/v1/admin/customers/:userId/sign-out-everywhere', (req) =>
+    adminAccountAction(req, req.params, 'sign-out-everywhere'),
+  );
+
+  // --- Admin roles: who can do what. Only a super admin manages other admins. ---
+  app.get('/v1/admin/permissions', async (req) => {
+    const admin = await requireAdmin(req, 'overview.view');
+    const role = effectiveAdminRole(admin) as AdminRole;
+    return { adminRole: role, permissions: adminPermissionList(role) };
+  });
+
+  app.get('/v1/admin/admins', async (req) => {
+    await requireAdmin(req, 'admins.manage');
+    if (!adminStore) throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
+    const admins = await adminStore.listAdminUsers();
+    return {
+      admins: admins.map((u) => ({
+        userId: u.userId,
+        email: u.email,
+        displayName: u.displayName,
+        adminRole: effectiveAdminRole(u) as AdminRole,
+        createdAt: u.createdAt,
+      })),
+    };
+  });
+
+  app.patch<{ Params: { userId: string } }>('/v1/admin/admins/:userId/role', async (req) => {
+    const admin = await requireAdmin(req, 'admins.manage');
+    if (!adminStore) throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
+    const userId = uuidParamSchema.parse(req.params.userId);
+    const body = z.object({ adminRole: z.enum(ADMIN_ROLES as [AdminRole, ...AdminRole[]]) }).parse(req.body);
+    if (userId === admin.userId) {
+      throw new ProblemError(403, 'CANNOT_CHANGE_OWN_ROLE', 'You cannot change your own role. Ask another super admin.');
+    }
+    const target = await adminStore.findUserById(userId);
+    if (!target || target.role !== 'admin') throw new ProblemError(404, 'ADMIN_NOT_FOUND', 'Administrator not found');
+    const before = effectiveAdminRole(target);
+    const updated = await adminStore.setAdminRole(userId, body.adminRole);
+    await adminStore.createAuditLog({
+      actorUserId: admin.userId,
+      actorEmail: admin.email,
+      action: 'ADMIN_ROLE_CHANGED',
+      target: target.email,
+      detail: { userId, from: before, to: body.adminRole },
+    });
+    return { userId, adminRole: effectiveAdminRole(updated) as AdminRole };
+  });
+
   app.post<{ Params: { userId: string } }>('/v1/admin/customers/:userId/2fa/disable', async (req) => {
-    const admin = await requireAdmin(req);
+    const admin = await requireAdmin(req, 'accounts.security');
     if (!adminStore) {
       throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
     }
@@ -3070,7 +3475,7 @@ export function buildApp(
   });
 
   app.get('/v1/admin/domains', async (req) => {
-    await requireAdmin(req);
+    await requireAdmin(req, 'customers.view');
     if (!adminStore) {
       throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
     }
@@ -3078,7 +3483,7 @@ export function buildApp(
   });
 
   app.post<{ Params: { id: string } }>('/v1/admin/operations/:id/reconcile', async (req) => {
-    const admin = await requireAdmin(req);
+    const admin = await requireAdmin(req, 'domains.operate');
     if (!adminStore) {
       throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
     }
@@ -3103,7 +3508,7 @@ export function buildApp(
   });
 
   app.get('/v1/admin/audit-logs', async (req) => {
-    await requireAdmin(req);
+    await requireAdmin(req, 'audit.view');
     if (!adminStore) {
       throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
     }
@@ -3112,13 +3517,13 @@ export function buildApp(
 
   /** Admin abuse queue: open and law-enforcement reports first. */
   app.get('/v1/admin/abuse-reports', async (req) => {
-    await requireAdmin(req);
+    await requireAdmin(req, 'abuse.manage');
     if (!adminStore) throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
     return { reports: await adminStore.listAbuseReports(200) };
   });
 
   app.patch<{ Params: { id: string } }>('/v1/admin/abuse-reports/:id', async (req) => {
-    const admin = await requireAdmin(req);
+    const admin = await requireAdmin(req, 'abuse.manage');
     if (!adminStore) throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
     const reportId = uuidParamSchema.parse(req.params.id);
     const body = z
@@ -3127,6 +3532,7 @@ export function buildApp(
         adminNote: z.string().trim().max(2000).nullable().optional(),
       })
       .parse(req.body);
+    const previous = (await adminStore.listAbuseReports(1000)).find((r) => r.reportId === reportId);
     const report = await adminStore.updateAbuseReport(reportId, body.status, body.adminNote);
     if (!report) throw new ProblemError(404, 'ABUSE_REPORT_NOT_FOUND', 'Abuse report not found');
     await adminStore.createAuditLog({
@@ -3136,12 +3542,26 @@ export function buildApp(
       target: report.reference,
       detail: { status: body.status, domain: report.domainName },
     });
-    return { report };
+    const outcomeEmailed =
+      (body.status === 'ACTIONED' || body.status === 'REJECTED') && previous?.status !== body.status;
+    if (outcomeEmailed) {
+      void emailService
+        ?.sendAbuseReportOutcomeEmail({
+          to: report.reporterEmail,
+          name: report.reporterName,
+          reference: report.reference,
+          domainName: report.domainName,
+          actioned: body.status === 'ACTIONED',
+          note: report.adminNote?.trim() || null,
+        })
+        .catch(() => undefined);
+    }
+    return { report, outcomeEmailed };
   });
 
   /** Admin monitoring: uptime probes, tracked errors, and alert dispatches. */
   app.get('/v1/admin/monitoring', async (req) => {
-    await requireAdmin(req);
+    await requireAdmin(req, 'system.manage');
     if (!monitoringService) {
       return {
         overall: 'operational',
@@ -3156,7 +3576,7 @@ export function buildApp(
   });
 
   app.post('/v1/admin/monitoring/probe', async (req) => {
-    await requireAdmin(req);
+    await requireAdmin(req, 'system.manage');
     if (!monitoringService) {
       throw new ProblemError(503, 'MONITORING_UNAVAILABLE', 'Monitoring service is not configured');
     }
@@ -3165,7 +3585,7 @@ export function buildApp(
   });
 
   app.post<{ Params: { id: string } }>('/v1/admin/monitoring/errors/:id/resolve', async (req) => {
-    await requireAdmin(req);
+    await requireAdmin(req, 'system.manage');
     if (!monitoringService) {
       throw new ProblemError(503, 'MONITORING_UNAVAILABLE', 'Monitoring service is not configured');
     }
@@ -3176,7 +3596,7 @@ export function buildApp(
   });
 
   app.get('/v1/admin/support/tickets', async (req) => {
-    await requireAdmin(req);
+    await requireAdmin(req, 'tickets.manage');
     if (!adminStore) {
       throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
     }
@@ -3184,7 +3604,7 @@ export function buildApp(
   });
 
   app.patch<{ Params: { id: string } }>('/v1/admin/support/tickets/:id', async (req) => {
-    const admin = await requireAdmin(req);
+    const admin = await requireAdmin(req, 'tickets.manage');
     if (!adminStore) {
       throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
     }
@@ -3247,8 +3667,60 @@ export function buildApp(
     return { ticket: ticketDto };
   });
 
+  app.post<{ Params: { id: string } }>('/v1/admin/support/tickets/:id/reply', async (req) => {
+    const admin = await requireAdmin(req, 'tickets.manage');
+    if (!adminStore) {
+      throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
+    }
+    const ticketId = uuidParamSchema.parse(req.params.id);
+    const body = z.object({ message: z.string().trim().min(1, 'Write a reply').max(4000) }).parse(req.body);
+    const updated = await adminStore.addSupportTicketReply(ticketId, body.message);
+    if (!updated) {
+      throw new ProblemError(404, 'TICKET_NOT_FOUND', 'Support ticket not found');
+    }
+
+    await adminStore.createNotification({
+      tenantId: updated.tenantId,
+      category: 'account',
+      title: `New reply on support ticket ${updated.reference}`,
+      detail: body.message.length > 140 ? `${body.message.slice(0, 137)}...` : body.message,
+      targetRoute: '/support?tab=requests',
+      actionRequired: false,
+    });
+
+    const recipient = await adminStore.findUserById(updated.userId);
+    if (recipient) {
+      void emailService
+        ?.sendIncidentOrTicketNoticeEmail({
+          userId: recipient.userId,
+          to: recipient.email,
+          name: recipient.displayName,
+          eventKey: 'support.ticket_updated',
+          subject: `Reply to your support request ${updated.reference} - Zoiko Domains`,
+          heading: `We replied to your support request ${updated.reference}`,
+          summary: body.message,
+          serviceLabel: `Support (${updated.category})`,
+          reference: updated.reference,
+          status: updated.status,
+          ctaLabel: 'View support requests',
+        })
+        .catch(() => undefined);
+    }
+
+    await adminStore.createAuditLog({
+      actorUserId: admin.userId,
+      actorEmail: admin.email,
+      action: 'SUPPORT_TICKET_REPLIED',
+      target: ticketId,
+      detail: { reference: updated.reference },
+    });
+
+    const { tenantId: _t, userId: _u, ...ticketDto } = updated;
+    return { ticket: ticketDto };
+  });
+
   app.get('/v1/admin/ticker', async (req) => {
-    await requireAdmin(req);
+    await requireAdmin(req, 'system.manage');
     if (!adminStore) {
       throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
     }
@@ -3256,7 +3728,7 @@ export function buildApp(
   });
 
   app.put('/v1/admin/ticker', async (req) => {
-    const admin = await requireAdmin(req);
+    const admin = await requireAdmin(req, 'system.manage');
     if (!adminStore) {
       throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
     }
@@ -3273,7 +3745,7 @@ export function buildApp(
   });
 
   app.delete('/v1/admin/ticker', async (req) => {
-    const admin = await requireAdmin(req);
+    const admin = await requireAdmin(req, 'system.manage');
     if (!adminStore) {
       throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
     }
@@ -3294,7 +3766,7 @@ export function buildApp(
   });
 
   app.get('/v1/admin/coupons', async (req) => {
-    await requireAdmin(req);
+    await requireAdmin(req, 'pricing');
     if (!adminStore) {
       throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
     }
@@ -3302,7 +3774,7 @@ export function buildApp(
   });
 
   app.post('/v1/admin/coupons', async (req, reply) => {
-    const admin = await requireAdmin(req);
+    const admin = await requireAdmin(req, 'pricing');
     if (!adminStore) {
       throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
     }
@@ -3327,7 +3799,7 @@ export function buildApp(
   });
 
   app.patch<{ Params: { id: string } }>('/v1/admin/coupons/:id', async (req) => {
-    const admin = await requireAdmin(req);
+    const admin = await requireAdmin(req, 'pricing');
     if (!adminStore) {
       throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
     }
@@ -3348,7 +3820,7 @@ export function buildApp(
   });
 
   app.post('/v1/admin/incidents/notify', async (req, reply) => {
-    const admin = await requireAdmin(req);
+    const admin = await requireAdmin(req, 'system.manage');
     if (!adminStore) {
       throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
     }
@@ -3411,7 +3883,7 @@ export function buildApp(
       billing: opts.mailBilling,
       requireSession: (req) => requireSession(req),
       requireStepUp,
-      requireAdmin,
+      requireAdmin: (r) => requireAdmin(r, 'pricing'),
       audit: async (admin, action, target, detail) => {
         await adminStore?.createAuditLog({ actorUserId: admin.userId, actorEmail: admin.email, action, target, detail });
       },

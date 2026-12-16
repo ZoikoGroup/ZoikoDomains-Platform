@@ -1,5 +1,6 @@
 'use client';
 
+import { Select } from '@/components/ui/ListSelect';
 import React, { forwardRef, useEffect, useState } from 'react';
 import { ChevronDown, Search, X } from 'lucide-react';
 import { WM_ALL_FOLDERS, type WmFilter, type WmFolder } from '@/lib/webmail-api';
@@ -168,14 +169,14 @@ export const SearchBar = forwardRef<
           </div>
           <div className={row}>
             <span className={label}>In</span>
-            <select className={select} value={form.folder} onChange={(e) => setForm({ ...form, folder: e.target.value })}>
+            <Select className={select} value={form.folder} onChange={(e) => setForm({ ...form, folder: e.target.value })}>
               <option value={WM_ALL_FOLDERS}>All folders</option>
               {folders.map((f) => (
                 <option key={f.path} value={f.path}>
                   {f.name}
                 </option>
               ))}
-            </select>
+            </Select>
           </div>
           <div className={row}>
             <span className={label}>Subject</span>
@@ -188,10 +189,10 @@ export const SearchBar = forwardRef<
           <div className={row}>
             <span className={label}>Size</span>
             <div className="grid grid-cols-[1.2fr_1fr_0.8fr] gap-3">
-              <select className={select} value={form.sizeOp} onChange={(e) => setForm({ ...form, sizeOp: e.target.value as Form['sizeOp'] })}>
+              <Select className={select} value={form.sizeOp} onChange={(e) => setForm({ ...form, sizeOp: e.target.value as Form['sizeOp'] })}>
                 <option value="larger">greater than</option>
                 <option value="smaller">less than</option>
-              </select>
+              </Select>
               <input
                 className={input}
                 inputMode="decimal"
@@ -199,21 +200,21 @@ export const SearchBar = forwardRef<
                 onChange={(e) => setForm({ ...form, size: e.target.value.replace(/[^\d.]/g, '') })}
                 placeholder="Size"
               />
-              <select className={select} value={form.sizeUnit} onChange={(e) => setForm({ ...form, sizeUnit: e.target.value as Form['sizeUnit'] })}>
+              <Select className={select} value={form.sizeUnit} onChange={(e) => setForm({ ...form, sizeUnit: e.target.value as Form['sizeUnit'] })}>
                 <option value="MB">MB</option>
                 <option value="KB">KB</option>
-              </select>
+              </Select>
             </div>
           </div>
           <div className={row}>
             <span className={label}>Date within</span>
-            <select className={select} value={form.withinDays} onChange={(e) => setForm({ ...form, withinDays: Number(e.target.value) })}>
+            <Select className={select} value={form.withinDays} onChange={(e) => setForm({ ...form, withinDays: Number(e.target.value) })}>
               {WITHIN.map(([d, l]) => (
                 <option key={d} value={d}>
                   {l}
                 </option>
               ))}
-            </select>
+            </Select>
           </div>
           <div className="flex flex-wrap gap-5 pt-2 text-[13px] text-[var(--wm-text2)]">
             {(

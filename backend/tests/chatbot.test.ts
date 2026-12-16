@@ -438,6 +438,17 @@ describe('Support Chatbot (/v1/support/chat)', () => {
     expect(followUpInr.action).toMatchObject({ autoRedirect: false });
   });
 
+  it('compares extensions when the question names two of them', () => {
+    for (const message of ['.com or .tech which is more professional', 'Which is better, .tech or .com?']) {
+      const r = buildChatbotReply({ message, authenticated: true });
+      expect(r.reply).toContain('.com (');
+      expect(r.reply).toContain('.tech (');
+      expect(r.reply).toMatch(/most recognised/);
+      expect(r.action).toBeUndefined();
+    }
+    expect(buildChatbotReply({ message: 'price of .tech', authenticated: true }).reply).toContain('Registration starts at');
+  });
+
   afterEach(() => {
     delete process.env.GROQ_API_KEY;
     delete process.env.GEMINI_API_KEY;
@@ -498,5 +509,61 @@ describe('Support Chatbot (/v1/support/chat)', () => {
     expect(auditRes.reply).toContain('Domain Health Audit');
     expect(auditRes.reply).toContain('WHOIS Privacy OFF');
     expect(auditRes.reply).toContain('Auto-Renew OFF');
+  });
+
+  it('treats "redirect A to B" as a forwarding setup, not a purchase, and reads .co.uk names whole', () => {
+    const r = buildChatbotReply({
+      message: 'can you set a temporary redirect to zoikotech.com for zoikodomains.co.uk?',
+      authenticated: true,
+      domains: [],
+    });
+    expect(r.reply).toContain('temporary (302)');
+    expect(r.reply).toContain('from zoikodomains.co.uk to zoikotech.com');
+    expect(r.reply).not.toMatch(/available for/i);
+    expect(r.action).toMatchObject({ type: 'navigate', href: '/connections?tab=domain-forwarding' });
+
+    const r2 = buildChatbotReply({
+      message: 'redirect zoikodomains.co.uk to zoikotech.com permanently',
+      authenticated: true,
+      domains: [],
+    });
+    expect(r2.reply).toContain('permanent (301)');
+    expect(r2.reply).toContain('from zoikodomains.co.uk to zoikotech.com');
+  });
+
+  it('answers how-to questions about the main site features and refuses unrelated topics', () => {
+    const ask = (message: string) => buildChatbotReply({ message, authenticated: true, domains: [] });
+    expect(ask('how do I turn on two factor login').action).toMatchObject({ href: '/account?tab=security' });
+    expect(ask('how do I forward my domain to another website').action).toMatchObject({ href: '/connections?tab=domain-forwarding' });
+    expect(ask('how do I set up email forwarding').action).toMatchObject({ href: '/connections?tab=email-forwarding' });
+    expect(ask('how do I add a mailbox').action).toMatchObject({ href: '/email' });
+    expect(ask('how do I turn on auto renew').action).toMatchObject({ href: '/renewals?tab=auto' });
+    for (const off of ['who is the prime minister of india', 'what is the weather today', 'tell me a joke', 'write python code to sort a list']) {
+      const r = ask(off);
+      expect(r.reply).toContain('only help with the Zoiko Domains website');
+    }
+  });
+
+  it('tells people the app is under maintenance when an announcement says so, and answers normally otherwise', async () => {
+    const store = new MemoryStore();
+    const app = buildApp(new DomainService(store, new FakeRegistrarAdapter()), new AuthService(store, { exposeDevPreviewOtp: false }), { store });
+    const ask = async (message: string) =>
+      (await app.inject({ method: 'POST', url: '/v1/support/chat', payload: { message } })).json() as { reply: string; action?: { href: string } };
+
+    expect((await ask('how do I buy a domain?')).reply).not.toMatch(/maintenance/i);
+
+    await store.upsertSiteTicker({ enabled: true, message: 'Scheduled maintenance tonight 10 PM UTC', messages: ['Scheduled maintenance tonight 10 PM UTC'], expiresAt: null });
+    const down = await ask('how do I buy a domain?');
+    expect(down.reply).toMatch(/under maintenance/i);
+    expect(down.reply).toContain('Scheduled maintenance tonight');
+    expect(down.action?.href).toBe('/status');
+
+    // An ordinary promo announcement does not trigger it.
+    await store.upsertSiteTicker({ enabled: true, message: 'New .tech offer this week', messages: ['New .tech offer this week'], expiresAt: null });
+    expect((await ask('how do I buy a domain?')).reply).not.toMatch(/maintenance/i);
+
+    // Switched off again: normal answers.
+    await store.upsertSiteTicker({ enabled: false, message: 'Scheduled maintenance tonight', messages: ['Scheduled maintenance tonight'], expiresAt: null });
+    expect((await ask('how do I buy a domain?')).reply).not.toMatch(/maintenance/i);
   });
 });

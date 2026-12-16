@@ -1,5 +1,6 @@
 'use client';
 
+import { Select } from '@/components/ui/ListSelect';
 import { PageBackButton } from '@/components/ui/PageBackButton';
 import React, { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
@@ -234,7 +235,7 @@ function DnsSecurityInner() {
           </p>
         </div>
 
-        <select
+        <Select
           value={selectedDomainId}
           onChange={(e) => setSelectedDomainId(e.target.value)}
           className="h-10 rounded-[8px] border border-[#d4d4d4] bg-white px-3 text-[14px] font-medium text-[#171717]"
@@ -244,7 +245,7 @@ function DnsSecurityInner() {
               {d.nameULabel || d.nameALabel}
             </option>
           ))}
-        </select>
+        </Select>
       </div>
 
       <div className="flex flex-wrap gap-1 border-b border-[#e5e5e5]">
@@ -412,7 +413,7 @@ function DnsSecurityInner() {
                 <div className="mt-4 grid gap-4 sm:grid-cols-5">
                   <div>
                     <label className="mb-1 block text-[13px] font-medium text-[#171717]">Type</label>
-                    <select
+                    <Select
                       value={recType}
                       onChange={(e) => setRecType(e.target.value as DnsRecordType)}
                       className="h-10 w-full rounded-[6px] border border-[#d4d4d4] bg-white px-3 text-[14px]"
@@ -420,7 +421,7 @@ function DnsSecurityInner() {
                       {DNS_RECORD_TYPES.map((t) => (
                         <option key={t} value={t}>{t}</option>
                       ))}
-                    </select>
+                    </Select>
                   </div>
                   <Input label="Host (@ or sub)" value={recName} onChange={(e) => setRecName(e.target.value)} required />
                   <Input label="Value" value={recValue} onChange={(e) => setRecValue(e.target.value)} required />
@@ -514,10 +515,10 @@ function DnsSecurityInner() {
                   <Input label={`Prefix (.${domain.nameALabel})`} placeholder="blog" value={subName} onChange={(e) => setSubName(e.target.value)} required />
                   <div>
                     <label className="mb-1 block text-[13px] font-medium text-[#171717]">Type</label>
-                    <select value={subType} onChange={(e) => setSubType(e.target.value as 'A' | 'CNAME')} className="h-10 w-full rounded-[6px] border border-[#d4d4d4] bg-white px-3 text-[14px]">
+                    <Select value={subType} onChange={(e) => setSubType(e.target.value as 'A' | 'CNAME')} className="h-10 w-full rounded-[6px] border border-[#d4d4d4] bg-white px-3 text-[14px]">
                       <option value="A">IP Address (A)</option>
                       <option value="CNAME">Hostname (CNAME)</option>
-                    </select>
+                    </Select>
                   </div>
                   <Input label="Target" value={subValue} onChange={(e) => setSubValue(e.target.value)} required />
                 </div>
@@ -640,10 +641,10 @@ function DnsSecurityInner() {
                   <Input label="Destination URL" placeholder="https://example.com" value={redirTarget} onChange={(e) => setRedirTarget(e.target.value)} required />
                   <div>
                     <label className="mb-1 block text-[13px] font-medium text-[#171717]">Type</label>
-                    <select value={redirType} onChange={(e) => setRedirType(Number(e.target.value) as 301 | 302)} className="h-10 w-full rounded-[6px] border border-[#d4d4d4] bg-white px-3 text-[14px]">
+                    <Select value={redirType} onChange={(e) => setRedirType(Number(e.target.value) as 301 | 302)} className="h-10 w-full rounded-[6px] border border-[#d4d4d4] bg-white px-3 text-[14px]">
                       <option value={301}>301 Permanent</option>
                       <option value={302}>302 Temporary</option>
-                    </select>
+                    </Select>
                   </div>
                 </div>
                 <label className="flex items-center gap-2 text-[13px] text-[#525252]">
@@ -750,7 +751,7 @@ function DnsSecurityInner() {
                   </div>
                   <h2 className="mt-1 text-[16px] font-semibold text-[#171717]">Domain Activity Logs</h2>
                 </div>
-                <select value={logCategory} onChange={(e) => setLogCategory(e.target.value as DomainActivityCategory | 'ALL')} className="h-9 rounded-[6px] border border-[#d4d4d4] bg-white px-3 text-[13px]">
+                <Select value={logCategory} onChange={(e) => setLogCategory(e.target.value as DomainActivityCategory | 'ALL')} className="h-9 rounded-[6px] border border-[#d4d4d4] bg-white px-3 text-[13px]">
                   <option value="ALL">All Categories</option>
                   <option value="NAMESERVERS">Nameservers</option>
                   <option value="DNS_RECORDS">DNS Records</option>
@@ -766,7 +767,7 @@ function DnsSecurityInner() {
                   <option value="AUTH_CODE">Auth Code</option>
                   <option value="TRANSFER">Transfers</option>
                   <option value="LIFECYCLE">Delete / Restore</option>
-                </select>
+                </Select>
               </div>
               <div className="overflow-x-auto">
                 <table className="w-full min-w-[680px] text-left text-[13.5px]">

@@ -108,6 +108,7 @@ export class OpenproviderAdapter implements RegistrarAdapter {
   private readonly baseUrl: string;
   private readonly nsGroup: string;
   private readonly timeoutMs: number;
+  private readonly availabilityCache = new Map<string, { value: AvailabilityResult; expires: number }>();
   private readonly fetchFn: typeof fetch;
 
   private cachedToken?: { value: string; expiresAt: number };
@@ -128,49 +129,42 @@ export class OpenproviderAdapter implements RegistrarAdapter {
       rawResults = await this.checkBatch(names, this.timeoutMs);
     } else {
       await this.getToken();
-      const chunkSize = 8;
-      const chunkTimeoutMs = Math.min(this.timeoutMs, 6_000);
-      const itemTimeoutMs = Math.min(this.timeoutMs, 5_000);
-      const chunks: string[][] = [];
-      for (let i = 0; i < names.length; i += chunkSize) {
-        chunks.push(names.slice(i, i + chunkSize));
-      }
-
+      // The registrar answers a single name in ~1s but stalls on multi-name batches (some TLDs hang
+      // the whole batch). Check names one by one in parallel, with a small concurrency cap.
+      const itemTimeoutMs = Math.min(this.timeoutMs, 3_500);
       let anySucceeded = false;
       let lastError: unknown;
-
-      const chunkResults = await Promise.all(
-        chunks.map(async (chunk) => {
-          try {
-            const rows = await this.checkBatch(chunk, chunkTimeoutMs);
+      const out: AvailabilityResult[] = new Array(names.length);
+      let next = 0;
+      const worker = async () => {
+        while (next < names.length) {
+          const i = next++;
+          const domainName = names[i]!;
+          const cached = this.availabilityCache.get(domainName);
+          if (cached && cached.expires > Date.now()) {
             anySucceeded = true;
-            return rows;
-          } catch (err) {
-            if (err instanceof RegistrarError && (err.status === 401 || err.status === 403)) {
-              throw err;
-            }
-            lastError = err;
-            // Isolate slow/hanging sandbox TLDs inside the chunk so other TLDs still return live results.
-            return Promise.all(
-              chunk.map(async (domainName): Promise<AvailabilityResult> => {
-                try {
-                  const [single] = await this.checkBatch([domainName], itemTimeoutMs);
-                  anySucceeded = true;
-                  return single ?? { domainName, available: false, premium: false, checkFailed: true };
-                } catch (singleErr) {
-                  lastError = singleErr;
-                  return { domainName, available: false, premium: false, checkFailed: true };
-                }
-              }),
-            );
+            out[i] = cached.value;
+            continue;
           }
-        }),
-      );
-
+          try {
+            const [single] = await this.checkBatch([domainName], itemTimeoutMs);
+            anySucceeded = true;
+            out[i] = single ?? { domainName, available: false, premium: false, checkFailed: true };
+            if (single) this.availabilityCache.set(domainName, { value: single, expires: Date.now() + 60_000 });
+          } catch (err) {
+            if (err instanceof RegistrarError && (err.status === 401 || err.status === 403)) throw err;
+            lastError = err;
+            out[i] = { domainName, available: false, premium: false, checkFailed: true };
+            // Remember slow/failing names briefly so repeat searches don't wait for them again.
+            this.availabilityCache.set(domainName, { value: out[i]!, expires: Date.now() + 30_000 });
+          }
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(16, names.length) }, () => worker()));
       if (!anySucceeded && lastError) {
         throw lastError;
       }
-      rawResults = chunkResults.flat();
+      rawResults = out;
     }
 
     // Sandbox OT&E zones miss real-world registered domains (e.g. zoikosocial.com); cross-check live DNS/RDAP when running against real sandbox.

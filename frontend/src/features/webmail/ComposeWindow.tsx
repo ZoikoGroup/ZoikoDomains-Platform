@@ -1,5 +1,6 @@
 'use client';
 
+import { Select } from '@/components/ui/ListSelect';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AlignCenter,
@@ -486,7 +487,7 @@ export function ComposeWindow({
 
           {/* Formatting toolbar */}
           <div className="flex flex-wrap items-center gap-0.5 border-t border-[var(--wm-line)] px-3 py-1.5" onMouseDown={keep}>
-            <select
+            <Select
               aria-label="Font"
               defaultValue=""
               onChange={(e) => {
@@ -501,8 +502,8 @@ export function ComposeWindow({
                   {l}
                 </option>
               ))}
-            </select>
-            <select
+            </Select>
+            <Select
               aria-label="Text size"
               defaultValue=""
               onChange={(e) => {
@@ -517,7 +518,7 @@ export function ComposeWindow({
                   {l}
                 </option>
               ))}
-            </select>
+            </Select>
             <span className={sep} />
             <button type="button" title="Bold" aria-label="Bold" onClick={() => exec('bold')} className={tool}>
               <Bold className="h-4 w-4" />

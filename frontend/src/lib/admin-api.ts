@@ -3,12 +3,14 @@ import type {
   AddonPricingRuleDto,
   UpdateAddonPricingRuleInput,
   AdminAuditLogDto,
+  AbuseReportDto,
   AdminReportsDto,
   AuthUser,
   CouponDto,
   CreateCouponInput,
   OrderDto,
   PricingRoundingMode,
+  SupportTicketDto,
   SiteTickerDto,
   TldPricingRuleDto,
   UpdateCouponInput,
@@ -199,6 +201,123 @@ export async function fetchReconciliation(): Promise<ReconciliationReport> {
 export async function fetchAdminCustomers(): Promise<AuthUser[]> {
   const data = await adminFetch<{ customers: AuthUser[] }>('/admin/customers', {}, 'Unable to load customers');
   return data.customers;
+}
+
+export type AdminCustomer = AuthUser & {
+  createdAt?: string;
+  suspendedAt?: string | null;
+  suspendedReason?: string | null;
+  suspendedBy?: string | null;
+};
+
+export interface AdminCustomerDetail {
+  customer: AdminCustomer;
+  domains: ManagedDomainDto[];
+  orders: OrderDto[];
+  tickets: SupportTicketDto[];
+  abuseReports: AbuseReportDto[];
+  notes: AdminCustomerNote[];
+}
+
+export interface AdminCustomerNote {
+  noteId: string;
+  userId: string;
+  authorEmail: string;
+  note: string;
+  createdAt: string;
+}
+
+/** Find customers by name, email, mobile number or customer id. */
+export async function searchAdminCustomers(query: string): Promise<AdminCustomer[]> {
+  const data = await adminFetch<{ customers: AdminCustomer[] }>(
+    `/admin/customers/search?q=${encodeURIComponent(query.trim())}`,
+    {},
+    'Unable to search customers',
+  );
+  return data.customers;
+}
+
+export async function fetchAdminCustomerDetail(userId: string): Promise<AdminCustomerDetail> {
+  return adminFetch<AdminCustomerDetail>(
+    `/admin/customers/${encodeURIComponent(userId)}`,
+    {},
+    'Unable to load customer details',
+  );
+}
+
+function postJson(body: unknown): RequestInit {
+  return { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
+}
+
+export async function adminSetDomainLock(userId: string, domainId: string, locked: boolean, reason: string): Promise<ManagedDomainDto> {
+  const data = await adminFetch<{ domain: ManagedDomainDto }>(
+    `/admin/customers/${encodeURIComponent(userId)}/domains/${encodeURIComponent(domainId)}/lock`,
+    postJson({ locked, reason }),
+    'Unable to change the transfer lock',
+  );
+  return data.domain;
+}
+
+export async function adminSetDomainNameservers(
+  userId: string,
+  domainId: string,
+  input: { mode: 'ZOIKO_DEFAULT' | 'CUSTOM'; nameservers?: string[] },
+  reason: string,
+): Promise<ManagedDomainDto> {
+  const data = await adminFetch<{ domain: ManagedDomainDto }>(
+    `/admin/customers/${encodeURIComponent(userId)}/domains/${encodeURIComponent(domainId)}/nameservers`,
+    postJson({ ...input, reason }),
+    'Unable to change nameservers',
+  );
+  return data.domain;
+}
+
+export async function adminExtendDomain(userId: string, domainId: string, years: number, reason: string): Promise<ManagedDomainDto> {
+  const data = await adminFetch<{ domain: ManagedDomainDto }>(
+    `/admin/customers/${encodeURIComponent(userId)}/domains/${encodeURIComponent(domainId)}/extend`,
+    postJson({ years, reason }),
+    'Unable to extend the domain',
+  );
+  return data.domain;
+}
+
+export type AdminAccountAction = 'suspend' | 'reactivate' | 'sign-out-everywhere';
+
+export async function adminAccountAction(
+  userId: string,
+  action: AdminAccountAction,
+  reason: string,
+): Promise<{ suspendedAt: string | null; suspendedReason: string | null }> {
+  return adminFetch(
+    `/admin/customers/${encodeURIComponent(userId)}/${action}`,
+    postJson({ reason }),
+    'Unable to complete this action',
+  );
+}
+
+export async function adminAddCustomerNote(userId: string, note: string): Promise<AdminCustomerNote> {
+  const data = await adminFetch<{ note: AdminCustomerNote }>(
+    `/admin/customers/${encodeURIComponent(userId)}/notes`,
+    postJson({ note }),
+    'Unable to save the note',
+  );
+  return data.note;
+}
+
+export async function downloadAdminCustomerPdf(userId: string, customerId?: string): Promise<void> {
+  const res = await fetch(`${API_BASE}/admin/customers/${encodeURIComponent(userId)}/export.pdf`, {
+    credentials: 'include',
+    cache: 'no-store',
+  });
+  if (!res.ok) throw new Error('Unable to export customer details');
+  const url = URL.createObjectURL(await res.blob());
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `customer-${customerId ?? userId}.pdf`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
 }
 
 export async function fetchAdminDomains(): Promise<ManagedDomainDto[]> {
@@ -493,6 +612,22 @@ export async function fetchAdminSupportTickets(): Promise<import('@zoiko/shared'
   return data.tickets;
 }
 
+export async function replyToAdminSupportTicket(
+  ticketId: string,
+  message: string,
+): Promise<import('@zoiko/shared').SupportTicketDto> {
+  const data = await adminFetch<{ ticket: import('@zoiko/shared').SupportTicketDto }>(
+    `/admin/support/tickets/${encodeURIComponent(ticketId)}/reply`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message }),
+    },
+    'Unable to send reply',
+  );
+  return data.ticket;
+}
+
 export async function updateAdminSupportTicketStatus(
   ticketId: string,
   status: import('@zoiko/shared').SupportTicketDto['status'],
@@ -558,4 +693,25 @@ export async function downloadAdminEvidence(orderId: string, domainName: string)
   a.download = `evidence-${domainName}-${orderId.slice(0, 8)}.json`;
   a.click();
   URL.revokeObjectURL(url);
+}
+
+export interface AdminAccountRow {
+  userId: string;
+  email: string;
+  displayName: string;
+  adminRole: 'super_admin' | 'support' | 'finance';
+  createdAt: string;
+}
+
+export async function fetchAdminAccounts(): Promise<AdminAccountRow[]> {
+  const data = await adminFetch<{ admins: AdminAccountRow[] }>('/admin/admins', {}, 'Unable to load administrators');
+  return data.admins;
+}
+
+export async function setAdminAccountRole(userId: string, adminRole: AdminAccountRow['adminRole']): Promise<void> {
+  await adminFetch(
+    `/admin/admins/${encodeURIComponent(userId)}/role`,
+    { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ adminRole }) },
+    'Unable to change the role',
+  );
 }

@@ -1,5 +1,6 @@
 'use client';
 
+import { DateTimeInput } from '@/components/ui/DateTimeInput';
 import React, { useCallback, useEffect, useState } from 'react';
 import { formatMoneyMinor, type IntroOfferDto } from '@zoiko/shared';
 import { Button } from '@/components/ui/Button';
@@ -161,11 +162,11 @@ export function IntroOffersPanel({ onNotice, onError }: { onNotice: (m: string) 
           </label>
           <label className="flex flex-col gap-1 text-[12.5px] font-medium text-[#404040]">
             Starts (optional)
-            <input className={inputCls} type="datetime-local" value={draft.startsAt} onChange={(e) => setDraft({ ...draft, startsAt: e.target.value })} />
+            <DateTimeInput className={inputCls} type="datetime-local" value={draft.startsAt} onChange={(e) => setDraft({ ...draft, startsAt: e.target.value })} />
           </label>
           <label className="flex flex-col gap-1 text-[12.5px] font-medium text-[#404040]">
             Ends (optional)
-            <input className={inputCls} type="datetime-local" value={draft.endsAt} onChange={(e) => setDraft({ ...draft, endsAt: e.target.value })} />
+            <DateTimeInput className={inputCls} type="datetime-local" value={draft.endsAt} onChange={(e) => setDraft({ ...draft, endsAt: e.target.value })} />
           </label>
           <div className="flex flex-col justify-end gap-2 text-[12.5px] text-[#404040]">
             <label className="inline-flex items-center gap-2">

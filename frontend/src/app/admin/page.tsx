@@ -1,5 +1,6 @@
 'use client';
 
+import { Select } from '@/components/ui/ListSelect';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   formatMoneyMinor,
@@ -22,6 +23,9 @@ import { IntroOffersPanel } from '@/features/admin/IntroOffersPanel';
 import { MailPlansPanel } from '@/features/admin/MailPlansPanel';
 import { AbuseReportsPanel } from '@/features/admin/AbuseReportsPanel';
 import { MonitoringPanel } from '@/features/admin/MonitoringPanel';
+import { AdminRolesPanel } from '@/features/admin/AdminRolesPanel';
+import { adminCanOpenTab } from '@/lib/admin-permissions';
+import { CustomerLookupPanel } from '@/features/admin/CustomerLookupPanel';
 import { SupportTicketsPanel } from '@/features/admin/SupportTicketsPanel';
 import { TransfersPanel } from '@/features/admin/TransfersPanel';
 import {
@@ -49,7 +53,7 @@ import {
 } from '@/lib/admin-api';
 import type { ManagedDomainDto } from '@/lib/domain-api';
 
-type AdminTab = 'pricing' | 'coupons' | 'intro' | 'mail-plans' | 'tickets' | 'abuse' | 'ticker' | 'reports' | 'overview' | 'orders' | 'reconciliation' | 'directory' | 'audit' | 'monitoring' | 'transfers';
+type AdminTab = 'pricing' | 'coupons' | 'intro' | 'mail-plans' | 'tickets' | 'abuse' | 'ticker' | 'reports' | 'overview' | 'orders' | 'reconciliation' | 'directory' | 'customer-lookup' | 'audit' | 'monitoring' | 'transfers' | 'admins';
 
 function previewRetailMinor(
   wholesaleMinor: number,
@@ -195,26 +199,35 @@ function AdminConsoleContent() {
     setError(null);
     setRefreshNonce((n) => n + 1);
     try {
+      // A role may not be allowed to read some of these; skip those instead of failing the whole page.
+      const optional = <T,>(p: Promise<T>): Promise<T | null> =>
+        p.catch((e) => {
+          if (e instanceof Error && /role does not allow/i.test(e.message)) return null;
+          throw e;
+        });
       const [ov, pr, ord, cust, dom, logs, cpns, tkr, rep] = await Promise.all([
-        fetchAdminOverview(),
-        fetchAdminPricingRules(),
-        fetchAdminOrders(),
-        fetchAdminCustomers(),
-        fetchAdminDomains(),
-        fetchAdminAuditLogs(),
-        fetchAdminCoupons(),
-        fetchAdminTicker(),
-        fetchAdminReports(reportDays),
+        optional(fetchAdminOverview()),
+        optional(fetchAdminPricingRules()),
+        optional(fetchAdminOrders()),
+        optional(fetchAdminCustomers()),
+        optional(fetchAdminDomains()),
+        optional(fetchAdminAuditLogs()),
+        optional(fetchAdminCoupons()),
+        optional(fetchAdminTicker()),
+        optional(fetchAdminReports(reportDays)),
       ]);
-      setOverview(ov);
-      setRules(pr);
-      syncDrafts(pr);
-      setOrders(ord);
-      setCustomers(cust);
-      setDomains(dom);
-      setAuditLogs(logs);
-      setCoupons(cpns);
-      setReports(rep);
+      if (ov) setOverview(ov);
+      if (pr) {
+        setRules(pr);
+        syncDrafts(pr);
+      }
+      if (ord) setOrders(ord);
+      if (cust) setCustomers(cust);
+      if (dom) setDomains(dom);
+      if (logs) setAuditLogs(logs);
+      if (cpns) setCoupons(cpns);
+      if (rep) setReports(rep);
+      if (tkr) {
       setSavedTicker(tkr);
       setTickerEnabled(tkr.enabled);
       setTickerMessages(
@@ -232,6 +245,7 @@ function AdminConsoleContent() {
         );
       } else {
         setTickerExpiresLocal('');
+      }
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load admin console');
@@ -429,7 +443,9 @@ function AdminConsoleContent() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab]);
 
-  const tabs: Array<{ id: AdminTab; label: string }> = [
+  const allTabs: Array<{ id: AdminTab; label: string }> = [
+    { id: 'overview', label: 'Overview & Registrar' },
+    { id: 'customer-lookup', label: 'Customer Lookup' },
     { id: 'pricing', label: 'Pricing & Commissions' },
     { id: 'coupons', label: 'Coupons' },
     { id: 'intro', label: 'Intro Offers' },
@@ -438,14 +454,15 @@ function AdminConsoleContent() {
     { id: 'abuse', label: 'Abuse Reports' },
     { id: 'ticker', label: 'Site Ticker' },
     { id: 'reports', label: 'Reports' },
-    { id: 'overview', label: 'Overview & Registrar' },
     { id: 'orders', label: 'Orders & Payments' },
     { id: 'transfers', label: 'Transfers' },
     { id: 'reconciliation', label: 'Reconciliation' },
     { id: 'directory', label: 'Customers & Domains' },
     { id: 'audit', label: 'Audit Log' },
     { id: 'monitoring', label: 'Monitoring & Alerts' },
+    { id: 'admins', label: 'Admin Roles' },
   ];
+  const tabs = allTabs.filter((t) => adminCanOpenTab(user, t.id));
 
   if (user.role !== 'admin') {
     return (
@@ -558,7 +575,7 @@ function AdminConsoleContent() {
                           />
                         </td>
                         <td className="py-3 pr-3">
-                          <select
+                          <Select
                             value={d.roundingMode}
                             onChange={(e) =>
                               setDrafts((prev) => ({
@@ -570,7 +587,7 @@ function AdminConsoleContent() {
                           >
                             <option value="EXACT">Exact %</option>
                             <option value="CEIL_99">Round to .99</option>
-                          </select>
+                          </Select>
                         </td>
                         <td className="py-3 pr-3 text-[#525252]">
                           {formatMoneyMinor(p10, 'USD')} / {formatMoneyMinor(p11, 'USD')}
@@ -634,14 +651,14 @@ function AdminConsoleContent() {
               />
               <div>
                 <label className="mb-1 block text-[13px] font-medium text-[#171717]">Rounding</label>
-                <select
+                <Select
                   value={newRounding}
                   onChange={(e) => setNewRounding(e.target.value as PricingRoundingMode)}
                   className="h-10 w-full rounded-[6px] border border-[#d4d4d4] bg-white px-3 text-[14px]"
                 >
                   <option value="EXACT">Exact %</option>
                   <option value="CEIL_99">Round to .99</option>
-                </select>
+                </Select>
               </div>
             </div>
             <div className="mt-4">
@@ -1344,6 +1361,9 @@ function AdminConsoleContent() {
         </div>
       )}
 
+      {tab === 'customer-lookup' && <CustomerLookupPanel adminRole={user.adminRole} />}
+      {tab === 'admins' && <AdminRolesPanel currentUserId={user.userId} onNotice={setNotice} onError={setError} />}
+
       {tab === 'directory' && (
         <div className="space-y-4">
           <div className="max-w-md">
@@ -1581,7 +1601,7 @@ function AdminConsoleContent() {
                         <label className="mb-1.5 block text-[13px] font-medium text-[#171717]">
                           Discount Type
                         </label>
-                        <select
+                        <Select
                           value={draft.discountType}
                           onChange={(e) =>
                             updateDraft({ discountType: e.target.value as CouponDiscountType })
@@ -1590,7 +1610,7 @@ function AdminConsoleContent() {
                         >
                           <option value="PERCENT">Percentage (%)</option>
                           <option value="FIXED">Fixed Amount ($ USD)</option>
-                        </select>
+                        </Select>
                       </div>
                       <Input
                         label={

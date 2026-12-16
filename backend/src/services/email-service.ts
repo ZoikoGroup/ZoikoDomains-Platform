@@ -15,6 +15,8 @@ const UNSUBSCRIBE_PLACEHOLDER = '__ZD_UNSUBSCRIBE_URL__';
 
 export type EmailEventKey =
   | 'abuse.report_received'
+  | 'abuse.report_outcome'
+  | 'account.status_changed'
   | 'abuse.report_alert'
   | 'auth.signup_otp'
   | 'auth.password_reset_otp'
@@ -54,6 +56,7 @@ const MANDATORY_EVENTS = new Set<EmailEventKey>([
   'auth.customer_login_alert',
   'security.totp_updated',
   'security.session_revoked',
+  'account.status_changed',
   'account.profile_updated',
   'billing.order_receipt',
   'billing.payment_voided',
@@ -1470,6 +1473,82 @@ export class EmailService {
     });
   }
 
+  /** Tells a customer their account was suspended or reactivated by Zoiko support. */
+  async sendAccountStatusEmail(input: {
+    userId: string;
+    to: string;
+    name: string | null;
+    suspended: boolean;
+  }): Promise<void> {
+    const heading = input.suspended ? 'Your account has been suspended' : 'Your account has been reactivated';
+    const lead = input.suspended
+      ? 'Your Zoiko Domains account has been suspended and you have been signed out of all devices. You will not be able to sign in until the account is reactivated. Your domains stay registered.'
+      : 'Your Zoiko Domains account has been reactivated. You can sign in again as usual.';
+    const more = input.suspended
+      ? 'If you think this is a mistake, or want to know more, please reply to this email or contact support and we will help.'
+      : 'If you did not expect this, or notice anything unusual on your account, please contact support right away.';
+    const bodyHtml = `<p style="margin:0 0 12px;">Hi ${esc(input.name || 'there')},</p>
+      <p style="margin:0 0 12px;">${lead}</p>
+      <p style="margin:0;">${more}</p>`;
+    const html = this.renderZoikoEmailLayout({
+      layout: 'L2',
+      preheader: heading + '.',
+      heading,
+      bodyHtml,
+      details: [{ label: 'Status', value: input.suspended ? 'Suspended' : 'Active' }],
+      ctaLabel: input.suspended ? 'Contact support' : 'Sign in',
+      ctaUrl: input.suspended ? `${this.appUrl}/support` : `${this.appUrl}/login`,
+    });
+    await this.dispatch({
+      userId: input.userId,
+      to: input.to,
+      eventKey: 'account.status_changed',
+      subject: `${heading} — Zoiko Domains`,
+      html,
+      text: `${lead}\n\n${more}`,
+    });
+  }
+
+  /** Tells the reporter how their abuse report was resolved. */
+  async sendAbuseReportOutcomeEmail(input: {
+    to: string;
+    name: string | null;
+    reference: string;
+    domainName: string;
+    actioned: boolean;
+    note: string | null;
+  }): Promise<void> {
+    const headline = input.actioned ? 'Action taken on your abuse report' : 'Update on your abuse report';
+    const lead = input.actioned
+      ? 'Thank you for your report. We reviewed it and have taken action on the domain.'
+      : 'Thank you for your report. We reviewed it carefully and are not able to take action on this domain at this time.';
+    const noteHtml = input.note ? `<p style="margin:12px 0 0;white-space:pre-wrap;">${esc(input.note)}</p>` : '';
+    const bodyHtml = `<p style="margin:0 0 12px;">Hi ${esc(input.name || 'there')},</p>
+      <p style="margin:0;">${lead}</p>${noteHtml}
+      <p style="margin:12px 0 0;">Quote reference <strong>${esc(input.reference)}</strong> if you write to us about it.</p>`;
+    const html = this.renderZoikoEmailLayout({
+      layout: 'L2',
+      preheader: `${headline} (${input.reference}).`,
+      heading: headline,
+      bodyHtml,
+      details: [
+        { label: 'Reference', value: input.reference, mono: true },
+        { label: 'Domain', value: input.domainName, mono: true },
+        { label: 'Outcome', value: input.actioned ? 'Action taken' : 'No action needed' },
+      ],
+      ctaLabel: 'Abuse policy',
+      ctaUrl: `${this.appUrl}/abuse`,
+    });
+    await this.dispatch({
+      userId: null,
+      to: input.to,
+      eventKey: 'abuse.report_outcome',
+      subject: `${headline} (${input.reference}) — Zoiko Domains`,
+      html,
+      text: `${lead}${input.note ? `\n\n${input.note}` : ''}\n\nReference: ${input.reference} (${input.domainName}).`,
+    });
+  }
+
   /** Alerts the abuse team inbox about a new public report. */
   async sendAbuseReportAlert(input: {
     to: string;
@@ -1555,7 +1634,7 @@ export class EmailService {
     userId?: string;
   }): Promise<void> {
     const bodyHtml = `<p style="margin:0 0 12px;">Hi ${esc(input.name || 'there')},</p>
-      <p style="margin:0;">${esc(input.summary)}</p>`;
+      <p style="margin:0;white-space:pre-wrap;">${esc(input.summary)}</p>`;
 
     const details: Array<{ label: string; value: string; mono?: boolean }> = [
       { label: 'Service / Topic', value: input.serviceLabel },

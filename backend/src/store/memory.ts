@@ -78,6 +78,7 @@ import {
   formatInvoiceNumber,
   abuseReference,
   TermsAcceptance,
+  type AdminCustomerNote,
 } from './types.js';
 import type { BulkJobDto, BulkJobItemDto } from '@zoiko/shared';
 import { DEFAULT_ADDON_RULES, type AddonPricingRuleRecord } from '../domain/addons.js';
@@ -886,7 +887,7 @@ export class MemoryStore implements Store {
     const s = this.sessions.get(tokenHash);
     if (!s || s.revokedAt || new Date(s.expiresAt).getTime() <= Date.now()) return null;
     const user = this.users.get(s.userId);
-    if (!user) return null;
+    if (!user || user.suspendedAt) return null;
     return { sessionId: s.sessionId, user: { ...user }, expiresAt: s.expiresAt };
   }
 
@@ -929,6 +930,32 @@ export class MemoryStore implements Store {
       }
     }
     return false;
+  }
+
+  async listAdminUsers(): Promise<StoredUser[]> {
+    return [...this.users.values()]
+      .filter((u) => u.role === 'admin')
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .map((u) => ({ ...u }));
+  }
+
+  async setAdminRole(userId: string, adminRole: 'super_admin' | 'support' | 'finance'): Promise<StoredUser> {
+    const user = this.users.get(userId);
+    if (!user || user.role !== 'admin') throw new Error(`Unknown administrator ${userId}`);
+    user.adminRole = adminRole;
+    user.updatedAt = new Date().toISOString();
+    return { ...user };
+  }
+
+  async setUserSuspension(userId: string, suspension: { reason: string; by: string } | null): Promise<StoredUser> {
+    const user = this.users.get(userId);
+    if (!user) throw new Error(`Unknown user ${userId}`);
+    user.suspendedAt = suspension ? new Date().toISOString() : null;
+    user.suspendedReason = suspension?.reason ?? null;
+    user.suspendedBy = suspension?.by ?? null;
+    user.updatedAt = new Date().toISOString();
+    if (suspension) await this.revokeAllUserSessions(userId);
+    return { ...user };
   }
 
   async revokeAllUserSessions(userId: string, exceptTokenHash?: string): Promise<void> {
@@ -1492,6 +1519,32 @@ export class MemoryStore implements Store {
     return [...this.users.values()].filter((u) => u.role === 'admin').length;
   }
 
+  async searchCustomers(query: string, limit = 25): Promise<AuthUser[]> {
+    const q = query.trim().toLowerCase();
+    if (q.length < 2) return [];
+    const digits = q.replace(/\D/g, '');
+    const phoneHit = (p?: string | null) => digits.length >= 2 && (p ?? '').replace(/\D/g, '').includes(digits);
+    return [...this.users.values()]
+      .filter(
+        (u) =>
+          u.email.toLowerCase().includes(q) ||
+          u.displayName.toLowerCase().includes(q) ||
+          `${u.firstName ?? ''} ${u.lastName ?? ''}`.toLowerCase().includes(q) ||
+          (u.username ?? '').toLowerCase().includes(q) ||
+          (u.companyName ?? '').toLowerCase().includes(q) ||
+          u.tenantId.toLowerCase().includes(q) ||
+          (u.customerId ?? '').includes(q) ||
+          phoneHit(u.phone) ||
+          phoneHit(u.secondaryPhone),
+      )
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .slice(0, limit)
+      .map((u) => {
+        const { passwordHash: _pw, stripeCustomerId: _sc, registrarContactHandle: _rch, totpSecret, updatedAt: _u, ...rest } = u;
+        return { ...rest, totpConfigured: Boolean(totpSecret) } as unknown as AuthUser;
+      });
+  }
+
   async listAllCustomers(limit = 100): Promise<AuthUser[]> {
     return [...this.users.values()]
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
@@ -1520,6 +1573,24 @@ export class MemoryStore implements Store {
   async getOperationById(operationId: string): Promise<Operation | null> {
     const op = this.operations.get(operationId);
     return op ? { ...op } : null;
+  }
+
+  readonly adminCustomerNotes: Array<AdminCustomerNote> = [];
+
+  async addAdminCustomerNote(input: { userId: string; authorUserId: string; authorEmail: string; note: string }): Promise<AdminCustomerNote> {
+    const entry: AdminCustomerNote = {
+      noteId: randomUUID(),
+      userId: input.userId,
+      authorEmail: input.authorEmail,
+      note: input.note,
+      createdAt: new Date().toISOString(),
+    };
+    this.adminCustomerNotes.unshift(entry);
+    return { ...entry };
+  }
+
+  async listAdminCustomerNotes(userId: string, limit = 100): Promise<AdminCustomerNote[]> {
+    return this.adminCustomerNotes.filter((n) => n.userId === userId).slice(0, limit).map((n) => ({ ...n }));
   }
 
   async createAuditLog(input: {
@@ -1746,6 +1817,21 @@ export class MemoryStore implements Store {
     return this.supportTickets
       .slice(0, limit)
       .map(({ tenantId: _t, userId: _ignored, ...dto }) => ({ ...dto }));
+  }
+
+  async addSupportTicketReply(
+    ticketId: string,
+    message: string,
+  ): Promise<(SupportTicketDto & { tenantId: string; userId: string }) | null> {
+    const ticket = this.supportTickets.find((t) => t.ticketId === ticketId);
+    if (!ticket) return null;
+    if (ticket.status === 'OPEN') ticket.status = 'IN_PROGRESS';
+    ticket.adminNote = message.trim();
+    ticket.timeline = [
+      ...(ticket.timeline ?? []),
+      { status: 'REPLY', label: 'Reply from support', note: message.trim(), timestamp: new Date().toISOString() },
+    ];
+    return { ...ticket };
   }
 
   async updateSupportTicketStatus(
@@ -2087,11 +2173,14 @@ export class MemoryStore implements Store {
     this.chatbotMessages.set(userId, existing.slice(-60));
   }
 
-  async updateChatbotFeedback(userId: string, messageId: string, feedback: 'up' | 'down'): Promise<void> {
+  async updateChatbotFeedback(userId: string, messageId: string, feedback: 'up' | 'down' | null): Promise<void> {
     const list = this.chatbotMessages.get(userId);
     if (!list) return;
     const item = list.find((m) => m.id === messageId);
-    if (item) item.feedback = feedback;
+    if (item) {
+      if (feedback) item.feedback = feedback;
+      else delete item.feedback;
+    }
   }
 
   async clearChatbotMessages(userId: string): Promise<void> {

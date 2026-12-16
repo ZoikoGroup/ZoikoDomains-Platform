@@ -133,7 +133,7 @@ export function AbuseReportsPanel({
           <textarea
             className="mt-3 w-full rounded-[8px] border border-[#d4d4d4] p-2 text-[12.5px]"
             rows={2}
-            placeholder="Internal note (action taken, registrar contacted…)"
+            placeholder="Note (emailed to the reporter when you mark Actioned or Rejected)"
             value={notes[r.reportId] ?? r.adminNote ?? ''}
             onChange={(e) => setNotes((p) => ({ ...p, [r.reportId]: e.target.value }))}
           />

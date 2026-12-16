@@ -14,8 +14,6 @@ import {
   Send,
   ShoppingCart,
   Sparkles,
-  ThumbsDown,
-  ThumbsUp,
   Ticket,
   Volume2,
   VolumeX,
@@ -137,8 +135,11 @@ export function SupportChatbot() {
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
+  const rootRef = useRef<HTMLDivElement | null>(null);
   const redirectTimerRef = useRef<number | null>(null);
   const recognitionRef = useRef<{ stop: () => void } | null>(null);
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const [transcribing, setTranscribing] = useState(false);
   const historyLoadedRef = useRef(false);
   const utteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
   const speakTimerRef = useRef<number | null>(null);
@@ -217,10 +218,34 @@ export function SupportChatbot() {
     }
   }, [open, messages, suggestions]);
 
+  // Clicking anywhere else on the page closes the chat.
   useEffect(() => {
-    if (open && listRef.current) {
-      listRef.current.scrollTop = listRef.current.scrollHeight;
+    if (!open) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const root = rootRef.current;
+      if (root && e.target instanceof Node && !root.contains(e.target)) setOpen(false);
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    return () => document.removeEventListener('pointerdown', onPointerDown);
+  }, [open]);
+
+  const prevMessageCountRef = useRef(0);
+  useEffect(() => {
+    const list = listRef.current;
+    if (!open || !list) return;
+    const last = messages[messages.length - 1];
+    const grew = messages.length > prevMessageCountRef.current;
+    const wasOpenWithMessages = prevMessageCountRef.current > 0;
+    prevMessageCountRef.current = messages.length;
+    if (grew && wasOpenWithMessages && last?.role === 'assistant') {
+      // A new reply: show it from its first line so the user reads it from the start.
+      const el = list.querySelector<HTMLElement>(`[data-msg-id="${CSS.escape(last.id)}"]`);
+      if (el) {
+        el.scrollIntoView({ block: 'start' });
+        return;
+      }
     }
+    list.scrollTop = list.scrollHeight;
   }, [open, messages]);
 
   useEffect(() => {
@@ -272,7 +297,74 @@ export function SupportChatbot() {
     }).catch(() => undefined);
   }
 
+  function voiceNote(text: string) {
+    setMessages((prev) => [...prev, { id: `voice-${Date.now()}`, role: 'assistant', text }]);
+  }
+
+  /** Record from the mic and send to the server for transcription (works in Brave and any browser with a microphone). */
+  async function startRecordedVoice() {
+    if (typeof MediaRecorder === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+      voiceNote('Voice input is not supported in this browser. Please type your question below.');
+      return;
+    }
+    let stream: MediaStream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch {
+      voiceNote('Microphone permission was blocked. Please allow microphone access in your browser address bar and try again.');
+      return;
+    }
+    const mimeType = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg'].find((m) => MediaRecorder.isTypeSupported(m));
+    const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
+    const chunks: Blob[] = [];
+    const autoStop = window.setTimeout(() => {
+      if (recorder.state !== 'inactive') recorder.stop();
+    }, 30_000);
+    recorder.ondataavailable = (e) => {
+      if (e.data.size > 0) chunks.push(e.data);
+    };
+    recorder.onstop = async () => {
+      window.clearTimeout(autoStop);
+      stream.getTracks().forEach((t) => t.stop());
+      recorderRef.current = null;
+      setListening(false);
+      const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
+      if (blob.size < 1500) {
+        voiceNote('I did not hear anything. Please tap the microphone, speak, then tap it again to stop.');
+        return;
+      }
+      setTranscribing(true);
+      try {
+        const buf = new Uint8Array(await blob.arrayBuffer());
+        let bin = '';
+        for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
+        const res = await fetch(`${API_BASE}/support/chat/transcribe`, {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ audio: btoa(bin), mimeType: blob.type }),
+        });
+        const data = (await res.json().catch(() => ({}))) as { text?: string; detail?: string };
+        if (!res.ok) throw new Error(data.detail || 'Could not understand the recording.');
+        if (data.text?.trim()) setInput(data.text.trim());
+        else voiceNote('I could not make out any words. Please try again, speaking a little closer to the microphone.');
+      } catch (err) {
+        voiceNote(err instanceof Error ? err.message : 'Could not understand the recording. Please type your question.');
+      } finally {
+        setTranscribing(false);
+      }
+    };
+    recorderRef.current = recorder;
+    recorder.start();
+    setListening(true);
+  }
+
   function toggleVoiceInput() {
+    if (transcribing) return;
+    if (listening && recorderRef.current) {
+      recorderRef.current.stop();
+      return;
+    }
     if (listening && recognitionRef.current) {
       recognitionRef.current.stop();
       setListening(false);
@@ -299,15 +391,9 @@ export function SupportChatbot() {
       };
     };
     const SpeechRec = win.SpeechRecognition ?? win.webkitSpeechRecognition;
-    if (!SpeechRec) {
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `voice-${Date.now()}`,
-          role: 'assistant',
-          text: 'Voice input is not supported in this browser. Please type your question below or try Google Chrome / Microsoft Edge.',
-        },
-      ]);
+    const isBrave = Boolean((navigator as unknown as { brave?: unknown }).brave);
+    if (!SpeechRec || isBrave) {
+      void startRecordedVoice();
       return;
     }
     try {
@@ -324,6 +410,10 @@ export function SupportChatbot() {
         setListening(false);
         const code = event?.error ?? '';
         if (code === 'aborted') return;
+        if (code === 'network' || code === 'service-not-allowed') {
+          void startRecordedVoice();
+          return;
+        }
         const msg =
           code === 'not-allowed' || code === 'permission-denied'
             ? 'Microphone permission was blocked. Please allow microphone access in your browser address bar and try again.'
@@ -409,14 +499,25 @@ export function SupportChatbot() {
   }
 
   function recordFeedback(messageId: string, helpful: boolean) {
+    const wanted = helpful ? 'up' : 'down';
+    // Tapping the same thumb again takes the feedback back.
+    const current = messages.find((m) => m.id === messageId)?.feedback;
+    const clearing = current === wanted;
     setMessages((prev) =>
-      prev.map((m) => (m.id === messageId ? { ...m, feedback: helpful ? 'up' : 'down' } : m)),
+      prev.map((m) => {
+        if (m.id !== messageId) return m;
+        if (clearing) {
+          const { feedback: _removed, ...rest } = m;
+          return rest;
+        }
+        return { ...m, feedback: wanted };
+      }),
     );
     void fetch(`${API_BASE}/support/chat/feedback`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       credentials: 'include',
-      body: JSON.stringify({ messageId, helpful }),
+      body: JSON.stringify({ messageId, helpful: clearing ? null : helpful }),
     }).catch(() => undefined);
   }
 
@@ -520,15 +621,15 @@ export function SupportChatbot() {
   }
 
   return (
-    <div className="fixed bottom-5 right-5 z-40 flex flex-col items-end gap-3">
+    <div ref={rootRef} className="zoiko-chatbot-root fixed bottom-4 right-4 z-40 flex flex-col items-end gap-3 sm:bottom-5 sm:right-5">
       {open && (
         <section
           role="dialog"
           aria-label="Zoiko Domains Assistant"
-          className="flex max-h-[calc((100vh-11rem)/var(--ui-zoom,1))] w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-[20px] border border-[#e2e5dc] bg-white shadow-[0_24px_60px_rgba(20,26,16,0.22)] dark:border-[#2a3122] dark:bg-[#141710] dark:shadow-[0_24px_60px_rgba(0,0,0,0.55)] sm:w-[320px]"
+          className="flex max-h-[calc((100vh-9.5rem)/var(--ui-zoom,1))] w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-[20px] border border-[#e2e5dc] bg-white shadow-[0_24px_60px_rgba(20,26,16,0.22)] dark:border-[#2a3122] dark:bg-[#141710] dark:shadow-[0_24px_60px_rgba(0,0,0,0.55)] sm:w-[320px]"
         >
           {/* Header with AI Grille */}
-          <div className="relative flex shrink-0 items-center justify-between gap-3 overflow-hidden bg-gradient-to-r from-[#12160d] via-[#1a2113] to-[#232d18] px-4 py-3.5 text-white">
+          <div className="relative flex shrink-0 items-center justify-between gap-3 overflow-hidden bg-gradient-to-r from-[#12160d] via-[#1a2113] to-[#232d18] px-3.5 py-1.5 text-white">
             <div
               aria-hidden="true"
               className="pointer-events-none absolute inset-0 opacity-65"
@@ -538,9 +639,9 @@ export function SupportChatbot() {
                 backgroundSize: '10px 10px, 100% 100%',
               }}
             />
-            <div className="relative flex items-center gap-3">
-              <span className="flex h-9 w-9 items-center justify-center rounded-full bg-[#D8EC36] text-[#181a15] shadow-[0_0_16px_rgba(216,236,54,0.5)] ring-2 ring-[#D8EC36]/40">
-                <Sparkles className="h-4 w-4" strokeWidth={2.3} />
+            <div className="relative flex items-center gap-2.5">
+              <span className="flex h-7 w-7 items-center justify-center rounded-full bg-[#D8EC36] text-[#181a15] shadow-[0_0_16px_rgba(216,236,54,0.5)] ring-2 ring-[#D8EC36]/40">
+                <Sparkles className="h-3.5 w-3.5" strokeWidth={2.3} />
               </span>
               <div>
                 <div className="flex items-center gap-1.5 text-[14px] font-semibold leading-tight tracking-[-0.01em] text-white">
@@ -548,9 +649,6 @@ export function SupportChatbot() {
                   <span className="rounded-full border border-[#D8EC36]/35 bg-[#D8EC36]/15 px-1.5 py-0.5 text-[9.5px] font-bold tracking-wider text-[#D8EC36]">
                     AI
                   </span>
-                </div>
-                <div className="mt-0.5 text-[11px] text-[#c3cab9]">
-                  Instant help &amp; page navigation
                 </div>
               </div>
             </div>
@@ -560,7 +658,7 @@ export function SupportChatbot() {
                 aria-label="Copy chat transcript"
                 title={copiedTranscript ? 'Copied!' : 'Copy chat transcript'}
                 onClick={copyTranscript}
-                className="flex h-7 w-7 items-center justify-center rounded-full text-[#c8cdc2] transition-colors hover:bg-white/12 hover:text-white cursor-pointer"
+                className="flex h-6 w-6 items-center justify-center rounded-full text-[#c8cdc2] transition-colors hover:bg-white/12 hover:text-white cursor-pointer"
               >
                 {copiedTranscript ? (
                   <Check className="h-3.5 w-3.5 text-[#D8EC36]" strokeWidth={2.2} />
@@ -573,7 +671,7 @@ export function SupportChatbot() {
                 aria-label="New chat"
                 title="New chat"
                 onClick={resetConversation}
-                className="flex h-7 w-7 items-center justify-center rounded-full text-[#c8cdc2] transition-colors hover:bg-white/12 hover:text-white cursor-pointer"
+                className="flex h-6 w-6 items-center justify-center rounded-full text-[#c8cdc2] transition-colors hover:bg-white/12 hover:text-white cursor-pointer"
               >
                 <RotateCcw className="h-3.5 w-3.5" strokeWidth={2} />
               </button>
@@ -581,7 +679,7 @@ export function SupportChatbot() {
                 type="button"
                 aria-label="Close chat"
                 onClick={() => setOpen(false)}
-                className="flex h-7 w-7 items-center justify-center rounded-full text-[#c8cdc2] transition-colors hover:bg-white/12 hover:text-white cursor-pointer"
+                className="flex h-6 w-6 items-center justify-center rounded-full text-[#c8cdc2] transition-colors hover:bg-white/12 hover:text-white cursor-pointer"
               >
                 <X className="h-4 w-4" strokeWidth={2} />
               </button>
@@ -618,6 +716,7 @@ export function SupportChatbot() {
             {messages.map((m) => (
               <div
                 key={m.id}
+                data-msg-id={m.id}
                 className={`flex items-end gap-2 ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}
               >
                 {m.role === 'assistant' && (
@@ -1045,7 +1144,7 @@ export function SupportChatbot() {
                     </div>
                   )}
                   {m.role === 'assistant' && m.id !== 'welcome' && (
-                    <div className="mt-2 flex items-center justify-end gap-1 border-t border-[#f4f4f5] pt-1.5 dark:border-[#262c1f]">
+                    <div className="mt-1 flex items-center justify-end gap-0.5 border-t border-[#f4f4f5] pt-0.5 dark:border-[#262c1f]">
                       <button
                         type="button"
                         aria-label={speakingMsgId === m.id ? 'Stop reading' : 'Read aloud'}
@@ -1084,30 +1183,6 @@ export function SupportChatbot() {
                           <Copy className="h-3 w-3" strokeWidth={2} />
                         )}
                       </button>
-                      <button
-                        type="button"
-                        aria-label="Helpful"
-                        onClick={() => recordFeedback(m.id, true)}
-                        className={`rounded p-1 transition-colors cursor-pointer ${
-                          m.feedback === 'up'
-                            ? 'bg-[#ecfccb] text-[#3f6212] dark:bg-[#243610] dark:text-[#d8ec36]'
-                            : 'text-[#a3a3a3] hover:text-[#525252] dark:text-[#78806f] dark:hover:text-[#d4dcc9]'
-                        }`}
-                      >
-                        <ThumbsUp className="h-3 w-3" strokeWidth={2} />
-                      </button>
-                      <button
-                        type="button"
-                        aria-label="Not helpful"
-                        onClick={() => recordFeedback(m.id, false)}
-                        className={`rounded p-1 transition-colors cursor-pointer ${
-                          m.feedback === 'down'
-                            ? 'bg-[#fee2e2] text-[#dc2626] dark:bg-[#3f1616] dark:text-[#f87171]'
-                            : 'text-[#a3a3a3] hover:text-[#525252] dark:text-[#78806f] dark:hover:text-[#d4dcc9]'
-                        }`}
-                      >
-                        <ThumbsDown className="h-3 w-3" strokeWidth={2} />
-                      </button>
                     </div>
                   )}
                 </div>
@@ -1132,14 +1207,14 @@ export function SupportChatbot() {
 
           {/* Quick Suggestion Chips */}
           {suggestions.length > 0 && (
-            <div className="flex shrink-0 flex-wrap gap-1.5 border-t border-[#eceee7] bg-white px-3.5 py-2.5 dark:border-[#262c1f] dark:bg-[#141710]">
-              {suggestions.slice(0, 3).map((s) => (
+            <div className="flex shrink-0 flex-nowrap gap-1 overflow-hidden border-t border-[#eceee7] bg-white px-3 py-1 dark:border-[#262c1f] dark:bg-[#141710]">
+              {suggestions.slice(0, 2).map((s) => (
                 <button
                   key={s}
                   type="button"
                   disabled={sending}
                   onClick={() => void sendMessage(s)}
-                  className="rounded-full border border-[#e2e5dc] bg-[#f8f9f5] px-2.5 py-1 text-[11.5px] font-medium text-[#1c2415] transition-colors hover:border-[#b7d93b] hover:bg-[#eef7cc] disabled:opacity-50 dark:border-[#2c3324] dark:bg-[#1c2117] dark:text-[#e4eadb] dark:hover:border-[#84d100] dark:hover:bg-[#252d1c] cursor-pointer"
+                  className="min-w-0 truncate rounded-full border border-[#e2e5dc] bg-[#f8f9f5] px-2 py-0.5 text-[10.5px] font-medium text-[#1c2415] transition-colors hover:border-[#b7d93b] hover:bg-[#eef7cc] disabled:opacity-50 dark:border-[#2c3324] dark:bg-[#1c2117] dark:text-[#e4eadb] dark:hover:border-[#84d100] dark:hover:bg-[#252d1c] cursor-pointer"
                 >
                   {s}
                 </button>
@@ -1183,23 +1258,23 @@ export function SupportChatbot() {
               }
               void sendMessage(input);
             }}
-            className="shrink-0 border-t border-[#eceee7] bg-white px-3 py-2.5 dark:border-[#262c1f] dark:bg-[#141710]"
+            className="shrink-0 border-t border-[#eceee7] bg-white px-3 py-1 dark:border-[#262c1f] dark:bg-[#141710]"
           >
             <div className="flex items-center gap-1.5 rounded-[12px] border border-[#dfe3d8] bg-[#f8f9f5] p-1 transition-all focus-within:border-[#84d100] focus-within:bg-white focus-within:ring-2 focus-within:ring-[#D8EC36]/35 dark:border-[#2c3324] dark:bg-[#1a1f15] dark:focus-within:border-[#84d100] dark:focus-within:bg-[#1f2519]">
               <input
                 type="text"
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
-                placeholder={listening ? 'Listening…' : 'Ask anything or type / for commands…'}
+                placeholder={transcribing ? 'Transcribing…' : listening ? 'Listening… tap the mic again when done' : 'Ask anything…'}
                 aria-label="Ask Zoiko Assistant"
-                className="h-8 flex-1 bg-transparent px-2.5 text-[13px] text-[#171717] placeholder:text-[#737373] focus:outline-none dark:text-[#eef2e6] dark:placeholder:text-[#8c9482]"
+                className="h-6 flex-1 bg-transparent px-2.5 text-[12.5px] text-[#171717] placeholder:text-[#737373] focus:outline-none dark:text-[#eef2e6] dark:placeholder:text-[#8c9482]"
               />
               <button
                 type="button"
                 onClick={toggleVoiceInput}
                 aria-label={listening ? 'Stop voice input' : 'Voice input'}
-                title={listening ? 'Listening… click to stop' : 'Speak your question'}
-                className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] transition-colors cursor-pointer ${
+                title={transcribing ? 'Transcribing…' : listening ? 'Listening… click to stop' : 'Speak your question'}
+                className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-[8px] transition-colors cursor-pointer ${
                   listening
                     ? 'bg-[#fee2e2] text-[#dc2626] dark:bg-[#3f1616] dark:text-[#f87171]'
                     : 'text-[#525252] hover:bg-[#eceee7] hover:text-[#171717] dark:text-[#9ca392] dark:hover:bg-[#262c1f] dark:hover:text-white'
@@ -1215,7 +1290,7 @@ export function SupportChatbot() {
                 type="submit"
                 disabled={sending || !input.trim()}
                 aria-label="Send message"
-                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] bg-[#D8EC36] text-[#181a15] shadow-xs transition-colors hover:bg-[#cbe028] disabled:opacity-45 cursor-pointer"
+                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[8px] bg-[#D8EC36] text-[#181a15] shadow-xs transition-colors hover:bg-[#cbe028] disabled:opacity-45 cursor-pointer"
               >
                 <Send className="h-3.5 w-3.5" strokeWidth={2.2} />
               </button>

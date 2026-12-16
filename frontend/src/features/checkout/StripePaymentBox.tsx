@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Elements, PaymentElement, useElements, useStripe } from '@stripe/react-stripe-js';
 import { loadStripe, type Stripe } from '@stripe/stripe-js';
 import { CreditCard, Lock } from 'lucide-react';
@@ -74,6 +74,20 @@ interface StripePaymentBoxProps {
   note?: string;
 }
 
+/** Follows the portal's dark mode (html.dark) so Stripe's labels stay readable on a dark card. */
+function useIsDark(): boolean {
+  const [dark, setDark] = useState(false);
+  useEffect(() => {
+    const root = document.documentElement;
+    const read = () => setDark(root.classList.contains('dark'));
+    read();
+    const obs = new MutationObserver(read);
+    obs.observe(root, { attributes: true, attributeFilter: ['class'] });
+    return () => obs.disconnect();
+  }, []);
+  return dark;
+}
+
 export function StripePaymentBox({
   configured,
   publishableKey,
@@ -83,6 +97,7 @@ export function StripePaymentBox({
   onBindConfirm,
   note = DEFAULT_NOTE,
 }: StripePaymentBoxProps) {
+  const isDark = useIsDark();
   const stripePromise = useMemo(
     () => (publishableKey ? getStripePromise(publishableKey) : null),
     [publishableKey],
@@ -116,17 +131,34 @@ export function StripePaymentBox({
         <div className="py-4 text-[13.5px] text-[#737373]">Preparing secure card form…</div>
       ) : (
         <Elements
+          key={isDark ? 'dark' : 'light'}
           stripe={stripePromise}
           options={{
             clientSecret,
-            appearance: {
-              theme: 'stripe',
-              variables: {
-                colorPrimary: '#0a7c78',
-                colorText: '#171717',
-                borderRadius: '6px',
-              },
-            },
+            appearance: isDark
+              ? {
+                  theme: 'night',
+                  variables: {
+                    colorPrimary: '#D8EC36',
+                    colorBackground: '#1a1d16',
+                    colorText: '#f5f5f5',
+                    colorTextSecondary: '#b5b5b5',
+                    colorTextPlaceholder: '#7c8272',
+                    colorDanger: '#f87171',
+                    borderRadius: '6px',
+                  },
+                  rules: {
+                    '.Label': { color: '#e5e5e5' },
+                    '.TermsText': { color: '#b5b5b5' },
+                    '.Input': { backgroundColor: '#12140f', borderColor: '#33382b', color: '#f5f5f5' },
+                    '.Tab': { backgroundColor: '#12140f', borderColor: '#33382b', color: '#e5e5e5' },
+                    '.Tab--selected': { borderColor: '#D8EC36', color: '#ffffff' },
+                  },
+                }
+              : {
+                  theme: 'stripe',
+                  variables: { colorPrimary: '#0a7c78', colorText: '#171717', borderRadius: '6px' },
+                },
           }}
         >
           <InnerPaymentForm onBindConfirm={onBindConfirm} note={note} />

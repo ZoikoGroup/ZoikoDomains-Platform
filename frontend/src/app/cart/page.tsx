@@ -1,5 +1,6 @@
 'use client';
 
+import { Select } from '@/components/ui/ListSelect';
 import React, { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
@@ -291,7 +292,7 @@ function CartContent() {
                           </p>
 
                           <div className="mt-3 flex flex-wrap items-center gap-3">
-                            <select
+                            <Select
                               aria-label={`Registration term for ${item.domainName}`}
                               value={item.years}
                               onChange={(e) =>
@@ -308,7 +309,7 @@ function CartContent() {
                                   {yr} {yr === 1 ? 'Year' : 'Years'}
                                 </option>
                               ))}
-                            </select>
+                            </Select>
                           </div>
 
                           <p className="mt-2.5 text-[12.5px] text-[#525252]">

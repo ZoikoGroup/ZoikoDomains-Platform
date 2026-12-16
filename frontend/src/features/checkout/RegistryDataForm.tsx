@@ -1,5 +1,6 @@
 'use client';
 
+import { Select } from '@/components/ui/ListSelect';
 import React, { useState } from 'react';
 import {
   CA_LEGAL_TYPES,
@@ -77,7 +78,7 @@ export function RegistryDataForm({
             <>
               <label className="text-[12px] text-[#404040]">
                 Connection to the US
-                <select
+                <Select
                   className={selectCls}
                   value={data.usNexusCategory ?? ''}
                   disabled={disabled || saving}
@@ -87,11 +88,11 @@ export function RegistryDataForm({
                   {Object.entries(US_NEXUS_CATEGORIES).map(([k, v]) => (
                     <option key={k} value={k}>{v}</option>
                   ))}
-                </select>
+                </Select>
               </label>
               <label className="text-[12px] text-[#404040]">
                 Intended use
-                <select
+                <Select
                   className={selectCls}
                   value={data.usPurpose ?? ''}
                   disabled={disabled || saving}
@@ -101,14 +102,14 @@ export function RegistryDataForm({
                   {Object.entries(US_PURPOSES).map(([k, v]) => (
                     <option key={k} value={k}>{v}</option>
                   ))}
-                </select>
+                </Select>
               </label>
             </>
           )}
           {rule === 'ca' && (
             <label className="text-[12px] text-[#404040] sm:col-span-2">
               Canadian legal type
-              <select
+              <Select
                 className={selectCls}
                 value={data.caLegalType ?? ''}
                 disabled={disabled || saving}
@@ -118,13 +119,13 @@ export function RegistryDataForm({
                 {Object.entries(CA_LEGAL_TYPES).map(([k, v]) => (
                   <option key={k} value={k}>{v}</option>
                 ))}
-              </select>
+              </Select>
             </label>
           )}
           {rule === 'eu' && (
             <label className="text-[12px] text-[#404040] sm:col-span-2">
               EU citizenship (if you live outside the EU/EEA)
-              <select
+              <Select
                 className={selectCls}
                 value={data.euCitizenship ?? ''}
                 disabled={disabled || saving}
@@ -134,7 +135,7 @@ export function RegistryDataForm({
                 {Object.entries(EU_COUNTRIES).map(([k, v]) => (
                   <option key={k} value={k}>{v}</option>
                 ))}
-              </select>
+              </Select>
             </label>
           )}
           <div className="sm:col-span-2">

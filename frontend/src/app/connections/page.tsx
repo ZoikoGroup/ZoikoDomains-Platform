@@ -1,5 +1,6 @@
 'use client';
 
+import { Select } from '@/components/ui/ListSelect';
 import { PageBackButton } from '@/components/ui/PageBackButton';
 import React, { Suspense, useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
@@ -219,7 +220,7 @@ function ConnectionsContent() {
 
         {(activeTab === 'domain-forwarding' || activeTab === 'email-forwarding') &&
           domains.length > 0 && (
-            <select
+            <Select
               aria-label="Select domain"
               value={selectedDomainId}
               onChange={(e) => setSelectedDomainId(e.target.value)}
@@ -230,7 +231,7 @@ function ConnectionsContent() {
                   {d.nameULabel || d.nameALabel}
                 </option>
               ))}
-            </select>
+            </Select>
           )}
       </div>
 
@@ -370,14 +371,14 @@ function ConnectionsContent() {
                     <label className="mb-1.5 block text-[13px] font-medium text-[#171717]">
                       Redirect Type
                     </label>
-                    <select
+                    <Select
                       value={redirectType}
                       onChange={(e) => setRedirectType(Number(e.target.value) === 302 ? 302 : 301)}
                       className="h-10 w-full rounded-[8px] border border-[#d4d4d4] bg-white px-3 text-[13.5px] text-[#171717]"
                     >
                       <option value={301}>301 Permanent Redirect</option>
                       <option value={302}>302 Temporary Redirect</option>
-                    </select>
+                    </Select>
                   </div>
                 </div>
                 <Button type="submit" loading={redirectBusy} loadingText="Saving">

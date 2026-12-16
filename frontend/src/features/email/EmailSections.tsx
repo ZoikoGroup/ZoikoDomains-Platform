@@ -1,5 +1,6 @@
 'use client';
 
+import { Select } from '@/components/ui/ListSelect';
 import { openWebmail } from './openWebmail';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
@@ -333,14 +334,14 @@ export function AddDomainSection({ existing, onDone, fb }: { existing: string[];
         <div className="mt-3 flex flex-wrap items-end gap-2">
           <label className={`${labelCls} min-w-[260px]`}>
             Domain
-            <select className={inputCls} value={choice} onChange={(e) => setChoice(e.target.value)}>
+            <Select className={inputCls} value={choice} onChange={(e) => setChoice(e.target.value)}>
               <option value="">Select a domain…</option>
               {domains.map((d) => (
                 <option key={d.domainId} value={d.nameALabel}>
                   {d.nameULabel}
                 </option>
               ))}
-            </select>
+            </Select>
           </label>
           <Button type="submit" variant="primary" loading={busy} loadingText="Adding" disabled={!choice}>
             Add email
@@ -438,14 +439,14 @@ export function UsersSection({
               <div className="flex items-center gap-1">
                 <input className={inputCls} placeholder="name" value={form.localPart} onChange={(e) => setForm({ ...form, localPart: e.target.value })} />
                 <span className="text-[13px] text-[#737373]">@</span>
-                <select className={inputCls} value={form.mailDomainId} onChange={(e) => setForm({ ...form, mailDomainId: e.target.value })}>
+                <Select className={inputCls} value={form.mailDomainId} onChange={(e) => setForm({ ...form, mailDomainId: e.target.value })}>
                   <option value="">domain</option>
                   {overview.domains.map((d) => (
                     <option key={d.mailDomainId} value={d.mailDomainId}>
                       {d.domainName}
                     </option>
                   ))}
-                </select>
+                </Select>
               </div>
             </label>
             <label className={labelCls}>
@@ -961,14 +962,14 @@ export function ForwardsSection({ overview, fb }: { overview: MailOverviewDto; f
               <div className="flex items-center gap-1">
                 <input className={inputCls} placeholder="sales" value={form.localPart} onChange={(e) => setForm({ ...form, localPart: e.target.value })} />
                 <span className="text-[13px] text-[#737373]">@</span>
-                <select className={inputCls} value={form.mailDomainId} onChange={(e) => setForm({ ...form, mailDomainId: e.target.value })}>
+                <Select className={inputCls} value={form.mailDomainId} onChange={(e) => setForm({ ...form, mailDomainId: e.target.value })}>
                   <option value="">domain</option>
                   {overview.domains.map((d) => (
                     <option key={d.mailDomainId} value={d.mailDomainId}>
                       {d.domainName}
                     </option>
                   ))}
-                </select>
+                </Select>
               </div>
             </label>
             <label className={labelCls}>
@@ -1425,7 +1426,7 @@ export function BillingSection({
                 <tr>
                   <th className="py-2 pr-3 font-medium">Date</th>
                   <th className="py-2 pr-3 font-medium">Description</th>
-                  <th className="py-2 pr-3 text-right font-medium">Amount</th>
+                  <th className="py-2 pr-10 text-right font-medium">Amount</th>
                   <th className="py-2 pr-3 font-medium">Status</th>
                   <th className="py-2 text-right font-medium">Invoice</th>
                 </tr>
@@ -1441,7 +1442,7 @@ export function BillingSection({
                       {c.kind === 'RENEWAL' ? ' · renewal' : ''}
                       {c.failureReason ? <span className="block text-[12px] text-[#b91c1c]">{c.failureReason}</span> : null}
                     </td>
-                    <td className="py-3 pr-3 text-right font-medium tabular-nums text-[#171717]">{money(c.totalMinor, c.currency)}</td>
+                    <td className="py-3 pr-10 text-right font-medium tabular-nums text-[#171717]">{money(c.totalMinor, c.currency)}</td>
                     <td className="py-3 pr-3">
                       <StatusPill status={c.status} />
                     </td>

@@ -1,6 +1,8 @@
 'use client';
 // Calendar view inside webmail: the mailbox's calendars on the mail server (CalDAV), month and
 // week views, and a simple editor to add, change and delete events.
+import { DateTimeInput } from '@/components/ui/DateTimeInput';
+import { Select } from '@/components/ui/ListSelect';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { ChevronLeft, ChevronRight, MapPin, Plus, Repeat, Trash2, X } from 'lucide-react';
 import { calendarApi, WebmailApiError, type WmCalendar, type WmEvent, type WmEventInput } from '@/lib/webmail-api';
@@ -435,19 +437,19 @@ export function CalendarPane({ onError }: { onError?: (message: string) => void 
               <input type="checkbox" checked={draft.allDay} onChange={(e) => setDraft({ ...draft, allDay: e.target.checked })} /> All day
             </label>
             <div className="grid grid-cols-[1fr_auto] gap-2">
-              <input type="date" required value={draft.date} onChange={(e) => setDraft({ ...draft, date: e.target.value, endDate: e.target.value > draft.endDate ? e.target.value : draft.endDate })} className={field} />
-              {!draft.allDay && <input type="time" required value={draft.startTime} onChange={(e) => setDraft({ ...draft, startTime: e.target.value })} className={field} />}
-              <input type="date" required value={draft.endDate} onChange={(e) => setDraft({ ...draft, endDate: e.target.value })} className={field} />
-              {!draft.allDay && <input type="time" required value={draft.endTime} onChange={(e) => setDraft({ ...draft, endTime: e.target.value })} className={field} />}
+              <DateTimeInput type="date" required value={draft.date} onChange={(e) => setDraft({ ...draft, date: e.target.value, endDate: e.target.value > draft.endDate ? e.target.value : draft.endDate })} className={field} />
+              {!draft.allDay && <DateTimeInput type="time" required value={draft.startTime} onChange={(e) => setDraft({ ...draft, startTime: e.target.value })} className={field} />}
+              <DateTimeInput type="date" required value={draft.endDate} onChange={(e) => setDraft({ ...draft, endDate: e.target.value })} className={field} />
+              {!draft.allDay && <DateTimeInput type="time" required value={draft.endTime} onChange={(e) => setDraft({ ...draft, endTime: e.target.value })} className={field} />}
             </div>
             {!draft.id && calendars && calendars.length > 1 && (
-              <select value={draft.calendarId} onChange={(e) => setDraft({ ...draft, calendarId: e.target.value })} className={`${field} w-full`}>
+              <Select value={draft.calendarId} onChange={(e) => setDraft({ ...draft, calendarId: e.target.value })} className={`${field} w-full`}>
                 {calendars.map((c) => (
                   <option key={c.id} value={c.id}>
                     {c.name}
                   </option>
                 ))}
-              </select>
+              </Select>
             )}
             <div className="flex items-center gap-2">
               <MapPin className="h-4 w-4 text-[var(--wm-muted)]" />
