@@ -89,6 +89,8 @@ export interface MailboxRecord {
   providerRef: string | null;
   /** Forgotten-password codes go here. */
   recoveryEmail?: string | null;
+  /** Owner cancelled just this mailbox: it works until the plan renews, then it is deleted and not charged for. */
+  cancelAtRenewal?: boolean;
   createdAt: string;
 }
 
@@ -152,6 +154,16 @@ export interface RecoveryPending {
   createdAt: string;
 }
 
+export type MailboxCancelResult =
+  | { ok: true; changed: boolean; mailbox: MailboxRecord; renewalSeats: number }
+  | { ok: false; reason: 'NOT_FOUND' | 'NO_PLAN' | 'NEEDS_PAYMENT' };
+
+/** Next renewal count after one seat leaves: never below the mailboxes that stay. */
+export function seatsAfterRelease(sub: { seats: number; pendingSeats: number | null }, keptMailboxes: number): number | null {
+  const next = Math.max(keptMailboxes, (sub.pendingSeats ?? sub.seats) - 1);
+  return next === sub.seats ? null : next;
+}
+
 export interface MailStore {
   listPlans(activeOnly: boolean): Promise<MailPlanRecord[]>;
   getPlan(code: string): Promise<MailPlanRecord | null>;
@@ -196,6 +208,17 @@ export interface MailStore {
     patch: Partial<Pick<MailboxRecord, 'displayName' | 'status' | 'extraStorageGb' | 'usedMb' | 'providerRef' | 'suspendedByBilling'>>,
   ): Promise<MailboxRecord | null>;
   deleteMailbox(tenantId: string, mailboxId: string): Promise<void>;
+  /**
+   * Atomically flag (or unflag) one mailbox for cancellation at renewal and move the renewal
+   * seat count with it, so the flag and the count can never disagree. Idempotent.
+   */
+  setMailboxCancelAtRenewal(tenantId: string, mailboxId: string, cancel: boolean): Promise<MailboxCancelResult>;
+  /**
+   * Atomically delete a mailbox row and, when `releaseSeat`, drop one seat from the next renewal
+   * (never below the mailboxes still kept). A mailbox already cancelled at renewal gave up its seat
+   * earlier, so its seat is never dropped twice.
+   */
+  deleteMailboxAndSeat(tenantId: string, mailboxId: string, releaseSeat: boolean): Promise<{ deleted: boolean; seatReleased: boolean }>;
 
   createAlias(input: New<MailAliasRecord, 'aliasId' | 'createdAt'>): Promise<MailAliasRecord>;
   listAliases(tenantId: string): Promise<MailAliasRecord[]>;
@@ -387,6 +410,29 @@ export class MemoryMailStore implements MailStore {
   async deleteMailbox(tenantId: string, id: string) {
     this.mailboxes = this.mailboxes.filter((x) => !(x.tenantId === tenantId && x.mailboxId === id));
     this.aliases = this.aliases.filter((x) => x.mailboxId !== id);
+  }
+  async setMailboxCancelAtRenewal(tenantId: string, id: string, cancel: boolean): Promise<MailboxCancelResult> {
+    const s = this.subscriptions.find((x) => x.tenantId === tenantId && x.status !== 'CANCELED');
+    const m = this.mailboxes.find((x) => x.tenantId === tenantId && x.mailboxId === id);
+    if (!m) return { ok: false, reason: 'NOT_FOUND' };
+    if (!s) return { ok: false, reason: 'NO_PLAN' };
+    const current = s.pendingSeats ?? s.seats;
+    if (Boolean(m.cancelAtRenewal) === cancel) return { ok: true, changed: false, mailbox: clone(m), renewalSeats: current };
+    const next = cancel ? current - 1 : current + 1;
+    if (next > s.seats) return { ok: false, reason: 'NEEDS_PAYMENT' };
+    m.cancelAtRenewal = cancel;
+    s.pendingSeats = next === s.seats ? null : Math.max(0, next);
+    return { ok: true, changed: true, mailbox: clone(m), renewalSeats: s.pendingSeats ?? s.seats };
+  }
+  async deleteMailboxAndSeat(tenantId: string, id: string, releaseSeat: boolean) {
+    const m = this.mailboxes.find((x) => x.tenantId === tenantId && x.mailboxId === id);
+    if (!m) return { deleted: false, seatReleased: false };
+    const s = this.subscriptions.find((x) => x.tenantId === tenantId && x.status !== 'CANCELED');
+    await this.deleteMailbox(tenantId, id);
+    if (!releaseSeat || m.cancelAtRenewal || !s) return { deleted: true, seatReleased: false };
+    const kept = this.mailboxes.filter((x) => x.tenantId === tenantId && !x.cancelAtRenewal).length;
+    s.pendingSeats = seatsAfterRelease(s, kept);
+    return { deleted: true, seatReleased: true };
   }
 
   async createAlias(input: New<MailAliasRecord, 'aliasId' | 'createdAt'>) {

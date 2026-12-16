@@ -212,8 +212,20 @@ export function registerMailRoutes(app: FastifyInstance, deps: MailRouteDeps): v
   app.delete<{ Params: { id: string } }>('/v1/mail/mailboxes/:id', async (req, reply) => {
     const user = await requireSession(req);
     requireStepUp(req, user);
-    await mail.deleteMailbox(actorOf(user), idSchema.parse(req.params.id));
+    const q = z.object({ mode: z.enum(['KEEP_SLOT', 'STOP_PAYING']).default('KEEP_SLOT') }).parse(req.query ?? {});
+    await mail.deleteMailbox(actorOf(user), idSchema.parse(req.params.id), q.mode);
     return reply.status(204).send();
+  });
+
+  /** Cancel just this mailbox at the next renewal (e.g. the user left). Undo with DELETE. */
+  app.post<{ Params: { id: string } }>('/v1/mail/mailboxes/:id/cancel', async (req) => {
+    const user = await requireSession(req);
+    requireStepUp(req, user);
+    return { mailbox: await mail.setMailboxCancelAtRenewal(actorOf(user), idSchema.parse(req.params.id), true) };
+  });
+  app.delete<{ Params: { id: string } }>('/v1/mail/mailboxes/:id/cancel', async (req) => {
+    const user = await requireSession(req);
+    return { mailbox: await mail.setMailboxCancelAtRenewal(actorOf(user), idSchema.parse(req.params.id), false) };
   });
 
   // Aliases

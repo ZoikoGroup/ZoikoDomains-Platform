@@ -586,20 +586,40 @@ export class MailService {
   }
 
   /** Permanently delete a mailbox and its aliases. The route requires a fresh step-up. */
-  async deleteMailbox(actor: MailActor, mailboxId: string): Promise<void> {
+  /**
+   * Delete one mailbox now. `KEEP_SLOT` keeps paying for its seat (a new user can take it);
+   * `STOP_PAYING` also drops one seat from the next renewal. Only this mailbox is touched.
+   */
+  async deleteMailbox(actor: MailActor, mailboxId: string, mode: 'KEEP_SLOT' | 'STOP_PAYING' = 'KEEP_SLOT'): Promise<void> {
     const box = await this.requireMailbox(actor.tenantId, mailboxId);
+    // Provider first: if it fails nothing has changed here. The row + seat change then commit together.
     if (box.providerRef) await this.callHost(() => this.host.deleteMailbox(box.providerRef!));
-    await this.mail.deleteMailbox(actor.tenantId, mailboxId);
+    const res = await this.mail.deleteMailboxAndSeat(actor.tenantId, mailboxId, mode === 'STOP_PAYING');
+    if (!res.deleted) return; // a concurrent delete already finished the job
     await this.vault?.forget(box.address).catch(() => undefined);
     await this.mail.deleteMailboxTwoFactor(box.address).catch(() => undefined);
-    await this.event(actor, 'MAILBOX_DELETED', box.address, {});
-    if (box.providerRef) await this.replaceProviderSeat(actor.tenantId);
+    await this.event(actor, 'MAILBOX_DELETED', box.address, { mode, seatReleased: res.seatReleased, wasCancelled: Boolean(box.cancelAtRenewal) });
+    // The provider ended that seat with the mailbox; buy it back only when we are still paying for it.
+    if (box.providerRef && mode === 'KEEP_SLOT' && !box.cancelAtRenewal) await this.replaceProviderSeat(actor.tenantId);
   }
 
   /**
-   * Deleting a mailbox at the provider ends its subscription (checked on the Openprovider sandbox),
-   * but the customer's paid seat remains. Buy a replacement so the next user can be created.
+   * Cancel (or undo cancelling) one mailbox at the next renewal. It keeps working until then;
+   * at renewal it is deleted and its seat is not charged. Other mailboxes are not affected.
    */
+  async setMailboxCancelAtRenewal(actor: MailActor, mailboxId: string, cancel: boolean): Promise<MailboxDto> {
+    await this.requireMailbox(actor.tenantId, mailboxId);
+    const res = await this.mail.setMailboxCancelAtRenewal(actor.tenantId, mailboxId, cancel);
+    if (!res.ok) {
+      if (res.reason === 'NOT_FOUND') throw new ProblemError(404, 'MAIL_MAILBOX_NOT_FOUND', 'Mailbox not found');
+      if (res.reason === 'NO_PLAN') throw new ProblemError(404, 'MAIL_NO_PLAN', 'You do not have an email plan yet.');
+      throw new ProblemError(409, 'MAIL_SEATS_NEED_PAYMENT', 'Your renewal has no free seat for this mailbox. Add a mailbox seat first, or raise your renewal count.');
+    }
+    if (res.changed) {
+      await this.event(actor, cancel ? 'MAILBOX_CANCEL_SCHEDULED' : 'MAILBOX_CANCEL_UNDONE', res.mailbox.address, { renewalSeats: res.renewalSeats });
+    }
+    return this.toDto(actor.tenantId, res.mailbox);
+  }
   private async replaceProviderSeat(tenantId: string): Promise<void> {
     if (!this.host.purchaseSeats) return;
     const sub = await this.mail.getLiveSubscription(tenantId);
@@ -847,6 +867,7 @@ function mailboxDto(m: MailboxRecord, plan: MailPlanRecord | null, aliases: Arra
     usedMb: m.usedMb,
     aliases: aliases.map((a) => ({ aliasId: a.aliasId, address: a.address })),
     recoveryEmail: m.recoveryEmail ?? null,
+    cancelAtRenewal: Boolean(m.cancelAtRenewal),
     createdAt: m.createdAt,
   };
 }
