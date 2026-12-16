@@ -125,6 +125,22 @@ describe('OpenproviderAdapter', () => {
     });
   });
 
+  it('creates the DNS zone when Openprovider says "Zone specified is not found" (domain arrived on another host\'s DNS)', async () => {
+    const calls: string[] = [];
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith('/auth/login')) return jsonResponse({ code: 0, data: { token: 't' } });
+      calls.push(`${init?.method} ${url.replace(/^.*\/v1/, '')}`);
+      if (url.includes('/dns/zones/') ) return jsonResponse({ code: 871, desc: 'Zone specified is not found.' }, 200);
+      if (url.endsWith('/dns/zones') && init?.method === 'POST') return jsonResponse({ code: 0, data: { success: true } });
+      throw new Error(`Unexpected request: ${url}`);
+    });
+    const adapter = new OpenproviderAdapter({ baseUrl: 'https://api.sandbox.openprovider.nl/v1', username: 'u', password: 'p', fetchFn: fetchMock });
+    expect(await adapter.getDnsZoneRecords('moved.co.uk')).toBeNull();
+    await adapter.syncDnsZone('moved.co.uk', [{ type: 'A', name: '@', value: '192.0.2.1', ttl: 600 }]);
+    expect(calls.at(-1)).toBe('POST /dns/zones');
+  });
+
   it("creates the customer's contact with their real phone and address", async () => {
     const bodies: unknown[] = [];
     const fetchMock = vi.fn<typeof fetch>(async (input, init) => {

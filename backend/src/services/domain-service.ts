@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { whiteLabel } from '../domain/white-label.js';
 import type { NameserverLookup } from '../domain/current-nameservers.js';
+import { presentNameservers } from '../domain/nameservers.js';
 import { toOpenproviderPhone } from '../registrar/contact-format.js';
 import {
   EXTENSIONS_CATALOG,
@@ -215,7 +216,7 @@ export class DomainService {
       throw err;
     }
     if (op.state === 'CONFIRMED') return op; // repeated click
-    return this.store.confirmRegistration(
+    const confirmed = await this.store.confirmRegistration(
       {
         operationId: op.operationId, tenantId, nameALabel: name.aLabel, nameULabel: name.uLabel,
         accountId: this.registrar.accountId, sponsorId: this.registrar.sponsorId,
@@ -223,6 +224,13 @@ export class DomainService {
       },
       op.version,
     );
+    // Show the domain's real nameservers right away (it usually still uses the old host's DNS).
+    if (confirmed.domainId && found.nameservers && found.nameservers.length >= 2) {
+      await this.store
+        .updateDomainSettings(tenantId, confirmed.domainId, { nameservers: presentNameservers(found.nameservers) })
+        .catch(() => undefined);
+    }
+    return confirmed;
   }
 
   /** Inbound transfers keep the domain's current nameservers (looked up with this). */
