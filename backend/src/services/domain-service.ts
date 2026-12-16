@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { whiteLabel } from '../domain/white-label.js';
 import type { NameserverLookup } from '../domain/current-nameservers.js';
+import { presentNameservers } from '../domain/nameservers.js';
 import { toOpenproviderPhone } from '../registrar/contact-format.js';
 import {
   EXTENSIONS_CATALOG,
@@ -149,7 +150,87 @@ export class DomainService {
     if (!this.transferChecker) {
       return { domainName: name.aLabel, checked: false, registered: null, registrar: null, createdAt: null, lastTransferredAt: null, expiresAt: null, blockers: [], warnings: [] };
     }
-    return this.transferChecker(name.aLabel);
+    return this.explainTagChangedFirst(await this.transferChecker(name.aLabel));
+  }
+
+  /**
+   * A .uk domain whose IPS tag was changed to us BEFORE an order was placed shows as "already
+   * with our registrar". If no customer account holds it, say what happened and what to do.
+   * It is not attached automatically: anyone could order it, so support first confirms the
+   * person really owns it (the admin "attach domain" action).
+   */
+  private async explainTagChangedFirst(check: TransferCheckDto): Promise<TransferCheckDto> {
+    const i = check.blockers.findIndex((b) => b.code === 'ALREADY_HERE');
+    const rule = transferRuleFor(check.domainName);
+    if (i < 0 || rule.method !== 'IPS_TAG') return check;
+    if (await this.store.findDomainByName(check.domainName)) return check;
+    const blockers = [...check.blockers];
+    blockers[i] = {
+      code: 'TAG_CHANGED_FIRST',
+      message: `The IPS tag of ${check.domainName} was already changed to ${rule.ipsTag} before an order was placed here, so it has reached us without an order. Don't place a new order or pay again: contact support and we will add it to your account once we confirm you own it.`,
+    };
+    return { ...check, blockers };
+  }
+
+  /**
+   * Admin: attach a domain that is already in our registrar account (for example a .uk domain
+   * whose IPS tag was changed before an order was placed) to one customer account.
+   * Refused if any account already has it, if a transfer/registration for it is open, or if
+   * the registrar does not hold it as an active domain. Uses the same confirm step as a
+   * completed transfer, so the domain row, transfer lock and history are created atomically.
+   */
+  async attachExistingDomain(tenantId: string, domainName: string): Promise<Operation> {
+    const name = this.normalize(domainName);
+    const existing = await this.store.findDomainByName(name.aLabel);
+    if (existing) {
+      throw new ProblemError(409, 'DOMAIN_ALREADY_MANAGED', `${name.uLabel} is already in a customer account`);
+    }
+    const found = await this.callRegistrar(() => this.registrar.getDomain(name.aLabel));
+    if (!found) {
+      throw new ProblemError(404, 'DOMAIN_NOT_IN_ACCOUNT', `${name.uLabel} is not in our registrar account yet. If a transfer is in progress, wait for it to finish.`);
+    }
+    if (found.status && found.status !== 'ACTIVE') {
+      throw new ProblemError(409, 'DOMAIN_NOT_ACTIVE', `${name.uLabel} is not active at the registrar yet (status: ${found.rawStatus ?? found.status}). Try again once the transfer has finished.`);
+    }
+    let op: Operation;
+    try {
+      op = (
+        await this.store.createOperation({
+          tenantId,
+          idempotencyKey: `admin-attach:${name.aLabel}:${tenantId}`,
+          requestHash: hashRequest({ action: 'attach', name: name.aLabel, tenantId }),
+          action: 'transfer',
+          nameALabel: name.aLabel,
+          accountId: this.registrar.accountId,
+          state: 'SUBMITTING',
+          years: 0,
+          priceMinor: 0,
+          currency: 'USD',
+          autoRenew: false,
+        })
+      ).op;
+    } catch (err) {
+      if (err instanceof OpenOperationConflict) {
+        throw new ProblemError(409, 'TRANSFER_IN_PROGRESS', `An order for ${name.uLabel} is already in progress. Let it finish instead.`);
+      }
+      throw err;
+    }
+    if (op.state === 'CONFIRMED') return op; // repeated click
+    const confirmed = await this.store.confirmRegistration(
+      {
+        operationId: op.operationId, tenantId, nameALabel: name.aLabel, nameULabel: name.uLabel,
+        accountId: this.registrar.accountId, sponsorId: this.registrar.sponsorId,
+        externalRef: `domain:${name.aLabel}`, expiresAt: found.expiresAt, source: 'admin_attach', autoRenew: false,
+      },
+      op.version,
+    );
+    // Show the domain's real nameservers right away (it usually still uses the old host's DNS).
+    if (confirmed.domainId && found.nameservers && found.nameservers.length >= 2) {
+      await this.store
+        .updateDomainSettings(tenantId, confirmed.domainId, { nameservers: presentNameservers(found.nameservers) })
+        .catch(() => undefined);
+    }
+    return confirmed;
   }
 
   /** Inbound transfers keep the domain's current nameservers (looked up with this). */
@@ -517,7 +598,7 @@ export class DomainService {
       );
     }
     if (this.transferChecker) {
-      const check = await this.transferChecker(name.aLabel).catch(() => null);
+      const check = await this.transferChecker(name.aLabel).then((c) => this.explainTagChangedFirst(c)).catch(() => null);
       const blocker = check?.blockers[0];
       if (blocker) throw new ProblemError(422, 'TRANSFER_NOT_READY', blocker.message, { code: blocker.code });
     }

@@ -499,3 +499,82 @@ describe('mail billing: bought in the domain checkout', () => {
     ).rejects.toMatchObject({ code: 'PAYMENT_MISMATCH' });
   });
 });
+
+describe('mail billing: cancel one mailbox', () => {
+  const actor = (ctx: Awaited<ReturnType<typeof setup>>) => ({ tenantId: 't-mb', userId: ctx.user.userId });
+  const box = async (ctx: Awaited<ReturnType<typeof setup>>, name: string) =>
+    (await ctx.mailStore.listMailboxes('t-mb')).find((b) => b.localPart === name)!;
+
+  it('cancels only that mailbox at renewal: others untouched, it is never charged', async () => {
+    const ctx = await setup();
+    await buy(ctx, 3);
+    await addMailboxes(ctx, ['ada', 'bob', 'cy']);
+    const bob = await box(ctx, 'bob');
+    const dto = await ctx.mail.setMailboxCancelAtRenewal(actor(ctx), bob.mailboxId, true);
+    expect(dto.cancelAtRenewal).toBe(true);
+    // Repeating it does not take a second seat away.
+    await ctx.mail.setMailboxCancelAtRenewal(actor(ctx), bob.mailboxId, true);
+    expect((await ctx.billing.billing('t-mb')).subscription).toMatchObject({ seats: 3, pendingSeats: 2 });
+    expect((await box(ctx, 'ada')).cancelAtRenewal).toBeFalsy();
+    expect((await box(ctx, 'bob')).status).toBe('ACTIVE'); // works until renewal
+
+    ctx.advance(32 * DAY);
+    await ctx.billing.runBilling();
+    expect(ctx.stripe.offSession[0]).toMatchObject({ amountMinor: 398 }); // 2 seats
+    expect((await ctx.mailStore.listMailboxes('t-mb')).map((b) => b.localPart).sort()).toEqual(['ada', 'cy']);
+    expect(ctx.host.mailboxes.has(bob.providerRef!)).toBe(false);
+  });
+
+  it('undo restores the seat; undo is refused when the renewal has no room', async () => {
+    const ctx = await setup();
+    await buy(ctx, 2);
+    await addMailboxes(ctx, ['ada', 'bob']);
+    const ada = await box(ctx, 'ada');
+    await ctx.mail.setMailboxCancelAtRenewal(actor(ctx), ada.mailboxId, true);
+    await ctx.mail.setMailboxCancelAtRenewal(actor(ctx), ada.mailboxId, false);
+    expect((await ctx.billing.billing('t-mb')).subscription).toMatchObject({ seats: 2, pendingSeats: null });
+
+    await ctx.mail.setMailboxCancelAtRenewal(actor(ctx), ada.mailboxId, true);
+    await ctx.billing.updateSubscription(ctx.user, { seats: 2 }); // seat given back to the renewal count
+    await expect(ctx.mail.setMailboxCancelAtRenewal(actor(ctx), ada.mailboxId, false)).rejects.toMatchObject({ code: 'MAIL_SEATS_NEED_PAYMENT' });
+  });
+
+  it('delete and stop paying: renewal drops a seat and no replacement seat is bought', async () => {
+    const ctx = await setup();
+    await buy(ctx, 2);
+    await ctx.billing.settled();
+    await addMailboxes(ctx, ['ada', 'bob']);
+    const before = ctx.host.seatPurchases.length;
+    await ctx.mail.deleteMailbox(actor(ctx), (await box(ctx, 'bob')).mailboxId, 'STOP_PAYING');
+    expect(ctx.host.seatPurchases.length).toBe(before);
+    expect((await ctx.billing.billing('t-mb')).subscription).toMatchObject({ seats: 2, pendingSeats: 1 });
+    ctx.advance(32 * DAY);
+    await ctx.billing.runBilling();
+    expect(ctx.stripe.offSession[0]).toMatchObject({ amountMinor: 199 });
+  });
+
+  it('delete keeping the slot still renews every seat; deleting a cancelled mailbox never drops two seats', async () => {
+    const ctx = await setup();
+    await buy(ctx, 3);
+    await addMailboxes(ctx, ['ada', 'bob', 'cy']);
+    await ctx.mail.deleteMailbox(actor(ctx), (await box(ctx, 'ada')).mailboxId, 'KEEP_SLOT');
+    expect((await ctx.billing.billing('t-mb')).subscription).toMatchObject({ pendingSeats: null });
+    const bob = await box(ctx, 'bob');
+    await ctx.mail.setMailboxCancelAtRenewal(actor(ctx), bob.mailboxId, true);
+    await ctx.mail.deleteMailbox(actor(ctx), bob.mailboxId, 'STOP_PAYING');
+    expect((await ctx.billing.billing('t-mb')).subscription).toMatchObject({ pendingSeats: 2 });
+  });
+
+  it('cancelled mailboxes do not block lowering the renewal count', async () => {
+    const ctx = await setup();
+    await buy(ctx, 2);
+    await addMailboxes(ctx, ['ada', 'bob']);
+    await ctx.mail.setMailboxCancelAtRenewal(actor(ctx), (await box(ctx, 'ada')).mailboxId, true);
+    await ctx.mail.setMailboxCancelAtRenewal(actor(ctx), (await box(ctx, 'bob')).mailboxId, true);
+    expect((await ctx.billing.billing('t-mb')).subscription).toMatchObject({ pendingSeats: 0 });
+    ctx.advance(32 * DAY);
+    await ctx.billing.runBilling();
+    expect(ctx.stripe.offSession).toHaveLength(0);
+    expect(await ctx.mailStore.listMailboxes('t-mb')).toHaveLength(0);
+  });
+});

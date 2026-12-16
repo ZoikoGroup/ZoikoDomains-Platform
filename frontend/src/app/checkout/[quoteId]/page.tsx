@@ -338,7 +338,7 @@ function CheckoutContent() {
           {isTransfer && !expired && transferRuleFor(quote.domainName).method === 'IPS_TAG' && (
             <div className="mt-4 max-w-[520px] rounded-[10px] border border-[#d9f99d] bg-[#f7fee7] px-4 py-3 text-[12.5px] text-[#3f6212]">
               <div className="font-semibold text-[#171717]">No authorization code needed</div>
-              After paying, ask your current registrar to change the IPS tag of {quote.displayName} to{' '}
+              Only after paying here, ask your current registrar to change the IPS tag of {quote.displayName} to{' '}
               <code className="font-[family-name:var(--font-mono)] font-semibold">{transferRuleFor(quote.domainName).ipsTag}</code>.
               It must be changed within {transferRuleFor(quote.domainName).timeoutDays} days; the transfer completes a few hours after.
             </div>

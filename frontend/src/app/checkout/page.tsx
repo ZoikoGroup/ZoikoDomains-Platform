@@ -558,7 +558,7 @@ function MultiCheckoutInner() {
                           </p>
                           {quote.operation === 'TRANSFER' && transferRuleFor(quote.domainName).method === 'IPS_TAG' && (
                             <p className="mt-2.5 max-w-[420px] rounded-[8px] bg-[#f7fee7] px-3 py-2 text-[12.5px] text-[#3f6212]">
-                              No code needed. After paying, ask your current registrar to change the IPS tag to{' '}
+                              No code needed. Only after paying here, ask your current registrar to change the IPS tag to{' '}
                               <code className="font-semibold">{transferRuleFor(quote.domainName).ipsTag}</code>.
                             </p>
                           )}

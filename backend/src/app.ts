@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
 import { whiteLabel } from './domain/white-label.js';
+import { buildInfo } from './build-info.js';
 
 function resolveFrontendOrigin(req: FastifyRequest): string {
   const configured = process.env.FRONTEND_URL ?? process.env.APP_URL;
@@ -486,7 +487,7 @@ export function buildApp(
 
   app.get('/health', async () => ({ status: 'ok' }));
   // `service` lets deploy checks confirm which build is live.
-  app.get('/v1/health', async () => ({ status: 'ok', service: 'zoiko-domains-api' }));
+  app.get('/v1/health', async () => ({ status: 'ok', service: 'zoiko-domains-api', ...buildInfo() }));
 
   app.get('/v1/health/ready', async (_req, reply) => {
     try {
@@ -2786,6 +2787,24 @@ export function buildApp(
    * Dispute evidence pack for any order: what was bought, consent proof, what the registrar and Stripe
    * report live, and every logged action. Download it and attach it to the Stripe dispute.
    */
+  /** Attach a domain already in our registrar account (e.g. .uk tag changed before ordering) to a customer. */
+  app.post('/v1/admin/domains/attach', async (req) => {
+    const admin = await requireAdmin(req);
+    if (!adminStore) throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
+    const body = z.object({ domainName: z.string().trim().min(3).max(253), customerEmail: z.string().trim().email() }).parse(req.body);
+    const customer = await adminStore.findUserByEmail(body.customerEmail.toLowerCase());
+    if (!customer) throw new ProblemError(404, 'CUSTOMER_NOT_FOUND', 'No customer account uses that email');
+    const op = await service.attachExistingDomain(customer.tenantId, body.domainName);
+    await adminStore.createAuditLog({
+      actorUserId: admin.userId,
+      actorEmail: admin.email,
+      action: 'DOMAIN_ATTACHED',
+      target: op.nameALabel,
+      detail: { tenantId: customer.tenantId, customerEmail: customer.email, operationId: op.operationId },
+    });
+    return { domainName: op.nameALabel, domainId: op.domainId ?? null, state: op.state };
+  });
+
   app.get<{ Params: { id: string } }>('/v1/admin/orders/:id/evidence', async (req, reply) => {
     const admin = await requireAdmin(req, 'billing.manage');
     if (!adminStore) throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');

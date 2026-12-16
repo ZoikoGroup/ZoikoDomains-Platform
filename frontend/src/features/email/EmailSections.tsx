@@ -401,9 +401,10 @@ export function UsersSection({
   }
 
   async function remove(m: MailboxDto) {
-    if (!window.confirm(`Delete ${m.address}? All its mail is removed permanently.`)) return;
+    const mode = askDeleteMode(m);
+    if (!mode) return;
     if (!(await ensureStepUp())) return;
-    await run(m.mailboxId, () => mailApi.deleteMailbox(m.mailboxId), `${m.address} deleted`, 'Unable to delete mailbox');
+    await run(m.mailboxId, () => mailApi.deleteMailbox(m.mailboxId, mode), `${m.address} deleted`, 'Unable to delete mailbox');
   }
 
   return (
@@ -525,12 +526,26 @@ export function UsersSection({
 }
 
 /** Everything for one email user, shown when its row is expanded. */
+/**
+ * Asks how to delete one mailbox. Returns null if the owner backs out.
+ * A mailbox already cancelled at renewal has given up its seat, so there is nothing to choose.
+ */
+export function askDeleteMode(m: MailboxDto): 'KEEP_SLOT' | 'STOP_PAYING' | null {
+  if (!window.confirm(`Delete ${m.address} now?\n\nAll its mail is removed permanently. This cannot be undone.`)) return null;
+  if (m.cancelAtRenewal) return 'STOP_PAYING';
+  const stop = window.confirm(
+    `Stop paying for this mailbox's seat?\n\nOK = stop paying: your next renewal is charged for one mailbox less (no refund for the current period).\nCancel = keep the paid seat so you can add someone else in its place.`,
+  );
+  return stop ? 'STOP_PAYING' : 'KEEP_SLOT';
+}
+
 export function MailboxDetail({
   m,
   busy,
   run,
   onDelete,
   onResetTwoFactor,
+  onToggleCancel,
   domainName,
 }: {
   m: MailboxDto;
@@ -538,6 +553,8 @@ export function MailboxDetail({
   run: (key: string, fn: () => Promise<unknown>, okMsg: string, fallback: string) => Promise<boolean>;
   onDelete: () => void;
   onResetTwoFactor?: () => void;
+  /** Cancel this mailbox at renewal (true) or keep it (false). */
+  onToggleCancel?: (cancel: boolean) => void;
   domainName: string;
 }) {
   const [name, setName] = useState(m.displayName);
@@ -762,7 +779,17 @@ export function MailboxDetail({
             >
               <Trash2 className="h-4 w-4" /> Delete mailbox
             </button>
+            {onToggleCancel && (
+              <Button variant="secondary" loading={busy === 'cancel'} loadingText="Saving" onClick={() => onToggleCancel(!m.cancelAtRenewal)}>
+                {m.cancelAtRenewal ? 'Keep this mailbox' : 'Cancel at renewal'}
+              </Button>
+            )}
           </div>
+          {m.cancelAtRenewal && (
+            <p className="mt-3 rounded-[8px] bg-[#fff7ed] px-3 py-2 text-[12.5px] text-[#9a3412]">
+              Cancelled: this mailbox keeps working until your email plan renews, then it is deleted and no longer charged. Other mailboxes are not affected.
+            </p>
+          )}
         </div>
       </div>
     </div>

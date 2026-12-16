@@ -6,7 +6,7 @@ import { useParams, useRouter } from 'next/navigation';
 import { ChevronLeft } from 'lucide-react';
 import type { MailboxDto, MailOverviewDto } from '@zoiko/shared';
 import { Loader } from '@/components/ui/Loader';
-import { MailboxDetail, StatusPill, type Feedback } from '@/features/email/EmailSections';
+import { askDeleteMode, MailboxDetail, StatusPill, type Feedback } from '@/features/email/EmailSections';
 import { useStepUp } from '@/features/email/useStepUp';
 import { PortalShell, usePortal } from '@/features/portal/PortalShell';
 import { mailApi } from '@/lib/mail-api';
@@ -60,11 +60,12 @@ function MailboxPageContent() {
   }
 
   async function remove(m: MailboxDto) {
-    if (!window.confirm(`Delete ${m.address}? All its mail is removed permanently.`)) return;
+    const mode = askDeleteMode(m);
+    if (!mode) return;
     if (!(await ensure())) return;
     setBusy('delete');
     try {
-      await mailApi.deleteMailbox(m.mailboxId);
+      await mailApi.deleteMailbox(m.mailboxId, mode);
       fb.ok(`${m.address} deleted`);
       router.push('/email?tab=users');
     } catch (err) {
@@ -125,6 +126,15 @@ function MailboxPageContent() {
               if (!window.confirm(`Turn off two-step verification for ${box.address}?\n\nUse this if they lost their phone. They can turn it on again in webmail settings.`)) return;
               if (!(await ensure())) return;
               await run('2fa-reset', () => mailApi.resetTwoFactor(box.mailboxId), 'Two-step verification turned off', 'Unable to reset two-step verification');
+            }}
+            onToggleCancel={async (cancel) => {
+              if (cancel) {
+                if (!window.confirm(`Cancel ${box.address} at renewal?\n\nIt keeps working until your email plan renews. Then it and its mail are deleted, and your renewal is charged for one mailbox less. No refund for the current period. Only this mailbox is affected, and you can undo this before renewal.`)) return;
+                if (!(await ensure())) return;
+              }
+              await run('cancel', () => mailApi.setMailboxCancel(box.mailboxId, cancel),
+                cancel ? `${box.address} will be cancelled at renewal` : `${box.address} will be kept`,
+                cancel ? 'Unable to cancel mailbox' : 'Unable to keep mailbox');
             }}
             domainName={domainName} />
         </>
