@@ -24,7 +24,7 @@ export default function AdminSignInPage() {
     let active = true;
     void authAdapter.getSession().then((session) => {
       if (!active) return;
-      if (session?.emailVerified && session.role === 'admin' && session.twoFactorEnabled && session.totpConfigured) {
+      if (session?.emailVerified && session.role === 'admin') {
         router.replace('/admin');
       }
     });
@@ -71,7 +71,7 @@ export default function AdminSignInPage() {
   }
 
   return (
-    <main className="flex min-h-screen items-center justify-center bg-[#f1f2f4] px-4 py-12">
+    <main data-no-ui-zoom className="flex min-h-screen items-center justify-center bg-[#f1f2f4] px-4 py-12">
       <div className="w-full max-w-[420px] rounded-[12px] border border-[#e5e5e5] bg-white p-8 shadow-[0_1px_3px_rgba(0,0,0,0.04)]">
         <div className="flex flex-col items-start">
           <BrandMark size="md" />

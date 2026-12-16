@@ -115,14 +115,14 @@ function StatusContent() {
   const overall = fetchError ? 'outage' : (data?.overall ?? 'operational');
 
   return (
-    <div className="mx-auto max-w-[920px] space-y-6">
+    <div className="mx-auto w-full max-w-[1100px] space-y-5 px-6 py-8">
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-[24px] font-semibold tracking-[-0.02em] text-[#171717]">
+          <h1 className="text-[26px] font-semibold tracking-[-0.02em] text-[#171717]">
             Zoiko Domains System Status
           </h1>
-          <p className="mt-0.5 text-[13px] text-[#525252]">
+          <p className="mt-1 text-[14px] text-[#525252]">
             Live operational telemetry across API, database, registrar, DNS, payments, and email.
           </p>
         </div>

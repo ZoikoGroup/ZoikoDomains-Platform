@@ -47,6 +47,9 @@ export function SiteTickerBanner() {
   const measureRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
+    if (pathname && HIDDEN_PATHS.has(pathname)) {
+      return;
+    }
     let active = true;
     const loadTicker = () => {
       void fetchTickerCached()

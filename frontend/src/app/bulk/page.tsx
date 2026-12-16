@@ -1,5 +1,6 @@
 'use client';
 
+import { PageBackButton } from '@/components/ui/PageBackButton';
 import React, { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Download, RefreshCw, ShoppingCart } from 'lucide-react';
@@ -155,7 +156,7 @@ function BulkContent() {
   const { user, notify } = usePortal();
   const currency = user.defaultCurrency ?? 'USD';
 
-  const go = (t: Tab, extra = '') => router.replace(t === 'search' ? `/bulk${extra ? `?${extra}` : ''}` : `/bulk?tab=${t}${extra ? `&${extra}` : ''}`, { scroll: false });
+  const go = (t: Tab, extra = '') => router.push(t === 'search' ? `/bulk${extra ? `?${extra}` : ''}` : `/bulk?tab=${t}${extra ? `&${extra}` : ''}`, { scroll: false });
 
   // ---------------------------------------------------------------- search
   const [searchText, setSearchText] = useState('');
@@ -404,10 +405,10 @@ function BulkContent() {
 
   // ---------------------------------------------------------------- render
   return (
-    <div className="space-y-5">
-      <div className="border-b border-[#e5e5e5] pb-3.5">
-        <h1 className="text-[20px] font-semibold tracking-[-0.015em] text-[#171717]">Bulk tools</h1>
-        <p className="mt-0.5 text-[13px] text-[#525252]">
+    <div className="mx-auto w-full max-w-[1100px] space-y-5 px-6 py-8">
+      <div>
+        <h1 className="flex items-center gap-2 text-[26px] font-semibold tracking-[-0.02em] text-[#171717]"><PageBackButton />Bulk tools</h1>
+        <p className="mt-1 text-[14px] text-[#525252]">
           Search, register, transfer and update DNS for many domains at once. Every run is saved with a per-domain record you
           can download.
         </p>

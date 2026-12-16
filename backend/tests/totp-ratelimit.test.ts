@@ -222,7 +222,7 @@ describe('TOTP 2FA and Auth Rate Limiting', () => {
     expect(afterLock.statusCode).toBe(401);
   });
 
-  it('enforces admin 2FA challenge and prevents admins from disabling 2FA', async () => {
+  it('enforces admin 2FA challenge and lets admins disable 2FA with a valid code', async () => {
     const { app, store } = await setupApp();
     await registerCustomer(app, 'admin@zoikodomains.com', 'AdminPass123!');
     const adminUser = await store.findUserByEmail('admin@zoikodomains.com');
@@ -254,15 +254,6 @@ describe('TOTP 2FA and Auth Rate Limiting', () => {
       payload: { secret, code: generateTotpCode(secret) },
     });
 
-    // Admin cannot disable 2FA
-    const disableRes = await app.inject({
-      method: 'POST',
-      url: '/v1/account/2fa/totp/disable',
-      headers: { cookie: adminCookie },
-      payload: { code: generateTotpCode(secret) },
-    });
-    expect(disableRes.statusCode).toBe(403);
-
     // Subsequent admin login requires TOTP verification
     const adminChallengeRes = await app.inject({
       method: 'POST',
@@ -280,6 +271,15 @@ describe('TOTP 2FA and Auth Rate Limiting', () => {
     });
     expect(verifyAdmin.statusCode).toBe(200);
     extractSessionCookie(verifyAdmin.headers);
+
+    // Admins may turn 2FA off with a valid authenticator code
+    const disableRes = await app.inject({
+      method: 'POST',
+      url: '/v1/account/2fa/totp/disable',
+      headers: { cookie: adminCookie },
+      payload: { code: generateTotpCode(secret) },
+    });
+    expect(disableRes.statusCode).toBe(200);
   });
 
   it('rate limits /v1/admin/auth/login after 20 requests per minute', async () => {

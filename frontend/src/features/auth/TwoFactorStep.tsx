@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState } from 'react';
-import { Shield, Smartphone } from 'lucide-react';
+import { Mail, Shield } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 
@@ -10,8 +10,8 @@ const TOTP_SETUP_SECRET = 'JBSW Y3DP EHPK 3PXP';
 
 interface TwoFactorStepProps {
   mode: 'choice' | 'verify';
-  method: 'authenticator' | 'sms';
-  onMethodChange: (method: 'authenticator' | 'sms') => void;
+  method: 'authenticator' | 'email';
+  onMethodChange: (method: 'authenticator' | 'email') => void;
   phoneDisplay: string;
   submitting: boolean;
   onContinueToVerify: () => void;
@@ -95,21 +95,21 @@ export function TwoFactorStep({
           <button
             type="button"
             role="radio"
-            aria-checked={method === 'sms'}
-            onClick={() => onMethodChange('sms')}
+            aria-checked={method === 'email'}
+            onClick={() => onMethodChange('email')}
             className={`flex w-full items-start gap-3 rounded-[6px] border p-3.5 text-left transition-[border-color,background-color] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] cursor-pointer ${
-              method === 'sms'
+              method === 'email'
                 ? 'border-[#65a30d] bg-[#65a30d]/[0.03]'
                 : 'border-[#e5e5e5] bg-white hover:border-[#d4d4d4]'
             }`}
           >
-            <Smartphone className="mt-0.5 h-4 w-4 shrink-0 text-[#525252]" strokeWidth={1.5} />
+            <Mail className="mt-0.5 h-4 w-4 shrink-0 text-[#525252]" strokeWidth={1.5} />
             <div className="min-w-0 flex-1">
               <span className="block text-[14px] font-medium text-[#171717]">
-                SMS verification
+                Email OTP
               </span>
               <p className="mt-0.5 text-[12px] leading-[18px] text-[#525252]">
-                Send codes to {phoneDisplay}
+                Send 6-digit verification codes to your verified email
               </p>
             </div>
           </button>

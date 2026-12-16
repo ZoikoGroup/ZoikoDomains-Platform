@@ -1,5 +1,6 @@
 'use client';
 
+import { PageBackButton } from '@/components/ui/PageBackButton';
 import React, { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import {
@@ -44,6 +45,7 @@ function DnsSecurityInner() {
   const [domains, setDomains] = useState<ManagedDomainDto[]>([]);
   const [selectedDomainId, setSelectedDomainId] = useState<string>('');
   const [tab, setTab] = useState<DnsTab>('dns');
+  const [tabStack, setTabStack] = useState<DnsTab[]>([]);
   const [bundle, setBundle] = useState<DomainManagementBundleDto | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
@@ -173,11 +175,18 @@ function DnsSecurityInner() {
   const domain = bundle?.domain;
 
   return (
-    <div className="space-y-5">
+    <div className="mx-auto w-full max-w-[1100px] space-y-5 px-6 py-8">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-[24px] font-semibold tracking-[-0.02em] text-[#171717]">DNS &amp; Security</h1>
-          <p className="mt-1 text-[13.5px] text-[#525252]">
+          <h1 className="flex items-center gap-2 text-[26px] font-semibold tracking-[-0.02em] text-[#171717]"><PageBackButton
+              show={tabStack.length > 0}
+              onBack={() => {
+                const prev = tabStack[tabStack.length - 1];
+                if (prev) setTab(prev);
+                setTabStack((st) => st.slice(0, -1));
+              }}
+            />DNS &amp; Security</h1>
+          <p className="mt-1 text-[14px] text-[#525252]">
             Manage nameservers, DNS zones, subdomains, child NS, redirects, DNSSEC, add-ons, history, and immutable activity logs.
           </p>
         </div>
@@ -195,16 +204,20 @@ function DnsSecurityInner() {
         </select>
       </div>
 
-      <div className="flex flex-wrap gap-1.5 border-b border-[#e5e5e5] pb-2.5">
+      <div className="flex flex-wrap gap-1 border-b border-[#e5e5e5]">
         {tabs.map((t) => (
           <button
             key={t.id}
             type="button"
-            onClick={() => setTab(t.id)}
-            className={`cursor-pointer rounded-[6px] px-3 py-1.5 text-[13px] font-medium transition-colors ${
+            onClick={() => {
+              if (t.id === tab) return;
+              setTabStack((st) => [...st, tab]);
+              setTab(t.id);
+            }}
+            className={`-mb-px cursor-pointer border-b-2 px-3 py-2 text-[13.5px] font-medium ${
               tab === t.id
-                ? 'bg-[#D8EC36] font-semibold text-[#181a15]'
-                : 'bg-white text-[#525252] hover:bg-[#f4f4f5] hover:text-[#171717]'
+                ? 'border-[#84cc16] text-[#171717]'
+                : 'border-transparent text-[#737373] hover:text-[#171717]'
             }`}
           >
             {t.label}
