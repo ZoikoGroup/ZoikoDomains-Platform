@@ -2789,7 +2789,7 @@ export function buildApp(
    */
   /** Attach a domain already in our registrar account (e.g. .uk tag changed before ordering) to a customer. */
   app.post('/v1/admin/domains/attach', async (req) => {
-    const admin = await requireAdmin(req);
+    const admin = await requireAdmin(req, 'domains.operate');
     if (!adminStore) throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
     const body = z.object({ domainName: z.string().trim().min(3).max(253), customerEmail: z.string().trim().email() }).parse(req.body);
     const customer = await adminStore.findUserByEmail(body.customerEmail.toLowerCase());
