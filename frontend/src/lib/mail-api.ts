@@ -119,7 +119,16 @@ export const mailApi = {
     call<{ mailbox: MailboxDto }>(`/mail/mailboxes/${encodeURIComponent(id)}/2fa/reset`, { method: 'POST', body: body({}) }, 'Unable to reset two-step verification').then(
       (r) => r.mailbox,
     ),
-  deleteMailbox: (id: string) => call<void>(`/mail/mailboxes/${encodeURIComponent(id)}`, { method: 'DELETE' }, 'Unable to delete mailbox'),
+  /** KEEP_SLOT keeps paying for the seat (someone else can use it); STOP_PAYING drops it from the next renewal. Needs step-up. */
+  deleteMailbox: (id: string, mode: 'KEEP_SLOT' | 'STOP_PAYING' = 'KEEP_SLOT') =>
+    call<void>(`/mail/mailboxes/${encodeURIComponent(id)}?mode=${mode}`, { method: 'DELETE' }, 'Unable to delete mailbox'),
+  /** Cancel just this mailbox at the next renewal (needs step-up), or undo that. */
+  setMailboxCancel: (id: string, cancel: boolean) =>
+    call<{ mailbox: MailboxDto }>(
+      `/mail/mailboxes/${encodeURIComponent(id)}/cancel`,
+      cancel ? { method: 'POST', body: body({}) } : { method: 'DELETE' },
+      cancel ? 'Unable to cancel mailbox' : 'Unable to keep mailbox',
+    ).then((r) => r.mailbox),
 
   addAlias: (mailboxId: string, localPart: string) =>
     call<{ mailbox: MailboxDto }>(

@@ -443,6 +443,18 @@ export async function recheckAdminTransfer(
   return adminFetch(`/admin/transfers/${orderId}/recheck`, { method: 'POST' }, 'Unable to re-check transfer');
 }
 
+/** Attach a domain already in our registrar account (tag changed before ordering) to a customer. */
+export async function attachAdminDomain(
+  domainName: string,
+  customerEmail: string,
+): Promise<{ domainName: string; domainId: string | null; state: string }> {
+  return adminFetch(
+    '/admin/domains/attach',
+    { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ domainName, customerEmail }) },
+    'Unable to attach domain',
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Zoiko Mail: plans and prices
 // ---------------------------------------------------------------------------

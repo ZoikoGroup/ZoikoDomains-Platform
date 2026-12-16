@@ -247,6 +247,9 @@ function TransfersContent() {
                 <div className="font-semibold text-[#171717]">No authorization code needed</div>
                 UK domains transfer with an IPS tag:{' '}
                 <code className="font-[family-name:var(--font-mono)] font-semibold">{transferRule.ipsTag}</code>
+                <div className="mt-1.5 font-semibold text-[#9a3412]">
+                  Order here first. Change the tag at your current registrar only after this order is placed.
+                </div>
               </div>
             ) : (
               <Input

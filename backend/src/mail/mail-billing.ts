@@ -287,9 +287,10 @@ export class MailBillingService {
       if (input.seats > sub.seats) {
         throw new ProblemError(409, 'MAIL_SEATS_NEED_PAYMENT', 'Adding mailboxes needs a payment. Use checkout to add them.');
       }
-      const used = (await this.mail.listMailboxes(user.tenantId)).length;
+      // Mailboxes already cancelled at renewal do not need a seat next period.
+      const used = (await this.mail.listMailboxes(user.tenantId)).filter((b) => !b.cancelAtRenewal).length;
       if (input.seats < used) {
-        throw new ProblemError(409, 'MAIL_SEATS_IN_USE', `You have ${used} mailboxes. Delete some before reducing to ${input.seats}.`);
+        throw new ProblemError(409, 'MAIL_SEATS_IN_USE', `You are keeping ${used} mailboxes. Delete or cancel some before reducing to ${input.seats}.`);
       }
       patch.pendingSeats = input.seats === sub.seats ? null : input.seats;
     }
@@ -538,11 +539,32 @@ export class MailBillingService {
     }
   }
 
+  /**
+   * Mailboxes the owner cancelled one by one: delete them before counting seats so they are
+   * never charged. Their seats already left the renewal count when they were cancelled.
+   */
+  private async deleteCancelledMailboxes(tenantId: string): Promise<void> {
+    const names: string[] = [];
+    for (const box of await this.mail.listMailboxes(tenantId)) {
+      if (!box.cancelAtRenewal) continue;
+      if (box.providerRef) await this.host.deleteMailbox(box.providerRef);
+      await this.mail.deleteMailbox(tenantId, box.mailboxId);
+      await this.mail.deleteMailboxSecret(box.address).catch(() => undefined);
+      await this.mail.deleteMailboxTwoFactor(box.address).catch(() => undefined);
+      await this.mail.recordEvent({ tenantId, actorUserId: null, action: 'MAILBOX_DELETED', target: box.address, detail: { reason: 'CANCELLED_AT_RENEWAL' } });
+      names.push(box.address);
+    }
+    if (names.length) {
+      await this.notify(tenantId, 'Cancelled mailboxes removed', `As you asked, these mailboxes were deleted at renewal and are no longer charged: ${names.join(', ')}.`);
+    }
+  }
+
   /** Charge the saved card for the next period. Returns false (and marks past due) on failure. */
   private async renew(sub: MailSubscriptionRecord): Promise<boolean | 'held'> {
     const nowIso = this.now().toISOString();
     const plan = await this.mail.getPlan(sub.planCode);
     if (!plan) throw new Error(`plan ${sub.planCode} missing`);
+    await this.deleteCancelledMailboxes(sub.tenantId);
     await this.deleteLostDomainMailboxes(sub.tenantId);
     if (await this.holdForExpiredDomains(sub)) return 'held';
     const used = (await this.mail.listMailboxes(sub.tenantId)).length;

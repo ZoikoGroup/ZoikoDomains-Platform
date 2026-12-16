@@ -2766,8 +2766,8 @@ export function transferRuleFor(domainName: string): TransferRule {
       timeoutDays: 45,
       typicalDuration: 'a few hours after the tag is changed',
       steps: [
-        'Place the transfer order here first (no authorization code is needed).',
-        `Then ask your current registrar to change the domain's IPS tag to ${OPENPROVIDER_IPS_TAG}.`,
+        'Step 1: place and pay for the transfer order here FIRST (no authorization code is needed).',
+        `Step 2: only after that, ask your current registrar to change the domain's IPS tag to ${OPENPROVIDER_IPS_TAG}. Do not change the tag before ordering here, or the domain arrives without an order and support has to add it to your account.`,
         'The transfer completes within a few hours of the tag change. It must be done within 45 days.',
       ],
     };
@@ -4799,6 +4799,8 @@ export interface MailboxDto {
   recoveryEmail: string | null;
   /** Webmail two-factor turned on by the user (direct sign-in asks for a code). */
   twoFactorEnabled?: boolean;
+  /** Cancelled at the next renewal: works until then, then deleted and not charged. */
+  cancelAtRenewal?: boolean;
   createdAt: string;
 }
 
@@ -5053,6 +5055,7 @@ export const MailCheckoutPurchaseSchema = MailQuoteRequestSchema.extend({
 export type TransferCheckCode =
   | 'NOT_REGISTERED'
   | 'ALREADY_HERE'
+  | 'TAG_CHANGED_FIRST'
   | 'TRANSFER_LOCKED'
   | 'REGISTRY_LOCKED'
   | 'PENDING_TRANSFER'

@@ -1,6 +1,8 @@
 import type pg from 'pg';
 import {
   MailUniqueViolation,
+  seatsAfterRelease,
+  type MailboxCancelResult,
   type MailAliasRecord,
   type MailDomainRecord,
   type MailEventRecord,
@@ -93,6 +95,7 @@ const mapMailbox = (r: Row): MailboxRecord => ({
   usedMb: Number(r.used_mb),
   suspendedByBilling: Boolean(r.suspended_by_billing),
   recoveryEmail: (r.recovery_email as string | null) ?? null,
+  cancelAtRenewal: Boolean(r.cancel_at_renewal),
   providerRef: str(r.provider_ref),
   createdAt: iso(r.created_at),
 });
@@ -310,6 +313,61 @@ export class PostgresMailStore implements MailStore {
   }
   async deleteMailbox(tenantId: string, id: string) {
     await this.pool.query(`DELETE FROM mailboxes WHERE tenant_id = $1 AND mailbox_id = $2`, [tenantId, id]);
+  }
+
+  /** Runs `fn` in one transaction holding the live subscription row lock (always taken first: no deadlocks). */
+  private async seatTx<T>(tenantId: string, fn: (c: pg.PoolClient, sub: Row | null) => Promise<T>): Promise<T> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const sub = await client.query(
+        `SELECT * FROM mail_subscriptions WHERE tenant_id = $1 AND status <> 'CANCELED' FOR UPDATE`,
+        [tenantId],
+      );
+      const out = await fn(client, (sub.rows[0] as Row | undefined) ?? null);
+      await client.query('COMMIT');
+      return out;
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  async setMailboxCancelAtRenewal(tenantId: string, id: string, cancel: boolean): Promise<MailboxCancelResult> {
+    return this.seatTx(tenantId, async (c, subRow) => {
+      const box = await c.query(`SELECT * FROM mailboxes WHERE tenant_id = $1 AND mailbox_id = $2 FOR UPDATE`, [tenantId, id]);
+      if (!box.rows[0]) return { ok: false, reason: 'NOT_FOUND' } as const;
+      if (!subRow) return { ok: false, reason: 'NO_PLAN' } as const;
+      const sub = mapSub(subRow);
+      const current = sub.pendingSeats ?? sub.seats;
+      if (Boolean(box.rows[0].cancel_at_renewal) === cancel) {
+        return { ok: true, changed: false, mailbox: mapMailbox(box.rows[0]), renewalSeats: current } as const;
+      }
+      const next = cancel ? current - 1 : current + 1;
+      if (next > sub.seats) return { ok: false, reason: 'NEEDS_PAYMENT' } as const;
+      const pending = next === sub.seats ? null : Math.max(0, next);
+      await c.query(`UPDATE mail_subscriptions SET pending_seats = $2, updated_at = now() WHERE subscription_id = $1`, [sub.subscriptionId, pending]);
+      const upd = await c.query(
+        `UPDATE mailboxes SET cancel_at_renewal = $3, updated_at = now() WHERE tenant_id = $1 AND mailbox_id = $2 RETURNING *`,
+        [tenantId, id, cancel],
+      );
+      return { ok: true, changed: true, mailbox: mapMailbox(upd.rows[0]), renewalSeats: pending ?? sub.seats } as const;
+    });
+  }
+
+  async deleteMailboxAndSeat(tenantId: string, id: string, releaseSeat: boolean) {
+    return this.seatTx(tenantId, async (c, subRow) => {
+      const del = await c.query(`DELETE FROM mailboxes WHERE tenant_id = $1 AND mailbox_id = $2 RETURNING cancel_at_renewal`, [tenantId, id]);
+      if (!del.rows[0]) return { deleted: false, seatReleased: false };
+      if (!releaseSeat || del.rows[0].cancel_at_renewal || !subRow) return { deleted: true, seatReleased: false };
+      const sub = mapSub(subRow);
+      const kept = await c.query(`SELECT count(*)::int AS n FROM mailboxes WHERE tenant_id = $1 AND NOT cancel_at_renewal`, [tenantId]);
+      await c.query(`UPDATE mail_subscriptions SET pending_seats = $2, updated_at = now() WHERE subscription_id = $1`,
+        [sub.subscriptionId, seatsAfterRelease(sub, Number(kept.rows[0].n))]);
+      return { deleted: true, seatReleased: true };
+    });
   }
 
   async createAlias(input: Omit<MailAliasRecord, 'aliasId' | 'createdAt'>) {
