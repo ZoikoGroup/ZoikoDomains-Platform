@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
 import { whiteLabel } from './domain/white-label.js';
+import { buildInfo } from './build-info.js';
 
 function resolveFrontendOrigin(req: FastifyRequest): string {
   const configured = process.env.FRONTEND_URL ?? process.env.APP_URL;
@@ -465,7 +466,7 @@ export function buildApp(
 
   app.get('/health', async () => ({ status: 'ok' }));
   // `service` lets deploy checks confirm which build is live.
-  app.get('/v1/health', async () => ({ status: 'ok', service: 'zoiko-domains-api' }));
+  app.get('/v1/health', async () => ({ status: 'ok', service: 'zoiko-domains-api', ...buildInfo() }));
 
   app.get('/v1/health/ready', async (_req, reply) => {
     try {
