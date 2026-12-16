@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { whiteLabel } from '../domain/white-label.js';
 import type { NameserverLookup } from '../domain/current-nameservers.js';
 import { toOpenproviderPhone } from '../registrar/contact-format.js';
@@ -1368,6 +1368,31 @@ export class DomainService {
         .catch(() => op);
       return { operation: unknown, replayed: false };
     }
+  }
+
+  /**
+   * Support goodwill: renew at the registrar for `years` without charging the customer. The operation
+   * records what Zoiko paid the registrar, so it still reconciles like any other renewal.
+   */
+  async extendDomainComplimentary(tenantId: string, domainId: string, years: number): Promise<Operation> {
+    const domain = await this.store.getDomain(tenantId, domainId);
+    if (!domain) throw new ProblemError(404, 'DOMAIN_NOT_FOUND', 'Domain not found');
+    const [avail] = await this.callRegistrar(() => this.registrar.checkAvailability([domain.nameALabel]));
+    const policy = findTldPolicy(domain.nameALabel);
+    const unitMinor = avail?.renewalPrice?.amountMinor ?? avail?.purchasePrice?.amountMinor ?? policy?.renewalMinor;
+    if (unitMinor === undefined) {
+      throw new ProblemError(422, 'PRICE_UNAVAILABLE', `No renewal price available for ${domain.nameULabel}`);
+    }
+    const currency = avail?.renewalPrice?.currency ?? avail?.purchasePrice?.currency ?? 'USD';
+    const { operation } = await this.renewDomain({
+      tenantId,
+      domainId,
+      idempotencyKey: `admin-extend-${randomUUID()}`,
+      years,
+      expectedPriceMinor: unitMinor * years,
+      currency,
+    });
+    return operation;
   }
 
   async getOperation(tenantId: string, operationId: string): Promise<Operation> {

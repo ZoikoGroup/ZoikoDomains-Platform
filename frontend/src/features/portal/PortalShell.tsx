@@ -13,6 +13,8 @@ import React, {
   useState,
 } from 'react';
 import Link from 'next/link';
+import { searchAdminCustomers } from '@/lib/admin-api';
+import { adminCanOpenTab } from '@/lib/admin-permissions';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import {
   Activity,
@@ -173,6 +175,7 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
   const [openHeaderMenu, setOpenHeaderMenu] = useState<HeaderMenu>(null);
   const [globalSearch, setGlobalSearch] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
+  const [customerHits, setCustomerHits] = useState<Array<{ userId: string; name: string; email: string; customerId?: string }>>([]);
   const [searchActiveIdx, setSearchActiveIdx] = useState(0);
   const [cachedDomains, setCachedDomains] = useState<ManagedDomainDto[] | null>(null);
   const searchBoxRef = useRef<HTMLFormElement>(null);
@@ -415,6 +418,35 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
     router.push(item.targetRoute || '/notifications');
   }
 
+  const adminUser = user?.role === 'admin';
+  useEffect(() => {
+    const q = globalSearch.trim();
+    if (!adminUser || q.length < 2) {
+      setCustomerHits([]);
+      return;
+    }
+    let cancelled = false;
+    const t = setTimeout(() => {
+      void searchAdminCustomers(q)
+        .then((list) => {
+          if (cancelled) return;
+          setCustomerHits(
+            list.slice(0, 4).map((c) => ({
+              userId: c.userId,
+              name: c.displayName || `${c.firstName ?? ''} ${c.lastName ?? ''}`.trim() || c.email,
+              email: c.email,
+              customerId: c.customerId,
+            })),
+          );
+        })
+        .catch(() => !cancelled && setCustomerHits([]));
+    }, 250);
+    return () => {
+      cancelled = true;
+      clearTimeout(t);
+    };
+  }, [globalSearch, adminUser]);
+
   if (!checked || !user) {
     return <Loader fullScreen />;
   }
@@ -426,7 +458,7 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
   const isAdmin = user.role === 'admin';
   const initials = getInitials(user);
 
-  const navSections: Array<{
+  const allNavSections: Array<{
     title: string;
     items: Array<{
       href: string;
@@ -445,6 +477,11 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
               href: '/admin?tab=overview',
               label: 'Overview & Registrar',
               icon: <Home className="h-[17px] w-[17px]" strokeWidth={1.75} />,
+            },
+            {
+              href: '/admin?tab=customer-lookup',
+              label: 'Customer Lookup',
+              icon: <Search className="h-[17px] w-[17px]" strokeWidth={1.75} />,
             },
             {
               href: '/admin?tab=reports',
@@ -520,6 +557,11 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
               href: '/admin?tab=monitoring',
               label: 'Monitoring & Alerts',
               icon: <AlertCircle className="h-[17px] w-[17px]" strokeWidth={1.75} />,
+            },
+            {
+              href: '/admin?tab=admins',
+              label: 'Admin Roles',
+              icon: <Users className="h-[17px] w-[17px]" strokeWidth={1.75} />,
             },
             {
               href: '/status',
@@ -677,6 +719,17 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
     },
   ];
 
+  // Each admin only sees the sections their role allows (the backend enforces the same rules).
+  const navSections = isAdmin
+    ? allNavSections.map((sec) => ({
+        ...sec,
+        items: sec.items.filter((i) => {
+          const m = /^\/admin\?tab=([\w-]+)/.exec(i.href);
+          return !m || adminCanOpenTab(user, m[1]!);
+        }),
+      }))
+    : allNavSections;
+
   const searchableItems: Array<{ href: string; label: string; group: string; keywords: string }> = [];
   for (const section of navSections) {
     for (const item of section.items) {
@@ -712,6 +765,15 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
 
   const searchQueryLower = globalSearch.trim().toLowerCase();
   const searchSuggestions: Array<{ href: string; label: string; meta: string }> = [];
+  if (isAdmin && searchQueryLower) {
+    for (const h of customerHits) {
+      searchSuggestions.push({
+        href: `/admin?tab=customer-lookup&customer=${encodeURIComponent(h.userId)}`,
+        label: `${h.name} · ${h.email}`,
+        meta: h.customerId ? `CUSTOMER ${h.customerId}` : 'CUSTOMER',
+      });
+    }
+  }
   if (!isAdmin && cachedDomains && searchQueryLower) {
     for (const d of cachedDomains) {
       if (d.nameULabel.toLowerCase().includes(searchQueryLower)) {
@@ -731,7 +793,7 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
     if (seenHrefs.has(p.href)) continue;
     seenHrefs.add(p.href);
     searchSuggestions.push({ href: p.href, label: p.label, meta: p.group });
-    if (searchSuggestions.length >= 8) break;
+    if (searchSuggestions.length >= 10) break;
   }
   if (searchQueryLower) {
     if (isAdmin) {

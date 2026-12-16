@@ -1,5 +1,6 @@
 'use client';
 
+import { Select } from '@/components/ui/ListSelect';
 import React, { useCallback, useEffect, useState } from 'react';
 import { formatMoneyMinor, type AddonKey, type AddonPricingRuleDto, type PricingRoundingMode } from '@zoiko/shared';
 import { Button } from '@/components/ui/Button';
@@ -148,10 +149,10 @@ export function AddonCommissionSection({ onSaved }: { onSaved?: (message: string
                     <input aria-label={`Minimum margin for ${r.displayName}`} inputMode="decimal" className={inputCls} value={d.minMarginUsd} onChange={(e) => patch(r.addonKey, { minMarginUsd: e.target.value })} />
                   </td>
                   <td className="py-3 pr-3">
-                    <select aria-label={`Rounding for ${r.displayName}`} value={d.roundingMode} onChange={(e) => patch(r.addonKey, { roundingMode: e.target.value as PricingRoundingMode })} className="h-9 rounded-[6px] border border-[#d4d4d4] bg-white px-2 text-[13px]">
+                    <Select aria-label={`Rounding for ${r.displayName}`} value={d.roundingMode} onChange={(e) => patch(r.addonKey, { roundingMode: e.target.value as PricingRoundingMode })} className="h-9 rounded-[6px] border border-[#d4d4d4] bg-white px-2 text-[13px]">
                       <option value="EXACT">Exact</option>
                       <option value="CEIL_99">Round up to .99</option>
-                    </select>
+                    </Select>
                   </td>
                   <td className="py-3 pr-3 font-mono tabular-nums">
                     {retail === null ? (

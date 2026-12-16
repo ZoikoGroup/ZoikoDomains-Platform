@@ -1,5 +1,6 @@
 'use client';
 
+import { Select } from '@/components/ui/ListSelect';
 import { PageBackButton } from '@/components/ui/PageBackButton';
 import React, { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
@@ -506,7 +507,7 @@ function BulkContent() {
             <div className="mt-3 flex flex-wrap items-end justify-between gap-3">
               <label className="text-[13px] text-[#525252]">
                 Registration period{' '}
-                <select
+                <Select
                   className="ml-1 rounded-[6px] border border-[#d4d4d4] bg-white px-2 py-1 text-[13px]"
                   value={registerYears}
                   onChange={(e) => setRegisterYears(Number(e.target.value))}
@@ -516,7 +517,7 @@ function BulkContent() {
                       {y} year{y === 1 ? '' : 's'}
                     </option>
                   ))}
-                </select>
+                </Select>
               </label>
               <Button loading={quoteBusy} loadingText="Pricing" onClick={() => void priceDomains('REGISTER')}>
                 Get prices
@@ -628,7 +629,7 @@ function BulkContent() {
                 </p>
                 {rows.map((r, idx) => (
                   <div key={idx} className="grid grid-cols-2 gap-2 sm:grid-cols-[110px_1fr_2fr_90px_90px_auto]">
-                    <select
+                    <Select
                       aria-label="Record type"
                       className="rounded-[6px] border border-[#d4d4d4] bg-white px-2 py-2 text-[13px]"
                       value={r.type}
@@ -637,7 +638,7 @@ function BulkContent() {
                       {DNS_RECORD_TYPES.map((t) => (
                         <option key={t}>{t}</option>
                       ))}
-                    </select>
+                    </Select>
                     {(['name', 'value', 'ttl', 'priority'] as const)
                       .filter((f) => dnsAction === 'ADD_RECORDS' || f === 'name' || f === 'value')
                       .map((f) => (

@@ -1,5 +1,6 @@
 'use client';
 
+import { Select } from '@/components/ui/ListSelect';
 import { PageBackButton } from '@/components/ui/PageBackButton';
 import React, { Suspense, useEffect, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
@@ -1011,7 +1012,7 @@ function AccountContent() {
                   >
                     Default currency
                   </label>
-                  <select
+                  <Select
                     id="defaultCurrency"
                     name="defaultCurrency"
                     value={defaultCurrency}
@@ -1028,7 +1029,7 @@ function AccountContent() {
                     <option value="GBP">GBP — British Pound (£)</option>
                     <option value="CAD">CAD — Canadian Dollar ($)</option>
                     <option value="AUD">AUD — Australian Dollar ($)</option>
-                  </select>
+                  </Select>
                 </div>
               </div>
 

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import {
   ArrowRight,
@@ -178,26 +178,41 @@ export default function DocsPage() {
     [],
   );
 
+  // Every word typed must appear somewhere in the section. Best matches come first:
+  // title hits outrank category, summary, then body text and table cells.
   const filteredSections = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return DOC_SECTIONS.filter((section) => {
-      if (selectedCategory !== 'All' && section.category !== selectedCategory) return false;
-      if (!q) return true;
-      const haystack = [
-        section.category,
-        section.title,
-        section.summary,
-        ...section.highlights,
-        ...(section.steps ?? []),
-      ]
+    const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const inCategory = DOC_SECTIONS.filter((s) => selectedCategory === 'All' || s.category === selectedCategory);
+    if (words.length === 0) return inCategory;
+    const scored: Array<{ section: DocSection; score: number }> = [];
+    for (const section of inCategory) {
+      const title = section.title.toLowerCase();
+      const category = section.category.toLowerCase();
+      const summary = section.summary.toLowerCase();
+      const body = [...section.highlights, ...(section.steps ?? []), ...(section.table ? [...section.table.headers, ...section.table.rows.flat()] : [])]
         .join(' ')
         .toLowerCase();
-      return haystack.includes(q);
-    });
+      let score = 0;
+      let allFound = true;
+      for (const w of words) {
+        const hit = (title.includes(w) ? 10 : 0) + (category.includes(w) ? 4 : 0) + (summary.includes(w) ? 3 : 0) + (body.includes(w) ? 1 : 0);
+        if (hit === 0) allFound = false;
+        score += hit;
+      }
+      if (allFound) scored.push({ section, score });
+    }
+    return scored.sort((x, y) => y.score - x.score).map((x) => x.section);
   }, [query, selectedCategory]);
 
+  // Keep the side menu on a section that is still in the results.
+  useEffect(() => {
+    if (filteredSections.length > 0 && !filteredSections.some((x) => x.id === activeId)) {
+      setActiveId(filteredSections[0]!.id);
+    }
+  }, [filteredSections, activeId]);
+
   return (
-    <div className="min-h-screen bg-[#f4f5f4] text-[#171717]">
+    <div data-ui-zoom-off className="min-h-screen bg-[#f4f5f4] text-[#171717]">
       {/* Public Top Navigation */}
       <header className="sticky top-0 z-30 border-b border-[#e5e5e5] bg-white/95 backdrop-blur-sm">
         <div className="mx-auto flex h-16 max-w-[1440px] items-center justify-between gap-4 px-5 sm:px-8">
@@ -258,9 +273,14 @@ export default function DocsPage() {
                     strokeWidth={2}
                   />
                   <input
-                    type="search"
+                    type="text"
                     value={query}
                     onChange={(e) => setQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && filteredSections[0]) {
+                        document.getElementById(filteredSections[0].id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                      }
+                    }}
                     placeholder="Search documentation (e.g., DNS, transfer, PDF receipt, 2FA, auto-renew)..."
                     aria-label="Search documentation"
                     className="h-11 w-full rounded-[10px] border border-white/15 bg-white pl-10 pr-10 text-[13.5px] text-[#171717] shadow-sm placeholder:text-[#737373] focus:border-[#D8EC36] focus:outline-none"
@@ -358,6 +378,11 @@ export default function DocsPage() {
 
         {/* Articles */}
         <main className="space-y-5">
+          {query.trim() && filteredSections.length > 0 && (
+            <p className="text-[13px] text-[#525252]" role="status">
+              {filteredSections.length} {filteredSections.length === 1 ? 'section matches' : 'sections match'} &ldquo;{query.trim()}&rdquo;, best match first.
+            </p>
+          )}
           {filteredSections.length === 0 ? (
             <div className="rounded-[12px] border border-[#e5e5e5] bg-white p-10 text-center">
               <p className="text-[15px] font-semibold text-[#171717]">

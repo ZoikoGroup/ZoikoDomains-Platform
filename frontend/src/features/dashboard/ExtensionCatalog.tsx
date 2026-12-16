@@ -1,5 +1,6 @@
 'use client';
 
+import { ListSelect } from '@/components/ui/ListSelect';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import {
@@ -67,7 +68,7 @@ const PRIORITY_TLDS = [
 ];
 
 const ROW_GRID =
-  'grid grid-cols-1 gap-4 lg:grid-cols-[minmax(200px,1.35fr)_minmax(185px,1.25fr)_minmax(155px,1fr)_minmax(145px,1fr)_minmax(175px,1fr)_148px] lg:gap-5';
+  'grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1.3fr)_minmax(0,1.15fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.1fr)_136px] lg:gap-4';
 
 function CategoryIcon({ category }: { category: ExtensionCategory }) {
   const styles: Record<ExtensionCategory, { bg: string; icon: React.ReactNode }> = {
@@ -225,6 +226,8 @@ export function ExtensionCatalog({ launchQuery }: ExtensionCatalogProps) {
     exactNames: string[];
   } | null>(null);
   const [checking, setChecking] = useState(false);
+  const [checkingMore, setCheckingMore] = useState(false);
+  const searchSeqRef = useRef(0);
   const [results, setResults] = useState<AvailabilityResultDto[]>([]);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [resultFilter, setResultFilter] = useState<ResultFilter>('all');
@@ -233,6 +236,16 @@ export function ExtensionCatalog({ launchQuery }: ExtensionCatalogProps) {
 
   // Details policy modal
   const [detailsExt, setDetailsExt] = useState<DomainExtension | null>(null);
+
+  // Esc closes the extension details dialog.
+  useEffect(() => {
+    if (!detailsExt) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setDetailsExt(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [detailsExt]);
 
   useEffect(() => {
     setCartItems(getCartItems());
@@ -295,10 +308,21 @@ export function ExtensionCatalog({ launchQuery }: ExtensionCatalogProps) {
     setResultFilter('all');
     setSearchError(null);
     setChecking(true);
+    setCheckingMore(false);
     setIdeas([]);
+    const seq = ++searchSeqRef.current;
 
     try {
-      const res = await checkDomainAvailability(plan.allNames);
+      // Show the main result as soon as it is ready: check the typed name(s) plus a few popular
+      // extensions first, then the rest in parallel groups that fill in as they arrive.
+      const firstSize = Math.max(plan.exactNames.length, 1) + 3;
+      const first = plan.allNames.slice(0, firstSize);
+      const rest = plan.allNames.slice(firstSize);
+      const groups: string[][] = [];
+      for (let i = 0; i < rest.length; i += 10) groups.push(rest.slice(i, i + 10));
+
+      const res = await checkDomainAvailability(first);
+      if (seq !== searchSeqRef.current) return;
       setResults(res.results);
       // Exact name taken: suggest available variations on the same extension.
       const primary = plan.exactNames[0] ?? `${plan.brandLabel}.com`;
@@ -306,18 +330,39 @@ export function ExtensionCatalog({ launchQuery }: ExtensionCatalogProps) {
       if (primaryResult && !primaryResult.available) {
         const tld = primary.slice(primary.indexOf('.'));
         void checkDomainAvailability(buildNameIdeas(plan.brandLabel, tld))
-          .then((r) => setIdeas(r.results.filter((x) => x.available && x.purchasePrice)))
+          .then((r) => seq === searchSeqRef.current && setIdeas(r.results.filter((x) => x.available && x.purchasePrice)))
           .catch(() => setIdeas([]));
+      }
+      setChecking(false);
+
+      if (groups.length > 0) {
+        setCheckingMore(true);
+        await Promise.all(
+          groups.map((g) =>
+            checkDomainAvailability(g)
+              .then((r) => {
+                if (seq !== searchSeqRef.current) return;
+                setResults((prev) => {
+                  const seen = new Set(prev.map((x) => x.domainName.toLowerCase()));
+                  return [...prev, ...r.results.filter((x) => !seen.has(x.domainName.toLowerCase()))];
+                });
+              })
+              .catch(() => undefined),
+          ),
+        );
+        if (seq === searchSeqRef.current) setCheckingMore(false);
       }
     } catch (err) {
       setResults([]);
       setSearchError(err instanceof Error ? err.message : 'Unable to check domain availability');
     } finally {
-      setChecking(false);
+      if (seq === searchSeqRef.current) setChecking(false);
     }
   }
 
   function clearLiveSearch() {
+    searchSeqRef.current++;
+    setCheckingMore(false);
     setSearchDraft('');
     setExtFilter('');
     setActiveSearch(null);
@@ -535,6 +580,13 @@ export function ExtensionCatalog({ launchQuery }: ExtensionCatalogProps) {
                 </span>
               </div>
             </div>
+          )}
+
+          {!checking && checkingMore && (
+            <p className="flex items-center gap-2 text-[12.5px] text-[#737373]">
+              <span className="h-3 w-3 animate-spin rounded-full border-2 border-[#65a30d] border-t-transparent" />
+              Checking more extensions…
+            </p>
           )}
 
           {/* Featured / Exact Match Card(s) highlighted at top when user typed a specific domain */}
@@ -843,26 +895,13 @@ export function ExtensionCatalog({ launchQuery }: ExtensionCatalogProps) {
 
           <div className="flex flex-wrap items-center gap-3">
             {/* Category */}
-            <div className="relative w-full sm:w-auto sm:min-w-[175px]">
-              <select
-                aria-label="Filter extensions by category"
-                value={category}
-                onChange={(e) => setCategory(e.target.value as 'all' | ExtensionCategory)}
-                className="h-9 w-full appearance-none rounded-[6px] border border-[#e5e5e5] bg-white pl-3 pr-8 text-[13px] font-medium text-[#171717] focus:border-[#171717] focus:outline-none cursor-pointer"
-              >
-                <option value="all">All categories</option>
-                {EXTENSION_CATEGORIES.map((cat) => (
-                  <option key={cat} value={cat}>
-                    {cat}
-                  </option>
-                ))}
-              </select>
-              <ChevronDown
-                aria-hidden="true"
-                strokeWidth={1.5}
-                className="pointer-events-none absolute right-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#737373]"
-              />
-            </div>
+            <ListSelect
+              ariaLabel="Filter extensions by category"
+              className="w-full sm:w-auto sm:min-w-[175px]"
+              value={category}
+              onChange={(v) => setCategory(v as 'all' | ExtensionCategory)}
+              options={[{ value: 'all', label: 'All categories' }, ...EXTENSION_CATEGORIES.map((cat) => ({ value: cat as string, label: cat as string }))]}
+            />
 
             {/* Checkbox */}
             <label className="inline-flex cursor-pointer items-center gap-2 select-none">
@@ -881,24 +920,18 @@ export function ExtensionCatalog({ launchQuery }: ExtensionCatalogProps) {
             </label>
 
             {/* Sort by */}
-            <div className="relative w-full sm:w-auto sm:min-w-[175px]">
-              <select
-                aria-label="Sort extensions"
-                value={sortBy}
-                onChange={(e) => setSortBy(e.target.value as SortOption)}
-                className="h-9 w-full appearance-none rounded-[6px] border border-[#e5e5e5] bg-white pl-3 pr-8 text-[13px] font-medium text-[#171717] focus:border-[#171717] focus:outline-none cursor-pointer"
-              >
-                <option value="az">Extension A–Z</option>
-                <option value="reg_asc">Registration: Low to High</option>
-                <option value="reg_desc">Registration: High to Low</option>
-                <option value="ren_asc">Renewal: Low to High</option>
-              </select>
-              <ChevronDown
-                aria-hidden="true"
-                strokeWidth={1.5}
-                className="pointer-events-none absolute right-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#737373]"
-              />
-            </div>
+            <ListSelect
+              ariaLabel="Sort extensions"
+              className="w-full sm:w-auto sm:min-w-[175px]"
+              value={sortBy}
+              onChange={(v) => setSortBy(v as SortOption)}
+              options={[
+                { value: 'az', label: 'Extension A–Z' },
+                { value: 'reg_asc', label: 'Registration: Low to High' },
+                { value: 'reg_desc', label: 'Registration: High to Low' },
+                { value: 'ren_asc', label: 'Renewal: Low to High' },
+              ]}
+            />
           </div>
         </div>
 
@@ -1012,9 +1045,9 @@ export function ExtensionCatalog({ launchQuery }: ExtensionCatalogProps) {
                     type="button"
                     variant="primary"
                     onClick={() => handleSearchTldInline(ext.tld)}
-                    className="h-9 w-full rounded-[6px] text-[13px]"
+                    className="h-9 w-full min-w-0 rounded-[6px] px-2 text-[12.5px]"
                   >
-                    Search {ext.tld}
+                    <span className="truncate">Search {ext.tld}</span>
                   </Button>
                   <button
                     type="button"
@@ -1037,6 +1070,9 @@ export function ExtensionCatalog({ launchQuery }: ExtensionCatalogProps) {
           role="dialog"
           aria-modal="true"
           aria-labelledby="ext-detail-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setDetailsExt(null);
+          }}
         >
           <div className="max-h-[90vh] w-full max-w-[460px] overflow-y-auto rounded-[10px] border border-[#e5e5e5] bg-white p-5 shadow-[0_20px_50px_rgba(0,0,0,0.16)] sm:p-6">
             <div className="flex items-start justify-between gap-4 border-b border-[#eeeeee] pb-4">

@@ -84,6 +84,7 @@ import {
   formatInvoiceNumber,
   abuseReference,
   TermsAcceptance,
+  type AdminCustomerNote,
 } from './types.js';
 import type { BulkItemStatus, BulkJobDto, BulkJobKind } from '@zoiko/shared';
 import type { AddonPricingRuleRecord } from '../domain/addons.js';
@@ -93,7 +94,7 @@ const OP_COLUMNS = `operation_id, tenant_id, idempotency_key, request_hash, acti
 
 const USER_COLUMNS = `user_id, tenant_id, customer_id, email, username, password_hash, password_updated_at, display_name, first_name, last_name,
   account_type, company_name, tax_id, country, phone, secondary_phone, default_currency, address_line1, city, state_region, postal_code,
-  email_verified, onboarding_completed, two_factor_enabled, two_factor_method, totp_secret, role, stripe_customer_id, registrar_contact_handle, created_at, updated_at`;
+  email_verified, onboarding_completed, two_factor_enabled, two_factor_method, totp_secret, role, stripe_customer_id, registrar_contact_handle, admin_role, suspended_at, suspended_reason, suspended_by, created_at, updated_at`;
 
 const QUOTE_COLUMNS = `quote_id, tenant_id, user_id, domain_alabel, domain_ulabel, tld, operation, years,
   unit_price_minor, renewal_minor, total_minor, wholesale_unit_minor, commission_bps, currency, premium, sponsor_id, quote_hash, expires_at,
@@ -107,6 +108,16 @@ const ORDER_COLUMNS = `order_id, tenant_id, user_id, quote_id, idempotency_key, 
 
 const NOTIFICATION_COLUMNS = `notification_id, tenant_id, category, title, detail, target_route,
   action_required, read_at, created_at`;
+
+function mapAdminCustomerNote(row: Record<string, unknown>): AdminCustomerNote {
+  return {
+    noteId: String(row.note_id),
+    userId: String(row.user_id),
+    authorEmail: String(row.author_email),
+    note: String(row.note),
+    createdAt: new Date(row.created_at as string).toISOString(),
+  };
+}
 
 export class PostgresStore implements Store {
   constructor(private readonly pool: pg.Pool) {}
@@ -1118,7 +1129,7 @@ export class PostgresStore implements Store {
         .join(', ')}
        FROM auth_sessions s
        JOIN users u ON u.user_id = s.user_id
-       WHERE s.token_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > now()`,
+       WHERE s.token_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > now() AND u.suspended_at IS NULL`,
       [tokenHash],
     );
     if (!r.rows[0]) return null;
@@ -1174,6 +1185,37 @@ export class PostgresStore implements Store {
       [userId, sessionId],
     );
     return (r.rowCount ?? 0) > 0;
+  }
+
+  async listAdminUsers(): Promise<StoredUser[]> {
+    const r = await this.pool.query(`SELECT ${USER_COLUMNS} FROM users WHERE role = 'admin' ORDER BY created_at DESC`);
+    return r.rows.map(mapUser);
+  }
+
+  async setAdminRole(userId: string, adminRole: 'super_admin' | 'support' | 'finance'): Promise<StoredUser> {
+    const r = await this.pool.query(
+      `UPDATE users SET admin_role = $2, updated_at = now() WHERE user_id = $1 AND role = 'admin' RETURNING ${USER_COLUMNS}`,
+      [userId, adminRole],
+    );
+    if (!r.rows[0]) throw new Error(`Unknown administrator ${userId}`);
+    return mapUser(r.rows[0]);
+  }
+
+  async setUserSuspension(userId: string, suspension: { reason: string; by: string } | null): Promise<StoredUser> {
+    const r = suspension
+      ? await this.pool.query(
+          `UPDATE users SET suspended_at = now(), suspended_reason = $2, suspended_by = $3, updated_at = now()
+           WHERE user_id = $1 RETURNING ${USER_COLUMNS}`,
+          [userId, suspension.reason, suspension.by],
+        )
+      : await this.pool.query(
+          `UPDATE users SET suspended_at = NULL, suspended_reason = NULL, suspended_by = NULL, updated_at = now()
+           WHERE user_id = $1 RETURNING ${USER_COLUMNS}`,
+          [userId],
+        );
+    if (!r.rows[0]) throw new Error(`Unknown user ${userId}`);
+    if (suspension) await this.revokeAllUserSessions(userId);
+    return mapUser(r.rows[0]);
   }
 
   async revokeAllUserSessions(userId: string, exceptTokenHash?: string): Promise<void> {
@@ -1852,6 +1894,34 @@ export class PostgresStore implements Store {
     return r.rows[0]!.n as number;
   }
 
+  async searchCustomers(query: string, limit = 25): Promise<AuthUser[]> {
+    const q = query.trim().toLowerCase();
+    if (q.length < 2) return [];
+    const like = `%${q.replace(/[\\%_]/g, (c) => '\\' + c)}%`;
+    const digits = q.replace(/\D/g, '');
+    const r = await this.pool.query(
+      `SELECT ${USER_COLUMNS} FROM users
+        WHERE lower(email) LIKE $1
+           OR lower(display_name) LIKE $1
+           OR lower(coalesce(first_name, '') || ' ' || coalesce(last_name, '')) LIKE $1
+           OR lower(coalesce(username, '')) LIKE $1
+           OR lower(coalesce(company_name, '')) LIKE $1
+           OR lower(tenant_id) LIKE $1
+           OR customer_id LIKE $1
+           OR ($2 <> '' AND length($2) >= 2 AND (
+                regexp_replace(coalesce(phone, ''), '\\D', '', 'g') LIKE '%' || $2 || '%'
+             OR regexp_replace(coalesce(secondary_phone, ''), '\\D', '', 'g') LIKE '%' || $2 || '%'))
+        ORDER BY created_at DESC
+        LIMIT $3`,
+      [like, digits, limit],
+    );
+    return r.rows.map((row) => {
+      const u = mapUser(row);
+      const { passwordHash: _pw, stripeCustomerId: _sc, registrarContactHandle: _rch, totpSecret, updatedAt: _u, ...rest } = u;
+      return { ...rest, totpConfigured: Boolean(totpSecret) } as AuthUser;
+    });
+  }
+
   async listAllCustomers(limit = 100): Promise<AuthUser[]> {
     const r = await this.pool.query(
       `SELECT ${USER_COLUMNS} FROM users ORDER BY created_at DESC LIMIT $1`,
@@ -1886,6 +1956,25 @@ export class PostgresStore implements Store {
   async getOperationById(operationId: string): Promise<Operation | null> {
     const r = await this.pool.query(`SELECT ${OP_COLUMNS} FROM operations WHERE operation_id = $1`, [operationId]);
     return r.rows[0] ? mapOp(r.rows[0]) : null;
+  }
+
+  async addAdminCustomerNote(input: { userId: string; authorUserId: string; authorEmail: string; note: string }): Promise<AdminCustomerNote> {
+    const r = await this.pool.query(
+      `INSERT INTO admin_customer_notes (user_id, author_user_id, author_email, note)
+       VALUES ($1, $2, $3, $4)
+       RETURNING note_id, user_id, author_email, note, created_at`,
+      [input.userId, input.authorUserId, input.authorEmail, input.note],
+    );
+    return mapAdminCustomerNote(r.rows[0]!);
+  }
+
+  async listAdminCustomerNotes(userId: string, limit = 100): Promise<AdminCustomerNote[]> {
+    const r = await this.pool.query(
+      `SELECT note_id, user_id, author_email, note, created_at
+       FROM admin_customer_notes WHERE user_id = $1 ORDER BY created_at DESC LIMIT $2`,
+      [userId, limit],
+    );
+    return r.rows.map((row: Record<string, unknown>) => mapAdminCustomerNote(row));
   }
 
   async createAuditLog(input: {
@@ -2392,6 +2481,41 @@ export class PostgresStore implements Store {
     }));
   }
 
+  async addSupportTicketReply(
+    ticketId: string,
+    message: string,
+  ): Promise<(SupportTicketDto & { tenantId: string; userId: string }) | null> {
+    const clean = message.trim();
+    const eventJson = JSON.stringify([
+      { status: 'REPLY', label: 'Reply from support', note: clean, timestamp: new Date().toISOString() },
+    ]);
+    const r = await this.pool.query(
+      `UPDATE support_tickets
+       SET status = CASE WHEN status = 'OPEN' THEN 'IN_PROGRESS' ELSE status END,
+           admin_note = $2,
+           timeline = COALESCE(timeline, '[]'::jsonb) || $3::jsonb
+       WHERE ticket_id = $1
+       RETURNING ticket_id, tenant_id, user_id, reference, category, domain_name, subject, message, status, admin_note, timeline, created_at`,
+      [ticketId, clean, eventJson],
+    );
+    const row = r.rows[0] as Record<string, unknown> | undefined;
+    if (!row) return null;
+    return {
+      ticketId: String(row.ticket_id),
+      tenantId: String(row.tenant_id),
+      userId: String(row.user_id),
+      reference: String(row.reference),
+      category: String(row.category),
+      domainName: row.domain_name ? String(row.domain_name) : null,
+      subject: String(row.subject),
+      message: String(row.message),
+      status: (row.status as SupportTicketDto['status']) ?? 'OPEN',
+      adminNote: row.admin_note ? String(row.admin_note) : null,
+      timeline: Array.isArray(row.timeline) ? (row.timeline as SupportTicketDto['timeline']) : [],
+      createdAt: new Date(row.created_at as string).toISOString(),
+    };
+  }
+
   async updateSupportTicketStatus(
     ticketId: string,
     status: SupportTicketDto['status'],
@@ -2771,7 +2895,7 @@ export class PostgresStore implements Store {
     }
   }
 
-  async updateChatbotFeedback(userId: string, messageId: string, feedback: 'up' | 'down'): Promise<void> {
+  async updateChatbotFeedback(userId: string, messageId: string, feedback: 'up' | 'down' | null): Promise<void> {
     await this.pool.query(
       `UPDATE chatbot_messages SET feedback = $3 WHERE user_id = $1 AND message_id = $2`,
       [userId, messageId, feedback],
@@ -2941,6 +3065,10 @@ function mapUser(row: Record<string, unknown>): StoredUser {
     role: ((row.role as string | undefined) === 'admin' ? 'admin' : 'customer'),
     stripeCustomerId: (row.stripe_customer_id as string | null) ?? null,
     registrarContactHandle: (row.registrar_contact_handle as string | null) ?? null,
+    adminRole: (row.admin_role as 'super_admin' | 'support' | 'finance' | null) ?? undefined,
+    suspendedAt: row.suspended_at ? new Date(row.suspended_at as string).toISOString() : null,
+    suspendedReason: (row.suspended_reason as string | null) ?? null,
+    suspendedBy: (row.suspended_by as string | null) ?? null,
     isFirstLogin: false,
     authProvider: 'zoiko-id-oidc',
     createdAt: new Date(row.created_at as string).toISOString(),

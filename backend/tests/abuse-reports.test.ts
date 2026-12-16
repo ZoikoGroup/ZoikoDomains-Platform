@@ -198,4 +198,41 @@ describe('public abuse reports', () => {
     const auditLogs = await store.listAuditLogs(10);
     expect(auditLogs.some((l) => l.action === 'ABUSE_REPORT_UPDATED')).toBe(true);
   });
+
+  it('emails the reporter once when a report is actioned or rejected', async () => {
+    const { store, transport, app } = setup(true);
+    const admin = await createSessionUser(app, 'abuse-admin2@zoikodomains.com', true);
+    await store.updateUser(admin.userId, {
+      role: 'admin',
+      twoFactorEnabled: true,
+      twoFactorMethod: 'authenticator',
+      totpSecret: 'JBSWY3DPEHPK3PXP',
+    });
+    await app.inject({ method: 'POST', url: '/v1/abuse-reports', payload: valid });
+    await flush();
+    const [report] = await store.listAbuseReports();
+    const patch = (status: string, adminNote?: string) =>
+      app.inject({
+        method: 'PATCH',
+        url: `/v1/admin/abuse-reports/${report!.reportId}`,
+        headers: { cookie: admin.cookie },
+        payload: { status, adminNote },
+      });
+    const outcomes = () => transport.sent.filter((m) => /abuse report \(#ABU-1\)/.test(m.subject) && !/received/.test(m.subject));
+
+    expect((await patch('IN_PROGRESS')).json().outcomeEmailed).toBe(false);
+    await flush();
+    expect(outcomes()).toHaveLength(0);
+
+    const done = await patch('ACTIONED', 'Domain suspended.');
+    expect(done.json().outcomeEmailed).toBe(true);
+    await flush();
+    expect(outcomes()).toHaveLength(1);
+    expect(outcomes()[0]!.to).toBe('reporter@example.org');
+    expect(outcomes()[0]!.text).toContain('Domain suspended.');
+
+    expect((await patch('ACTIONED', 'Edited note')).json().outcomeEmailed).toBe(false);
+    await flush();
+    expect(outcomes()).toHaveLength(1);
+  });
 });

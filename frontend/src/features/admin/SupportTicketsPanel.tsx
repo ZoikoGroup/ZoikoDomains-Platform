@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from 'react';
 import type { SupportTicketDto } from '@zoiko/shared';
-import { fetchAdminSupportTickets, updateAdminSupportTicketStatus } from '@/lib/admin-api';
+import { fetchAdminSupportTickets, replyToAdminSupportTicket, updateAdminSupportTicketStatus } from '@/lib/admin-api';
 
 const STATUS_STYLE: Record<SupportTicketDto['status'], string> = {
   OPEN: 'bg-[#fef3c7] text-[#92400e]',
@@ -45,12 +45,29 @@ export function SupportTicketsPanel({
     void load(false);
   }, [load, refreshTrigger]);
 
+  async function sendReply(t: SupportTicketDto) {
+    const message = (notes[t.ticketId] ?? '').trim();
+    if (!message) return;
+    setBusyId(t.ticketId);
+    try {
+      const updated = await replyToAdminSupportTicket(t.ticketId, message);
+      setTickets((prev) => prev?.map((x) => (x.ticketId === updated.ticketId ? updated : x)) ?? null);
+      setNotes((prev) => ({ ...prev, [t.ticketId]: '' }));
+      onNotice(`Reply sent to the customer for ${updated.reference}`);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : 'Unable to send reply');
+    } finally {
+      setBusyId(null);
+    }
+  }
+
   async function setStatus(t: SupportTicketDto, status: SupportTicketDto['status']) {
     setBusyId(t.ticketId);
     try {
       const note = notes[t.ticketId];
       const updated = await updateAdminSupportTicketStatus(t.ticketId, status, note);
       setTickets((prev) => prev?.map((x) => (x.ticketId === updated.ticketId ? updated : x)) ?? null);
+      setNotes((prev) => ({ ...prev, [t.ticketId]: '' }));
       onNotice(`${updated.reference} marked ${status.replace('_', ' ').toLowerCase()}`);
     } catch (err) {
       onError(err instanceof Error ? err.message : 'Unable to update support ticket');
@@ -74,7 +91,7 @@ export function SupportTicketsPanel({
         <div>
           <h2 className="text-[16px] font-semibold text-[#171717]">Support tickets</h2>
           <p className="text-[12.5px] text-[#737373]">
-            Customer requests submitted from Help &amp; Support or Zoiko Assistant. Updating status notifies the customer.
+            Customer requests submitted from Help &amp; Support or Zoiko Assistant. Replies and status changes are emailed to the customer.
           </p>
         </div>
         <div className="flex gap-2 text-[12.5px]">
@@ -145,23 +162,45 @@ export function SupportTicketsPanel({
                 {t.message}
               </p>
 
-              {t.adminNote && (
-                <div className="rounded-[8px] border border-[#d9e8c5] bg-[#f4f9ec] px-3 py-2 text-[12.5px] text-[#22301f]">
-                  <span className="font-semibold text-[#3f6212]">Sent note: </span>
-                  {t.adminNote}
+              {(t.timeline ?? []).filter((ev) => ev.note).length > 0 && (
+                <div className="space-y-2">
+                  <p className="text-[11.5px] font-semibold uppercase tracking-wide text-[#737373]">Messages sent to the customer</p>
+                  {(t.timeline ?? [])
+                    .filter((ev) => ev.note)
+                    .map((ev, idx) => (
+                      <div
+                        key={`${ev.timestamp}-${idx}`}
+                        className="rounded-[8px] border border-[#d9e8c5] bg-[#f4f9ec] px-3 py-2 text-[12.5px] text-[#22301f]"
+                      >
+                        <div className="mb-0.5 flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-[#3f6212]">
+                          <span className="font-semibold">{ev.label}</span>
+                          <span>{new Date(ev.timestamp).toLocaleString()}</span>
+                        </div>
+                        <p className="whitespace-pre-wrap">{ev.note}</p>
+                      </div>
+                    ))}
                 </div>
               )}
 
               <div className="flex flex-wrap items-center gap-2">
-                <input
-                  type="text"
+                <textarea
                   value={notes[t.ticketId] ?? ''}
                   onChange={(e) =>
                     setNotes((prev) => ({ ...prev, [t.ticketId]: e.target.value }))
                   }
-                  placeholder="Optional update note sent to customer…"
-                  className="h-8 min-w-[220px] flex-1 rounded-[6px] border border-[#d4d4d8] bg-white px-2.5 text-[12.5px] text-[#171717]"
+                  rows={3}
+                  maxLength={4000}
+                  placeholder="Write a reply to the customer. It is emailed to them and shown in their ticket activity log."
+                  className="min-w-[220px] flex-1 rounded-[6px] border border-[#d4d4d8] bg-white px-2.5 py-2 text-[12.5px] text-[#171717]"
                 />
+                <button
+                  type="button"
+                  disabled={busyId === t.ticketId || !(notes[t.ticketId] ?? '').trim()}
+                  onClick={() => void sendReply(t)}
+                  className="rounded-[6px] bg-[#D8EC36] px-3 py-1.5 text-[12px] font-semibold text-[#181a15] hover:bg-[#cbe028] disabled:opacity-50 cursor-pointer"
+                >
+                  Send reply
+                </button>
                 {t.status !== 'IN_PROGRESS' && (
                   <button
                     type="button"
@@ -179,7 +218,7 @@ export function SupportTicketsPanel({
                     onClick={() => void setStatus(t, 'RESOLVED')}
                     className="rounded-[6px] bg-[#D8EC36] px-3 py-1.5 text-[12px] font-semibold text-[#181a15] hover:bg-[#cbe028] disabled:opacity-50 cursor-pointer"
                   >
-                    Mark resolved
+                    {(notes[t.ticketId] ?? '').trim() ? 'Send & resolve' : 'Mark resolved'}
                   </button>
                 ) : (
                   <>

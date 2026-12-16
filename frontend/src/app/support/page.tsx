@@ -1,5 +1,6 @@
 'use client';
 
+import { Select } from '@/components/ui/ListSelect';
 import { PageBackButton } from '@/components/ui/PageBackButton';
 import React, { Suspense, useEffect, useState } from 'react';
 import Link from 'next/link';
@@ -297,7 +298,7 @@ function SupportContent() {
                           </span>
                         </td>
                         <td className="px-3 py-2.5 font-medium text-[#171717]">{ev.label}</td>
-                        <td className="px-3 py-2.5 text-[#525252]">{ev.note || '—'}</td>
+                        <td className="whitespace-pre-wrap px-3 py-2.5 text-[#525252]">{ev.note || '—'}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -396,7 +397,7 @@ function SupportContent() {
               <label className="mb-1 block text-[13px] font-semibold leading-[18px] text-[#171717]">
                 Category
               </label>
-              <select
+              <Select
                 value={category}
                 onChange={(e) => setCategory(e.target.value as typeof category)}
                 className="h-9 w-full rounded-[6px] border border-[#e5e5e5] bg-white px-3 text-[13.5px] leading-[20px] text-[#171717] shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-[border-color,box-shadow] duration-150 hover:border-[#d4d4d4] focus:border-[#171717] focus:outline-none focus:ring-2 focus:ring-[#171717]/8"
@@ -407,7 +408,7 @@ function SupportContent() {
                 <option value="transfers">Domain Transfers</option>
                 <option value="security">Account Security &amp; 2FA</option>
                 <option value="other">General Question</option>
-              </select>
+              </Select>
             </div>
             <Input
               label="Related Domain (optional)"

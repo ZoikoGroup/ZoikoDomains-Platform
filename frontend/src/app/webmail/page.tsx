@@ -1,5 +1,6 @@
 'use client';
 
+import { Select } from '@/components/ui/ListSelect';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
@@ -848,7 +849,7 @@ function Mailbox({
             <button type="button" title="Delete" onClick={() => void doDelete(checkedItems)} className={`${iconBtn} hover:text-[#dc2626]`}>
               <Trash2 className="h-4 w-4" />
             </button>
-            <select
+            <Select
               aria-label="Move selected to folder"
               value=""
               onChange={(e) => e.target.value && void doMove(checkedItems, e.target.value)}
@@ -856,7 +857,7 @@ function Mailbox({
             >
               <option value="">Move to…</option>
               {moveOptions(null)}
-            </select>
+            </Select>
           </div>
         ) : (
           <div className="min-w-0 flex-1 truncate text-[15px] font-semibold">
@@ -1049,7 +1050,7 @@ function Mailbox({
                 <Archive className="h-4 w-4" /> Archive
               </button>
             )}
-            <select
+            <Select
               aria-label="Move to folder"
               value=""
               onChange={(e) => e.target.value && void doMove([openItem], e.target.value)}
@@ -1057,7 +1058,7 @@ function Mailbox({
             >
               <option value="">Move to…</option>
               {moveOptions(openItem.folder)}
-            </select>
+            </Select>
             <button type="button" onClick={() => void doDelete([openItem])} className={`${btn} text-[#dc2626]`}>
               <Trash2 className="h-4 w-4" /> Delete
             </button>
@@ -1484,6 +1485,8 @@ export default function WebmailPage() {
 
   return (
     <>
+      {/* Webmail is a full-screen app with its own layout: always 100%, never scaled up. */}
+      <span data-no-ui-zoom hidden />
       {session ? (
         <Mailbox
           key={session.address}

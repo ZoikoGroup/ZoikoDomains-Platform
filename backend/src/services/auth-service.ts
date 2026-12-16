@@ -969,6 +969,14 @@ export class AuthService {
     rememberMe: boolean,
     meta?: { userAgent?: string; ipAddress?: string; location?: string },
   ): Promise<{ rawToken: string; maxAgeSec: number }> {
+    const account = await this.store.findUserById(userId);
+    if (account?.suspendedAt) {
+      throw new ProblemError(
+        403,
+        'ACCOUNT_SUSPENDED',
+        'This account is suspended. Please contact support at support@zoikodomains.com.',
+      );
+    }
     const rawToken = randomBytes(32).toString('hex');
     const maxAgeSec = rememberMe ? REMEMBER_SESSION_SEC : SHORT_SESSION_SEC;
     const expiresAt = new Date(Date.now() + maxAgeSec * 1000).toISOString();
@@ -1169,7 +1177,13 @@ function toPublicUser(user: StoredUser): AuthUser {
     updatedAt: _u,
     ...rest
   } = user;
-  return { ...rest, totpConfigured: Boolean(totpSecret), role: rest.role ?? 'customer' };
+  const role = rest.role ?? 'customer';
+  return {
+    ...rest,
+    totpConfigured: Boolean(totpSecret),
+    role,
+    adminRole: role === 'admin' ? (rest.adminRole ?? 'super_admin') : undefined,
+  };
 }
 
 /** True when a field that goes into the domain registrant contact changed. */

@@ -65,6 +65,7 @@ export interface ManagedDomainDto {
   transferLockUntil?: string | null;
   dnssecEnabled: boolean;
   privacyEnabled: boolean;
+  nameservers?: string[];
 }
 
 export interface CatalogExtensionDto extends DomainExtension {

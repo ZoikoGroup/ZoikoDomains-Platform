@@ -801,6 +801,10 @@ export interface AuthUser {
   totpConfigured?: boolean;
   passwordUpdatedAt?: string;
   role?: 'customer' | 'admin';
+  /** Set for administrators: what they are allowed to do. */
+  adminRole?: 'super_admin' | 'support' | 'finance';
+  /** Set while an admin has suspended the account. */
+  suspendedAt?: string | null;
   isFirstLogin?: boolean;
   authProvider: 'zoiko-id-stub' | 'zoiko-id-oidc' | 'google' | 'github';
 }
@@ -2901,6 +2905,7 @@ const CHATBOT_ALLOWED_ROUTE_PREFIXES = [
   '/checkout',
   '/dns-security',
   '/connections',
+  '/email',
   '/transfers',
   '/renewals',
   '/billing/orders',
@@ -2923,10 +2928,25 @@ function formatChatbotUsd(minor: number): string {
   return `$${(minor / 100).toFixed(2)}`;
 }
 
+/** Domain names in free text. Handles two-part endings such as .co.uk and .com.au. */
+const CHATBOT_DOMAIN_PATTERN = '[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.(?:(?:co|com|org|net|ac|gov|ltd|plc|me)\\.[a-z]{2}|[a-z]{2,24})';
+
+export function extractChatbotDomainsFromText(text: string): string[] {
+  const out: string[] = [];
+  for (const m of text.matchAll(new RegExp('\\b(' + CHATBOT_DOMAIN_PATTERN + ')\\b', 'gi'))) {
+    const d = m[1]!.toLowerCase();
+    if (!out.includes(d)) out.push(d);
+  }
+  return out;
+}
+
+/** True when the user wants to redirect or forward a domain (not buy one). */
+export function isChatbotRedirectRequest(text: string): boolean {
+  return /\b(redirect(?:ed|ing|s)?|forward(?:ed|ing|s)?|point(?:ing)? (?:it |them )?to)\b/i.test(text);
+}
+
 function extractChatbotDomainCandidate(text: string): string | null {
-  const match = text.match(/\b([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.[a-z]{2,24})\b/i);
-  if (!match?.[1]) return null;
-  return match[1].toLowerCase();
+  return extractChatbotDomainsFromText(text)[0] ?? null;
 }
 
 function extractChatbotTldMention(text: string) {
@@ -2938,6 +2958,17 @@ function extractChatbotTldMention(text: string) {
     }
   }
   return null;
+}
+
+/** Every extension named in the text (".com or .tech" -> both), in the order they appear. */
+function extractChatbotTldMentions(text: string) {
+  const found: Array<{ ext: (typeof EXTENSIONS_CATALOG)[number]; at: number }> = [];
+  for (const ext of EXTENSIONS_CATALOG) {
+    const escaped = ext.tld.replace('.', '\\.');
+    const m = new RegExp(`(^|[\\s(,"'])${escaped}(\\b|\\s|$|[?!.,)"'])`, 'i').exec(text);
+    if (m) found.push({ ext, at: m.index });
+  }
+  return found.sort((a, b) => a.at - b.at).map((x) => x.ext);
 }
 
 const CHATBOT_DEFAULT_SUGGESTIONS = [
@@ -3565,6 +3596,104 @@ export function buildChatbotReply(input: {
     }
   }
 
+  // "Redirect a.com to b.com" is a forwarding setup, not a purchase.
+  if (isChatbotRedirectRequest(q) && domainMention) {
+    const found = extractChatbotDomainsFromText(q);
+    // The destination is the domain right after "to" ("redirect A to B", "redirect to B for A").
+    const to = found.find((d) => new RegExp('\\bto\\s+(?:https?://)?(?:www\\.)?' + d.replace(/\./g, '\\.') + '\\b').test(q)) ?? (found.length > 1 ? found[1] : undefined);
+    const from = found.find((d) => d !== to) ?? found[0]!;
+    const temporary = /\b(temporar(?:y|ily)|302|for now|short[- ]term)\b/.test(q);
+    const permanent = /\b(permanent(?:ly)?|301)\b/.test(q);
+    const typeLabel = temporary || !permanent ? '302 (temporary)' : '301 (permanent)';
+    const owned = domains.some((d) => d.nameULabel.toLowerCase() === from);
+    const steps = [
+      '1. Open Connections → Domain Forwarding (button below).',
+      `2. Pick ${from} in the domain list.`,
+      `3. Add URL forwarding${to ? ` to https://${to}` : ' and enter the destination address'}.`,
+      `4. Set the type to ${typeLabel} and save.`,
+    ].join('\n');
+    const warn = authenticated
+      ? owned
+        ? ''
+        : `\n\nNote: ${from} is not in your Zoiko workspace, so forwarding can only be set once the domain is added to your account (register it or transfer it in).`
+      : '';
+    return makeChatbotResult({
+      reply: `Yes, I can help you set up a ${temporary || !permanent ? 'temporary (302)' : 'permanent (301)'} redirect${to ? ` from ${from} to ${to}` : ` for ${from}`}. I cannot change it for you from chat, but it takes a minute:\n${steps}\n\nVisitors who open ${from} will then land on ${to ?? 'your destination'}. The domain needs to use Zoiko nameservers (or point its DNS as shown on that page) for the redirect to work.${warn}`,
+      action: { type: 'navigate', label: 'Open Domain Forwarding', href: '/connections?tab=domain-forwarding', autoRedirect: false },
+      suggestions: ['What is a 301 vs 302 redirect?', 'Manage DNS records'],
+    });
+  }
+
+  // Questions about things that are not part of this website get a polite, short refusal.
+  const siteWords =
+    /\b(zoiko|domains?|dns|nameservers?|email|e-mail|mail|mailbox(?:es)?|webmail|billing|invoices?|receipts?|accounts?|renew\w*|transfers?|checkout|cart|support|tickets?|ssl|whois|privacy|login|log in|sign ?in|sign ?up|password|2fa|two[- ]factor|authenticator|orders?|pric\w*|cost|extensions?|tlds?|websites?|hosting|forward\w*|redirect\w*|coupons?|promo|refunds?|currency|status|abuse|bulk|dnssec|subdomains?|parking|connections?|notifications?|docs|help|pay\w*|card|stripe)\b|\.[a-z]{2,}\b/i;
+  const offTopic =
+    /\b(weather|forecast|joke|riddle|movies?|films?|songs?|lyrics|poems?|cricket|football|soccer|score|match|recipes?|cook(?:ing)?|prime minister|president|capital of|stock price|bitcoin|crypto|horoscope|celebrity|news|python|javascript|java|c\+\+|sql query|homework|essay|translate|math problem|solve)\b/i;
+  const rawLower = raw.toLowerCase();
+  if (offTopic.test(rawLower) && !siteWords.test(rawLower)) {
+    return makeChatbotResult({
+      reply: 'I can only help with the Zoiko Domains website: finding and buying domains, DNS, email, transfers, renewals, billing and account settings. What would you like to do?',
+      action: { type: 'navigate', label: 'Open Help Guides', href: '/docs', autoRedirect: false },
+      suggestions: ['How do I buy a domain?', 'Set up DNS or email'],
+    });
+  }
+
+  // Verified how-to answers for the main parts of the website.
+  if (/^(how|where|what|can|could|is|are|does|do|why|which|i want|i need|help|steps)\b|\?\s*$/.test(q)) {
+    const kb: Array<{ test: RegExp; reply: string; label: string; href: string; suggestions: string[] }> = [
+      {
+        test: /\b(2fa|two[- ]?factor|two[- ]?step|authenticator|verification code at login)\b/,
+        reply: 'To turn on two-factor login: open Account Settings, go to the Security tab, and choose Authenticator app or Email code. For the authenticator app, scan the QR code and enter the 6-digit code to confirm. Sensitive changes later ask for a fresh code.',
+        label: 'Open Security settings',
+        href: '/account?tab=security',
+        suggestions: ['How do I change my password?', 'Contact support'],
+      },
+      {
+        test: /\b(email forward\w*|forward (?:my |an )?emails?|forward mail)\b/,
+        reply: 'To forward email: open Connections, choose the Email Forwarding tab, pick your domain, then add the address to receive mail (for example info@yourdomain.com to your Gmail). Save it and the forward is active.',
+        label: 'Open Email Forwarding',
+        href: '/connections?tab=email-forwarding',
+        suggestions: ['How do I forward my domain?', 'Open webmail'],
+      },
+      {
+        test: /\b(forward\w*|redirect\w*|point)\b.*\b(domain|website|site|url|another)\b|\b(domain|url) (forward\w*|redirect\w*)\b/,
+        reply: 'To forward your domain to another website: open Connections, choose Domain Forwarding, pick your domain, enter the destination address (https://...), choose 301 (permanent) or 302 (temporary) and save. The domain must use Zoiko nameservers, or point its DNS as shown on that page.',
+        label: 'Open Domain Forwarding',
+        href: '/connections?tab=domain-forwarding',
+        suggestions: ['What is 301 vs 302?', 'Change nameservers'],
+      },
+      {
+        test: /\b(mailbox(?:es)?|zoiko mail|business email|professional email|webmail|email account)\b/,
+        reply: 'To get a mailbox on your own domain: open Email, choose Add email to a domain, pick the domain, the number of mailboxes and monthly or yearly billing, then pay by card. After that, create the mailboxes under Email Users and read your mail in webmail. Current prices are shown under Plan & Billing.',
+        label: 'Open Email',
+        href: '/email',
+        suggestions: ['Open webmail', 'How do I forward email?'],
+      },
+      {
+        test: /\b(auto[- ]?renew\w*|automatic renewal)\b/,
+        reply: 'Auto-renewal can be switched on per domain: open Renewals & Recovery, go to the Auto-Renewal tab, and toggle it for the domain. It renews about 14 days before expiry using your saved card.',
+        label: 'Open Auto-Renewal',
+        href: '/renewals?tab=auto',
+        suggestions: ['What if a domain expires?', 'Update payment method'],
+      },
+      {
+        test: /\b(notification (?:settings|preferences)|email preferences|unsubscribe|stop (?:the )?emails)\b/,
+        reply: 'You can choose which emails you get in Account Settings under Notification Preferences. Security and billing emails are always sent.',
+        label: 'Open Notification Preferences',
+        href: '/account?tab=notifications',
+        suggestions: ['Turn on two-factor login', 'Contact support'],
+      },
+    ];
+    const hit = kb.find((k) => k.test.test(q));
+    if (hit) {
+      return makeChatbotResult({
+        reply: hit.reply,
+        action: { type: 'navigate', label: hit.label, href: hit.href, autoRedirect: false },
+        suggestions: hit.suggestions,
+      });
+    }
+  }
+
   if (input.availabilityCheck && domainMention && !ownedDomain) {
     const chk = input.availabilityCheck;
     if (chk.available) {
@@ -4160,6 +4289,29 @@ export function buildChatbotReply(input: {
         }
       }
     }
+  }
+
+  const mentionedTlds = extractChatbotTldMentions(q);
+  if (mentionedTlds.length >= 2 && !domainMention) {
+    const shown = mentionedTlds.slice(0, 3);
+    const money = (minor: number) =>
+      targetCurrency && targetCurrency !== 'USD'
+        ? `${formatDisplayMoneyMinor(minor, 'USD', targetCurrency)} (~${formatChatbotUsd(minor)})`
+        : formatChatbotUsd(minor);
+    const lines = shown.map(
+      (e) => `${e.tld} (${e.category}): registration ${money(e.registrationMinor)}, renewal ${money(e.renewalMinor)}/yr, transfer ${money(e.transferMinor)}.`,
+    );
+    const hasCom = shown.some((e) => e.tld === '.com');
+    const others = shown.filter((e) => e.tld !== '.com');
+    const advice = hasCom
+      ? `For a business brand, .com is the most recognised and trusted extension, so it is usually the safest professional choice. ${others
+          .map((e) => (e.renewalMinor > (shown.find((x) => x.tld === '.com')?.renewalMinor ?? 0) * 2 ? `${e.tld} can look modern for ${e.category.toLowerCase()} brands, but check its renewal price (${money(e.renewalMinor)}/yr) before you commit.` : `${e.tld} suits ${e.category.toLowerCase()} brands well and is a fine second choice.`))
+          .join(' ')}`
+      : 'Compare the renewal price as well as the first-year price, and pick the extension that best matches your brand.';
+    return makeChatbotResult({
+      reply: `${lines.join(' ')} ${advice}`,
+      suggestions: ['Search a .com domain', 'What extensions do you support?', 'How do coupons work?'],
+    });
   }
 
   if (tldMention && !domainMention) {

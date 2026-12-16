@@ -273,18 +273,6 @@ export function LoginForm() {
         <button
           type="button"
           onClick={() => {
-            window.location.href = `${API_BASE}/auth/oauth/microsoft`;
-          }}
-          className="flex h-[44px] w-full items-center gap-[16px] rounded-[8px] border border-[#d9dde2] bg-[#f8f9fa] px-[16px] text-left text-[15px] font-normal text-[#1c2433] transition-colors hover:bg-[#eff1f4] cursor-pointer"
-        >
-          <img src="/figma-signin/icon-microsoft.svg" alt="" className="h-[22px] w-[22px] shrink-0" />
-          <span className="flex-1">Continue with Microsoft</span>
-          <img src="/figma-signin/icon-chevron-right.svg" alt="" className="h-[16px] w-[16px] shrink-0" />
-        </button>
-
-        <button
-          type="button"
-          onClick={() => {
             window.location.href = `${API_BASE}/auth/oauth/google`;
           }}
           className="flex h-[44px] w-full items-center gap-[16px] rounded-[8px] border border-[#d9dde2] bg-[#f8f9fa] px-[16px] text-left text-[15px] font-normal text-[#1c2433] transition-colors hover:bg-[#eff1f4] cursor-pointer"
