@@ -34,7 +34,19 @@ import {
   withReplaceConfirmation,
   type DomainManagementBundleDto,
   getDefaultNameservers,
+  verifyDnsRecords,
 } from '@/lib/domain-dns-api';
+import type { DnsRecordVerifyDto, DnsRecordVerifyStatus } from '@zoiko/shared';
+
+const VERIFY_LABEL: Record<DnsRecordVerifyStatus, { text: string; cls: string }> = {
+  OK: { text: 'Verified', cls: 'bg-[#dcfce7] text-[#166534]' },
+  WARNING: { text: 'Check this', cls: 'bg-[#fef3c7] text-[#92400e]' },
+  MISMATCH: { text: 'Different value live', cls: 'bg-[#fef2f2] text-[#b91c1c]' },
+  MISSING: { text: 'Not live', cls: 'bg-[#fef2f2] text-[#b91c1c]' },
+  CONFLICT: { text: 'Conflict', cls: 'bg-[#fef2f2] text-[#b91c1c]' },
+  NOT_USED: { text: 'Not in use', cls: 'bg-[#f4f4f5] text-[#525252]' },
+  UNKNOWN: { text: 'Try again', cls: 'bg-[#f4f4f5] text-[#525252]' },
+};
 
 type DnsTab = 'dns' | 'templates' | 'nameservers' | 'subdomains' | 'child_ns' | 'redirects' | 'dnssec' | 'addons' | 'history' | 'logs';
 
@@ -136,10 +148,41 @@ function DnsSecurityInner() {
     return logs.filter((l) => l.category === logCategory);
   }, [bundle?.activityLogs, logCategory]);
 
+  const [verify, setVerify] = useState<Record<string, DnsRecordVerifyDto>>({});
+  const [verifyNote, setVerifyNote] = useState<string | null>(null);
+  useEffect(() => {
+    setVerify({});
+    setVerifyNote(null);
+  }, [selectedDomainId]);
+
+  /** Verify one record (recordId) or all records, and show the result under each row. */
+  async function runVerify(domainId: string, recordId?: string) {
+    const key = recordId ? `verify-${recordId}` : 'verify-all';
+    setBusy(key);
+    try {
+      const res = await verifyDnsRecords(domainId, recordId);
+      setVerify((prev) => ({ ...(recordId ? prev : {}), ...Object.fromEntries(res.results.map((r) => [r.recordId, r])) }));
+      setVerifyNote(res.delegationProblem);
+      if (!recordId) {
+        const bad = res.results.filter((r) => r.status !== 'OK').length;
+        notify(
+          bad === 0
+            ? { type: 'success', message: `All ${res.results.length} records are live and correct.` }
+            : { type: 'error', message: `${bad} of ${res.results.length} records need attention. See the reason under each one.` },
+        );
+      }
+    } catch (err) {
+      notify({ type: 'error', message: err instanceof Error ? err.message : 'Unable to verify' });
+    } finally {
+      setBusy(null);
+    }
+  }
+
   async function runAction(key: string, fn: () => Promise<void>, successMessage: string) {
     setBusy(key);
     try {
       await fn();
+      setVerify({}); // records changed: earlier Verify results no longer apply
       notify({ type: 'success', message: successMessage });
       if (selectedDomainId) await loadBundle(selectedDomainId);
       await refreshNotifications();
@@ -253,6 +296,16 @@ function DnsSecurityInner() {
                   </Button>
                   <Button
                     variant="secondary"
+                    disabled={bundle.records.length === 0}
+                    loading={busy === 'verify-all'}
+                    loadingText="Verifying"
+                    title="Check every record against what is live on the internet"
+                    onClick={() => void runVerify(domain.domainId)}
+                  >
+                    <ShieldCheck className="h-4 w-4" /> Verify all
+                  </Button>
+                  <Button
+                    variant="secondary"
                     loading={busy === 'reset-dns'}
                     loadingText="Resetting"
                     onClick={() =>
@@ -264,6 +317,9 @@ function DnsSecurityInner() {
                   </div>
                 </div>
 
+                {verifyNote && (
+                  <p className="mt-4 rounded-[8px] bg-[#fffbeb] px-3 py-2 text-[12.5px] text-[#92400e]">{verifyNote}</p>
+                )}
                 <div className="mt-4 overflow-x-auto">
                   <table className="w-full min-w-[680px] text-left text-[13.5px]">
                     <thead>
@@ -278,13 +334,22 @@ function DnsSecurityInner() {
                     </thead>
                     <tbody className="divide-y divide-[#f0f0f0]">
                       {bundle.records.map((r: DnsRecordDto) => (
-                        <tr key={r.recordId}>
+                        <React.Fragment key={r.recordId}>
+                        <tr className={verify[r.recordId] ? 'border-b-0' : undefined}>
                           <td className="py-2.5 pr-3 font-semibold">{r.type}</td>
                           <td className="py-2.5 pr-3">{r.name}</td>
                           <td className="py-2.5 pr-3 break-all text-[#525252]">{r.value}</td>
                           <td className="py-2.5 pr-3">{r.ttl}s</td>
                           <td className="py-2.5 pr-3">{r.priority ?? '—'}</td>
-                          <td className="py-2.5 text-right">
+                          <td className="space-x-2 whitespace-nowrap py-2.5 text-right">
+                            <Button
+                              variant="secondary"
+                              loading={busy === `verify-${r.recordId}`}
+                              loadingText="Checking"
+                              onClick={() => void runVerify(domain.domainId, r.recordId)}
+                            >
+                              Verify
+                            </Button>
                             <Button
                               variant="secondary"
                               loading={busy === `del-${r.recordId}`}
@@ -296,6 +361,19 @@ function DnsSecurityInner() {
                             </Button>
                           </td>
                         </tr>
+                        {verify[r.recordId] && (
+                          <tr>
+                            <td colSpan={6} className="pb-3 pt-0">
+                              <div className="flex items-start gap-2 text-[12.5px]">
+                                <span className={`shrink-0 rounded-full px-2 py-0.5 font-medium ${VERIFY_LABEL[verify[r.recordId]!.status].cls}`}>
+                                  {VERIFY_LABEL[verify[r.recordId]!.status].text}
+                                </span>
+                                <span className="text-[#525252]">{verify[r.recordId]!.reason}</span>
+                              </div>
+                            </td>
+                          </tr>
+                        )}
+                        </React.Fragment>
                       ))}
                       {bundle.records.length === 0 && (
                         <tr>

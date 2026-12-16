@@ -73,7 +73,10 @@ describe('MailDnsLinker', () => {
     const { zone, writer } = zoneWriter([{ type: 'MX', name: '@', value: 'aspmx.l.google.com', priority: 1 }]);
     const l = new MailDnsLinker(writer);
     await expect(l.apply(actor, 'd1', wanted, { replaceMx: false })).rejects.toBeInstanceOf(MailDnsConflictError);
-    expect(zone).toHaveLength(1);
+    // Only the DKIM key (own name, harmless) is written; MX, SPF and autoconfig stay untouched.
+    expect(zone.filter((r) => r.name !== '@' || r.type !== 'MX').every((r) => r.name.includes('_domainkey'))).toBe(true);
+    expect(zone.filter((r) => r.type === 'MX').map((r) => r.value)).toEqual(['aspmx.l.google.com']);
+    expect(zone.some((r) => r.type === 'TXT' && r.name === '@')).toBe(false);
     await l.apply(actor, 'd1', wanted, { replaceMx: true });
     expect(zone.filter((r) => r.type === 'MX').map((r) => r.value)).toEqual(['mx.mail.test']);
   });
@@ -151,5 +154,63 @@ describe('MailDnsLinker', () => {
     const res = await new MailDnsLinker(zoneWriter().writer, resolver).check('t1', null, 'example.com', wanted);
     expect(res.records[0]!.live).toBe('MISMATCH');
     expect(res.receivingReady).toBe(false);
+  });
+});
+
+describe('mail DNS edge cases', () => {
+  it('turns an SPF redirect into an include so it keeps working', () => {
+    expect(mergeSpf('v=spf1 redirect=_spf.google.com', 'v=spf1 include:spf.mail.test ~all')).toBe(
+      'v=spf1 include:_spf.google.com include:spf.mail.test ~all',
+    );
+  });
+
+  it('reports two SPF records as a conflict instead of OK', () => {
+    const l = new MailDnsLinker({} as never);
+    const { statuses } = l.inspect(
+      [
+        { recordId: 'a', type: 'TXT', name: '@', value: 'v=spf1 include:spf.mail.test ~all' },
+        { recordId: 'b', type: 'TXT', name: '@', value: 'v=spf1 include:other.test ~all' },
+      ] as never,
+      [{ type: 'TXT', name: '@', value: 'v=spf1 include:spf.mail.test ~all', purpose: 'SPF' }],
+    );
+    expect(statuses[0]!.zone).toBe('CONFLICT');
+  });
+
+  it('accepts a DMARC CNAME and matches DKIM names regardless of case', () => {
+    const l = new MailDnsLinker({} as never);
+    const desired = l.desired(
+      [
+        { type: 'TXT', name: '_dmarc', value: 'v=DMARC1; p=none', purpose: 'DMARC' },
+        { type: 'CNAME', name: 'ABC._domainkey', value: 'abc.dkim.example', purpose: 'DKIM' },
+      ],
+      '',
+    );
+    const { statuses } = l.inspect(
+      [
+        { recordId: 'a', type: 'CNAME', name: '_dmarc', value: 'dmarc.service.test' },
+        { recordId: 'b', type: 'CNAME', name: 'abc._domainkey', value: 'abc.dkim.example' },
+      ] as never,
+      desired,
+    );
+    expect(statuses.map((s) => s.zone)).toEqual(['OK', 'OK']);
+  });
+});
+
+describe('SPF ownership and limits', () => {
+  it('removing email takes out only the SPF entries Zoiko added', async () => {
+    const { zone, writer } = zoneWriter([{ type: 'TXT', name: '@', value: 'v=spf1 include:spf.mail.test include:_spf.google.com ~all' }]);
+    const l = new MailDnsLinker(writer);
+    // Customer already had our include before Zoiko Mail: nothing of theirs is removed.
+    await l.remove(actor, 'd1', wanted, []);
+    expect(zone.find((r) => r.type === 'TXT')!.value).toBe('v=spf1 include:spf.mail.test include:_spf.google.com ~all');
+    await l.remove(actor, 'd1', wanted, ['include:spf.mail.test']);
+    expect(zone.find((r) => r.type === 'TXT')!.value).toBe('v=spf1 include:_spf.google.com ~all');
+  });
+
+  it('counts SPF lookups through includes and flags more than 10', async () => {
+    const { countSpfLookups } = await import('../src/mail/mail-dns.js');
+    const txt = async (h: string) => (h === 'big.test' ? [['v=spf1 include:a.test include:b.test include:c.test include:d.test include:e.test include:f.test ~all']] : [['v=spf1 ip4:192.0.2.1 ~all']]);
+    expect(await countSpfLookups('v=spf1 include:big.test mx a ~all', txt)).toBe(9);
+    expect(await countSpfLookups('v=spf1 include:big.test include:big.test ~all', txt)).toBeGreaterThan(10);
   });
 });

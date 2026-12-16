@@ -320,7 +320,7 @@ export class MailService {
     if (!this.dns || !d.domainId) return { domain: await dto(), dns: 'NOT_CONFIGURED', otherMx: [] };
     if (d.dnsMode === 'EXTERNAL') return { domain: await dto(), dns: 'EXTERNAL', otherMx: [] };
     try {
-      await this.dns.apply(this.dnsActor(actor), d.domainId, await this.desiredDns(d), opts);
+      await this.dns.apply(this.dnsActor(actor), d.domainId, await this.desiredDns(d), { ...opts, onSpfAdded: this.spfRecorder(actor, d.domainName) });
     } catch (err) {
       if (err instanceof MailDnsConflictError) return { domain: await dto(), dns: 'MX_CONFLICT', otherMx: err.otherMx };
       throw err;
@@ -341,10 +341,11 @@ export class MailService {
     let result = await this.dns.check(actor.tenantId, zoneId, d.domainName, desired);
     if (zoneId && result.records.some((r) => r.zone === 'MISSING')) {
       try {
-        await this.dns.apply(this.dnsActor(actor), zoneId, desired, { replaceMx: false });
+        await this.dns.apply(this.dnsActor(actor), zoneId, desired, { replaceMx: false, onSpfAdded: this.spfRecorder(actor, d.domainName) });
         result = await this.dns.check(actor.tenantId, zoneId, d.domainName, desired);
-      } catch (err) {
-        if (!(err instanceof MailDnsConflictError)) throw err;
+      } catch {
+        // MX conflict or a zone write the registrar refused: still show the check result.
+        result = await this.dns.check(actor.tenantId, zoneId, d.domainName, desired);
       }
     }
     const zoneReady = zoneId !== null && result.records.filter((r) => r.record.purpose !== 'AUTOCONFIG').every((r) => r.zone === 'OK');
@@ -366,7 +367,7 @@ export class MailService {
     // Take our records out of Zoiko DNS before the provider forgets the domain (DKIM lookup).
     if (this.dns && d.domainId && d.dnsMode === 'MANAGED') {
       const desired = await this.desiredDns(d).catch(() => null);
-      if (desired) await this.dns.remove(this.dnsActor(actor), d.domainId, desired);
+      if (desired) await this.dns.remove(this.dnsActor(actor), d.domainId, desired, await this.ownedSpf(actor.tenantId, d.domainName));
     }
     if (d.providerRef) await this.callHost(() => this.host.removeDomain(d.providerRef!));
     await this.mail.deleteMailDomain(actor.tenantId, d.mailDomainId);
@@ -770,6 +771,20 @@ export class MailService {
       }
       throw err;
     }
+  }
+
+  /** Logs the SPF entries Zoiko adds to a domain, so removal can take out exactly those. */
+  private spfRecorder(actor: MailActor, domainName: string) {
+    return async (mechanisms: string[]) => {
+      if (mechanisms.length) await this.event(actor, 'DOMAIN_SPF_ADDED', domainName, { mechanisms });
+    };
+  }
+
+  /** SPF entries Zoiko added to this domain; undefined for domains set up before this was recorded. */
+  private async ownedSpf(tenantId: string, domainName: string): Promise<string[] | undefined> {
+    const events = (await this.mail.listEvents(tenantId, 5000)).filter((e) => e.action === 'DOMAIN_SPF_ADDED' && e.target === domainName);
+    if (events.length === 0) return undefined;
+    return [...new Set(events.flatMap((e) => (Array.isArray(e.detail.mechanisms) ? (e.detail.mechanisms as string[]) : [])))];
   }
 
   private async event(actor: MailActor, action: string, target: string, detail: Record<string, unknown>) {

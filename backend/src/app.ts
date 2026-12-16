@@ -2027,6 +2027,15 @@ export function buildApp(
     return { domain };
   });
 
+  /** Verify: are the saved records live and correct on the internet? Optional ?recordId= for one record. */
+  app.get<{ Params: { id: string }; Querystring: { recordId?: string } }>('/v1/domains/:id/dns/verify', async (req) => {
+    const user = await requireSession(req);
+    if (!domainDnsService) throw new ProblemError(503, 'DNS_UNAVAILABLE', 'DNS management not configured');
+    const domainId = uuidParamSchema.parse(req.params.id);
+    const recordId = req.query.recordId ? uuidParamSchema.parse(req.query.recordId) : undefined;
+    return domainDnsService.verifyDnsRecords(user, domainId, recordId);
+  });
+
   app.post<{ Params: { id: string }; Querystring: { subdomain?: string } }>(
     '/v1/domains/:id/dns/records',
     async (req, reply) => {

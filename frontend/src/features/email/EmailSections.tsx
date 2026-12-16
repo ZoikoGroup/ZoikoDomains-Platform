@@ -1118,6 +1118,13 @@ export function DomainsSection({
                       : 'DNS records are set up and are spreading across the internet. This usually takes a few minutes, up to 48 hours.'}
               </p>
             )}
+            {c && c !== 'error' && (c.issues?.length ?? 0) > 0 && (
+              <ul className="mt-2 list-disc space-y-1 rounded-[8px] bg-[#fef2f2] py-2 pl-7 pr-3 text-[12.5px] text-[#b91c1c]">
+                {c.issues!.map((i) => (
+                  <li key={i}>{i}</li>
+                ))}
+              </ul>
+            )}
 
             <div className="mt-3 flex flex-wrap gap-2">
               {!external && (zoneIssues || (c && c !== 'error' && c.otherMx.length > 0)) && (

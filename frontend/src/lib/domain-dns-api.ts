@@ -6,6 +6,7 @@ import type {
   DnsHistoryEntryDto,
   DnsMovePreviewDto,
   DnsMoveResultDto,
+  DnsVerifyResultDto,
   MoveDnsToZoikoInput,
   DnsRecordDto,
   DomainActivityLogDto,
@@ -406,4 +407,10 @@ export function moveDnsToZoiko(domainId: string, input: MoveDnsToZoikoInput): Pr
     },
     'Unable to move DNS to Zoiko',
   );
+}
+
+/** Check saved records against what is live on the internet (all records, or one). */
+export function verifyDnsRecords(domainId: string, recordId?: string): Promise<DnsVerifyResultDto> {
+  const qs = recordId ? `?recordId=${encodeURIComponent(recordId)}` : '';
+  return dnsFetch<DnsVerifyResultDto>(`/domains/${encodeURIComponent(domainId)}/dns/verify${qs}`, {}, 'Unable to verify DNS records');
 }

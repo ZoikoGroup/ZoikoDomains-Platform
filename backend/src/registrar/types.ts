@@ -32,6 +32,7 @@ export interface RegistrarAdapter {
       privacyEnabled?: boolean;
       dnssecEnabled?: boolean;
       nameservers?: string[];
+      nameserverGlue?: Record<string, string[]>;
       dsRecords?: DnssecDsRecordDto[];
     },
   ): Promise<void>;
@@ -40,6 +41,8 @@ export interface RegistrarAdapter {
     name: string,
     records: Array<{ type: string; name: string; value: string; ttl: number; priority?: number | null }>,
   ): Promise<void>;
+  /** Records in the registrar-hosted zone; null when there is no zone. Throws when the zone cannot be read. */
+  getDnsZoneRecords?(name: string): Promise<Array<{ type: string; name: string; value: string; ttl: number; priority: number | null }> | null>;
   upsertChildNameserver?(hostname: string, ipAddresses: string[]): Promise<void>;
   deleteChildNameserver?(hostname: string): Promise<void>;
   getDomainFullState?(name: string): Promise<{

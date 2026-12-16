@@ -345,11 +345,14 @@ export class OpenproviderAdapter implements RegistrarAdapter {
       privacyEnabled?: boolean;
       dnssecEnabled?: boolean;
       nameservers?: string[];
+      /** IP addresses for nameservers inside the domain itself (glue). */
+      nameserverGlue?: Record<string, string[]>;
       dsRecords?: DnssecDsRecordDto[];
     },
   ): Promise<void> {
     const existing = await this.findRawDomain(name);
-    if (!existing?.id) return;
+    // Never report a change as done when the registrar does not hold the domain.
+    if (!existing?.id) throw new RegistrarError('REJECTED', `${name} was not found at the registrar`, 404);
     const body: Record<string, unknown> = {};
     if (patch.locked !== undefined) body.is_locked = patch.locked;
     // Customer auto-renew is a Zoiko setting; keep the registrar flag pinned off.
@@ -357,7 +360,12 @@ export class OpenproviderAdapter implements RegistrarAdapter {
     if (patch.privacyEnabled !== undefined) body.is_private_whois_enabled = patch.privacyEnabled;
     if (patch.dnssecEnabled !== undefined) body.is_dnssec_enabled = patch.dnssecEnabled;
     if (patch.nameservers && patch.nameservers.length >= 2) {
-      body.name_servers = patch.nameservers.map((ns) => ({ name: ns }));
+      body.name_servers = patch.nameservers.map((ns) => {
+        const ips = patch.nameserverGlue?.[ns] ?? [];
+        const ip = ips.find((a) => a.includes('.'));
+        const ip6 = ips.find((a) => a.includes(':'));
+        return { name: ns, ...(ip ? { ip } : {}), ...(ip6 ? { ip6 } : {}) };
+      });
     }
     if (patch.dsRecords && patch.dsRecords.length > 0) {
       body.dnssec_keys = patch.dsRecords.map((k) => ({
@@ -504,6 +512,19 @@ export class OpenproviderAdapter implements RegistrarAdapter {
 
     let records: Array<{ type: string; name: string; value: string; ttl: number; priority: number | null }> = [];
     try {
+      records = (await this.getDnsZoneRecords(clean)) ?? [];
+    } catch {
+      // Zone may not exist yet for newly registered domains
+    }
+    return this.fullStateResult(raw, nameservers, records, contactVerificationStatus);
+  }
+
+  async getDnsZoneRecords(
+    name: string,
+  ): Promise<Array<{ type: string; name: string; value: string; ttl: number; priority: number | null }> | null> {
+    const clean = name.trim().toLowerCase().replace(/\.$/, '');
+    let records: Array<{ type: string; name: string; value: string; ttl: number; priority: number | null }> = [];
+    try {
       const zone = await this.call<{
         records?: Array<{ type?: string; name?: string; value?: string; ttl?: number; prio?: number }>;
       }>('GET', `/dns/zones/${encodeURIComponent(clean)}?with_records=true`);
@@ -525,10 +546,19 @@ export class OpenproviderAdapter implements RegistrarAdapter {
             priority: r.prio != null ? Number(r.prio) : null,
           };
         });
-    } catch {
-      // Zone may not exist yet for newly registered domains
+    } catch (err) {
+      if (err instanceof RegistrarError && err.status === 404) return null;
+      throw err;
     }
+    return records;
+  }
 
+  private fullStateResult(
+    raw: Record<string, any>,
+    nameservers: string[],
+    records: Array<{ type: string; name: string; value: string; ttl: number; priority: number | null }>,
+    contactVerificationStatus: string | undefined,
+  ) {
     return {
       locked: Boolean(raw.is_locked),
       autorenew: raw.autorenew !== 'off',
