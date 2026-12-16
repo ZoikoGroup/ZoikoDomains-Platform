@@ -9,5 +9,8 @@ export function whiteLabel(text: string): string;
 export function whiteLabel(text: string | null): string | null;
 export function whiteLabel(text: string | null): string | null {
   if (!text) return text;
-  return text.replace(NS_HOSTS, 'Zoiko DNS nameservers').replace(PROVIDERS, 'Zoiko Domains');
+  return text
+    // Provider help links and "see our knowledge base" sentences mean nothing to our customers.
+    .replace(/\s*For more information,? please (?:check|see|visit|refer to)\s+\S+/gi, '')
+    .replace(/https?:\/\/\S*(?:openprovider|registrar\.eu)\S*/gi, '').replace(NS_HOSTS, 'Zoiko DNS nameservers').replace(PROVIDERS, 'Zoiko Domains');
 }

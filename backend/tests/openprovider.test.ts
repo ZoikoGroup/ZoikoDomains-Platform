@@ -141,6 +141,16 @@ describe('OpenproviderAdapter', () => {
     expect(calls.at(-1)).toBe('POST /dns/zones');
   });
 
+  it('keeps the registry message Openprovider sends outside desc', async () => {
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.endsWith('/auth/login')) return jsonResponse({ code: 0, data: { token: 't' } });
+      return jsonResponse({ code: 399, desc: 'An error has occurred; for more details, please refer to the registry message below.', data: 'Nameserver ns1.example.net is not reachable' }, 500);
+    });
+    const adapter = new OpenproviderAdapter({ baseUrl: 'https://api.sandbox.openprovider.nl/v1', username: 'u', password: 'p', fetchFn: fetchMock });
+    await expect(adapter.syncDnsZone('x.co.uk', [])).rejects.toThrow(/Registry message: Nameserver ns1.example.net is not reachable/);
+  });
+
   it("creates the customer's contact with their real phone and address", async () => {
     const bodies: unknown[] = [];
     const fetchMock = vi.fn<typeof fetch>(async (input, init) => {

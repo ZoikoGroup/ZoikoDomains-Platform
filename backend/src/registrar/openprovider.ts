@@ -35,6 +35,30 @@ interface OpEnvelope<T> {
   code?: number;
   desc?: string;
   data?: T;
+  warnings?: Array<{ code?: number; desc?: string; data?: unknown }>;
+}
+
+/**
+ * Openprovider often puts the real reason (the registry's message) outside `desc`:
+ * in `data` (a string, or an object with a message) or in `warnings`. Collect it.
+ */
+function opErrorDetail(env: OpEnvelope<unknown>): string {
+  const parts: string[] = [];
+  const add = (v: unknown) => {
+    if (typeof v === 'string' && v.trim()) parts.push(v.trim());
+    else if (v && typeof v === 'object') {
+      for (const k of ['message', 'reason', 'registry_message', 'registryMessage', 'error', 'desc', 'description']) {
+        const x = (v as Record<string, unknown>)[k];
+        if (typeof x === 'string' && x.trim()) parts.push(x.trim());
+      }
+    }
+  };
+  if (env.data !== undefined && env.data !== null) add(env.data);
+  for (const w of env.warnings ?? []) {
+    add(w.desc);
+    add(w.data);
+  }
+  return [...new Set(parts)].filter((p) => p !== env.desc).join(' ').slice(0, 500);
 }
 
 interface OpMoney {
@@ -741,9 +765,11 @@ export class OpenproviderAdapter implements RegistrarAdapter {
     try {
       const envelope = await this.requestJson<OpEnvelope<T>>(method, path, body, token, timeoutMs);
       if (envelope.code !== undefined && envelope.code !== 0) {
+        const detail = opErrorDetail(envelope as OpEnvelope<unknown>);
+        if (detail) console.warn(`[openprovider] ${method} ${path.split('?')[0]} code ${envelope.code}: ${envelope.desc} | ${detail}`);
         throw new RegistrarError(
           'REJECTED',
-          envelope.desc || `Registrar error ${envelope.code}`,
+          [envelope.desc || `Registrar error ${envelope.code}`, detail && `Registry message: ${detail}`].filter(Boolean).join(' '),
         );
       }
       return (envelope.data ?? {}) as T;
@@ -862,9 +888,14 @@ function mapOpStatus(status: string | undefined): RegistrarDomainStatus | undefi
 
 function safeMessage(text: string): string | undefined {
   try {
-    const j = JSON.parse(text) as { desc?: unknown; message?: unknown; code?: unknown };
+    const j = JSON.parse(text) as { desc?: unknown; message?: unknown; code?: unknown; data?: unknown; warnings?: OpEnvelope<unknown>['warnings'] };
     const parts = [j.desc, j.message].filter((p): p is string => typeof p === 'string' && p.length > 0);
-    if (parts.length) return parts.join(': ').slice(0, 300);
+    const detail = opErrorDetail({ desc: typeof j.desc === 'string' ? j.desc : undefined, data: j.data, warnings: j.warnings });
+    if (detail) {
+      console.warn(`[openprovider] error ${String(j.code)}: ${String(j.desc)} | ${detail}`);
+      parts.push(`Registry message: ${detail}`);
+    }
+    if (parts.length) return parts.join(' ').slice(0, 700);
     return typeof j.code === 'number' ? `Registrar error ${j.code}` : undefined;
   } catch {
     return undefined;
