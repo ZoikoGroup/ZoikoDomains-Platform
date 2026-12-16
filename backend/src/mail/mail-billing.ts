@@ -26,6 +26,8 @@ const RELEASE_BEFORE_RENEWAL_MS = 2 * DAY_MS;
 const DOMAIN_WARN_DAYS = 14;
 /** After this many days expired, a domain is treated as lost (past grace and redemption). */
 export const DOMAIN_LOST_DAYS = 40;
+/** Days an email renewal waits for an expired domain to be renewed before its mailboxes are deleted. */
+export const DOMAIN_RENEW_GRACE_DAYS = 7;
 /** Card networks will not take less than this; small prorations are rounded up to it. */
 const MIN_CHARGE_MINOR = 50;
 
@@ -385,7 +387,9 @@ export class MailBillingService {
           const last = sub.lastRenewalAttemptAt ? new Date(sub.lastRenewalAttemptAt).getTime() : 0;
           if (now.getTime() - last < RETRY_EVERY_MS) continue;
         }
-        if (await this.renew(sub)) summary.renewed += 1;
+        const outcome = await this.renew(sub);
+        if (outcome === 'held') continue;
+        if (outcome) summary.renewed += 1;
         else summary.failed += 1;
       } catch (err) {
         summary.errors += 1;
@@ -446,7 +450,7 @@ export class MailBillingService {
       if (days <= 0 && days > -DOMAIN_LOST_DAYS) {
         kind = 'expired';
         title = `Email on ${md.domainName} has stopped`;
-        detail = `${md.domainName} has expired, so its email cannot send or receive. Renew the domain to restore email. If it is not renewed, its mailboxes are deleted at your next email renewal after ${DOMAIN_LOST_DAYS} days.`;
+        detail = `${md.domainName} has expired, so its email cannot send or receive. Renew the domain to restore email. We will not charge you for its email while it is expired; if it is still expired ${DOMAIN_RENEW_GRACE_DAYS} days after your email renewal date, its mailboxes are deleted.`;
       } else if (days > 0 && days <= DOMAIN_WARN_DAYS) {
         kind = 'expiring';
         title = `${md.domainName} expires soon`;
@@ -459,6 +463,57 @@ export class MailBillingService {
       await this.notify(md.tenantId, title, detail, kind === 'expired');
       await this.mail.recordEvent({ tenantId: md.tenantId, actorUserId: null, action: 'DOMAIN_EXPIRY_NOTICE', target, detail: { kind } });
     }
+  }
+
+  /**
+   * Never charge for email that cannot work: if a mail domain has expired on the renewal date, hold the
+   * renewal (no charge) for DOMAIN_RENEW_GRACE_DAYS. Renewing the domain in time lets it go through as
+   * normal; otherwise that domain's mailboxes are deleted (so the provider stops billing) and the rest renew.
+   * Returns true while held.
+   */
+  private async holdForExpiredDomains(sub: MailSubscriptionRecord): Promise<boolean> {
+    const now = this.now().getTime();
+    const expired = new Map<string, string>(); // mailDomainId -> domain name
+    for (const md of await this.mail.listMailDomains(sub.tenantId)) {
+      const reg = await this.store.findDomainByName(md.domainName);
+      if (!reg || reg.tenantId !== sub.tenantId || !reg.expiresAt) continue;
+      if (new Date(reg.expiresAt).getTime() <= now) expired.set(md.mailDomainId, md.domainName);
+    }
+    const boxes = (await this.mail.listMailboxes(sub.tenantId)).filter((b) => expired.has(b.mailDomainId));
+    if (boxes.length === 0) return false;
+
+    const target = `${sub.subscriptionId}:${sub.currentPeriodEnd}`;
+    const held = (await this.mail.listEvents(sub.tenantId, 200)).find((e) => e.action === 'RENEWAL_HELD_DOMAIN_EXPIRED' && e.target === target);
+    const names = [...new Set(expired.values())].join(', ');
+    if (!held) {
+      await this.mail.recordEvent({ tenantId: sub.tenantId, actorUserId: null, action: 'RENEWAL_HELD_DOMAIN_EXPIRED', target, detail: { domains: names, heldAt: new Date(now).toISOString() } });
+      await this.notify(
+        sub.tenantId,
+        'Email renewal on hold',
+        `${names} has expired, so its email is not working and we have not charged you for it. Renew the domain within ${DOMAIN_RENEW_GRACE_DAYS} days to keep its mailboxes; otherwise they are deleted and your email renews without them.`,
+        true,
+      );
+      return true;
+    }
+    const heldAt = String((held.detail as { heldAt?: string } | null)?.heldAt ?? held.createdAt);
+    if (now - new Date(heldAt).getTime() < DOMAIN_RENEW_GRACE_DAYS * DAY_MS) return true;
+
+    // Grace over and the domain is still expired: remove its mailboxes, then renew what is left.
+    for (const box of boxes) {
+      if (box.providerRef) await this.host.deleteMailbox(box.providerRef);
+      await this.mail.deleteMailbox(sub.tenantId, box.mailboxId);
+    }
+    // Their seats go too: renew only for what is still in use or wanted on working domains.
+    const remaining = (await this.mail.listMailboxes(sub.tenantId)).length;
+    const seats = Math.max(remaining, (sub.pendingSeats ?? sub.seats) - boxes.length);
+    await this.mail.updateSubscription(sub.subscriptionId, { pendingSeats: seats });
+    sub.pendingSeats = seats;
+    await this.notify(
+      sub.tenantId,
+      'Mailboxes deleted',
+      `${names} was not renewed, so these mailboxes were deleted: ${boxes.map((b) => b.address).join(', ')}.`,
+    );
+    return false;
   }
 
   /** On the renewal date: mailboxes on a domain that expired long ago (lost) are deleted, not renewed. */
@@ -484,11 +539,12 @@ export class MailBillingService {
   }
 
   /** Charge the saved card for the next period. Returns false (and marks past due) on failure. */
-  private async renew(sub: MailSubscriptionRecord): Promise<boolean> {
+  private async renew(sub: MailSubscriptionRecord): Promise<boolean | 'held'> {
     const nowIso = this.now().toISOString();
     const plan = await this.mail.getPlan(sub.planCode);
     if (!plan) throw new Error(`plan ${sub.planCode} missing`);
     await this.deleteLostDomainMailboxes(sub.tenantId);
+    if (await this.holdForExpiredDomains(sub)) return 'held';
     const used = (await this.mail.listMailboxes(sub.tenantId)).length;
     const seats = Math.max(sub.pendingSeats ?? sub.seats, used);
     if (seats === 0) {

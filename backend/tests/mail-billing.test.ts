@@ -382,6 +382,38 @@ describe('mail billing: domain expiry', () => {
     expect(await ctx.mailStore.listMailboxes('t-mb')).toHaveLength(1); // not deleted yet
   });
 
+  it('domain expired on the email renewal date: holds without charging, renews normally once the domain is renewed', async () => {
+    const ctx = await setup();
+    await buy(ctx, 1);
+    await addMailboxes(ctx, ['ada']);
+    setExpiry(ctx, new Date(ctx.getNow().getTime() + 10 * DAY).toISOString());
+    ctx.advance(32 * DAY); // email renewal due; domain expired 22 days ago
+    expect(await ctx.billing.runBilling()).toMatchObject({ renewed: 0, failed: 0 });
+    expect(ctx.stripe.offSession).toHaveLength(0);
+    ctx.advance(3 * DAY);
+    await ctx.billing.runBilling();
+    expect(ctx.stripe.offSession).toHaveLength(0); // still held, still not charged
+    // Customer renews the domain: the email renewal goes through, mailbox kept.
+    setExpiry(ctx, new Date(ctx.getNow().getTime() + 365 * DAY).toISOString());
+    expect(await ctx.billing.runBilling()).toMatchObject({ renewed: 1 });
+    expect(ctx.stripe.offSession).toHaveLength(1);
+    expect(await ctx.mailStore.listMailboxes('t-mb')).toHaveLength(1);
+  });
+
+  it('domain still expired after the 7-day hold: its mailboxes are deleted, nothing charged for them', async () => {
+    const ctx = await setup();
+    await buy(ctx, 1);
+    await addMailboxes(ctx, ['ada']);
+    setExpiry(ctx, new Date(ctx.getNow().getTime() + 10 * DAY).toISOString());
+    ctx.advance(32 * DAY);
+    await ctx.billing.runBilling(); // held
+    ctx.advance(8 * DAY);
+    await ctx.billing.runBilling();
+    expect(await ctx.mailStore.listMailboxes('t-mb')).toHaveLength(0);
+    expect(ctx.host.mailboxes.size).toBe(0);
+    expect(ctx.stripe.offSession).toHaveLength(0); // no mailboxes left -> plan ends, no charge
+  });
+
   it('deletes mailboxes on a lost domain at the next renewal, and charges for what is left', async () => {
     const ctx = await setup();
     await buy(ctx, 1);
