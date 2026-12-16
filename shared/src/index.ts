@@ -1479,7 +1479,10 @@ export const CreateDnsRecordSchema = z.object({
 });
 export type CreateDnsRecordInput = z.infer<typeof CreateDnsRecordSchema>;
 
-export const UpdateDnsRecordSchema = CreateDnsRecordSchema.partial().refine(
+// No defaults here: a PATCH that changes one field must not reset the others (e.g. TTL to 3600).
+export const UpdateDnsRecordSchema = CreateDnsRecordSchema.extend({
+  ttl: z.coerce.number().int().min(60, 'Minimum TTL is 60s').max(86400, 'Maximum TTL is 86400s'),
+}).partial().refine(
   (d) => Object.keys(d).length > 0,
   'Provide at least one field to update',
 );
@@ -4764,6 +4767,8 @@ export interface MailDnsCheckDto {
   /** MX and SPF are live: mail can be received and sent. */
   receivingReady: boolean;
   allLive: boolean;
+  /** Problems found in live DNS, each with the reason and what to do. */
+  issues?: string[];
   checkedAt: string;
 }
 
@@ -5078,3 +5083,19 @@ export interface TransferCheckDto {
 
 /** Shown wherever a suspended mailbox tries to sign in or recover its password. */
 export const MAILBOX_SUSPENDED_MESSAGE = 'This mailbox has been suspended. Contact your domain admin to restore access.';
+
+/** Result of "Verify" on DNS records: what is live on the internet compared with what was saved. */
+export type DnsRecordVerifyStatus = 'OK' | 'WARNING' | 'MISMATCH' | 'MISSING' | 'CONFLICT' | 'NOT_USED' | 'UNKNOWN';
+export interface DnsRecordVerifyDto {
+  recordId: string;
+  status: DnsRecordVerifyStatus;
+  live: string[];
+  reason: string;
+}
+export interface DnsVerifyResultDto {
+  domainName: string;
+  /** Set when the domain's nameservers do not serve this zone, so no record here is in use. */
+  delegationProblem: string | null;
+  results: DnsRecordVerifyDto[];
+  checkedAt: string;
+}

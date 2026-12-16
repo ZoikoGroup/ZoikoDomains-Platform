@@ -23,6 +23,7 @@ async function setup(accountId = 'fake-a') {
   const registrar = new FakeRegistrarAdapter({ accountId });
   const domains = new DomainService(store, registrar);
   const dns = new DomainDnsService(store, registrar);
+  dns.setDnsMoveTools({ nameserverExists: async () => true });
   const user = await store.createUser({
     email: 'owner@example.com',
     passwordHash: 'x',

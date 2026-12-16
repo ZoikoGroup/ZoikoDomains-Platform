@@ -16,15 +16,17 @@ import type {
   UpdateDomainContactsInput,
   UpdateNameserversInput,
 } from '@zoiko/shared';
+import { promises as dnsPromises } from 'node:dns';
 import type { RegistrarAdapter } from '../registrar/types.js';
 import type { DomainRecord, Store } from '../store/types.js';
 import type { EmailService } from './email-service.js';
 import { ProblemError } from './errors.js';
 import { dnsRecordProblem } from '../domain/dns-validation.js';
 import { isPrivacyAllowed, privacyUnavailableReason, tldOf } from '../domain/addons.js';
-import { brandedDefaultNameservers, defaultNameservers, isDefaultNameservers, presentNameservers } from '../domain/nameservers.js';
+import { brandedDefaultNameservers, defaultNameservers, isDefaultNameservers, presentNameservers, usesZoikoDns } from '../domain/nameservers.js';
 import { recordsMissingOn, scanDomainDns, type DnsScanner } from '../domain/dns-scan.js';
-import type { DnsMovePreviewDto, DnsMoveResultDto, MoveDnsToZoikoInput } from '@zoiko/shared';
+import { verifyRecords, type HostExists, type LiveLookup } from '../domain/dns-verify.js';
+import type { DnsMovePreviewDto, DnsMoveResultDto, DnsVerifyResultDto, MoveDnsToZoikoInput } from '@zoiko/shared';
 
 
 export interface DomainManagementBundle {
@@ -87,22 +89,7 @@ export class DomainDnsService {
           dnssecEnabled: live.dnssecEnabled,
           ...(live.nameservers.length >= 2 ? { nameservers: presentNameservers(live.nameservers) } : {}),
         });
-        const existingRecords = await this.store.listDnsRecords(tenantId, domainId);
-        if (existingRecords.length === 0 && live.records.length > 0) {
-          const validTypes = new Set(['A', 'AAAA', 'CNAME', 'MX', 'TXT', 'SRV', 'CAA', 'NS']);
-          const toImport = live.records
-            .filter((r) => validTypes.has(r.type))
-            .map((r) => ({
-              type: r.type as DnsRecordType,
-              name: r.name,
-              value: r.value,
-              ttl: Math.min(86400, Math.max(60, r.ttl)),
-              priority: r.priority,
-            }));
-          if (toImport.length > 0) {
-            await this.store.replaceDnsRecords(tenantId, domainId, toImport);
-          }
-        }
+        await this.pullLiveZone(tenantId, domainId).catch(() => false);
         const prev = this.managementSyncCache.get(cacheKey);
         this.managementSyncCache.set(cacheKey, {
           syncedAt: Date.now(),
@@ -126,10 +113,16 @@ export class DomainDnsService {
   ) {}
 
   private scanner: DnsScanner = scanDomainDns;
+  /** True when a nameserver hostname has an IP address (replaceable in tests). */
+  private nameserverExists = (ns: string): Promise<boolean> =>
+    Promise.any([dnsPromises.resolve4(ns), dnsPromises.resolve6(ns)])
+      .then((ips) => ips.length > 0)
+      .catch(() => false);
   private zoneCheck: typeof recordsMissingOn = recordsMissingOn;
 
   /** Tests: replace the DNS scan and the "do the Zoiko nameservers serve it yet" check. */
-  setDnsMoveTools(tools: { scanner?: DnsScanner; zoneCheck?: typeof recordsMissingOn }): void {
+  setDnsMoveTools(tools: { scanner?: DnsScanner; zoneCheck?: typeof recordsMissingOn; nameserverExists?: (ns: string) => Promise<boolean> }): void {
+    if (tools.nameserverExists) this.nameserverExists = tools.nameserverExists;
     if (tools.scanner) this.scanner = tools.scanner;
     if (tools.zoneCheck) this.zoneCheck = tools.zoneCheck;
   }
@@ -195,12 +188,13 @@ export class DomainDnsService {
     if (clash) throw new ProblemError(422, 'INVALID_DNS_RECORD', `${clash.name} has a CNAME, so it cannot have other records too.`);
 
     // 1. Copy into the Zoiko zone (kept in history, so it can be undone).
+    const before = await this.store.listDnsRecords(actor.tenantId, domainId);
     const replaced = await this.store.replaceDnsRecords(
       actor.tenantId,
       domainId,
       records.map((r) => ({ type: r.type, name: r.name, value: r.value, ttl: r.ttl, priority: r.priority })),
     );
-    await this.syncZoneSafely(domain.nameALabel, replaced);
+    await this.syncZoneOrRollback(actor.tenantId, domainId, domain.nameALabel, before, replaced);
     const summary = `Copied ${replaced.length} DNS records from the previous DNS host`;
     await this.store.createDnsHistory({
       tenantId: actor.tenantId,
@@ -271,6 +265,158 @@ export class DomainDnsService {
       );
     }
     return new ProblemError(422, 'DOMAIN_UPDATE_FAILED', clean || fallback);
+  }
+
+  /**
+   * Bring our copy of the zone in line with the live zone at the DNS provider (changes made in the
+   * provider's panel, by support, or by another tool). Unchanged records keep their ids, so an edit
+   * in progress still finds its record. Runs before every edit, so a full-zone push can never wipe
+   * records it did not know about. Returns true when something changed.
+   */
+  async pullLiveZone(tenantId: string, domainId: string): Promise<boolean> {
+    if (!this.registrar.getDnsZoneRecords || !this.isLiveRegistrar()) return false;
+    const domain = await this.store.getDomain(tenantId, domainId);
+    if (!domain || !usesZoikoDns(domain.nameservers)) return false; // DNS hosted elsewhere: nothing to mirror
+    let live: Awaited<ReturnType<NonNullable<RegistrarAdapter['getDnsZoneRecords']>>>;
+    try {
+      live = await this.registrar.getDnsZoneRecords(domain.nameALabel);
+    } catch (err) {
+      throw this.toWhiteLabelError(err, 'Unable to read the current DNS zone. Please try again.');
+    }
+    if (!live) return false;
+    const types = new Set<string>(['A', 'AAAA', 'CNAME', 'MX', 'TXT', 'SRV', 'CAA', 'NS']);
+    const norm = (t: string, v: string) => {
+      const x = v.trim().replace(/\.$/, '');
+      return t === 'TXT' ? x.replace(/"\s+"/g, '').replace(/^"|"$/g, '') : x.toLowerCase();
+    };
+    const key = (r: { type: string; name: string; value: string; priority?: number | null }) =>
+      `${r.type}|${r.name.toLowerCase()}|${norm(r.type, r.value)}|${r.priority ?? ''}`;
+    const wanted = live
+      .filter((r) => types.has(r.type))
+      .map((r) => ({ ...r, ttl: Math.min(604800, Math.max(1, Math.round(r.ttl || 3600))) }));
+    const local = await this.store.listDnsRecords(tenantId, domainId);
+    const unmatched = [...local];
+    let changed = false;
+    for (const w of wanted) {
+      const i = unmatched.findIndex((l) => key(l) === key(w));
+      if (i >= 0) {
+        const [l] = unmatched.splice(i, 1);
+        if (l!.ttl !== w.ttl) {
+          await this.store.updateDnsRecord(tenantId, domainId, l!.recordId, { ttl: w.ttl });
+          changed = true;
+        }
+      } else {
+        await this.store.createDnsRecord({
+          tenantId, domainId, type: w.type as DnsRecordType, name: w.name.toLowerCase(), value: w.value, ttl: w.ttl, priority: w.priority,
+        });
+        changed = true;
+      }
+    }
+    for (const l of unmatched) {
+      await this.store.deleteDnsRecord(tenantId, domainId, l.recordId);
+      changed = true;
+    }
+    const owner = changed ? await this.store.findOwnerEmailByTenant(tenantId).catch(() => null) : null;
+    if (owner) {
+      await this.store.createDnsHistory({
+        tenantId,
+        domainId,
+        actorUserId: owner.userId,
+        actorEmail: 'Synced from DNS provider',
+        changeType: 'ZONE_SYNCED',
+        summary: 'Updated to match changes made at the DNS provider',
+        snapshot: await this.store.listDnsRecords(tenantId, domainId),
+      }).catch(() => undefined);
+    }
+    return changed;
+  }
+
+  /**
+   * "Verify": compare saved records with what the internet answers right now (the domain's own
+   * nameservers), with a plain-language reason for anything wrong. Read-only.
+   */
+  async verifyDnsRecords(actor: AuthUser, domainId: string, recordId?: string): Promise<DnsVerifyResultDto> {
+    const domain = await this.requireDomain(actor.tenantId, domainId);
+    const all = await this.store.listDnsRecords(actor.tenantId, domainId);
+    const records = recordId ? all.filter((r) => r.recordId === recordId) : all;
+    if (recordId && records.length === 0) throw new ProblemError(404, 'RECORD_NOT_FOUND', 'DNS record not found');
+    const delegationProblem = await this.delegationProblem(domain);
+    const results = await verifyRecords(domain.nameALabel, records, { delegationProblem, ...this.verifyTools });
+    return { domainName: domain.nameULabel || domain.nameALabel, delegationProblem, results, checkedAt: new Date().toISOString() };
+  }
+
+  /** Why records in our zone are not in use (nameservers elsewhere / not live yet); null when they are. */
+  private async delegationProblem(domain: DomainRecord): Promise<string | null> {
+    if (!usesZoikoDns(domain.nameservers)) {
+      return `${domain.nameALabel} uses other nameservers (${(domain.nameservers ?? []).join(', ')}), so records saved here are not used. Add this record at that DNS provider, or switch the nameservers to Zoiko DNS.`;
+    }
+    if (this.verifyTools.liveNameservers === null) return null;
+    let live: string[];
+    try {
+      live = (await (this.verifyTools.liveNameservers ?? ((d: string) => dnsPromises.resolveNs(d)))(domain.nameALabel)).map((n) =>
+        n.toLowerCase().replace(/\.$/, ''),
+      );
+    } catch (err) {
+      const code = (err as { code?: string }).code;
+      if (code === 'ENOTFOUND') {
+        return `${domain.nameALabel} is not active on the internet yet (no nameservers are published for it). A new registration or transfer can take a few hours; an expired domain must be renewed first.`;
+      }
+      return null; // could not tell: check the records themselves
+    }
+    const ours = new Set(defaultNameservers());
+    if (live.length && !live.some((n) => ours.has(n))) {
+      return `The internet still sees other nameservers for ${domain.nameALabel} (${live.join(', ')}), so records saved here are not used yet. A nameserver change can take up to 48 hours to spread.`;
+    }
+    return null;
+  }
+
+  /** Tests: replace live lookups used by Verify. `liveNameservers: null` skips the delegation check. */
+  private verifyTools: { lookup?: LiveLookup; hostExists?: HostExists; liveNameservers?: ((d: string) => Promise<string[]>) | null } = {};
+  setVerifyTools(tools: DomainDnsService['verifyTools']): void {
+    this.verifyTools = tools;
+  }
+
+  /** Host name relative to the zone: "www.example.com", "www.example.com." → "www"; "example.com" → "@". */
+  private relativeName(name: string, domainName: string): string {
+    const n = name.trim().toLowerCase().replace(/\.$/, '');
+    const d = domainName.toLowerCase();
+    if (n === d) return '@';
+    return n.endsWith(`.${d}`) ? n.slice(0, -(d.length + 1)) : n;
+  }
+
+  /** Rules every zone must meet before it is saved or sent to the registrar. */
+  private assertValidZone(records: Array<{ type: string; name: string; value: string; priority?: number | null }>): void {
+    const seen = new Set<string>();
+    for (const r of records) {
+      const key = `${r.type}|${r.name}|${r.value.trim().toLowerCase()}|${r.priority ?? ''}`;
+      if (seen.has(key)) throw new ProblemError(422, 'DUPLICATE_DNS_RECORD', `This ${r.type} record for ${r.name} already exists.`);
+      seen.add(key);
+      if ((r.type === 'MX' || r.type === 'SRV') && r.priority == null) {
+        throw new ProblemError(422, 'INVALID_DNS_RECORD', `${r.type} ${r.name}: a priority is required.`);
+      }
+    }
+    const cnames = records.filter((r) => r.type === 'CNAME');
+    for (const c of cnames) {
+      if (c.name === '@') throw new ProblemError(422, 'INVALID_DNS_RECORD', 'A CNAME cannot be used on the domain itself (@). Use an A/AAAA record instead.');
+      if (records.some((r) => r.name === c.name && r !== c)) {
+        throw new ProblemError(422, 'INVALID_DNS_RECORD', `${c.name} has a CNAME, so it cannot have any other record (or a second CNAME).`);
+      }
+    }
+  }
+
+  /**
+   * Send the zone to the registrar; if the registrar refuses, put our copy back exactly as it was,
+   * so what the customer sees always matches what is live.
+   */
+  private async syncZoneOrRollback(tenantId: string, domainId: string, domainName: string, before: DnsRecordDto[], after: DnsRecordDto[]): Promise<void> {
+    try {
+      await this.syncZoneSafely(domainName, after);
+    } catch (err) {
+      await this.store
+        .replaceDnsRecords(tenantId, domainId, before.map((r) => ({ type: r.type, name: r.name, value: r.value, ttl: r.ttl, priority: r.priority })))
+        .catch(() => undefined);
+      throw err;
+    }
   }
 
   private async syncZoneSafely(domainName: string, records: DnsRecordDto[]): Promise<void> {
@@ -479,12 +625,42 @@ export class DomainDnsService {
     if (nextNs.length < 2) {
       throw new ProblemError(422, 'INVALID_NAMESERVERS', 'Provide at least 2 distinct nameservers');
     }
+    if (nextNs.length > 13) {
+      throw new ProblemError(422, 'INVALID_NAMESERVERS', 'At most 13 nameservers can be set');
+    }
 
-    await this.syncDomainUpstreamSafely(domain.nameALabel, { nameservers: nextNs });
+    // Like other registrars: a nameserver inside this domain (ns1.<domain>) needs a child nameserver
+    // (glue IP) first, and any other nameserver must be a hostname that really exists.
+    const glue: Record<string, string[]> = {};
+    if (!useDefault) {
+      const children = await this.store.listChildNameservers(actor.tenantId, domainId);
+      for (const ns of nextNs) {
+        if (ns === domain.nameALabel || ns.endsWith(`.${domain.nameALabel}`)) {
+          const child = children.find((c) => c.hostname.toLowerCase() === ns);
+          if (!child || child.ipAddresses.length === 0) {
+            throw new ProblemError(
+              422,
+              'GLUE_REQUIRED',
+              `${ns} is inside ${domain.nameALabel}, so it needs an IP address. Add it under "Child nameservers" first, then set it here.`,
+            );
+          }
+          glue[ns] = child.ipAddresses;
+        } else if (this.isLiveRegistrar()) {
+          const exists = await this.nameserverExists(ns);
+          if (!exists) {
+            throw new ProblemError(422, 'NAMESERVER_NOT_FOUND', `${ns} does not exist (it has no IP address). Check the spelling with your DNS provider.`);
+          }
+        }
+      }
+    }
+
+    await this.syncDomainUpstreamSafely(domain.nameALabel, { nameservers: nextNs, nameserverGlue: glue });
     const updated = await this.store.updateDomainSettings(actor.tenantId, domainId, {
       nameservers: useDefault ? [] : presentNameservers(nextNs),
     });
     if (!updated) throw new ProblemError(404, 'DOMAIN_NOT_FOUND', 'Domain not found');
+    // Show the new nameservers straight away (not a cached registrar read from before the change).
+    this.invalidateManagementCache(actor.tenantId, domainId);
 
     await this.store.createDomainActivityLog({
       tenantId: actor.tenantId,
@@ -653,19 +829,23 @@ export class DomainDnsService {
     isSubdomainFlow = false,
   ): Promise<DnsRecordDto> {
     const domain = await this.requireDomain(actor.tenantId, domainId);
-    const problem = dnsRecordProblem(input.type, input.name.toLowerCase(), input.value);
+    await this.pullLiveZone(actor.tenantId, domainId); // never overwrite changes made at the DNS provider
+    const name = this.relativeName(input.name, domain.nameALabel);
+    const problem = dnsRecordProblem(input.type, name, input.value);
     if (problem) throw new ProblemError(422, 'INVALID_DNS_RECORD', problem);
+    const before = await this.store.listDnsRecords(actor.tenantId, domainId);
+    this.assertValidZone([...before, { type: input.type, name, value: input.value, priority: input.priority ?? null }]);
     const rec = await this.store.createDnsRecord({
       tenantId: actor.tenantId,
       domainId,
       type: input.type,
-      name: input.name.toLowerCase(),
+      name,
       value: input.value,
       ttl: input.ttl,
       priority: input.priority ?? null,
     });
     const allRecords = await this.store.listDnsRecords(actor.tenantId, domainId);
-    await this.syncZoneSafely(domain.nameALabel, allRecords);
+    await this.syncZoneOrRollback(actor.tenantId, domainId, domain.nameALabel, before, allRecords);
 
     const summary = `${isSubdomainFlow ? 'Added subdomain' : 'Added'} ${rec.type} record ${rec.name} -> ${rec.value}`;
     await this.store.createDnsHistory({
@@ -698,23 +878,28 @@ export class DomainDnsService {
     patch: UpdateDnsRecordInput,
   ): Promise<DnsRecordDto> {
     const domain = await this.requireDomain(actor.tenantId, domainId);
-    const existing = (await this.store.listDnsRecords(actor.tenantId, domainId)).find((r) => r.recordId === recordId);
+    await this.pullLiveZone(actor.tenantId, domainId); // never overwrite changes made at the DNS provider
+    const before = await this.store.listDnsRecords(actor.tenantId, domainId);
+    const existing = before.find((r) => r.recordId === recordId);
     if (!existing) throw new ProblemError(404, 'RECORD_NOT_FOUND', 'DNS record not found');
+    const newName = patch.name !== undefined ? this.relativeName(patch.name, domain.nameALabel) : undefined;
     const merged = {
       type: patch.type ?? existing.type,
-      name: (patch.name ?? existing.name).toLowerCase(),
+      name: newName ?? existing.name,
       value: patch.value ?? existing.value,
+      priority: patch.priority !== undefined ? patch.priority : existing.priority,
     };
     const problem = dnsRecordProblem(merged.type, merged.name, merged.value);
     if (problem) throw new ProblemError(422, 'INVALID_DNS_RECORD', problem);
+    this.assertValidZone([...before.filter((r) => r.recordId !== recordId), merged]);
     const updated = await this.store.updateDnsRecord(actor.tenantId, domainId, recordId, {
       ...patch,
-      name: patch.name?.toLowerCase(),
+      name: newName,
     });
     if (!updated) throw new ProblemError(404, 'RECORD_NOT_FOUND', 'DNS record not found');
 
     const allRecords = await this.store.listDnsRecords(actor.tenantId, domainId);
-    await this.syncZoneSafely(domain.nameALabel, allRecords);
+    await this.syncZoneOrRollback(actor.tenantId, domainId, domain.nameALabel, before, allRecords);
 
     const summary = `Updated ${updated.type} record ${updated.name} -> ${updated.value}`;
     await this.store.createDnsHistory({
@@ -742,14 +927,14 @@ export class DomainDnsService {
 
   async deleteDnsRecord(actor: AuthUser, domainId: string, recordId: string): Promise<void> {
     const domain = await this.requireDomain(actor.tenantId, domainId);
-    const existing = (await this.store.listDnsRecords(actor.tenantId, domainId)).find(
-      (r) => r.recordId === recordId,
-    );
+    await this.pullLiveZone(actor.tenantId, domainId); // never overwrite changes made at the DNS provider
+    const before = await this.store.listDnsRecords(actor.tenantId, domainId);
+    const existing = before.find((r) => r.recordId === recordId);
     if (!existing) throw new ProblemError(404, 'RECORD_NOT_FOUND', 'DNS record not found');
 
     await this.store.deleteDnsRecord(actor.tenantId, domainId, recordId);
     const allRecords = await this.store.listDnsRecords(actor.tenantId, domainId);
-    await this.syncZoneSafely(domain.nameALabel, allRecords);
+    await this.syncZoneOrRollback(actor.tenantId, domainId, domain.nameALabel, before, allRecords);
 
     const summary = `Deleted ${existing.type} record ${existing.name} (${existing.value})`;
     await this.store.createDnsHistory({
@@ -775,9 +960,11 @@ export class DomainDnsService {
 
   async resetDnsRecords(actor: AuthUser, domainId: string): Promise<DnsRecordDto[]> {
     const domain = await this.requireDomain(actor.tenantId, domainId);
+    await this.pullLiveZone(actor.tenantId, domainId); // never overwrite changes made at the DNS provider
     const defaults = buildDefaultRecords(domain.nameALabel, this.opts.forwardingIpv4);
+    const before = await this.store.listDnsRecords(actor.tenantId, domainId);
     const replaced = await this.store.replaceDnsRecords(actor.tenantId, domainId, defaults);
-    await this.syncZoneSafely(domain.nameALabel, replaced);
+    await this.syncZoneOrRollback(actor.tenantId, domainId, domain.nameALabel, before, replaced);
 
     const summary = `Reset DNS zone for ${domain.nameALabel} to Zoiko default records`;
     await this.store.createDnsHistory({
@@ -816,9 +1003,11 @@ export class DomainDnsService {
 
   async restoreDnsSnapshot(actor: AuthUser, domainId: string, historyId: string): Promise<DnsRecordDto[]> {
     const domain = await this.requireDomain(actor.tenantId, domainId);
+    await this.pullLiveZone(actor.tenantId, domainId); // never overwrite changes made at the DNS provider
     const entry = await this.store.getDnsHistoryEntry(actor.tenantId, domainId, historyId);
     if (!entry) throw new ProblemError(404, 'HISTORY_NOT_FOUND', 'DNS history snapshot not found');
 
+    const before = await this.store.listDnsRecords(actor.tenantId, domainId);
     const restored = await this.store.replaceDnsRecords(
       actor.tenantId,
       domainId,
@@ -830,7 +1019,7 @@ export class DomainDnsService {
         priority: r.priority,
       })),
     );
-    await this.syncZoneSafely(domain.nameALabel, restored);
+    await this.syncZoneOrRollback(actor.tenantId, domainId, domain.nameALabel, before, restored);
 
     const summary = `Restored DNS zone from snapshot (${new Date(entry.createdAt).toLocaleString()})`;
     await this.store.createDnsHistory({
@@ -907,17 +1096,24 @@ export class DomainDnsService {
   }
 
   async deleteChildNameserver(actor: AuthUser, domainId: string, childNsId: string): Promise<void> {
-    await this.requireDomain(actor.tenantId, domainId);
-    const deleted = await this.store.deleteChildNameserver(actor.tenantId, domainId, childNsId);
-    if (!deleted) throw new ProblemError(404, 'CHILD_NS_NOT_FOUND', 'Child nameserver not found');
+    const domain = await this.requireDomain(actor.tenantId, domainId);
+    const target = (await this.store.listChildNameservers(actor.tenantId, domainId)).find((c) => c.childNsId === childNsId);
+    if (!target) throw new ProblemError(404, 'CHILD_NS_NOT_FOUND', 'Child nameserver not found');
+    const stillUsed = (domain.nameservers ?? []).some((n) => n.toLowerCase() === target.hostname.toLowerCase());
+    if (stillUsed) {
+      throw new ProblemError(409, 'CHILD_NS_IN_USE', `${target.hostname} is still one of this domain's nameservers. Change the nameservers first.`);
+    }
 
+    // Registrar first (a missing host there is fine), then our copy: never show it removed while it still exists.
     if (this.registrar.deleteChildNameserver) {
       try {
-        await this.registrar.deleteChildNameserver(deleted.hostname);
-      } catch {
-        // Ignore sandbox upstream 404
+        await this.registrar.deleteChildNameserver(target.hostname);
+      } catch (err) {
+        if (this.isLiveRegistrar()) throw this.toWhiteLabelError(err, 'Unable to remove the child nameserver');
       }
     }
+    const deleted = await this.store.deleteChildNameserver(actor.tenantId, domainId, childNsId);
+    if (!deleted) throw new ProblemError(404, 'CHILD_NS_NOT_FOUND', 'Child nameserver not found');
 
     await this.store.createDomainActivityLog({
       tenantId: actor.tenantId,
