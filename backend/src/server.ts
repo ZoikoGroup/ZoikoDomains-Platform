@@ -34,6 +34,10 @@ import { WebmailPasswordReset } from './webmail/password-reset.js';
 import { randomBytes } from 'node:crypto';
 import { PricingService } from './services/pricing-service.js';
 import { PostgresStore } from './store/postgres.js';
+import { buildInfo } from './build-info.js';
+
+// Record the start time and source fingerprint now, not at the first health check.
+buildInfo();
 
 /** Arbitrary constant identifying the lifecycle job lock across all API instances. */
 const LIFECYCLE_LOCK_KEY = 74_311_001;
