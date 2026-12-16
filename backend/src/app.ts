@@ -461,7 +461,8 @@ export function buildApp(
   );
 
   app.get('/health', async () => ({ status: 'ok' }));
-  app.get('/v1/health', async () => ({ status: 'ok' }));
+  // `service` lets deploy checks confirm which build is live.
+  app.get('/v1/health', async () => ({ status: 'ok', service: 'zoiko-domains-api' }));
 
   app.get('/v1/health/ready', async (_req, reply) => {
     try {
