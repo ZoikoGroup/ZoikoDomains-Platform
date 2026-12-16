@@ -77,6 +77,7 @@ import {
   NewInvoiceInput,
   formatInvoiceNumber,
   abuseReference,
+  TermsAcceptance,
 } from './types.js';
 import type { BulkJobDto, BulkJobItemDto } from '@zoiko/shared';
 import { DEFAULT_ADDON_RULES, type AddonPricingRuleRecord } from '../domain/addons.js';
@@ -373,7 +374,7 @@ export class MemoryStore implements Store {
       epoch: 1,
       autoRenew: Boolean(c.autoRenew),
       registrarLock: true,
-      transferLockUntil: null,
+      transferLockUntil: new Date(Date.now() + 60 * 86_400_000).toISOString(), // 60-day transfer-out lock
       dnssecEnabled: false,
       privacyEnabled: false,
       nameservers: [],
@@ -1487,6 +1488,10 @@ export class MemoryStore implements Store {
       .map((d) => ({ ...d }));
   }
 
+  async countAdmins(): Promise<number> {
+    return [...this.users.values()].filter((u) => u.role === 'admin').length;
+  }
+
   async listAllCustomers(limit = 100): Promise<AuthUser[]> {
     return [...this.users.values()]
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
@@ -1503,6 +1508,13 @@ export class MemoryStore implements Store {
         } = u;
         return { ...rest, totpConfigured: Boolean(totpSecret), role: u.role ?? 'customer' };
       });
+  }
+
+  async findOpenOperationByName(aLabel: string): Promise<Operation | null> {
+    const hit = [...this.operations.values()].find(
+      (op) => op.nameALabel === aLabel && (op.action === 'register' || op.action === 'transfer') && OPEN_STATES.includes(op.state),
+    );
+    return hit ? { ...hit } : null;
   }
 
   async getOperationById(operationId: string): Promise<Operation | null> {
@@ -1532,6 +1544,17 @@ export class MemoryStore implements Store {
 
   async listAuditLogs(limit = 100): Promise<AdminAuditLogDto[]> {
     return this.auditLogs.slice(0, limit).map((a) => ({ ...a, detail: { ...a.detail } }));
+  }
+
+  private termsAcceptances: TermsAcceptance[] = [];
+
+  async recordTermsAcceptance(input: Omit<TermsAcceptance, 'acceptedAt'>): Promise<void> {
+    if (this.termsAcceptances.some((t) => t.orderId === input.orderId && t.termsVersion === input.termsVersion)) return;
+    this.termsAcceptances.push({ ...input, acceptedAt: new Date().toISOString() });
+  }
+
+  async listTermsAcceptances(orderId: string): Promise<TermsAcceptance[]> {
+    return this.termsAcceptances.filter((t) => t.orderId === orderId).map((t) => ({ ...t }));
   }
 
   async getEmailPreferences(userId: string): Promise<EmailPreferencesDto> {

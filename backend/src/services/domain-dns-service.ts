@@ -369,7 +369,7 @@ export class DomainDnsService {
       throw new ProblemError(
         409,
         'ICANN_60_DAY_TRANSFER_LOCK',
-        `Transfer lock cannot be disabled until ${new Date(current.transferLockUntil).toDateString()} due to the ICANN 60-day lock after a domain owner change.`,
+        `Transfer lock cannot be disabled until ${new Date(current.transferLockUntil).toDateString()} under the ICANN 60-day lock (applied after a new registration, an incoming transfer or an owner change).`,
       );
     }
     if (patch.privacyEnabled === true && !current.privacyEnabled) {
@@ -992,6 +992,14 @@ export class DomainDnsService {
 
   async getAuthCode(actor: AuthUser, domainId: string): Promise<string> {
     const domain = await this.requireDomain(actor.tenantId, domainId);
+    if (domain.transferLockUntil && new Date(domain.transferLockUntil).getTime() > Date.now()) {
+      // No code while the 60-day lock runs: stops "receive the domain, then move it out and dispute the charge".
+      throw new ProblemError(
+        409,
+        'ICANN_60_DAY_TRANSFER_LOCK',
+        `${domain.nameULabel} cannot be transferred out until ${new Date(domain.transferLockUntil).toDateString()} under the ICANN 60-day lock (applied after a new registration, an incoming transfer or an owner change).`,
+      );
+    }
     let code: string | null = null;
     if (this.registrar.getAuthCode) {
       try {

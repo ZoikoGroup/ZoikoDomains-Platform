@@ -83,6 +83,7 @@ import {
   NewInvoiceInput,
   formatInvoiceNumber,
   abuseReference,
+  TermsAcceptance,
 } from './types.js';
 import type { BulkItemStatus, BulkJobDto, BulkJobKind } from '@zoiko/shared';
 import type { AddonPricingRuleRecord } from '../domain/addons.js';
@@ -442,8 +443,11 @@ export class PostgresStore implements Store {
     try {
       await client.query('BEGIN');
       const d = await client.query<{ domain_id: string }>(
-        `INSERT INTO domains (tenant_id, name_alabel, name_ulabel, lifecycle_state, expires_at, auto_renew, privacy_enabled, dnssec_enabled)
-         VALUES ($1, $2, $3, 'ACTIVE', $4, $5, false, false) RETURNING domain_id`,
+        // New registrations and inbound transfers start with the 60-day transfer-out lock (ICANN),
+        // in the same transaction as the confirmation so the two can never disagree.
+        `INSERT INTO domains (tenant_id, name_alabel, name_ulabel, lifecycle_state, expires_at, auto_renew, privacy_enabled, dnssec_enabled,
+                              registrar_lock, transfer_lock_until)
+         VALUES ($1, $2, $3, 'ACTIVE', $4, $5, false, false, true, now() + interval '60 days') RETURNING domain_id`,
         [c.tenantId, c.nameALabel, c.nameULabel, c.expiresAt ?? null, Boolean(c.autoRenew)],
       );
       const domainId = d.rows[0]!.domain_id;
@@ -1843,6 +1847,11 @@ export class PostgresStore implements Store {
     return r.rows.map(mapDomain);
   }
 
+  async countAdmins(): Promise<number> {
+    const r = await this.pool.query(`SELECT count(*)::int AS n FROM users WHERE role = 'admin'`);
+    return r.rows[0]!.n as number;
+  }
+
   async listAllCustomers(limit = 100): Promise<AuthUser[]> {
     const r = await this.pool.query(
       `SELECT ${USER_COLUMNS} FROM users ORDER BY created_at DESC LIMIT $1`,
@@ -1861,6 +1870,17 @@ export class PostgresStore implements Store {
       } = u;
       return { ...rest, totpConfigured: Boolean(totpSecret) };
     });
+  }
+
+  async findOpenOperationByName(aLabel: string): Promise<Operation | null> {
+    const r = await this.pool.query(
+      `SELECT ${OP_COLUMNS} FROM operations
+       WHERE name_alabel = $1 AND action IN ('register', 'transfer')
+         AND state IN ('ACCEPTED', 'QUEUED', 'SUBMITTING', 'PENDING_EXTERNAL', 'UNKNOWN_OUTCOME', 'REVIEW_REQUIRED')
+       ORDER BY created_at DESC LIMIT 1`,
+      [aLabel],
+    );
+    return r.rows[0] ? mapOp(r.rows[0]) : null;
   }
 
   async getOperationById(operationId: string): Promise<Operation | null> {
@@ -1893,6 +1913,33 @@ export class PostgresStore implements Store {
       [limit],
     );
     return r.rows.map(mapAuditLog);
+  }
+
+  async recordTermsAcceptance(input: Omit<TermsAcceptance, 'acceptedAt'>): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO terms_acceptances (order_id, tenant_id, user_id, user_email, terms_version, ip_address, user_agent)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       ON CONFLICT (order_id, terms_version) DO NOTHING`,
+      [input.orderId, input.tenantId, input.userId, input.userEmail, input.termsVersion, input.ipAddress, input.userAgent],
+    );
+  }
+
+  async listTermsAcceptances(orderId: string): Promise<TermsAcceptance[]> {
+    const r = await this.pool.query(
+      `SELECT order_id, tenant_id, user_id, user_email, terms_version, ip_address, user_agent, accepted_at
+       FROM terms_acceptances WHERE order_id = $1 ORDER BY accepted_at`,
+      [orderId],
+    );
+    return r.rows.map((row) => ({
+      orderId: row.order_id,
+      tenantId: row.tenant_id,
+      userId: row.user_id,
+      userEmail: row.user_email,
+      termsVersion: row.terms_version,
+      ipAddress: row.ip_address,
+      userAgent: row.user_agent,
+      acceptedAt: new Date(row.accepted_at).toISOString(),
+    }));
   }
 
   async getEmailPreferences(userId: string): Promise<EmailPreferencesDto> {

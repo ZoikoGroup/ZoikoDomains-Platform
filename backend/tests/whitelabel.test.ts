@@ -227,6 +227,7 @@ describe('White-Labeling & Per-Customer Registrar Handles', () => {
     });
     const [domain] = await store.listDomains(user.tenantId);
 
+    await store.updateDomainSettings(user.tenantId, domain!.domainId, { transferLockUntil: null }); // registration lock ended
     // Unlock first, then change owner -> must re-lock for 60 days and block unlocking
     await dns.updateSettingsWithLog(user, domain!.domainId, { registrarLock: false });
     transport.sent.length = 0;

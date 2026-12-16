@@ -102,6 +102,26 @@ describe('DomainService.register', () => {
     );
   });
 
+  it('refuses a quote (before payment) while a registration or transfer of the name is still open', async () => {
+    for (const [action, name] of [['register', 'pending-reg.com'], ['transfer', 'pending-xfer.com']] as const) {
+      await ctx.store.createOperation({
+        tenantId: 't1', idempotencyKey: `open-${name}`, requestHash: 'h', action, nameALabel: name,
+        accountId: 'fake-a', state: 'PENDING_EXTERNAL', years: 1, priceMinor: 1299, currency: 'USD',
+      });
+      for (const operation of ['REGISTER', 'TRANSFER'] as const) {
+        await expectProblem(
+          ctx.service.createQuote({ tenantId: 't1', userId: 'u1', domainName: name, operation, years: 1 } as never),
+          'ORDER_IN_PROGRESS',
+        );
+        // Another workspace is blocked too.
+        await expectProblem(
+          ctx.service.createQuote({ tenantId: 't9', userId: 'u9', domainName: name, operation, years: 1 } as never),
+          'ORDER_IN_PROGRESS',
+        );
+      }
+    }
+  });
+
   it('route pinning: an unknown op from another account is never reconciled through this adapter', async () => {
     await ctx.store.ensureAccount({ accountId: 'fake-b', providerId: 'fake', sponsorId: 'fake-sponsor-b', mode: 'SYNTHETIC', environment: 'TEST' });
     const op = await ctx.store.createOperation({

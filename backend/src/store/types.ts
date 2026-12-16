@@ -665,7 +665,10 @@ export interface Store {
   findOrderByIdAdmin(orderId: string): Promise<OrderDto | null>;
   listAllDomains(limit?: number): Promise<DomainRecord[]>;
   listAllCustomers(limit?: number): Promise<AuthUser[]>;
+  countAdmins(): Promise<number>;
   getOperationById(operationId: string): Promise<Operation | null>;
+  /** A registration or transfer for this name that has not finished yet (any workspace). */
+  findOpenOperationByName(aLabel: string): Promise<Operation | null>;
   createAuditLog(input: {
     actorUserId: string;
     actorEmail: string;
@@ -674,6 +677,9 @@ export interface Store {
     detail: Record<string, unknown>;
   }): Promise<AdminAuditLogDto>;
   listAuditLogs(limit?: number): Promise<AdminAuditLogDto[]>;
+  /** Append-only consent evidence for an order (idempotent per order + terms version). */
+  recordTermsAcceptance(input: Omit<TermsAcceptance, 'acceptedAt'>): Promise<void>;
+  listTermsAcceptances(orderId: string): Promise<TermsAcceptance[]>;
 
   // Notifications
   createNotification(input: NewNotificationInput): Promise<NotificationDto>;
@@ -823,4 +829,15 @@ export function summarizeBulkJob(
     pending,
     ...(includeItems ? { items: [...items].sort((a, b) => a.seq - b.seq) } : {}),
   };
+}
+
+export interface TermsAcceptance {
+  orderId: string;
+  tenantId: string;
+  userId: string;
+  userEmail: string;
+  termsVersion: string;
+  ipAddress: string | null;
+  userAgent: string | null;
+  acceptedAt: string;
 }

@@ -130,7 +130,9 @@ describe('White-labeled DNS, Domain Management & Immutable Activity Logs', () =>
     expect(contactRes.statusCode).toBe(200);
     expect(contactRes.json().domain.contacts.registrant.firstName).toBe('Jane');
 
-    // 3. Domain Lock, Privacy & Auto-Renew
+    // 3. Domain Lock, Privacy & Auto-Renew (simulate the 60-day post-registration lock having ended)
+    const ownedDomain = (await store.listAllDomains()).find((d) => d.domainId === owner.domainId)!;
+    await store.updateDomainSettings(ownedDomain.tenantId, owner.domainId, { transferLockUntil: null });
     const settingsRes = await app.inject({
       method: 'PATCH',
       url: `/v1/domains/${owner.domainId}/settings`,

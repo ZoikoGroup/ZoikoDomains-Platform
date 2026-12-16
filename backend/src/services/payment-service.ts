@@ -2,6 +2,7 @@ import Stripe from 'stripe';
 import {
   formatMoneyMinor,
   type AuthUser,
+  type OrderDto,
   type OrderTaxDto,
   type QuoteDto,
   type SavedCardDto,
@@ -24,6 +25,14 @@ export interface StripeIntentSnapshot {
   currency: string;
   paymentMethodId: string | null;
   metadata: Record<string, string>;
+}
+
+export interface StripePaymentSummary {
+  status: string;
+  currency: string;
+  amountAuthorizedMinor: number;
+  amountCapturedMinor: number;
+  amountRefundedMinor: number;
 }
 
 export interface StripeWebhookEvent {
@@ -69,6 +78,8 @@ export interface StripeGateway {
   cancelPaymentIntent(id: string): Promise<StripeIntentSnapshot>;
   retrieveReceipt?(paymentIntentId: string): Promise<StripeReceiptInfo | null>;
   constructWebhookEvent(rawBody: Buffer, signature: string, secret: string): StripeWebhookEvent;
+  /** What Stripe actually holds for a payment: captured and refunded amounts (for cross-checks). */
+  retrievePaymentSummary?(id: string): Promise<StripePaymentSummary>;
   /** Refund a captured PaymentIntent (whole amount when `amountMinor` is omitted). */
   refundPaymentIntent(id: string, amountMinor?: number, idempotencyKey?: string): Promise<void>;
   // Saved cards (optional so test doubles need not implement them).
@@ -248,6 +259,18 @@ export class RealStripeGateway implements StripeGateway {
     };
   }
 
+  async retrievePaymentSummary(id: string): Promise<StripePaymentSummary> {
+    const pi = await this.client.paymentIntents.retrieve(id, { expand: ['latest_charge'] });
+    const charge = pi.latest_charge && typeof pi.latest_charge === 'object' ? (pi.latest_charge as Stripe.Charge) : null;
+    return {
+      status: pi.status,
+      currency: pi.currency,
+      amountAuthorizedMinor: pi.amount,
+      amountCapturedMinor: charge?.amount_captured ?? pi.amount_received ?? 0,
+      amountRefundedMinor: charge?.amount_refunded ?? 0,
+    };
+  }
+
   async refundPaymentIntent(id: string, amountMinor?: number, idempotencyKey?: string): Promise<void> {
     await this.client.refunds.create(
       { payment_intent: id, ...(amountMinor ? { amount: amountMinor } : {}) },
@@ -297,8 +320,49 @@ export class PaymentService {
       webhookSecret?: string;
       emailService?: EmailService;
       taxService?: TaxService;
+      /** Admin address for chargeback alerts. */
+      alertEmail?: string;
     } = {},
   ) {}
+
+  /**
+   * A chargeback was opened: keep the domain with us until it is settled (no auth code, no unlock),
+   * record it, and tell the admin so evidence can be submitted before Stripe's deadline.
+   */
+  private async freezeDisputedDomain(order: OrderDto): Promise<void> {
+    if (order.domainId) {
+      try {
+        await this.store.updateDomainSettings(order.tenantId, order.domainId, {
+          registrarLock: true,
+          transferLockUntil: new Date(Date.now() + 180 * 86_400_000).toISOString(),
+        });
+      } catch {
+        // Domain may be gone; the alert below still goes out.
+      }
+    }
+    const owner = await this.store.findOwnerEmailByTenant(order.tenantId).catch(() => null);
+    if (owner) await this.store
+      .createAuditLog({
+        actorUserId: owner.userId,
+        actorEmail: `stripe-webhook (customer ${owner.email})`,
+        action: 'DISPUTE_OPENED',
+        target: order.orderId,
+        detail: { domainName: order.domainName, domainLocked: Boolean(order.domainId) },
+      })
+      .catch(() => undefined);
+    if (this.opts.emailService && this.opts.alertEmail) {
+      await this.opts.emailService
+        .sendSystemAlert({
+          to: this.opts.alertEmail,
+          subject: `Chargeback opened: ${order.domainName}`,
+          detail:
+            `A customer disputed the payment for ${order.domainName} (order ${order.orderId}).` +
+            (order.domainId ? ' The domain is now locked against transfer-out for 180 days.' : '') +
+            ' Open Admin → Transfers/Orders, use Verify, then "Download evidence" and submit it in Stripe before the deadline.',
+        })
+        .catch(() => undefined);
+    }
+  }
 
   /** Billing details Stripe Tax needs, from the customer's profile. */
   private async taxCustomer(userId: string): Promise<TaxCustomer> {
@@ -830,6 +894,12 @@ export class PaymentService {
     }
   }
 
+  /** Live Stripe amounts for a payment, or null when payments are off or the gateway cannot tell. */
+  async paymentSummary(paymentIntentId: string): Promise<StripePaymentSummary | null> {
+    if (!this.gateway?.retrievePaymentSummary) return null;
+    return this.gateway.retrievePaymentSummary(paymentIntentId);
+  }
+
   /** Refund a captured payment (e.g. an inbound transfer that failed after it was charged). */
   /** `idempotencyKey` (e.g. `refund:<orderId>`) makes Stripe ignore a repeated refund of the same order. */
   async refundIntent(paymentIntentId: string, amountMinor?: number, idempotencyKey?: string): Promise<void> {
@@ -958,6 +1028,7 @@ export class PaymentService {
             }
           }
         } else if (event.type === 'charge.dispute.created') {
+          await this.freezeDisputedDomain(order);
           await this.store.createNotification({
             tenantId: order.tenantId,
             category: 'billing',
