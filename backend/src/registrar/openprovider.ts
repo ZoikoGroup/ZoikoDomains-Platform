@@ -415,7 +415,7 @@ export class OpenproviderAdapter implements RegistrarAdapter {
         },
       });
     } catch (err) {
-      if (err instanceof RegistrarError && err.status === 404) {
+      if (isZoneMissing(err)) {
         await this.call('POST', '/dns/zones', {
           domain: splitDomain(clean),
           type: 'master',
@@ -547,7 +547,7 @@ export class OpenproviderAdapter implements RegistrarAdapter {
           };
         });
     } catch (err) {
-      if (err instanceof RegistrarError && err.status === 404) return null;
+      if (isZoneMissing(err)) return null;
       throw err;
     }
     return records;
@@ -894,4 +894,9 @@ async function isRegisteredLive(domainName: string, checkRdap: boolean): Promise
   } catch {
     return false;
   }
+}
+
+/** Openprovider says "Zone specified is not found" (sometimes with HTTP 200 and an error code, not 404). */
+function isZoneMissing(err: unknown): boolean {
+  return err instanceof RegistrarError && (err.status === 404 || /zone[^.]*not\s+found|zone[^.]*does\s+not\s+exist/i.test(err.message));
 }
