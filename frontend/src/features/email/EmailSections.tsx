@@ -98,8 +98,9 @@ export function DomainExpiryBanner({ overview }: { overview: MailOverviewDto | n
         w.expired ? (
           <Banner key={w.domainName} tone="crit">
             <strong>{w.domainName}</strong> has expired, so its email cannot send or receive.{' '}
-            <Link href="/domains" className="font-semibold underline">Renew the domain</Link> to restore email. If it is not
-            renewed, its mailboxes are deleted at your next email renewal.
+            <Link href="/domains" className="font-semibold underline">Renew the domain</Link> to restore email. You are not
+            charged for its email while it is expired. If it is still expired 7 days after your email renewal date, its
+            mailboxes are deleted.
           </Banner>
         ) : (
           <Banner key={w.domainName} tone="warn">
