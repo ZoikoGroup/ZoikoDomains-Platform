@@ -36,6 +36,7 @@ import {
   fetchAdminTicker,
   fetchReconciliation,
   refundAdminOrder,
+  downloadAdminEvidence,
   type ReconciliationReport,
   fetchAdminOverview,
   fetchAdminPricingRules,
@@ -364,7 +365,15 @@ function AdminConsoleContent() {
     setError(null);
     setNotice(null);
     try {
-      await refundAdminOrder(order.orderId, reason.trim());
+      try {
+        await refundAdminOrder(order.orderId, reason.trim());
+      } catch (err) {
+        const message = err instanceof Error ? err.message : '';
+        // The domain was delivered: only refund with an explicit, logged override.
+        if (!/delivered/i.test(message)) throw err;
+        if (!window.confirm(`${message}\n\nRefund anyway? This is recorded in the audit log as an override.`)) return;
+        await refundAdminOrder(order.orderId, reason.trim(), true);
+      }
       setNotice(`Refunded ${formatMoneyMinor(order.totalMinor, order.currency)} for ${order.domainName}.`);
       await loadAll();
     } catch (err) {
@@ -1252,6 +1261,20 @@ function AdminConsoleContent() {
                           </Button>
                         ) : (
                           <span className="text-[12px] text-[#737373]">—</span>
+                        )}
+                        {o.stripePaymentIntentId && (
+                          <button
+                            type="button"
+                            title="Dispute evidence: consent, registrar and Stripe status, audit trail"
+                            onClick={() =>
+                              void downloadAdminEvidence(o.orderId, o.domainName).catch((err) =>
+                                setError(err instanceof Error ? err.message : 'Unable to build evidence'),
+                              )
+                            }
+                            className="ml-2 text-[12px] font-medium text-[#2563eb] hover:underline"
+                          >
+                            Evidence
+                          </button>
                         )}
                       </td>
                     </tr>

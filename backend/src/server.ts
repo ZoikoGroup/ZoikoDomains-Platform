@@ -96,6 +96,7 @@ async function main(): Promise<void> {
     webhookSecret: config.STRIPE_WEBHOOK_SECRET,
     emailService,
     taxService,
+    alertEmail: config.ALERT_EMAIL,
   });
 
   const authService = new AuthService(
@@ -123,6 +124,7 @@ async function main(): Promise<void> {
   // Inbound transfers keep the domain's current nameservers (website and email keep working).
   domainService.setNameserverLookup((name) => lookupCurrentNameservers(name));
   domainService.setTransferChecker((name) => checkTransferReadiness(name));
+  domainService.setAdminAlertEmail(config.ALERT_EMAIL);
 
   const seller = {
     legalName: config.SELLER_LEGAL_NAME,
@@ -227,6 +229,7 @@ async function main(): Promise<void> {
   });
   const app = buildApp(domainService, authService, {
     logger: true,
+    riskSweep: config.ALERT_EMAIL ? { alertEmail: config.ALERT_EMAIL, intervalMs: 6 * 60 * 60 * 1000 } : undefined,
     seller,
     invoiceService,
     monitoringService,

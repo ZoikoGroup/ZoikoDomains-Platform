@@ -127,6 +127,13 @@ export class DomainService {
     private readonly addonService?: AddonService,
   ) {}
 
+  private adminAlertEmail?: string;
+
+  /** Where stuck transfers (needing a person) are reported. */
+  setAdminAlertEmail(email: string | undefined): void {
+    this.adminAlertEmail = email;
+  }
+
   private nsLookup?: NameserverLookup;
   private transferChecker?: (domainName: string) => Promise<TransferCheckDto>;
 
@@ -176,11 +183,47 @@ export class DomainService {
     }));
   }
 
+  /**
+   * Anti-abuse: a workspace whose transfers were refused 3+ times in 24 hours (wrong or guessed auth
+   * codes, domains that are not theirs) must wait before trying again. Each try holds a card payment.
+   */
+  private async assertTransferAttemptsAllowed(tenantId: string): Promise<void> {
+    const since = Date.now() - 24 * 60 * 60 * 1000;
+    const refused = (await this.store.listOperations(tenantId)).filter(
+      (op) =>
+        op.action === 'transfer' &&
+        (op.state === 'REJECTED' || op.state === 'CANCELED') &&
+        new Date(op.updatedAt).getTime() > since,
+    ).length;
+    if (refused >= 3) {
+      throw new ProblemError(
+        429,
+        'TOO_MANY_FAILED_TRANSFERS',
+        'Several transfer requests from this account were refused in the last 24 hours. Please check the domain and its authorization code with your current registrar, then try again tomorrow or contact support.',
+      );
+    }
+  }
+
   async createQuote(input: CreateQuoteInput): Promise<QuoteDto> {
     const name = this.normalize(input.domainName);
     if (input.operation === 'ADDON') return this.createAddonOnlyQuote(input, name);
     // New domains are registered to the customer: stop before payment if the profile cannot be used.
-    if (input.operation === 'REGISTER' || input.operation === 'TRANSFER') await this.assertRegistrantProfile(input.userId);
+    if (input.operation === 'TRANSFER') await this.assertTransferAttemptsAllowed(input.tenantId);
+    if (input.operation === 'REGISTER' || input.operation === 'TRANSFER') {
+      // Stop before payment while an order for this name is still being processed (any account).
+      const open = await this.store.findOpenOperationByName(name.aLabel);
+      if (open) {
+        const mine = open.tenantId === input.tenantId;
+        throw new ProblemError(
+          409,
+          'ORDER_IN_PROGRESS',
+          mine
+            ? `Your ${open.action === 'transfer' ? 'transfer' : 'registration'} of ${name.uLabel} is still being processed. Please wait for it to finish; you can follow it in Billing & orders.`
+            : `${name.uLabel} is being registered or transferred right now, so it cannot be ordered.`,
+        );
+      }
+      await this.assertRegistrantProfile(input.userId);
+    }
     if (input.operation === 'TRANSFER') return this.createTransferQuote(input, name);
     const policy = findTldPolicy(name.aLabel);
     const tld = policy?.tld ?? `.${name.aLabel.split('.').slice(1).join('.')}`;
@@ -1466,10 +1509,32 @@ export class DomainService {
       const ageMs = Date.now() - new Date(op.createdAt).getTime();
       const reviewAfterMs = transferReviewAfterMs(op.nameALabel);
       if (ageMs > reviewAfterMs) {
-        return this.store.updateOperation(op.operationId, op.version, {
+        const days = Math.round(reviewAfterMs / 86_400_000);
+        const review = await this.store.updateOperation(op.operationId, op.version, {
           state: 'REVIEW_REQUIRED',
-          reason: `Transfer still pending at registrar (${view?.rawStatus ?? 'pending'}) after ${Math.round(reviewAfterMs / 86_400_000)} days`,
+          reason: `Transfer still pending at registrar (${view?.rawStatus ?? 'pending'}) after ${days} days`,
         });
+        // Tell the customer we are on it, and alert a person to sort it out (refund or push it through).
+        await this.store
+          .createNotification({
+            tenantId: op.tenantId,
+            category: 'registration',
+            title: `We are checking your transfer of ${op.nameALabel}`,
+            detail: `The transfer is taking longer than the usual ${days} days, so our team is looking into it. No action is needed from you. If it cannot complete, your payment is refunded in full.`,
+            targetRoute: '/transfers?tab=status',
+            actionRequired: false,
+          })
+          .catch(() => undefined);
+        if (this.adminAlertEmail && this.emailService) {
+          await this.emailService
+            .sendSystemAlert({
+              to: this.adminAlertEmail,
+              subject: `Transfer needs review: ${op.nameALabel}`,
+              detail: `Inbound transfer of ${op.nameALabel} (tenant ${op.tenantId}, operation ${op.operationId}) is still pending at the registrar (${view?.rawStatus ?? 'pending'}) after ${days} days. Check it at Openprovider, then complete or refund it from the admin transfers page.`,
+            })
+            .catch(() => undefined);
+        }
+        return review;
       }
       // Accepted upstream; move ambiguous states forward and refresh the check timestamp.
       const accepted = await this.store.updateOperation(op.operationId, op.version, { state: 'PENDING_EXTERNAL' });
@@ -1536,6 +1601,8 @@ export class DomainService {
           await this.store.updateOrder(op.tenantId, order.orderId, { paymentState: 'CAPTURED', expectPaymentState: 'REFUNDED' });
           throw err;
         }
+        refunded = true;
+        await this.sendTransferRefundEmail(op, order);
         return true;
       } else if (!payments) {
         paymentState = 'VOIDED';
@@ -1552,27 +1619,29 @@ export class DomainService {
           await this.paymentService!.cancelIntent(pi!);
         }
       }
-      if (refunded && this.emailService) {
-        try {
-          const owner = await this.store.findOwnerEmailByTenant(op.tenantId);
-          if (owner) {
-            await this.emailService.sendRefundIssuedEmail({
-              userId: owner.userId,
-              to: owner.email,
-              name: owner.displayName,
-              domainName: order.domainName,
-              totalFormatted: formatMoneyMinor(order.totalMinor + (order.taxMinor ?? 0), order.currency),
-              orderId: order.orderId,
-              reason: op.reason ?? 'Transfer did not complete.',
-            });
-          }
-        } catch {
-          // Non-blocking
-        }
-      }
       return refunded;
     }
     return false;
+  }
+
+  /** Refund email for a failed transfer (never blocks the refund itself). */
+  private async sendTransferRefundEmail(op: Operation, order: OrderDto): Promise<void> {
+    if (!this.emailService) return;
+    try {
+      const owner = await this.store.findOwnerEmailByTenant(op.tenantId);
+      if (!owner) return;
+      await this.emailService.sendRefundIssuedEmail({
+        userId: owner.userId,
+        to: owner.email,
+        name: owner.displayName,
+        domainName: order.domainName,
+        totalFormatted: formatMoneyMinor(order.totalMinor + (order.taxMinor ?? 0), order.currency),
+        orderId: order.orderId,
+        reason: op.reason ?? 'Transfer did not complete.',
+      });
+    } catch {
+      // Non-blocking
+    }
   }
 
   /** Background entry point: reconcile one operation without a user session. */
@@ -1618,7 +1687,7 @@ export class DomainService {
         throw new ProblemError(
           409,
           'ICANN_60_DAY_TRANSFER_LOCK',
-          `Transfer lock cannot be disabled until ${new Date(current.transferLockUntil).toDateString()} due to the ICANN 60-day lock after a domain owner change.`,
+          `Transfer lock cannot be disabled until ${new Date(current.transferLockUntil).toDateString()} under the ICANN 60-day lock (applied after a new registration, an incoming transfer or an owner change).`,
         );
       }
     }

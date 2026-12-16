@@ -2,7 +2,15 @@
 
 import React, { useCallback, useEffect, useState } from 'react';
 import { formatMoneyMinor } from '@zoiko/shared';
-import { fetchAdminTransfers, recheckAdminTransfer, type AdminTransferDto } from '@/lib/admin-api';
+import {
+  completeAdminRefund,
+  downloadAdminEvidence,
+  fetchAdminTransfers,
+  recheckAdminTransfer,
+  verifyAdminTransfer,
+  type AdminTransferDto,
+  type TransferVerification,
+} from '@/lib/admin-api';
 
 type Filter = 'active' | 'all';
 
@@ -33,6 +41,19 @@ function stateLabel(t: AdminTransferDto): string {
   }
 }
 
+const VERDICT_STYLE: Record<TransferVerification['verdict'], string> = {
+  CONSISTENT: 'bg-[#dcfce7] text-[#166534]',
+  IN_PROGRESS: 'bg-[#dbeafe] text-[#1e40af]',
+  MISMATCH: 'bg-[#fef2f2] text-[#b91c1c]',
+  INCOMPLETE: 'bg-[#fef3c7] text-[#92400e]',
+};
+const CHECK_STYLE: Record<string, string> = {
+  PASS: 'text-[#166534]',
+  FAIL: 'text-[#b91c1c]',
+  WARN: 'text-[#92400e]',
+  UNKNOWN: 'text-[#737373]',
+};
+
 function daysSince(iso: string): number {
   return Math.floor((Date.now() - new Date(iso).getTime()) / 86_400_000);
 }
@@ -50,6 +71,8 @@ export function TransfersPanel({
   const [transfers, setTransfers] = useState<AdminTransferDto[] | null>(null);
   const [filter, setFilter] = useState<Filter>('active');
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [verifications, setVerifications] = useState<Record<string, TransferVerification>>({});
+  const [openId, setOpenId] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -71,6 +94,39 @@ export function TransfersPanel({
       await load();
     } catch (err) {
       onError(err instanceof Error ? err.message : 'Unable to re-check transfer');
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function verify(t: AdminTransferDto) {
+    setBusyId(t.orderId);
+    setOpenId(t.orderId);
+    try {
+      const v = await verifyAdminTransfer(t.orderId);
+      setVerifications((prev) => ({ ...prev, [t.orderId]: v }));
+    } catch (err) {
+      onError(err instanceof Error ? err.message : 'Unable to verify transfer');
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function completeRefund(t: AdminTransferDto) {
+    if (
+      !window.confirm(
+        `Send the missing refund for ${t.domainName} to Stripe now?\n\nStripe is re-checked first and the refund uses the order's idempotency key, so the customer cannot be paid twice.`,
+      )
+    )
+      return;
+    setBusyId(t.orderId);
+    try {
+      const res = await completeAdminRefund(t.orderId);
+      onNotice(`Refund of ${formatMoneyMinor(res.amountMinor, t.currency)} sent to Stripe for ${t.domainName}.`);
+      await verify(t);
+      await load();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : 'Unable to complete the refund');
     } finally {
       setBusyId(null);
     }
@@ -106,7 +162,9 @@ export function TransfersPanel({
         <span className="font-semibold text-[#171717]">Methods:</span> most endings use an EPP / authorization code entered by
         the customer. UK endings (.uk, .co.uk, .org.uk…) use an IPS tag: we request the transfer at the registrar, then the
         customer asks their current registrar to set the tag <code className="font-semibold">REGISTRAR-EU</code> within 45 days.
-        Status is checked automatically every 30 minutes; use Re-check to ask the registrar now.
+        Status is checked automatically every 30 minutes; use Re-check to ask the registrar now. Use{' '}
+        <span className="font-semibold">Verify</span> to cross-check our records against the registrar and Stripe live before
+        approving any refund or complaint.
       </div>
 
       <div className="flex items-center gap-2">
@@ -153,8 +211,10 @@ export function TransfersPanel({
               {rows.map((t) => {
                 const age = daysSince(t.createdAt);
                 const late = t.operationState === 'PENDING_EXTERNAL' && age > t.timeoutDays;
+                const v = verifications[t.orderId];
                 return (
-                  <tr key={t.orderId} className="border-b border-[#f4f4f5] align-top last:border-0">
+                  <React.Fragment key={t.orderId}>
+                  <tr className="border-b border-[#f4f4f5] align-top last:border-0">
                     <td className="px-4 py-3 font-[family-name:var(--font-mono)] font-medium text-[#171717]">{t.domainName}</td>
                     <td className="px-4 py-3 text-[#525252]">{t.customerEmail ?? '—'}</td>
                     <td className="px-4 py-3 text-[#525252]">
@@ -179,7 +239,15 @@ export function TransfersPanel({
                     <td className={`px-4 py-3 tabular-nums ${late ? 'font-semibold text-[#b91c1c]' : 'text-[#525252]'}`}>
                       {age}d{late ? ` (limit ${t.timeoutDays}d)` : ''}
                     </td>
-                    <td className="px-4 py-3 text-right">
+                    <td className="space-x-2 whitespace-nowrap px-4 py-3 text-right">
+                      <button
+                        type="button"
+                        disabled={busyId === t.orderId}
+                        onClick={() => (openId === t.orderId && v ? setOpenId(null) : void verify(t))}
+                        className="rounded-[8px] bg-[#171717] px-3 py-1 text-[12.5px] font-medium text-white disabled:opacity-50"
+                      >
+                        {openId === t.orderId && v ? 'Hide' : 'Verify'}
+                      </button>
                       {t.operationId && t.operationState !== 'CONFIRMED' && t.operationState !== 'REJECTED' ? (
                         <button
                           type="button"
@@ -190,10 +258,107 @@ export function TransfersPanel({
                           {busyId === t.orderId ? 'Checking…' : 'Re-check'}
                         </button>
                       ) : (
-                        <span className="text-[12px] text-[#a3a3a3]">—</span>
+                        null
                       )}
                     </td>
                   </tr>
+                  {openId === t.orderId && (
+                    <tr className="border-b border-[#f4f4f5] bg-[#fafafa]">
+                      <td colSpan={7} className="px-4 py-4">
+                        {!v ? (
+                          <p className="text-[13px] text-[#737373]">Checking our records, the registrar and Stripe…</p>
+                        ) : (
+                          <div className="space-y-3">
+                            <div className="flex flex-wrap items-center gap-3">
+                              <span className={`rounded-full px-2.5 py-0.5 text-[12px] font-semibold ${VERDICT_STYLE[v.verdict]}`}>
+                                {v.verdict.replace('_', ' ')}
+                              </span>
+                              <span className="text-[13px] text-[#171717]">{v.summary}</span>
+                              <span className="ml-auto text-[11.5px] text-[#737373]">
+                                Checked {new Date(v.checkedAt).toLocaleString()} · logged to audit
+                              </span>
+                            </div>
+                            <table className="w-full text-[12.5px]">
+                              <tbody>
+                                {v.checks.map((c) => (
+                                  <tr key={c.id} className="border-t border-[#eeeeee]">
+                                    <td className={`w-[80px] py-1.5 font-semibold ${CHECK_STYLE[c.result] ?? ''}`}>{c.result}</td>
+                                    <td className="w-[220px] py-1.5 font-medium text-[#171717]">{c.label}</td>
+                                    <td className="py-1.5 text-[#525252]">{c.detail}</td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                            <div className="grid gap-2 text-[12px] text-[#525252] sm:grid-cols-3">
+                              <div className="rounded-[8px] border border-[#e5e5e5] bg-white px-3 py-2">
+                                <div className="font-semibold text-[#171717]">Our records</div>
+                                Operation {v.sources.ours.operationState ?? '—'} · payment {v.sources.ours.paymentState} · fulfilment{' '}
+                                {v.sources.ours.fulfillmentState} · {v.sources.ours.domainInAccount ? 'in customer account' : 'not in account'}
+                              </div>
+                              <div className="rounded-[8px] border border-[#e5e5e5] bg-white px-3 py-2">
+                                <div className="font-semibold text-[#171717]">Registrar (live)</div>
+                                {v.sources.registrar
+                                  ? `${v.sources.registrar.status}${v.sources.registrar.rawStatus ? ` (${v.sources.registrar.rawStatus})` : ''}${v.sources.registrar.expiresAt ? ` · expires ${v.sources.registrar.expiresAt.slice(0, 10)}` : ''}`
+                                  : 'Unreachable — try again'}
+                              </div>
+                              <div className="rounded-[8px] border border-[#e5e5e5] bg-white px-3 py-2">
+                                <div className="font-semibold text-[#171717]">Stripe (live)</div>
+                                {v.sources.stripe
+                                  ? `${v.sources.stripe.status} · captured ${formatMoneyMinor(v.sources.stripe.amountCapturedMinor, t.currency)} · refunded ${formatMoneyMinor(v.sources.stripe.amountRefundedMinor, t.currency)}`
+                                  : 'No payment or unreachable'}
+                              </div>
+                            </div>
+                            <div className="rounded-[8px] border border-[#e5e5e5] bg-white px-3 py-2 text-[12px] text-[#525252]">
+                              <div className="font-semibold text-[#171717]">Terms accepted (dispute evidence)</div>
+                              {v.consent.length === 0
+                                ? 'No record (order placed before consent recording started).'
+                                : v.consent.map((c) => (
+                                    <div key={c.termsVersion + c.acceptedAt}>
+                                      {c.userEmail} accepted terms v{c.termsVersion} on {new Date(c.acceptedAt).toLocaleString()}
+                                      {c.ipAddress ? ` from IP ${c.ipAddress}` : ''}
+                                      {c.userAgent ? <span className="block truncate text-[#a3a3a3]">{c.userAgent}</span> : null}
+                                    </div>
+                                  ))}
+                            </div>
+                            <div className="flex gap-2">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void downloadAdminEvidence(t.orderId, t.domainName).catch((err) =>
+                                    onError(err instanceof Error ? err.message : 'Unable to build evidence'),
+                                  )
+                                }
+                                className="rounded-[8px] border border-[#e5e5e5] bg-white px-3 py-1 text-[12.5px] font-medium text-[#171717]"
+                              >
+                                Download evidence
+                              </button>
+                              {v.actions.includes('COMPLETE_REFUND') && (
+                                <button
+                                  type="button"
+                                  disabled={busyId === t.orderId}
+                                  onClick={() => void completeRefund(t)}
+                                  className="rounded-[8px] bg-[#b91c1c] px-3 py-1 text-[12.5px] font-medium text-white disabled:opacity-50"
+                                >
+                                  Complete refund at Stripe
+                                </button>
+                              )}
+                              {v.actions.includes('RECHECK') && t.operationId && (
+                                <button
+                                  type="button"
+                                  disabled={busyId === t.orderId}
+                                  onClick={() => void recheck(t).then(() => verify(t))}
+                                  className="rounded-[8px] border border-[#e5e5e5] bg-white px-3 py-1 text-[12.5px] font-medium text-[#171717] disabled:opacity-50"
+                                >
+                                  Re-check registrar
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  )}
+                  </React.Fragment>
                 );
               })}
             </tbody>

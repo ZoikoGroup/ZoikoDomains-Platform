@@ -48,6 +48,7 @@ function TransfersContent() {
   const [operations, setOperations] = useState<OperationDto[]>([]);
   const [loading, setLoading] = useState(true);
   const [transferDomain, setTransferDomain] = useState('');
+  const [acceptedTerms, setAcceptedTerms] = useState(false);
   const [authCode, setAuthCode] = useState('');
   const transferRule = /\.[a-z]{2,}$/i.test(transferDomain.trim()) ? transferRuleFor(transferDomain) : null;
   const [transferring, setTransferring] = useState(false);
@@ -306,7 +307,26 @@ function TransfersContent() {
               )}
             </div>
           )}
-          <Button type="submit" loading={transferring} loadingText="Preparing checkout" disabled={blocked || checking}>
+          <TransferExpectations ipsTag={transferRule?.method === 'IPS_TAG' ? transferRule.ipsTag ?? null : null} />
+          <label className="flex cursor-pointer items-start gap-2 text-[12.5px] text-[#404040]">
+            <input
+              type="checkbox"
+              checked={acceptedTerms}
+              onChange={(e) => setAcceptedTerms(e.target.checked)}
+              className="mt-0.5 h-4 w-4 shrink-0 accent-[#171717]"
+              required
+            />
+            <span>
+              I confirm I own this domain or am authorised by its owner to transfer it, and I have read the transfer terms above,
+              including the refund rules.
+            </span>
+          </label>
+          <Button
+            type="submit"
+            loading={transferring}
+            loadingText="Preparing checkout"
+            disabled={blocked || checking || !acceptedTerms}
+          >
             Continue to Payment
           </Button>
           {blocked && (
@@ -481,17 +501,10 @@ function TransfersContent() {
                                   : 'bg-[#fef3e2] text-[#9a5b13]'
                             }`}
                           >
-                            {op.state}
+                            {transferStateLabel(op.state)}
                           </span>
                         </td>
-                        <td className="py-3 pr-4 text-[#525252]">{op.reason ??
-                            (op.state === 'CONFIRMED'
-                              ? 'Completed'
-                              : op.state === 'PENDING_EXTERNAL'
-                                ? transferRuleFor(op.domainName).method === 'IPS_TAG'
-                                  ? `Ask your current registrar to change the IPS tag to ${transferRuleFor(op.domainName).ipsTag}`
-                                  : 'Waiting for current registrar to release'
-                                : 'In progress')}</td>
+                        <td className="py-3 pr-4 text-[#525252]">{transferStateDetail(op)}</td>
                         <td className="py-3 text-right font-[family-name:var(--font-mono)] text-[12px] text-[#737373]">
                           {new Date(op.createdAt).toLocaleDateString()}
                         </td>
@@ -502,6 +515,8 @@ function TransfersContent() {
               </div>
             )}
           </section>
+
+          <TransferExpectations status />
 
           <section className="rounded-[12px] border border-[#e5e5e5] bg-white shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
             <div className="flex items-center gap-2 border-b border-[#eeeeee] px-5 py-3.5">
@@ -554,6 +569,98 @@ function TransfersContent() {
           </section>
         </div>
       )}
+    </div>
+  );
+}
+
+function transferStateLabel(state: string): string {
+  switch (state) {
+    case 'CONFIRMED':
+      return 'Completed';
+    case 'REJECTED':
+      return 'Failed';
+    case 'REVIEW_REQUIRED':
+      return 'Under review';
+    default:
+      return 'In progress';
+  }
+}
+
+function transferStateDetail(op: { state: string; domainName: string; reason?: string | null }): string {
+  const rule = transferRuleFor(op.domainName);
+  switch (op.state) {
+    case 'CONFIRMED':
+      return 'Completed. The domain is now in your account.';
+    case 'REJECTED':
+      return `The transfer did not complete${op.reason ? ` (${op.reason})` : ''}. Any payment has been refunded to your card automatically.`;
+    case 'REVIEW_REQUIRED':
+      return 'This is taking longer than usual. Our team is checking it; no action is needed. If it cannot complete, you are refunded in full.';
+    case 'PENDING_EXTERNAL':
+      return rule.method === 'IPS_TAG'
+        ? `Waiting for your current registrar to change the IPS tag to ${rule.ipsTag}. Completes within a few hours of the change (up to ${rule.timeoutDays} days allowed).`
+        : 'Waiting for your current registrar to release the domain. Usually up to 5 days; approving their transfer email makes it faster.';
+    default:
+      return 'Confirming the request with the registry. This usually takes a few minutes.';
+  }
+}
+
+/** What happens after ordering a transfer: timing, charging and refunds, in plain words. */
+function TransferExpectations({ ipsTag = null, status = false }: { ipsTag?: string | null; status?: boolean }) {
+  return (
+    <div className="rounded-[10px] border border-[#e5e5e5] bg-[#fafafa] px-4 py-3 text-[12.5px] leading-relaxed text-[#404040]">
+      <div className="mb-1.5 text-[13px] font-semibold text-[#171717]">{status ? 'How transfers work' : 'What to expect'}</div>
+      <ul className="list-disc space-y-1 pl-4">
+        {ipsTag ? (
+          <li>
+            <strong>Time:</strong> UK domains complete within a few hours after your current registrar changes the IPS tag to{' '}
+            <code className="font-semibold">{ipsTag}</code>. It must be changed within 45 days.
+          </li>
+        ) : status ? (
+          <>
+            <li>
+              <strong>Most domains</strong> (with an authorization code) take <strong>up to 5 days</strong>. Approving the transfer
+              email from your current registrar usually makes it a few hours.
+            </li>
+            <li>
+              <strong>UK domains</strong> complete within a few hours after your current registrar changes the IPS tag.
+            </li>
+          </>
+        ) : (
+          <li>
+            <strong>Time:</strong> usually <strong>up to 5 days</strong>. Your current registrar may email you to approve it;
+            approving makes it a few hours.
+          </li>
+        )}
+        <li>
+          <strong>Updates:</strong> we check the status every 30 minutes and email you as soon as it completes or fails. Follow it
+          under Transfers → Transfer Status.
+        </li>
+        <li>
+          <strong>Payment:</strong> your card is charged once the transfer request is accepted. If it is refused straight away,
+          nothing is charged.
+        </li>
+        <li>
+          <strong>If it fails:</strong> that domain&apos;s amount is refunded to the same card automatically and we email you. Refunds
+          usually show on your statement in 5–10 business days, depending on your bank.
+        </li>
+        <li>
+          <strong>No refund once delivered:</strong> after the domain arrives in your account the transfer is complete and
+          includes a one-year extension, so it cannot be refunded. Cancelling or reversing it at your old registrar afterwards does
+          not create a refund.
+        </li>
+        <li>
+          <strong>60-day lock:</strong> after the transfer completes, the domain cannot be transferred to another registrar for
+          60 days (ICANN rule). Your website, email and DNS are not affected.
+        </li>
+        <li>
+          <strong>One order at a time:</strong> while a transfer or registration for a domain is open, a second order for it is
+          blocked, so you can never be charged twice.
+        </li>
+        <li>
+          <strong>Your website and email keep working:</strong> we keep your current nameservers. If your DNS is hosted at your
+          current registrar, copy your DNS records first, as some registrars remove them after a transfer out.
+        </li>
+      </ul>
     </div>
   );
 }

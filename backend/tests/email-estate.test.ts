@@ -142,6 +142,7 @@ describe('Global Email Estate (Phases 1-7)', () => {
     expect(domain).toBeDefined();
 
     // Test registrar lock disable & enable before applying an owner-change 60-day lock
+    await store.updateDomainSettings(user.tenantId, domain!.domainId, { transferLockUntil: null }); // registration lock ended
     transport.sent.length = 0;
     await dns.updateSettingsWithLog(user, domain!.domainId, { registrarLock: false });
     expect(transport.sent.map((m) => m.subject)).toEqual([

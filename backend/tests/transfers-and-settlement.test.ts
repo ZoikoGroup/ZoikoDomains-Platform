@@ -170,6 +170,28 @@ describe('paid inbound transfers', () => {
     expect(after.domainId).toBeTruthy();
     expect((await h.store.listDomains(tenantId)).map((d) => d.nameALabel)).toEqual(['move-me.com']);
     expect(h.stripe.captured).toHaveLength(1);
+
+    // Proof of consent was stored once, even though the first attempt (no auth code) was rejected.
+    const consent = await h.store.listTermsAcceptances(placed.order.orderId);
+    expect(consent).toHaveLength(1);
+    expect(consent[0]).toMatchObject({ userEmail: 'mover@zoiko.test', userId: u.userId });
+    expect(consent[0]!.ipAddress).toBeTruthy();
+
+    // The delivered domain is locked against transfer-out for 60 days: no auth code is released.
+    const [moved] = await h.store.listDomains(tenantId);
+    const lockDays = (new Date(moved!.transferLockUntil!).getTime() - Date.now()) / 86_400_000;
+    expect(lockDays).toBeGreaterThan(59);
+    expect(moved!.registrarLock).toBe(true);
+    const code = await h.app.inject({ method: 'GET', url: `/v1/domains/${moved!.domainId}/auth-code`, headers: { cookie: u.cookie } });
+    expect(code.statusCode).toBe(409);
+    expect(code.json().title).toBe('ICANN_60_DAY_TRANSFER_LOCK');
+    const unlock = await h.app.inject({
+      method: 'PATCH',
+      url: `/v1/domains/${moved!.domainId}/settings`,
+      headers: { cookie: u.cookie },
+      payload: { registrarLock: false },
+    });
+    expect(unlock.statusCode).toBe(409);
   });
 
   it('refunds automatically when an accepted transfer later fails', async () => {
@@ -186,6 +208,22 @@ describe('paid inbound transfers', () => {
     expect(await h.store.getOrder(tenantId, placed.order.orderId)).toMatchObject({ paymentState: 'REFUNDED', fulfillmentState: 'FAILED' });
     const notes = await h.store.listNotifications(tenantId);
     expect(notes.some((n) => n.title.startsWith('Transfer failed') && n.detail.includes('refunded'))).toBe(true);
+  });
+
+  it('emails the customer when a failed transfer is refunded', async () => {
+    const h = await harness();
+    const sent: Array<{ domainName: string; totalFormatted: string }> = [];
+    (h.domains as unknown as { emailService: unknown }).emailService = {
+      sendRefundIssuedEmail: async (m: { domainName: string; totalFormatted: string }) => void sent.push(m),
+    };
+    const u = await signUp(h, 'fail-mail@zoiko.test');
+    const q = (await quote(h, u.cookie, { domainName: 'fails-later.com', operation: 'TRANSFER' })).json().quote;
+    const pi = await authorize(h, u.cookie, [q.quoteId]);
+    const placed = (await order(h, u.cookie, 'tr-fm', { quoteId: q.quoteId, paymentIntentId: pi.paymentIntentId, authCode: 'EPP-999999' })).json();
+    const tenantId = await tenantOf(h, u.userId);
+    h.registrar.setStatus('fails-later.com', 'FAILED');
+    await h.domains.reconcile(tenantId, placed.operation.id);
+    expect(sent).toEqual([expect.objectContaining({ domainName: 'fails-later.com' })]);
   });
 
   it('releases the hold and reports the reason when the registrar refuses immediately', async () => {
@@ -352,14 +390,22 @@ describe('admin refunds and reconciliation', () => {
     const res = await h.app.inject({
       method: 'POST', url: `/v1/admin/orders/${placed.order.orderId}/refund`, headers: { cookie: admin }, payload: { reason: 'Customer typo' },
     });
-    expect(res.statusCode).toBe(200);
+    // The domain was delivered: a refund needs a deliberate override.
+    expect(res.statusCode).toBe(409);
+    expect(res.json().title ?? res.json().code ?? JSON.stringify(res.json())).toMatch(/REFUND_FOR_DELIVERED_DOMAIN|delivered/);
+    expect(h.stripe.refunds).toEqual([]);
+
+    const ok = await h.app.inject({
+      method: 'POST', url: `/v1/admin/orders/${placed.order.orderId}/refund`, headers: { cookie: admin }, payload: { reason: 'Customer typo', override: true },
+    });
+    expect(ok.statusCode).toBe(200);
     expect(h.stripe.refunds).toEqual([{ id: expect.any(String), amount: placed.order.totalMinor }]);
     const tenantId = await tenantOf(h, u.userId);
     expect((await h.store.getOrder(tenantId, placed.order.orderId))!.paymentState).toBe('REFUNDED');
     expect((await h.store.listNotifications(tenantId)).some((n) => n.title.startsWith('Refund issued'))).toBe(true);
 
     const again = await h.app.inject({
-      method: 'POST', url: `/v1/admin/orders/${placed.order.orderId}/refund`, headers: { cookie: admin }, payload: { reason: 'twice' },
+      method: 'POST', url: `/v1/admin/orders/${placed.order.orderId}/refund`, headers: { cookie: admin }, payload: { reason: 'twice', override: true },
     });
     expect(again.statusCode).toBe(409);
   });
@@ -370,7 +416,7 @@ describe('admin refunds and reconciliation', () => {
     const placed = await buyDomain(h, u.cookie, 'race-refund.com', 'rr-1');
     const admin = await adminCookie(h);
     const send = () => h.app.inject({
-      method: 'POST', url: `/v1/admin/orders/${placed.order.orderId}/refund`, headers: { cookie: admin }, payload: { reason: 'double click' },
+      method: 'POST', url: `/v1/admin/orders/${placed.order.orderId}/refund`, headers: { cookie: admin }, payload: { reason: 'double click', override: true },
     });
     const codes = (await Promise.all([send(), send(), send()])).map((r) => r.statusCode).sort();
     expect(codes).toEqual([200, 409, 409]);
@@ -385,14 +431,14 @@ describe('admin refunds and reconciliation', () => {
     const original = h.stripe.refundPaymentIntent.bind(h.stripe);
     h.stripe.refundPaymentIntent = async () => { throw new Error('stripe down'); };
     const failed = await h.app.inject({
-      method: 'POST', url: `/v1/admin/orders/${placed.order.orderId}/refund`, headers: { cookie: admin }, payload: { reason: 'try' },
+      method: 'POST', url: `/v1/admin/orders/${placed.order.orderId}/refund`, headers: { cookie: admin }, payload: { reason: 'try', override: true },
     });
     expect(failed.statusCode).toBe(500);
     const tenantId = await tenantOf(h, u.userId);
     expect((await h.store.getOrder(tenantId, placed.order.orderId))!.paymentState).toBe('CAPTURED');
     h.stripe.refundPaymentIntent = original;
     const retry = await h.app.inject({
-      method: 'POST', url: `/v1/admin/orders/${placed.order.orderId}/refund`, headers: { cookie: admin }, payload: { reason: 'retry' },
+      method: 'POST', url: `/v1/admin/orders/${placed.order.orderId}/refund`, headers: { cookie: admin }, payload: { reason: 'retry', override: true },
     });
     expect(retry.statusCode).toBe(200);
   });
@@ -718,5 +764,98 @@ describe('transfer methods per domain ending', () => {
     expect(re.json().operationState).toBe('CONFIRMED');
     const tenantId = await tenantOf(h, u.userId);
     expect((await h.store.listDomains(tenantId)).map((d) => d.nameALabel)).toEqual(['admin-uk.co.uk']);
+  });
+});
+
+describe('proactive protections', () => {
+  it('blocks a workspace after 3 refused transfers in 24 hours', async () => {
+    const h = await harness();
+    h.registrar.refuseTransfers.add('bad-code.com');
+    const u = await signUp(h, 'guesser@zoiko.test');
+    for (let i = 0; i < 3; i++) {
+      const q = (await quote(h, u.cookie, { domainName: 'bad-code.com', operation: 'TRANSFER' })).json().quote;
+      const pi = await authorize(h, u.cookie, [q.quoteId]);
+      const res = await order(h, u.cookie, `guess-${i}`, { quoteId: q.quoteId, paymentIntentId: pi.paymentIntentId, authCode: `WRONG-${i}` });
+      expect(res.json().title).toBe('TRANSFER_REJECTED');
+    }
+    const blocked = await quote(h, u.cookie, { domainName: 'bad-code.com', operation: 'TRANSFER' });
+    expect(blocked.statusCode).toBe(429);
+    expect(blocked.json().title).toBe('TOO_MANY_FAILED_TRANSFERS');
+    // Registrations are not affected.
+    expect((await quote(h, u.cookie, { domainName: 'still-free.com' })).statusCode).toBe(201);
+  });
+
+  it('locks the domain for 180 days when a chargeback is opened', async () => {
+    const h = await harness();
+    const u = await signUp(h, 'disputer@zoiko.test');
+    const placed = await buyDomain(h, u.cookie, 'disputed.com', 'dsp-1');
+    const tenantId = await tenantOf(h, u.userId);
+    const [d] = await h.store.listDomains(tenantId);
+    await h.store.updateDomainSettings(tenantId, d!.domainId, { transferLockUntil: null, registrarLock: false });
+    const pi = (await h.store.getOrder(tenantId, placed.order.orderId))!.stripePaymentIntentId!;
+    h.stripe.nextEvent = { id: 'evt_dispute_1', type: 'charge.dispute.created', paymentIntentId: pi } as never;
+    const res = await h.app.inject({
+      method: 'POST', url: '/v1/webhooks/stripe',
+      headers: { 'stripe-signature': 'valid_sig', 'content-type': 'application/json' },
+      payload: JSON.stringify({ id: 'evt_dispute_1' }),
+    });
+    expect(res.statusCode).toBe(200);
+    const after = (await h.store.getDomain(tenantId, d!.domainId))!;
+    expect(after.registrarLock).toBe(true);
+    expect((new Date(after.transferLockUntil!).getTime() - Date.now()) / 86_400_000).toBeGreaterThan(179);
+    const code = await h.app.inject({ method: 'GET', url: `/v1/domains/${d!.domainId}/auth-code`, headers: { cookie: u.cookie } });
+    expect(code.statusCode).toBe(409);
+  });
+
+  it('exports a dispute evidence pack with consent and audit trail (admins only)', async () => {
+    const h = await harness();
+    const u = await signUp(h, 'evidence@zoiko.test');
+    const placed = await buyDomain(h, u.cookie, 'evidence.com', 'ev-1');
+    const url = `/v1/admin/orders/${placed.order.orderId}/evidence`;
+    expect((await h.app.inject({ method: 'GET', url, headers: { cookie: u.cookie } })).statusCode).toBe(403);
+    const admin = await adminCookie(h);
+    const res = await h.app.inject({ method: 'GET', url, headers: { cookie: admin } });
+    expect(res.statusCode).toBe(200);
+    expect(res.headers['content-disposition']).toContain('evidence-evidence.com');
+    const pack = res.json();
+    expect(pack.customer.email).toBe('evidence@zoiko.test');
+    expect(pack.termsAccepted).toHaveLength(1);
+    expect(pack.domainNow.name).toBe('evidence.com');
+    expect(pack.auditTrail.map((a: { action: string }) => a.action)).toContain('EVIDENCE_EXPORTED');
+  });
+
+  it('needs a second admin to approve refunding a delivered domain when the team has 2+ admins', async () => {
+    const h = await harness();
+    const u = await signUp(h, 'four-eyes@zoiko.test');
+    const placed = await buyDomain(h, u.cookie, 'four-eyes.com', 'fe-1');
+    const first = await adminCookie(h);
+    const b = await signUp(h, 'second-admin@zoiko.test');
+    await h.store.updateUser(b.userId, { role: 'admin', twoFactorEnabled: true, totpSecret: 'JBSWY3DPEHPK3PXPJBSWY3DP' } as never);
+    const refund = (cookie: string) => h.app.inject({
+      method: 'POST', url: `/v1/admin/orders/${placed.order.orderId}/refund`, headers: { cookie },
+      payload: { reason: 'Goodwill', override: true },
+    });
+    const requested = await refund(first);
+    expect(requested.statusCode).toBe(409);
+    expect(requested.json().title).toBe('SECOND_ADMIN_APPROVAL_REQUIRED');
+    expect((await refund(first)).json().title).toBe('SECOND_ADMIN_APPROVAL_REQUIRED'); // same admin cannot self-approve
+    expect(h.stripe.refunds).toHaveLength(0);
+    const approved = await refund(b.cookie);
+    expect(approved.statusCode).toBe(200);
+    expect(h.stripe.refunds).toHaveLength(1);
+  });
+
+  it('flags a payment that is still only on hold after 5 days', async () => {
+    const h = await harness();
+    const u = await signUp(h, 'hold@zoiko.test');
+    const placed = await buyDomain(h, u.cookie, 'on-hold.com', 'hold-1');
+    const tenantId = await tenantOf(h, u.userId);
+    const o = (await h.store.getOrder(tenantId, placed.order.orderId))!;
+    await h.store.updateOrder(tenantId, o.orderId, { paymentState: 'AUTHORIZED', fulfillmentState: 'PENDING' } as never);
+    const stored = (h.store as unknown as { orders: Map<string, { createdAt: string }> }).orders.get(o.orderId);
+    if (stored) stored.createdAt = new Date(Date.now() - 6 * 86_400_000).toISOString();
+    const admin = await adminCookie(h);
+    const rec = (await h.app.inject({ method: 'GET', url: '/v1/admin/reconciliation', headers: { cookie: admin } })).json();
+    expect(rec.issues.map((i: { kind: string }) => i.kind)).toContain('AUTH_HOLD_EXPIRING');
   });
 });

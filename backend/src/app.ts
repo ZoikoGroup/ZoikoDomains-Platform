@@ -96,6 +96,7 @@ import type { PaymentService } from './services/payment-service.js';
 import { calculateRetailMinor, type PricingService } from './services/pricing-service.js';
 import type { InvoiceService } from './services/invoice-service.js';
 import type { Store } from './store/types.js';
+import { refundWouldBeForDeliveredDomain, verifyTransfer } from './services/transfer-verify.js';
 
 const SESSION_COOKIE = 'zoiko_session';
 const STEP_UP_COOKIE = 'zoiko_stepup';
@@ -152,6 +153,9 @@ const tldParamSchema = z
   .refine((v) => v === '*' || /^\.?[a-z0-9-]+(\.[a-z0-9-]+)*$/i.test(v), 'Invalid TLD format');
 
 const uuidParamSchema = z.string().uuid('Invalid identifier');
+
+/** Version of the customer terms shown at checkout; bump when the wording of the terms changes. */
+const TERMS_VERSION = '2026-12-16';
 
 function extractRequestLocation(req: FastifyRequest): string | undefined {
   const city = (req.headers['x-vercel-ip-city'] ?? req.headers['x-geo-city']) as string | undefined;
@@ -220,6 +224,8 @@ export function buildApp(
     pricingService?: PricingService;
     domainDnsService?: DomainDnsService;
     emailService?: EmailService;
+    /** Background reconciliation that emails new high-severity issues to this address. */
+    riskSweep?: { alertEmail: string; intervalMs: number };
     store?: Store;
     registrar?: RegistrarAdapter;
     forwardingService?: ForwardingService;
@@ -1758,6 +1764,31 @@ export function buildApp(
     });
   });
 
+  /**
+   * Keep proof of consent (who, which terms version, when, IP, browser) for every order.
+   * Idempotent per order, so retries and replays never duplicate it. A storage failure is logged,
+   * never allowed to fail an order the customer has already paid for.
+   */
+  async function recordConsent(req: FastifyRequest, user: AuthUser, orderIds: string[]): Promise<void> {
+    if (!adminStore) return;
+    const ua = req.headers['user-agent'];
+    for (const orderId of orderIds) {
+      try {
+        await adminStore.recordTermsAcceptance({
+          orderId,
+          tenantId: user.tenantId,
+          userId: user.userId,
+          userEmail: user.email,
+          termsVersion: TERMS_VERSION,
+          ipAddress: req.ip ?? null,
+          userAgent: typeof ua === 'string' ? ua.slice(0, 500) : null,
+        });
+      } catch (err) {
+        req.log.error({ err, orderId }, 'terms acceptance not recorded');
+      }
+    }
+  }
+
   app.post('/v1/orders', async (req, reply) => {
     const user = await requireSession(req);
     const key = requireIdempotencyKey(req);
@@ -1775,6 +1806,7 @@ export function buildApp(
       couponCodes: body.couponCodes,
       authCode: body.authCode,
     });
+    await recordConsent(req, user, [order.orderId]);
     const addons = await service.listOrderAddons(user.tenantId, order.orderId);
     const status = !replayed && order.fulfillmentState === 'CONFIRMED' ? 201 : 200;
     return reply
@@ -1802,6 +1834,7 @@ export function buildApp(
         .recordCheckout(user.tenantId, body.bulkJobId, orders, body.items.map((i) => i.quoteId))
         .catch((err) => req.log.error({ err }, 'bulk job checkout record failed'));
     }
+    await recordConsent(req, user, orders.map((o) => o.orderId));
     const anyConfirmed = orders.some((o) => o.fulfillmentState === 'CONFIRMED');
     return reply.status(anyConfirmed ? 201 : 200).send({
       orders,
@@ -2608,18 +2641,218 @@ export function buildApp(
     return { operationState: op.state, reason: op.reason ?? null, domainId: op.domainId ?? null };
   });
 
+  /** Live sources for one order: registrar view (undefined = unreachable) and Stripe amounts. */
+  async function liveTransferSources(order: { domainName: string; stripePaymentIntentId?: string | null }) {
+    let reg: Awaited<ReturnType<NonNullable<typeof registrar>['getDomain']>> | undefined;
+    if (registrar) {
+      try {
+        reg = await registrar.getDomain(order.domainName);
+      } catch {
+        reg = undefined;
+      }
+    }
+    let stripe: Awaited<ReturnType<PaymentService['paymentSummary']>> | undefined = null;
+    if (order.stripePaymentIntentId && paymentService?.isConfigured()) {
+      try {
+        stripe = (await paymentService.paymentSummary(order.stripePaymentIntentId)) ?? undefined;
+      } catch {
+        stripe = undefined;
+      }
+    }
+    return { reg, stripe };
+  }
+
+  /**
+   * Cross-verify one transfer: our records vs the registrar vs Stripe, read live. Lets an admin
+   * prove what really happened before acting on a customer's claim (refund requests, disputes).
+   */
+  /**
+   * Dispute evidence pack for any order: what was bought, consent proof, what the registrar and Stripe
+   * report live, and every logged action. Download it and attach it to the Stripe dispute.
+   */
+  app.get<{ Params: { id: string } }>('/v1/admin/orders/:id/evidence', async (req, reply) => {
+    const admin = await requireAdmin(req);
+    if (!adminStore) throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
+    const orderId = uuidParamSchema.parse(req.params.id);
+    const order = await adminStore.findOrderByIdAdmin(orderId);
+    if (!order) throw new ProblemError(404, 'ORDER_NOT_FOUND', 'Order not found');
+    const [op, owner, consent, domains, live] = await Promise.all([
+      order.operationId ? adminStore.getOperation(order.tenantId, order.operationId) : Promise.resolve(null),
+      adminStore.findOwnerEmailByTenant(order.tenantId),
+      adminStore.listTermsAcceptances(order.orderId),
+      adminStore.listDomains(order.tenantId),
+      liveTransferSources(order),
+    ]);
+    const domain = domains.find((d) => d.nameALabel.toLowerCase() === order.domainName.toLowerCase()) ?? null;
+    const activity = domain ? await adminStore.listDomainActivityLogs(order.tenantId, domain.domainId, 200) : [];
+    await adminStore.createAuditLog({
+      actorUserId: admin.userId,
+      actorEmail: admin.email,
+      action: 'EVIDENCE_EXPORTED',
+      target: order.orderId,
+      detail: { domainName: order.domainName },
+    });
+    const audit = await adminStore.listAuditLogs(5000);
+    const pack = {
+      generatedAt: new Date().toISOString(),
+      generatedBy: admin.email,
+      customer: owner ? { email: owner.email, name: owner.displayName } : null,
+      order,
+      operation: op
+        ? { action: op.action, state: op.state, reason: op.reason, years: op.years, createdAt: op.createdAt, updatedAt: op.updatedAt }
+        : null,
+      termsAccepted: consent,
+      termsSummary: [
+        'Card charged only once the registrar accepted the request; automatic refund if it later failed.',
+        'No refund once the domain is delivered to the customer account.',
+        '60-day transfer-out lock after delivery (ICANN).',
+      ],
+      domainNow: domain
+        ? { name: domain.nameULabel, state: domain.lifecycleState, expiresAt: domain.expiresAt, transferLockUntil: domain.transferLockUntil ?? null }
+        : null,
+      registrarLive: live.reg === undefined ? 'unreachable' : live.reg ?? 'not held by us',
+      stripeLive: live.stripe === undefined ? 'unreachable' : live.stripe ?? 'no payment',
+      auditTrail: audit.filter((a) => a.target === order.orderId).reverse(),
+      domainActivity: activity,
+    };
+    return reply
+      .header('Content-Disposition', `attachment; filename="evidence-${order.domainName}-${order.orderId.slice(0, 8)}.json"`)
+      .send(pack);
+  });
+
+  app.get<{ Params: { id: string } }>('/v1/admin/transfers/:id/verify', async (req) => {
+    const admin = await requireAdmin(req);
+    if (!adminStore) throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
+    const orderId = uuidParamSchema.parse(req.params.id);
+    const order = await adminStore.findOrderByIdAdmin(orderId);
+    if (!order || order.orderType !== 'TRANSFER') throw new ProblemError(404, 'TRANSFER_NOT_FOUND', 'Transfer not found');
+    const op = order.operationId ? await adminStore.getOperation(order.tenantId, order.operationId) : null;
+    const inAccount = (await adminStore.listDomains(order.tenantId)).some(
+      (d) => d.nameALabel.toLowerCase() === order.domainName.toLowerCase(),
+    );
+    const { reg, stripe } = await liveTransferSources(order);
+    const siblings = order.stripePaymentIntentId ? await adminStore.findOrdersByPaymentIntent(order.stripePaymentIntentId) : [order];
+    const refundedOnSamePaymentMinor = siblings
+      .filter((o) => o.paymentState === 'REFUNDED')
+      .reduce((sum, o) => sum + o.totalMinor + (o.taxMinor ?? 0), 0);
+    const result = verifyTransfer({
+      domainName: order.domainName,
+      order: {
+        paymentState: order.paymentState,
+        fulfillmentState: order.fulfillmentState,
+        totalMinor: order.totalMinor,
+        taxMinor: order.taxMinor ?? 0,
+        currency: order.currency,
+        stripePaymentIntentId: order.stripePaymentIntentId ?? null,
+      },
+      operationState: op?.state ?? null,
+      domainInAccount: inAccount,
+      registrar: reg,
+      stripe,
+      refundedOnSamePaymentMinor,
+    });
+    await adminStore.createAuditLog({
+      actorUserId: admin.userId,
+      actorEmail: admin.email,
+      action: 'TRANSFER_VERIFIED',
+      target: order.orderId,
+      detail: { domainName: order.domainName, verdict: result.verdict },
+    });
+    return {
+      ...result,
+      checkedAt: new Date().toISOString(),
+      sources: {
+        ours: { operationState: op?.state ?? null, paymentState: order.paymentState, fulfillmentState: order.fulfillmentState, domainInAccount: inAccount },
+        registrar: reg === undefined ? null : { status: reg?.status ?? 'NOT_HELD', rawStatus: reg?.rawStatus ?? null, expiresAt: reg?.expiresAt ?? null },
+        stripe: stripe ?? null,
+      },
+      // Evidence for disputes: who accepted the terms, which version, when, and from where.
+      consent: await adminStore.listTermsAcceptances(order.orderId),
+    };
+  });
+
+  /**
+   * Finish a refund that we recorded but Stripe never received (e.g. a crash between the two).
+   * Re-checks Stripe live first and uses the order's refund idempotency key, so it cannot pay twice.
+   */
+  app.post<{ Params: { id: string } }>('/v1/admin/orders/:id/complete-refund', async (req) => {
+    const admin = await requireAdmin(req);
+    if (!adminStore || !paymentService?.isConfigured()) throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Payments are not configured');
+    const orderId = uuidParamSchema.parse(req.params.id);
+    const order = await adminStore.findOrderByIdAdmin(orderId);
+    if (!order || order.paymentState !== 'REFUNDED' || !order.stripePaymentIntentId) {
+      throw new ProblemError(409, 'NOT_A_PENDING_REFUND', 'Only orders marked REFUNDED with a Stripe payment can be completed');
+    }
+    const summary = await paymentService.paymentSummary(order.stripePaymentIntentId);
+    if (!summary) throw new ProblemError(503, 'STRIPE_UNAVAILABLE', 'Stripe could not be read; try again');
+    const siblings = await adminStore.findOrdersByPaymentIntent(order.stripePaymentIntentId);
+    const expected = siblings
+      .filter((o) => o.paymentState === 'REFUNDED')
+      .reduce((sum, o) => sum + o.totalMinor + (o.taxMinor ?? 0), 0);
+    if (summary.amountRefundedMinor >= expected) {
+      throw new ProblemError(409, 'ALREADY_REFUNDED_AT_STRIPE', 'Stripe already shows this refund. Nothing to do.');
+    }
+    const amount = Math.min(order.totalMinor + (order.taxMinor ?? 0), expected - summary.amountRefundedMinor);
+    await paymentService.refundIntent(order.stripePaymentIntentId, amount, `refund:${order.orderId}`);
+    await adminStore.createAuditLog({
+      actorUserId: admin.userId,
+      actorEmail: admin.email,
+      action: 'REFUND_COMPLETED_AT_STRIPE',
+      target: order.orderId,
+      detail: { domainName: order.domainName, amountMinor: amount, currency: order.currency, stripeRefundedBefore: summary.amountRefundedMinor },
+    });
+    return { ok: true, amountMinor: amount };
+  });
+
   /** Refund a captured order (its own amount only: batch orders share one Stripe payment). */
   app.post<{ Params: { id: string } }>('/v1/admin/orders/:id/refund', async (req) => {
     const admin = await requireAdmin(req);
     if (!adminStore) throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
     const orderId = uuidParamSchema.parse(req.params.id);
     const body = z
-      .object({ reason: z.string().trim().min(3).max(500) })
+      .object({ reason: z.string().trim().min(3).max(500), override: z.boolean().optional() })
       .parse(req.body ?? {});
     const order = await adminStore.findOrderByIdAdmin(orderId);
     if (!order) throw new ProblemError(404, 'ORDER_NOT_FOUND', 'Order not found');
+    // Never refund a domain the customer actually received without a deliberate, logged override.
+    const op = order.operationId ? await adminStore.getOperation(order.tenantId, order.operationId) : null;
+    const { reg } = order.orderType === 'TRANSFER' ? await liveTransferSources({ domainName: order.domainName }) : { reg: null };
+    const delivered = order.fulfillmentState === 'CONFIRMED' || refundWouldBeForDeliveredDomain(op?.state ?? null, order.orderType === 'TRANSFER' ? reg : null);
+    if (delivered && !body.override) {
+      throw new ProblemError(
+        409,
+        'REFUND_FOR_DELIVERED_DOMAIN',
+        `${order.domainName} was delivered to the customer${reg?.status === 'ACTIVE' ? ' (the registrar confirms it is active in our account)' : ''}. Refunding gives them the domain and their money. Confirm with an override and a reason if this is intended.`,
+      );
+    }
     if (order.paymentState !== 'CAPTURED') {
       throw new ProblemError(409, 'ORDER_NOT_REFUNDABLE', 'Only paid (captured) orders can be refunded');
+    }
+    if (delivered) {
+      // Four-eyes rule: when the team has 2+ admins, a delivered-domain refund needs a request by one
+      // admin and approval by a different admin within 24 hours. A single-admin team is logged only.
+      if ((await adminStore.countAdmins()) >= 2) {
+        const dayAgo = Date.now() - 24 * 60 * 60 * 1000;
+        const requests = (await adminStore.listAuditLogs(2000)).filter(
+          (l) => l.action === 'REFUND_OVERRIDE_REQUESTED' && l.target === order.orderId && new Date(l.createdAt).getTime() > dayAgo,
+        );
+        if (!requests.some((l) => l.actorUserId !== admin.userId)) {
+          if (!requests.some((l) => l.actorUserId === admin.userId)) {
+            await adminStore.createAuditLog({
+              actorUserId: admin.userId,
+              actorEmail: admin.email,
+              action: 'REFUND_OVERRIDE_REQUESTED',
+              target: order.orderId,
+              detail: { domainName: order.domainName, reason: body.reason },
+            });
+          }
+          throw new ProblemError(
+            409,
+            'SECOND_ADMIN_APPROVAL_REQUIRED',
+            `Refund of delivered domain ${order.domainName} is requested. A different admin must approve it (refund with override) within 24 hours.`,
+          );
+        }
+      }
     }
     if (!order.stripePaymentIntentId || !paymentService?.isConfigured()) {
       throw new ProblemError(409, 'REFUND_UNAVAILABLE', 'This order has no Stripe payment to refund');
@@ -2650,9 +2883,9 @@ export function buildApp(
     await adminStore.createAuditLog({
       actorUserId: admin.userId,
       actorEmail: admin.email,
-      action: 'ORDER_REFUNDED',
+      action: delivered ? 'ORDER_REFUNDED_OVERRIDE' : 'ORDER_REFUNDED',
       target: order.orderId,
-      detail: { domainName: order.domainName, amountMinor: order.totalMinor, currency: order.currency, reason: body.reason },
+      detail: { domainName: order.domainName, amountMinor: order.totalMinor, currency: order.currency, reason: body.reason, delivered },
     });
     return { order: { ...order, paymentState: 'REFUNDED' as const } };
   });
@@ -2661,8 +2894,8 @@ export function buildApp(
    * Compare what the registrar holds and what Stripe charged with our records.
    * Anything listed here is money or a domain that has slipped between systems.
    */
-  app.get('/v1/admin/reconciliation', async (req) => {
-    await requireAdmin(req);
+  /** Cross-checks orders, Stripe and the registrar. Shared by the admin page and the background risk sweep. */
+  async function collectReconciliationIssues() {
     if (!adminStore) throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
     const [orders, domains] = await Promise.all([adminStore.listAllOrders(5000), adminStore.listAllDomains(5000)]);
     let registrarDomains: Array<{ domainName: string; expiresAt?: string; status?: string }> | null = null;
@@ -2685,6 +2918,30 @@ export function buildApp(
       if (o.paymentState === 'AUTHORIZED' && o.fulfillmentState === 'CONFIRMED' && new Date(o.createdAt).getTime() < weekAgo) {
         issues.push({ kind: 'DELIVERED_NOT_CHARGED', severity: 'high', subject: o.domainName, orderId: o.orderId,
           detail: 'Domain was delivered but the payment hold was never captured (it may have expired).' });
+      }
+      // Card holds lapse after ~7 days: an order still only authorized after 5 days risks never being paid.
+      const ageDays = (Date.now() - new Date(o.createdAt).getTime()) / 86_400_000;
+      if (o.paymentState === 'AUTHORIZED' && o.fulfillmentState !== 'CONFIRMED' && o.fulfillmentState !== 'FAILED' && ageDays > 5) {
+        issues.push({ kind: 'AUTH_HOLD_EXPIRING', severity: 'high', subject: o.domainName, orderId: o.orderId,
+          detail: `Payment is only on hold (${Math.floor(ageDays)} days old); card holds expire after about 7 days. Check the order with Verify, then capture or cancel it.` });
+      }
+    }
+
+    // Refunds we recorded must exist at Stripe (a crash between the two steps would leave a gap).
+    if (paymentService?.isConfigured()) {
+      const since = Date.now() - 60 * 24 * 60 * 60 * 1000;
+      const refundedByPayment = new Map<string, number>();
+      for (const o of orders) {
+        if (o.paymentState !== 'REFUNDED' || !o.stripePaymentIntentId || new Date(o.updatedAt ?? o.createdAt).getTime() < since) continue;
+        refundedByPayment.set(o.stripePaymentIntentId, (refundedByPayment.get(o.stripePaymentIntentId) ?? 0) + o.totalMinor + (o.taxMinor ?? 0));
+      }
+      for (const [pi, expected] of [...refundedByPayment].slice(0, 50)) {
+        const live = await paymentService.paymentSummary(pi).catch(() => null);
+        if (live && live.amountRefundedMinor < expected) {
+          const o = orders.find((x) => x.stripePaymentIntentId === pi && x.paymentState === 'REFUNDED')!;
+          issues.push({ kind: 'REFUND_NOT_AT_STRIPE', severity: 'high', subject: o.domainName, orderId: o.orderId,
+            detail: `Marked refunded, but Stripe has refunded ${(live.amountRefundedMinor / 100).toFixed(2)} of ${(expected / 100).toFixed(2)} ${o.currency}. Use "Complete refund at Stripe".` });
+        }
       }
     }
 
@@ -2716,7 +2973,44 @@ export function buildApp(
       registrarError,
       issues,
     };
+  }
+
+  app.get('/v1/admin/reconciliation', async (req) => {
+    await requireAdmin(req);
+    return collectReconciliationIssues();
   });
+
+  /**
+   * Proactive risk sweep: re-runs reconciliation on a timer and emails the admin about each new
+   * high-severity issue once (charged-not-delivered, refunds missing at Stripe, expiring card holds…).
+   */
+  const riskSweep = opts.riskSweep;
+  if (riskSweep && adminStore && emailService) {
+    const alerted = new Set<string>();
+    const sweep = async () => {
+      try {
+        const { issues } = await collectReconciliationIssues();
+        const fresh = issues.filter((i) => i.severity === 'high' && !alerted.has(`${i.kind}:${i.orderId ?? i.domainId ?? i.subject}`));
+        if (fresh.length === 0) return;
+        for (const i of fresh) alerted.add(`${i.kind}:${i.orderId ?? i.domainId ?? i.subject}`);
+        await emailService.sendSystemAlert({
+          to: riskSweep.alertEmail,
+          subject: `Zoiko Domains: ${fresh.length} new issue${fresh.length === 1 ? '' : 's'} need attention`,
+          detail: fresh.map((i) => `• [${i.kind}] ${i.subject}: ${i.detail}`).join('\n') + '\n\nOpen Admin → Reconciliation to act.',
+        });
+      } catch (err) {
+        app.log.error({ err }, 'risk sweep failed');
+      }
+    };
+    let timer: NodeJS.Timeout | undefined;
+    app.addHook('onReady', async () => {
+      timer = setInterval(() => void sweep(), riskSweep.intervalMs);
+      timer.unref();
+    });
+    app.addHook('onClose', async () => {
+      if (timer) clearInterval(timer);
+    });
+  }
 
   app.get('/v1/admin/customers', async (req) => {
     await requireAdmin(req);

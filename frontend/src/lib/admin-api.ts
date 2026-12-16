@@ -166,17 +166,18 @@ export async function fetchAdminOrders(): Promise<OrderDto[]> {
   return data.orders;
 }
 
-export async function refundAdminOrder(orderId: string, reason: string): Promise<OrderDto> {
+/** `override` is required to refund a domain the customer actually received (logged as such). */
+export async function refundAdminOrder(orderId: string, reason: string, override = false): Promise<OrderDto> {
   const data = await adminFetch<{ order: OrderDto }>(
     `/admin/orders/${encodeURIComponent(orderId)}/refund`,
-    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reason }) },
+    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reason, ...(override ? { override: true } : {}) }) },
     'Unable to refund order',
   );
   return data.order;
 }
 
 export interface ReconciliationIssue {
-  kind: 'CHARGED_NOT_DELIVERED' | 'DELIVERED_NOT_CHARGED' | 'AT_REGISTRAR_NOT_IN_APP' | 'IN_APP_NOT_AT_REGISTRAR' | 'EXPIRY_MISMATCH';
+  kind: 'CHARGED_NOT_DELIVERED' | 'DELIVERED_NOT_CHARGED' | 'REFUND_NOT_AT_STRIPE' | 'AUTH_HOLD_EXPIRING' | 'AT_REGISTRAR_NOT_IN_APP' | 'IN_APP_NOT_AT_REGISTRAR' | 'EXPIRY_MISMATCH';
   severity: 'high' | 'medium';
   subject: string;
   detail: string;
@@ -506,4 +507,43 @@ export async function disableAdminCustomerTwoFactor(
     'Unable to turn off 2FA for customer',
   );
   return data.customer;
+}
+
+/** Live cross-check of one transfer: our records vs the registrar vs Stripe. */
+export interface TransferVerification {
+  verdict: 'CONSISTENT' | 'IN_PROGRESS' | 'MISMATCH' | 'INCOMPLETE';
+  summary: string;
+  checks: Array<{ id: string; label: string; result: 'PASS' | 'FAIL' | 'WARN' | 'UNKNOWN'; detail: string }>;
+  actions: Array<'COMPLETE_REFUND' | 'RECHECK'>;
+  checkedAt: string;
+  consent: Array<{ userEmail: string; termsVersion: string; ipAddress: string | null; userAgent: string | null; acceptedAt: string }>;
+  sources: {
+    ours: { operationState: string | null; paymentState: string; fulfillmentState: string; domainInAccount: boolean };
+    registrar: { status: string; rawStatus: string | null; expiresAt: string | null } | null;
+    stripe: { status: string; currency: string; amountAuthorizedMinor: number; amountCapturedMinor: number; amountRefundedMinor: number } | null;
+  };
+}
+
+export function verifyAdminTransfer(orderId: string): Promise<TransferVerification> {
+  return adminFetch<TransferVerification>(`/admin/transfers/${encodeURIComponent(orderId)}/verify`, {}, 'Unable to verify transfer');
+}
+
+/** Finish a refund recorded in our system that never reached Stripe (safe: cannot refund twice). */
+export function completeAdminRefund(orderId: string): Promise<{ ok: boolean; amountMinor: number }> {
+  return adminFetch(
+    `/admin/orders/${encodeURIComponent(orderId)}/complete-refund`,
+    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
+    'Unable to complete the refund',
+  );
+}
+
+/** Download the dispute evidence pack (JSON) for an order. Logged in the audit trail. */
+export async function downloadAdminEvidence(orderId: string, domainName: string): Promise<void> {
+  const pack = await adminFetch<unknown>(`/admin/orders/${encodeURIComponent(orderId)}/evidence`, {}, 'Unable to build evidence');
+  const url = URL.createObjectURL(new Blob([JSON.stringify(pack, null, 2)], { type: 'application/json' }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `evidence-${domainName}-${orderId.slice(0, 8)}.json`;
+  a.click();
+  URL.revokeObjectURL(url);
 }
