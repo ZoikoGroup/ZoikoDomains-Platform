@@ -112,3 +112,26 @@ describe('nameservers and provider sync', () => {
     expect(await dns.pullLiveZone(user.tenantId, domain!.domainId)).toBe(false); // already in sync
   });
 });
+
+describe('Verify delegation check', () => {
+  it('treats the registrar nameservers as Zoiko DNS even when branded defaults are configured', async () => {
+    const prev = process.env.DEFAULT_NAMESERVERS;
+    process.env.DEFAULT_NAMESERVERS = 'ns1.zoikodomains.com,ns2.zoikodomains.com';
+    try {
+      const { dns, actor, domainId } = await setup();
+      dns.setVerifyTools({
+        liveNameservers: async () => ['ns1.openprovider.nl', 'ns2.openprovider.be', 'ns3.openprovider.eu'],
+        lookup: async () => {
+          throw Object.assign(new Error('none'), { code: 'ENODATA' });
+        },
+      });
+      const res = await dns.verifyDnsRecords(actor, domainId);
+      expect(res.delegationProblem).toBeNull();
+      dns.setVerifyTools({ liveNameservers: async () => ['ns1.cloudflare.com', 'ns2.cloudflare.com'] });
+      expect((await dns.verifyDnsRecords(actor, domainId)).delegationProblem).toContain('other nameservers');
+    } finally {
+      if (prev === undefined) delete process.env.DEFAULT_NAMESERVERS;
+      else process.env.DEFAULT_NAMESERVERS = prev;
+    }
+  });
+});

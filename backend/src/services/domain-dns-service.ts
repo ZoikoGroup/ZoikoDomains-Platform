@@ -23,7 +23,7 @@ import type { EmailService } from './email-service.js';
 import { ProblemError } from './errors.js';
 import { dnsRecordProblem } from '../domain/dns-validation.js';
 import { isPrivacyAllowed, privacyUnavailableReason, tldOf } from '../domain/addons.js';
-import { brandedDefaultNameservers, defaultNameservers, isDefaultNameservers, presentNameservers, usesZoikoDns } from '../domain/nameservers.js';
+import { brandedDefaultNameservers, defaultNameservers, isDefaultNameservers, presentNameservers, usesZoikoDns, OPENPROVIDER_NAMESERVERS } from '../domain/nameservers.js';
 import { recordsMissingOn, scanDomainDns, type DnsScanner } from '../domain/dns-scan.js';
 import { verifyRecords, type HostExists, type LiveLookup } from '../domain/dns-verify.js';
 import type { DnsMovePreviewDto, DnsMoveResultDto, DnsVerifyResultDto, MoveDnsToZoikoInput } from '@zoiko/shared';
@@ -363,7 +363,8 @@ export class DomainDnsService {
       }
       return null; // could not tell: check the records themselves
     }
-    const ours = new Set(defaultNameservers());
+    // Ours = the configured default set (e.g. branded) or the registrar's nameservers that host our zones.
+    const ours = new Set([...defaultNameservers(), ...OPENPROVIDER_NAMESERVERS]);
     if (live.length && !live.some((n) => ours.has(n))) {
       return `The internet still sees other nameservers for ${domain.nameALabel} (${live.join(', ')}), so records saved here are not used yet. A nameserver change can take up to 48 hours to spread.`;
     }
