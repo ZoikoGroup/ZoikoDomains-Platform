@@ -293,7 +293,7 @@ describe('Global Email Estate (Phases 1-7)', () => {
     });
     expect(ticketRes.statusCode).toBe(201);
     const ticketBody = ticketRes.json() as { ticket: { reference: string } };
-    expect(ticketBody.ticket.reference).toMatch(/^ZD-SUP-/);
+    expect(ticketBody.ticket.reference).toMatch(/^#[^-]+-\d+$/);
 
     await new Promise((r) => setTimeout(r, 20));
     expect(transport.sent.some((m) => m.subject.includes(ticketBody.ticket.reference))).toBe(true);

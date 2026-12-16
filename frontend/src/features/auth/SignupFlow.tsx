@@ -110,7 +110,7 @@ export function SignupFlow() {
   const otpRefs = useRef<Array<HTMLInputElement | null>>([]);
 
   // Step 5 state (2FA)
-  const [twoFactorMethod, setTwoFactorMethod] = useState<'authenticator' | 'sms'>('authenticator');
+  const [twoFactorMethod, setTwoFactorMethod] = useState<'authenticator' | 'email'>('authenticator');
 
   useEffect(() => {
     if (typeof window === 'undefined') return;

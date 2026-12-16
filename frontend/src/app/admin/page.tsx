@@ -22,10 +22,12 @@ import { IntroOffersPanel } from '@/features/admin/IntroOffersPanel';
 import { MailPlansPanel } from '@/features/admin/MailPlansPanel';
 import { AbuseReportsPanel } from '@/features/admin/AbuseReportsPanel';
 import { MonitoringPanel } from '@/features/admin/MonitoringPanel';
+import { SupportTicketsPanel } from '@/features/admin/SupportTicketsPanel';
 import { TransfersPanel } from '@/features/admin/TransfersPanel';
 import {
   createAdminCoupon,
   deleteAdminTicker,
+  disableAdminCustomerTwoFactor,
   fetchAdminAuditLogs,
   fetchAdminCoupons,
   fetchAdminCustomers,
@@ -46,7 +48,7 @@ import {
 } from '@/lib/admin-api';
 import type { ManagedDomainDto } from '@/lib/domain-api';
 
-type AdminTab = 'pricing' | 'coupons' | 'intro' | 'mail-plans' | 'abuse' | 'ticker' | 'reports' | 'overview' | 'orders' | 'reconciliation' | 'directory' | 'audit' | 'monitoring' | 'transfers';
+type AdminTab = 'pricing' | 'coupons' | 'intro' | 'mail-plans' | 'tickets' | 'abuse' | 'ticker' | 'reports' | 'overview' | 'orders' | 'reconciliation' | 'directory' | 'audit' | 'monitoring' | 'transfers';
 
 function previewRetailMinor(
   wholesaleMinor: number,
@@ -238,12 +240,12 @@ function AdminConsoleContent() {
   }, [syncDrafts]);
 
   useEffect(() => {
-    if (user.role === 'admin' && user.twoFactorEnabled && user.totpConfigured) {
+    if (user.role === 'admin') {
       void loadAll();
     } else {
       setLoading(false);
     }
-  }, [user.role, user.twoFactorEnabled, user.totpConfigured, loadAll]);
+  }, [user.role, loadAll]);
 
   const filteredCustomers = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -263,36 +265,6 @@ function AdminConsoleContent() {
       (d) => d.nameALabel.toLowerCase().includes(q) || d.tenantId.toLowerCase().includes(q),
     );
   }, [domains, searchQuery]);
-
-  if (user.role !== 'admin') {
-    return (
-      <div className="mx-auto max-w-2xl rounded-[10px] border border-[#e5e5e5] bg-white p-8 text-center">
-        <ShieldAlert className="mx-auto h-10 w-10 text-[#b91c1c]" />
-        <h1 className="mt-3 text-[20px] font-semibold text-[#171717]">Administrator access required</h1>
-        <p className="mt-2 text-[14px] text-[#525252]">
-          Your account does not have administrator permissions for this workspace.
-        </p>
-      </div>
-    );
-  }
-
-  if (!user.twoFactorEnabled || !user.totpConfigured) {
-    return (
-      <div className="mx-auto max-w-2xl rounded-[10px] border border-[#fde68a] bg-[#fffbeb] p-8 text-center">
-        <ShieldAlert className="mx-auto h-10 w-10 text-[#b45309]" />
-        <h1 className="mt-3 text-[20px] font-semibold text-[#171717]">Two-factor authentication required</h1>
-        <p className="mt-2 text-[14px] text-[#525252]">
-          Administrator access needs an authenticator app paired with your account.
-        </p>
-        <a
-          href="/account"
-          className="mt-4 inline-block rounded-[8px] bg-[#171717] px-4 py-2 text-[13px] font-medium text-white hover:bg-[#262626]"
-        >
-          Set up an authenticator app
-        </a>
-      </div>
-    );
-  }
 
   async function handleSaveRule(tld: string) {
     const d = drafts[tld];
@@ -453,6 +425,7 @@ function AdminConsoleContent() {
     { id: 'coupons', label: 'Coupons' },
     { id: 'intro', label: 'Intro Offers' },
     { id: 'mail-plans', label: 'Email Plans' },
+    { id: 'tickets', label: 'Support Tickets' },
     { id: 'abuse', label: 'Abuse Reports' },
     { id: 'ticker', label: 'Site Ticker' },
     { id: 'reports', label: 'Reports' },
@@ -464,6 +437,18 @@ function AdminConsoleContent() {
     { id: 'audit', label: 'Audit Log' },
     { id: 'monitoring', label: 'Monitoring & Alerts' },
   ];
+
+  if (user.role !== 'admin') {
+    return (
+      <div className="mx-auto max-w-2xl rounded-[10px] border border-[#e5e5e5] bg-white p-8 text-center">
+        <ShieldAlert className="mx-auto h-10 w-10 text-[#b91c1c]" />
+        <h1 className="mt-3 text-[20px] font-semibold text-[#171717]">Administrator access required</h1>
+        <p className="mt-2 text-[14px] text-[#525252]">
+          Your account does not have administrator permissions for this workspace.
+        </p>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6">
@@ -1353,14 +1338,37 @@ function AdminConsoleContent() {
               </h2>
               <ul className="mt-3 divide-y divide-[#f0f0f0] text-[13.5px]">
                 {filteredCustomers.map((c) => (
-                  <li key={c.userId} className="flex items-center justify-between py-2.5">
+                  <li key={c.userId} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
                     <div>
                       <p className="font-medium text-[#171717]">{c.displayName}</p>
                       <p className="text-[12.5px] text-[#525252]">{c.email}</p>
                     </div>
-                    <span className="rounded-full bg-[#f4f4f5] px-2.5 py-0.5 text-[11.5px] font-medium text-[#525252]">
-                      {c.role === 'admin' ? 'Admin' : 'Customer'} · {c.twoFactorEnabled ? '2FA' : 'No 2FA'}
-                    </span>
+                    <div className="flex items-center gap-2">
+                      <span className="rounded-full bg-[#f4f4f5] px-2.5 py-0.5 text-[11.5px] font-medium text-[#525252]">
+                        {c.role === 'admin' ? 'Admin' : 'Customer'} · {c.twoFactorEnabled ? '2FA' : 'No 2FA'}
+                      </span>
+                      {c.role !== 'admin' && c.twoFactorEnabled && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            setError(null);
+                            setNotice(null);
+                            try {
+                              const updated = await disableAdminCustomerTwoFactor(c.userId);
+                              setCustomers((prev) =>
+                                prev.map((item) => (item.userId === updated.userId ? updated : item)),
+                              );
+                              setNotice(`Turned off 2FA for ${updated.email}.`);
+                            } catch (err) {
+                              setError(err instanceof Error ? err.message : 'Unable to turn off 2FA');
+                            }
+                          }}
+                          className="rounded-[6px] border border-[#fecaca] bg-[#fef2f2] px-2 py-1 text-[11.5px] font-medium text-[#b91c1c] transition-colors hover:bg-[#fee2e2] cursor-pointer"
+                        >
+                          Turn off 2FA
+                        </button>
+                      )}
+                    </div>
                   </li>
                 ))}
               </ul>
@@ -1424,6 +1432,7 @@ function AdminConsoleContent() {
 
       {tab === 'intro' && <IntroOffersPanel onNotice={setNotice} onError={setError} />}
       {tab === 'mail-plans' && <MailPlansPanel onNotice={setNotice} onError={setError} />}
+      {tab === 'tickets' && <SupportTicketsPanel onNotice={setNotice} onError={setError} refreshTrigger={refreshNonce} />}
       {tab === 'abuse' && <AbuseReportsPanel onNotice={setNotice} onError={setError} refreshTrigger={refreshNonce} />}
       {tab === 'transfers' && <TransfersPanel onNotice={setNotice} onError={setError} refreshTrigger={refreshNonce} />}
       {tab === 'monitoring' && <MonitoringPanel onNotice={setNotice} onError={setError} refreshTrigger={refreshNonce} />}

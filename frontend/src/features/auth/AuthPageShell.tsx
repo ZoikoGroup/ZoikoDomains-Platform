@@ -58,7 +58,7 @@ function MiniBrandLogo({ size = 'md' }: { size?: 'md' | 'sm' }) {
 
 export function AuthPageShell({ children }: AuthPageShellProps) {
   return (
-    <main className="relative flex min-h-screen w-full items-center justify-center overflow-x-hidden bg-[#050803] text-[#f4f4f0] lg:h-screen lg:overflow-hidden">
+    <main data-no-ui-zoom className="relative flex min-h-screen w-full items-center justify-center overflow-x-hidden bg-[#050803] text-[#f4f4f0] lg:h-screen lg:overflow-hidden">
       {/* Radial + conic chartreuse ambient background */}
       <div
         aria-hidden="true"

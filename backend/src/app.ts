@@ -127,7 +127,7 @@ const verifyOtpBody = z.object({
 
 const completeTwoFactorBody = z.object({
   twoFactorEnabled: z.boolean(),
-  twoFactorMethod: z.enum(['authenticator', 'sms']).optional(),
+  twoFactorMethod: z.enum(['authenticator', 'email', 'sms']).optional(),
 });
 
 const confirmResetBody = z.object({
@@ -444,14 +444,6 @@ export function buildApp(
     const user = await requireSession(req);
     if (user.role !== 'admin') {
       throw new ProblemError(403, 'ADMIN_REQUIRED', 'Administrator access is required');
-    }
-    // A paired authenticator is required, not just the flag: the flag alone is not a second factor.
-    if (!user.twoFactorEnabled || !user.totpConfigured) {
-      throw new ProblemError(
-        403,
-        'ADMIN_2FA_REQUIRED',
-        'Two-factor authentication must be enabled for administrator access',
-      );
     }
     return user;
   }
@@ -1063,11 +1055,34 @@ export function buildApp(
     return { deliveries };
   });
 
+  app.delete<{ Params: { deliveryId: string } }>('/v1/account/email-history/:deliveryId', async (req) => {
+    const user = await requireSession(req);
+    if (!adminStore) {
+      throw new ProblemError(503, 'STORE_UNAVAILABLE', 'Email history store is unavailable');
+    }
+    const deliveryId = uuidParamSchema.parse(req.params.deliveryId);
+    const deleted = await adminStore.deleteEmailDelivery(user.userId, deliveryId);
+    if (!deleted) {
+      throw new ProblemError(404, 'DELIVERY_NOT_FOUND', 'Email history item not found');
+    }
+    return { deleted: true };
+  });
+
+  app.delete('/v1/account/email-history', async (req) => {
+    const user = await requireSession(req);
+    if (!adminStore) {
+      throw new ProblemError(503, 'STORE_UNAVAILABLE', 'Email history store is unavailable');
+    }
+    const cleared = await adminStore.clearEmailDeliveries(user.userId);
+    return { cleared };
+  });
+
   app.post('/v1/support/chat', async (req) => {
     const body = z
       .object({
         message: z.string().trim().min(1, 'Enter a message').max(1000),
         currentPath: z.string().max(200).optional(),
+        language: z.enum(['auto', 'en', 'hi', 'es', 'fr', 'ar', 'de', 'pt']).optional(),
         history: z
           .array(
             z.object({
@@ -1096,28 +1111,31 @@ export function buildApp(
     let introOffers: Parameters<typeof buildChatbotReply>[0]['introOffers'];
     let authenticated = false;
     let tenantIdForChat: string | undefined;
+    let userIdForChat: string | undefined;
     const token = readCookie(req, SESSION_COOKIE);
+    const introOffersPromise = adminStore
+      ? adminStore.listIntroOffers().catch(() => undefined)
+      : Promise.resolve(undefined);
+
     if (token) {
       try {
         const user = await authService.getSessionUser(token);
         if (user) {
           authenticated = true;
           tenantIdForChat = user.tenantId;
-          [domains, orders] = await Promise.all([
+          userIdForChat = user.userId;
+          [domains, orders, introOffers] = await Promise.all([
             service.listDomains(user.userId),
             service.listOrders(user.userId),
+            introOffersPromise,
           ]);
         }
       } catch {
         // Public visitors or expired cookies still receive full guidance.
       }
     }
-    if (adminStore) {
-      try {
-        introOffers = await adminStore.listIntroOffers();
-      } catch {
-        // Ignore if store unavailable
-      }
+    if (!introOffers) {
+      introOffers = await introOffersPromise;
     }
 
     // Live domain availability check when user asks about a specific domain or follows up with ".tld"
@@ -1236,6 +1254,7 @@ export function buildApp(
       message: body.message,
       currentPath: body.currentPath,
       authenticated,
+      language: body.language,
       domains,
       orders,
       introOffers,
@@ -1245,14 +1264,78 @@ export function buildApp(
       history: body.history,
     });
 
-    return enhanceChatbotReplyWithLlm({
+    const finalResponse = await enhanceChatbotReplyWithLlm({
       message: body.message,
       baseResponse,
       authenticated,
+      currentPath: body.currentPath,
+      language: body.language,
       domains,
       orders,
       history: body.history,
     });
+
+    const userMsgId = `u-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const assistantMsgId = `b-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    if (userIdForChat && opts.store) {
+      void opts.store
+        .appendChatbotMessages(userIdForChat, [
+          { id: userMsgId, role: 'user', text: body.message },
+          {
+            id: assistantMsgId,
+            role: 'assistant',
+            text: finalResponse.reply,
+            ...(finalResponse.action ? { action: finalResponse.action } : {}),
+          },
+        ])
+        .catch(() => undefined);
+    }
+
+    return {
+      ...finalResponse,
+      messageId: assistantMsgId,
+    };
+  });
+
+  app.get('/v1/support/chat/history', async (req) => {
+    const token = readCookie(req, SESSION_COOKIE);
+    if (!token || !opts.store) {
+      return { authenticated: false, messages: [], alerts: [] };
+    }
+    try {
+      const user = await authService.getSessionUser(token);
+      if (!user) return { authenticated: false, messages: [], alerts: [] };
+      const [messages, domains] = await Promise.all([
+        opts.store.listChatbotMessages(user.userId, 30),
+        service.listDomains(user.userId),
+      ]);
+      const now = Date.now();
+      const soonCutoff = now + 30 * 24 * 60 * 60 * 1000;
+      const alerts = domains
+        .filter((d) => d.expiresAt && new Date(d.expiresAt).getTime() > now && new Date(d.expiresAt).getTime() <= soonCutoff)
+        .slice(0, 3)
+        .map((d) => {
+          const days = Math.max(1, Math.ceil((new Date(d.expiresAt!).getTime() - now) / (24 * 60 * 60 * 1000)));
+          return `${d.nameULabel} expires in ${days} day${days === 1 ? '' : 's'}`;
+        });
+      return { authenticated: true, messages, alerts };
+    } catch {
+      return { authenticated: false, messages: [], alerts: [] };
+    }
+  });
+
+  app.delete('/v1/support/chat/history', async (req) => {
+    const token = readCookie(req, SESSION_COOKIE);
+    if (!token || !opts.store) return { ok: true };
+    try {
+      const user = await authService.getSessionUser(token);
+      if (user) {
+        await opts.store.clearChatbotMessages(user.userId);
+      }
+    } catch {
+      // Ignore
+    }
+    return { ok: true };
   });
 
   app.post('/v1/support/chat/feedback', async (req) => {
@@ -1262,6 +1345,21 @@ export function buildApp(
         helpful: z.boolean(),
       })
       .parse(req.body);
+    const token = readCookie(req, SESSION_COOKIE);
+    if (token && opts.store) {
+      try {
+        const user = await authService.getSessionUser(token);
+        if (user) {
+          await opts.store.updateChatbotFeedback(
+            user.userId,
+            body.messageId,
+            body.helpful ? 'up' : 'down',
+          );
+        }
+      } catch {
+        // Ignore
+      }
+    }
     req.log.info({ chatFeedback: body }, 'chatbot feedback recorded');
     return { ok: true };
   });
@@ -1283,7 +1381,19 @@ export function buildApp(
     } catch {
       domainManaged = false;
     }
-    const report = await adminStore.createAbuseReport({ ...input, domainManaged, reporterIp: req.ip ?? null });
+    // Signed-in customers get their own numbering (#<customer id>-N); anonymous reports are #ABU-N.
+    let reporterCustomerId: string | null = null;
+    try {
+      reporterCustomerId = (await authService.getSessionUser(readCookie(req, SESSION_COOKIE)))?.customerId ?? null;
+    } catch {
+      reporterCustomerId = null;
+    }
+    const report = await adminStore.createAbuseReport({
+      ...input,
+      domainManaged,
+      reporterIp: req.ip ?? null,
+      customerId: reporterCustomerId,
+    });
     void emailService
       ?.sendAbuseReportAcknowledgement({
         to: report.reporterEmail,
@@ -1318,6 +1428,15 @@ export function buildApp(
     }
     const tickets = await adminStore.listSupportTickets(user.userId);
     return { tickets };
+  });
+
+  app.get('/v1/support/abuse-reports', async (req) => {
+    const user = await requireSession(req);
+    if (!adminStore) {
+      return { reports: [] };
+    }
+    const reports = await adminStore.listAbuseReportsByReporterEmail(user.email, 100);
+    return { reports };
   });
 
   app.post('/v1/support/tickets', async (req, reply) => {
@@ -2607,6 +2726,23 @@ export function buildApp(
     return { customers: await adminStore.listAllCustomers(100) };
   });
 
+  app.post<{ Params: { userId: string } }>('/v1/admin/customers/:userId/2fa/disable', async (req) => {
+    const admin = await requireAdmin(req);
+    if (!adminStore) {
+      throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
+    }
+    const userId = uuidParamSchema.parse(req.params.userId);
+    const customer = await authService.adminDisableCustomerTwoFactor(userId);
+    await adminStore.createAuditLog({
+      actorUserId: admin.userId,
+      actorEmail: admin.email,
+      action: 'ADMIN_CUSTOMER_2FA_DISABLED',
+      target: customer.email,
+      detail: { userId: customer.userId },
+    });
+    return { customer };
+  });
+
   app.get('/v1/admin/domains', async (req) => {
     await requireAdmin(req);
     if (!adminStore) {
@@ -2733,7 +2869,7 @@ export function buildApp(
         note: z.string().trim().max(1000).optional(),
       })
       .parse(req.body);
-    const updated = await adminStore.updateSupportTicketStatus(ticketId, body.status);
+    const updated = await adminStore.updateSupportTicketStatus(ticketId, body.status, body.note);
     if (!updated) {
       throw new ProblemError(404, 'TICKET_NOT_FOUND', 'Support ticket not found');
     }

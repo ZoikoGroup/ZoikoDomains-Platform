@@ -198,14 +198,13 @@ describe('Admin RBAC, Security & Dynamic Commission Pricing', () => {
     });
     expect(custPatch.statusCode).toBe(403);
 
-    // Admin without 2FA is blocked
+    // Admin without 2FA is allowed (2FA is optional)
     const no2faRes = await app.inject({
       method: 'GET',
       url: '/v1/admin/pricing',
       headers: { cookie: adminNo2fa.cookie },
     });
-    expect(no2faRes.statusCode).toBe(403);
-    expect(no2faRes.json().title).toBe('ADMIN_2FA_REQUIRED');
+    expect(no2faRes.statusCode).toBe(200);
 
     // SQLi / invalid TLD rejected by strict Zod regex
     const sqliRes = await app.inject({
@@ -254,12 +253,11 @@ describe('Admin RBAC, Security & Dynamic Commission Pricing', () => {
     expect(okAdminLogin.json().requiresTwoFactor).toBe(true);
     expect(okAdminLogin.headers['set-cookie']).toBeUndefined();
 
-    // An admin with only the 2FA flag (no authenticator) cannot use admin APIs
+    // An admin with only the 2FA flag (no authenticator) can still use admin APIs
     const flagOnly = await createVerifiedUser(app, 'admin-flagonly@zoiko.test', true);
     await store.updateUser(flagOnly.userId, { role: 'admin' });
     const flagOnlyRes = await app.inject({ method: 'GET', url: '/v1/admin/overview', headers: { cookie: flagOnly.cookie } });
-    expect(flagOnlyRes.statusCode).toBe(403);
-    expect(flagOnlyRes.json().title).toBe('ADMIN_2FA_REQUIRED');
+    expect(flagOnlyRes.statusCode).toBe(200);
   });
 
   it('recalculates retail automatically when wholesale changes ($10 -> $11 at 30%) and splits Stripe retail vs registrar wholesale', async () => {

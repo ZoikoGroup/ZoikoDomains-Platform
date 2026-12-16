@@ -138,7 +138,7 @@ export function LoginForm() {
           <div className="space-y-3.5">
             <div className="rounded-[6px] border border-[#d7dbe0] bg-[#f7f8f9] px-3 py-2.5 text-[12.5px] text-[#5a6474]">
               Two-factor authentication is enabled on <span className="font-medium text-[#17203a]">{email}</span>.
-              Enter the 6-digit code from your authenticator app.
+              Enter the 6-digit code from your authenticator app or email.
             </div>
             <Input
               label="Authenticator Code"

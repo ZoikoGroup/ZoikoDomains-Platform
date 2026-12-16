@@ -86,7 +86,7 @@ describe('public abuse reports', () => {
     const { store, transport, app } = setup();
     const res = await app.inject({ method: 'POST', url: '/v1/abuse-reports', payload: valid });
     expect(res.statusCode).toBe(201);
-    expect(res.json().reference).toMatch(/^ZD-ABU-[A-Z0-9]{8}$/);
+    expect(res.json().reference).toBe('#ABU-1');
     const [report] = await store.listAbuseReports();
     expect(report).toMatchObject({ domainName: 'phish-bank.com', status: 'OPEN', domainManaged: false });
     await flush();

@@ -1,26 +1,46 @@
 'use client';
 
+import { PageBackButton } from '@/components/ui/PageBackButton';
 import React, { Suspense, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
   Activity,
+  ChevronLeft,
   AlertCircle,
   Headphones,
-  Inbox,
-  LifeBuoy,
-  MessageSquarePlus,
+  Lock,
   ShieldAlert,
+  ShieldCheck,
 } from 'lucide-react';
-import { CreateSupportTicketSchema, type SupportTicketDto } from '@zoiko/shared';
+import {
+  CreateSupportTicketSchema,
+  type AbuseReportDto,
+  type SupportTicketDto,
+  type TicketTimelineEventDto,
+} from '@zoiko/shared';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { Loader } from '@/components/ui/Loader';
 import { AbuseReportForm } from '@/features/abuse/AbuseReportForm';
 import { PortalShell, usePortal } from '@/features/portal/PortalShell';
-import { createSupportTicket, listSupportTickets } from '@/lib/domain-api';
+import { createSupportTicket, listMyAbuseReports, listSupportTickets } from '@/lib/domain-api';
 
 type SupportTab = 'center' | 'contact' | 'requests' | 'abuse';
+
+interface SupportRequestItem {
+  id: string;
+  kind: 'support' | 'abuse';
+  reference: string;
+  title: string;
+  body: string;
+  category: string;
+  domainName: string | null;
+  status: string;
+  adminNote: string | null;
+  createdAt: string;
+  timeline: TicketTimelineEventDto[];
+}
 
 function parseSupportTab(value: string | null): SupportTab {
   if (value === 'contact' || value === 'requests' || value === 'abuse') return value;
@@ -35,6 +55,8 @@ function SupportContent() {
   const { user, notify, refreshNotifications } = usePortal();
 
   const [tickets, setTickets] = useState<SupportTicketDto[]>([]);
+  const [abuseReports, setAbuseReports] = useState<AbuseReportDto[]>([]);
+  const [selectedRequest, setSelectedRequest] = useState<SupportRequestItem | null>(null);
   const [ticketsLoading, setTicketsLoading] = useState(true);
 
   // Contact Support form state
@@ -48,7 +70,12 @@ function SupportContent() {
   async function loadTickets() {
     setTicketsLoading(true);
     try {
-      setTickets(await listSupportTickets());
+      const [ticketRows, abuseRows] = await Promise.all([
+        listSupportTickets(),
+        listMyAbuseReports().catch(() => [] as AbuseReportDto[]),
+      ]);
+      setTickets(ticketRows);
+      setAbuseReports(abuseRows);
     } catch {
       // Keep UI responsive
     } finally {
@@ -60,8 +87,23 @@ function SupportContent() {
     void loadTickets();
   }, []);
 
+  useEffect(() => {
+    if (!selectedRequest) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSelectedRequest(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [selectedRequest]);
+
+  // Leaving the tab (tabs or sidebar links) closes any open ticket log.
+  useEffect(() => {
+    setSelectedRequest(null);
+  }, [activeTab]);
+
   function selectTab(tab: SupportTab) {
-    router.replace(tab === 'center' ? '/support' : `/support?tab=${tab}`, { scroll: false });
+    setSelectedRequest(null);
+    router.push(tab === 'center' ? '/support' : `/support?tab=${tab}`, { scroll: false });
   }
 
   async function handleSubmitTicket(e: React.FormEvent, overrideCategory?: 'abuse') {
@@ -109,50 +151,163 @@ function SupportContent() {
   }
 
   return (
-    <div className="space-y-5">
+    <div className="mx-auto w-full max-w-[1100px] space-y-5 px-6 py-8">
+      {!selectedRequest && (
       <div>
-        <h1 className="text-[20px] font-semibold tracking-[-0.015em] text-[#171717]">
-          Help &amp; Support
-        </h1>
-        <p className="mt-0.5 text-[13px] text-[#525252]">
+        <h1 className="flex items-center gap-2 text-[26px] font-semibold tracking-[-0.02em] text-[#171717]"><PageBackButton />Help &amp; Support</h1>
+        <p className="mt-1 text-[14px] text-[#525252]">
           Get help with domain registrations, renewals, account security, or submit a support or abuse report.
         </p>
       </div>
+      )}
 
       {/* Sub-navigation Tabs */}
-      <nav aria-label="Support sections" className="border-b border-[#e5e5e5]">
-        <div className="-mb-px flex flex-wrap gap-2">
-          {[
-            { id: 'center' as const, label: 'Help Center', icon: LifeBuoy },
-            { id: 'contact' as const, label: 'Contact Support', icon: MessageSquarePlus },
-            { id: 'requests' as const, label: `My Support Requests (${tickets.length})`, icon: Inbox },
-            { id: 'abuse' as const, label: 'Report Abuse', icon: ShieldAlert },
-          ].map((tab) => {
-            const Icon = tab.icon;
-            const isActive = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                role="tab"
-                aria-selected={isActive}
-                onClick={() => selectTab(tab.id)}
-                className={`inline-flex items-center gap-2 border-b-2 px-3 py-2.5 text-[13.5px] font-medium transition-colors cursor-pointer ${
-                  isActive
-                    ? 'border-[#181a15] text-[#171717]'
-                    : 'border-transparent text-[#737373] hover:border-[#d4d4d8] hover:text-[#171717]'
-                }`}
-              >
-                <Icon
-                  className={`h-4 w-4 ${isActive ? 'text-[#4d7c0f]' : 'text-[#737373]'}`}
-                  strokeWidth={1.9}
-                />
-                <span>{tab.label}</span>
-              </button>
-            );
-          })}
-        </div>
+      {!selectedRequest && (
+      <nav className="flex flex-wrap gap-1 border-b border-[#e5e5e5]" aria-label="Support sections">
+        {[
+          { id: 'center' as const, label: 'Help Center' },
+          { id: 'contact' as const, label: 'Contact Support' },
+          { id: 'requests' as const, label: `My Support Requests (${tickets.length + abuseReports.length})` },
+          { id: 'abuse' as const, label: 'Report Abuse' },
+        ].map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            role="tab"
+            aria-selected={activeTab === tab.id}
+            onClick={() => selectTab(tab.id)}
+            className={`-mb-px border-b-2 px-3 py-2 text-[13.5px] font-medium cursor-pointer ${
+              activeTab === tab.id
+                ? 'border-[#84cc16] text-[#171717]'
+                : 'border-transparent text-[#737373] hover:text-[#171717]'
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
       </nav>
+      )}
+
+      {activeTab === 'requests' && selectedRequest && (
+        <>
+          <nav className="flex items-center gap-1 text-[13px] text-[#737373]" aria-label="Breadcrumb">
+            <Link href="/support" className="hover:text-[#171717] hover:underline">
+              Help &amp; Support
+            </Link>
+            <span>/</span>
+            <button
+              type="button"
+              onClick={() => setSelectedRequest(null)}
+              className="hover:text-[#171717] hover:underline cursor-pointer"
+            >
+              My Support Requests
+            </button>
+            <span>/</span>
+            <span className="truncate text-[#171717]">{selectedRequest.reference}</span>
+          </nav>
+
+          <div className="flex flex-wrap items-center gap-4">
+            <button
+              type="button"
+              aria-label="Back to My Support Requests"
+              onClick={() => setSelectedRequest(null)}
+              className="rounded-[8px] p-1.5 text-[#737373] hover:bg-[#f4f4f5] cursor-pointer"
+            >
+              <ChevronLeft className="h-5 w-5" />
+            </button>
+            <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-[#ecfccb] text-[18px] font-semibold uppercase text-[#3f6212]">
+              {selectedRequest.title.slice(0, 1)}
+            </span>
+            <div className="min-w-0 flex-1">
+              <h1 className="truncate text-[20px] font-semibold text-[#171717]">{selectedRequest.title}</h1>
+              <p className="font-[family-name:var(--font-mono)] text-[13px] text-[#737373]">{selectedRequest.reference}</p>
+            </div>
+            <span className="rounded-full bg-[#ecfccb] px-2.5 py-0.5 text-[12px] font-semibold capitalize text-[#3f6212]">
+              {selectedRequest.status.replace('_', ' ').toLowerCase()}
+            </span>
+          </div>
+
+          <section className="divide-y divide-[#eeeeee] rounded-[12px] border border-[#e5e5e5] bg-white px-8 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+            <div className="grid gap-4 py-6 md:grid-cols-[220px_1fr]">
+              <div>
+                <h2 className="text-[14px] font-semibold text-[#171717]">Details</h2>
+                <p className="mt-0.5 text-[13px] text-[#737373]">
+                  Submitted {new Date(selectedRequest.createdAt).toLocaleDateString()}
+                </p>
+              </div>
+              <dl className="grid grid-cols-[110px_1fr] gap-y-2 text-[13.5px]">
+                <dt className="text-[#737373]">Reference</dt>
+                <dd className="font-[family-name:var(--font-mono)] text-[#171717]">{selectedRequest.reference}</dd>
+                <dt className="text-[#737373]">Category</dt>
+                <dd className="capitalize text-[#171717]">{selectedRequest.category}</dd>
+                {selectedRequest.domainName && (
+                  <>
+                    <dt className="text-[#737373]">Domain</dt>
+                    <dd className="text-[#171717]">{selectedRequest.domainName}</dd>
+                  </>
+                )}
+                <dt className="text-[#737373]">Submitted</dt>
+                <dd className="text-[#171717]">{new Date(selectedRequest.createdAt).toLocaleString()}</dd>
+              </dl>
+            </div>
+
+            <div className="grid gap-4 py-6 md:grid-cols-[220px_1fr]">
+              <div>
+                <h2 className="text-[14px] font-semibold text-[#171717]">Message</h2>
+                <p className="mt-0.5 text-[13px] text-[#737373]">What you sent to our team.</p>
+              </div>
+              <div className="space-y-3">
+                <div className="whitespace-pre-wrap rounded-[10px] border border-[#eeeeee] bg-[#fafafa] p-3.5 text-[13.5px] leading-[21px] text-[#404040]">
+                  {selectedRequest.body}
+                </div>
+                {selectedRequest.adminNote && (
+                  <div className="rounded-[10px] border border-[#d9e8c5] bg-[#f4f9ec] px-4 py-3 text-[13.5px] text-[#22301f]">
+                    <span className="font-semibold text-[#3f6212]">Support response: </span>
+                    {selectedRequest.adminNote}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="grid gap-4 py-6 md:grid-cols-[220px_1fr]">
+              <div>
+                <h2 className="text-[14px] font-semibold text-[#171717]">Activity log</h2>
+                <p className="mt-0.5 text-[13px] text-[#737373]">Status and review history.</p>
+              </div>
+              <div className="overflow-x-auto rounded-[10px] border border-[#e5e5e5]">
+                <table className="w-full min-w-[520px] text-left text-[13.5px]">
+                  <thead>
+                    <tr className="border-b border-[#e5e5e5] bg-[#fafafa] text-[12px] uppercase text-[#737373]">
+                      <th className="px-3 py-2.5">Timestamp</th>
+                      <th className="px-3 py-2.5">Status</th>
+                      <th className="px-3 py-2.5">Action</th>
+                      <th className="px-3 py-2.5">Note</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#f0f0f0] bg-white">
+                    {selectedRequest.timeline.map((ev, idx) => (
+                      <tr key={`${ev.timestamp}-${idx}`}>
+                        <td className="px-3 py-2.5 font-[family-name:var(--font-mono)] text-[12.5px] text-[#525252]">
+                          {new Date(ev.timestamp).toLocaleString()}
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <span className="inline-flex items-center gap-1 rounded-full bg-[#ecfccb] px-2 py-0.5 text-[11.5px] font-medium text-[#4d7c0f]">
+                            <ShieldCheck className="h-3 w-3" />
+                            {ev.status.replace('_', ' ')}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2.5 font-medium text-[#171717]">{ev.label}</td>
+                        <td className="px-3 py-2.5 text-[#525252]">{ev.note || '—'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+        </>
+      )}
+
 
       {activeTab === 'center' && (
         <>
@@ -238,13 +393,13 @@ function SupportContent() {
 
           <div className="grid gap-4 sm:grid-cols-2">
             <div>
-              <label className="mb-1.5 block text-[13px] font-medium text-[#171717]">
+              <label className="mb-1 block text-[13px] font-semibold leading-[18px] text-[#171717]">
                 Category
               </label>
               <select
                 value={category}
                 onChange={(e) => setCategory(e.target.value as typeof category)}
-                className="h-10 w-full rounded-[8px] border border-[#d4d4d4] bg-white px-3 text-[13.5px] text-[#171717]"
+                className="h-9 w-full rounded-[6px] border border-[#e5e5e5] bg-white px-3 text-[13.5px] leading-[20px] text-[#171717] shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-[border-color,box-shadow] duration-150 hover:border-[#d4d4d4] focus:border-[#171717] focus:outline-none focus:ring-2 focus:ring-[#171717]/8"
               >
                 <option value="domains">Domains &amp; Registrations</option>
                 <option value="billing">Billing &amp; Invoices</option>
@@ -274,7 +429,7 @@ function SupportContent() {
           />
 
           <div>
-            <label className="mb-1.5 block text-[13px] font-medium text-[#171717]">
+            <label className="mb-1 block text-[13px] font-semibold leading-[18px] text-[#171717]">
               Description
             </label>
             <textarea
@@ -285,7 +440,7 @@ function SupportContent() {
                 setFormErrors((prev) => ({ ...prev, message: '' }));
               }}
               placeholder="Include any domain name, order ID, or steps you already tried..."
-              className="w-full rounded-[8px] border border-[#d4d4d4] bg-white p-3 text-[13.5px] text-[#171717] focus:border-[#181a15] focus:outline-none"
+              className="w-full rounded-[6px] border border-[#e5e5e5] bg-white px-3 py-2 text-[13.5px] leading-[20px] text-[#171717] placeholder:text-[#a3a3a3] shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-[border-color,box-shadow] duration-150 hover:border-[#d4d4d4] focus:border-[#171717] focus:outline-none focus:ring-2 focus:ring-[#171717]/8"
             />
             {formErrors.message && (
               <p className="mt-1 text-[12px] text-[#dc2626]">{formErrors.message}</p>
@@ -300,9 +455,11 @@ function SupportContent() {
         </form>
       )}
 
-      {activeTab === 'requests' && (
+      {activeTab === 'requests' && !selectedRequest && (
         <section className="rounded-[12px] border border-[#e5e5e5] bg-white p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#eeeeee] pb-3">
+          {!selectedRequest && (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#eeeeee] pb-3">
             <div>
               <h2 className="text-[16px] font-semibold text-[#171717]">My Support Requests</h2>
               <p className="mt-0.5 text-[12.5px] text-[#737373]">
@@ -321,7 +478,7 @@ function SupportContent() {
 
           {ticketsLoading ? (
             <Loader />
-          ) : tickets.length === 0 ? (
+          ) : tickets.length === 0 && abuseReports.length === 0 ? (
             <div className="py-10 text-center">
               <p className="text-[14px] font-medium text-[#171717]">No support requests yet.</p>
               <p className="mt-1 text-[13px] text-[#737373]">
@@ -330,34 +487,85 @@ function SupportContent() {
             </div>
           ) : (
             <div className="mt-4 divide-y divide-[#f4f4f5]">
-              {tickets.map((ticket) => (
-                <div key={ticket.ticketId} className="space-y-1.5 py-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-[family-name:var(--font-mono)] text-[12px] font-semibold text-[#4d7c0f]">
-                        {ticket.reference}
-                      </span>
-                      <span className="text-[14px] font-semibold text-[#171717]">
-                        {ticket.subject}
-                      </span>
-                    </div>
-                    <span className="rounded-full bg-[#ecfccb] px-2.5 py-0.5 text-[11.5px] font-medium text-[#4d7c0f]">
-                      {ticket.status}
-                    </span>
+              {[
+                ...tickets.map((ticket) => ({
+                  id: `sup-${ticket.ticketId}`,
+                  kind: 'support' as const,
+                  reference: ticket.reference,
+                  title: ticket.subject,
+                  body: ticket.message,
+                  category: ticket.category,
+                  domainName: ticket.domainName ?? null,
+                  status: ticket.status,
+                  adminNote: ticket.adminNote ?? null,
+                  createdAt: ticket.createdAt,
+                  timeline:
+                    ticket.timeline && ticket.timeline.length > 0
+                      ? ticket.timeline
+                      : ([{ status: 'OPEN', label: 'Ticket raised', timestamp: ticket.createdAt }] satisfies TicketTimelineEventDto[]),
+                })),
+                ...abuseReports.map((report) => ({
+                  id: `abu-${report.reportId}`,
+                  kind: 'abuse' as const,
+                  reference: report.reference,
+                  title: `Abuse report · ${report.category}`,
+                  body: report.description,
+                  category: `abuse (${report.category})`,
+                  domainName: report.domainName,
+                  status: report.status,
+                  adminNote: report.adminNote ?? null,
+                  createdAt: report.createdAt,
+                  timeline:
+                    report.timeline && report.timeline.length > 0
+                      ? report.timeline
+                      : ([{ status: 'OPEN', label: 'Report raised', timestamp: report.createdAt }] satisfies TicketTimelineEventDto[]),
+                })),
+              ]
+                .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+                .map((item) => (
+                  <div key={item.id} className="py-3">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedRequest(item)}
+                      className="w-full space-y-1.5 rounded-[8px] p-1 text-left transition-colors hover:bg-[#fafafa] cursor-pointer"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-[family-name:var(--font-mono)] text-[12px] font-semibold text-[#4d7c0f]">
+                            {item.reference}
+                          </span>
+                          <span className="text-[14px] font-semibold text-[#171717]">
+                            {item.title}
+                          </span>
+                        </div>
+                        <span className="rounded-full bg-[#ecfccb] px-2.5 py-0.5 text-[11.5px] font-medium text-[#4d7c0f]">
+                          {item.status.replace('_', ' ')}
+                        </span>
+                      </div>
+                      <p className="text-[13px] text-[#525252]">{item.body}</p>
+                      {item.adminNote && (
+                        <div className="rounded-[8px] border border-[#d9e8c5] bg-[#f4f9ec] px-3 py-2 text-[13px] text-[#22301f]">
+                          <span className="font-semibold text-[#3f6212]">Support response: </span>
+                          {item.adminNote}
+                        </div>
+                      )}
+                      <div className="flex flex-wrap items-center gap-3 text-[12px] text-[#737373]">
+                        <span className="capitalize">Category: {item.category}</span>
+                        {item.domainName && (
+                          <span className="font-[family-name:var(--font-mono)]">
+                            Domain: {item.domainName}
+                          </span>
+                        )}
+                        <span>Submitted {new Date(item.createdAt).toLocaleString()}</span>
+                        <span className="font-medium text-[#4d7c0f]">View ticket log →</span>
+                      </div>
+                    </button>
                   </div>
-                  <p className="text-[13px] text-[#525252]">{ticket.message}</p>
-                  <div className="flex flex-wrap items-center gap-3 text-[12px] text-[#737373]">
-                    <span className="capitalize">Category: {ticket.category}</span>
-                    {ticket.domainName && (
-                      <span className="font-[family-name:var(--font-mono)]">
-                        Domain: {ticket.domainName}
-                      </span>
-                    )}
-                    <span>Submitted {new Date(ticket.createdAt).toLocaleString()}</span>
-                  </div>
-                </div>
-              ))}
+                ))}
             </div>
+          )}
+
+            </>
           )}
         </section>
       )}

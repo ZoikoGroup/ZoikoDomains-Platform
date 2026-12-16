@@ -1,5 +1,6 @@
 'use client';
 
+import { PageBackButton } from '@/components/ui/PageBackButton';
 import React, { Suspense, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
@@ -67,7 +68,7 @@ function OrdersContent() {
   }, []);
 
   function selectTab(tab: BillingTab) {
-    router.replace(tab === 'orders' ? '/billing/orders' : `/billing/orders?tab=${tab}`, {
+    router.push(tab === 'orders' ? '/billing/orders' : `/billing/orders?tab=${tab}`, {
       scroll: false,
     });
   }
@@ -80,13 +81,13 @@ function OrdersContent() {
   );
 
   return (
-    <div className="space-y-5">
+    <div className="mx-auto w-full max-w-[1100px] space-y-5 px-6 py-8">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-[20px] font-semibold tracking-[-0.015em] text-[#171717]">
+          <h1 className="flex items-center gap-2 text-[26px] font-semibold tracking-[-0.02em] text-[#171717]"><PageBackButton />
             Billing &amp; orders
           </h1>
-          <p className="mt-0.5 text-[13px] text-[#525252]">
+          <p className="mt-1 text-[14px] text-[#525252]">
             View domain order history, payment methods, billing details, and released authorizations
           </p>
         </div>
@@ -100,14 +101,13 @@ function OrdersContent() {
 
       {/* Sub-navigation Tabs */}
       <nav aria-label="Billing sections" className="border-b border-[#e5e5e5]">
-        <div className="-mb-px flex flex-wrap gap-2">
+        <div className="-mb-px flex flex-wrap gap-1">
           {[
             { id: 'orders' as const, label: 'Orders & Invoices', icon: Receipt },
             { id: 'payment-methods' as const, label: 'Payment Methods', icon: CreditCard },
             { id: 'tax-details' as const, label: 'Billing & Tax Details', icon: Building2 },
             { id: 'refunds' as const, label: 'Refunds & Credits', icon: RotateCcw },
           ].map((tab) => {
-            const Icon = tab.icon;
             const isActive = activeTab === tab.id;
             return (
               <button
@@ -116,16 +116,12 @@ function OrdersContent() {
                 role="tab"
                 aria-selected={isActive}
                 onClick={() => selectTab(tab.id)}
-                className={`inline-flex items-center gap-2 border-b-2 px-3 py-2.5 text-[13.5px] font-medium transition-colors cursor-pointer ${
+                className={`border-b-2 px-3 py-2 text-[13.5px] font-medium cursor-pointer ${
                   isActive
-                    ? 'border-[#181a15] text-[#171717]'
-                    : 'border-transparent text-[#737373] hover:border-[#d4d4d8] hover:text-[#171717]'
+                    ? 'border-[#84cc16] text-[#171717]'
+                    : 'border-transparent text-[#737373] hover:text-[#171717]'
                 }`}
               >
-                <Icon
-                  className={`h-4 w-4 ${isActive ? 'text-[#4d7c0f]' : 'text-[#737373]'}`}
-                  strokeWidth={1.9}
-                />
                 <span>{tab.label}</span>
               </button>
             );

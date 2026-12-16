@@ -223,6 +223,8 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
   }, []);
 
   const refreshUser = useCallback(async () => {
+    // Called after the user changed something (2FA, profile...): never answer from the 15s session cache.
+    authAdapter.invalidateSessionCache();
     const session = await authAdapter.getSession();
     if (isValidPortalUser(session)) {
       cachedPortalUser = session;
@@ -488,6 +490,11 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
               href: '/admin?tab=reconciliation',
               label: 'Reconciliation',
               icon: <Scale className="h-[17px] w-[17px]" strokeWidth={1.75} />,
+            },
+            {
+              href: '/admin?tab=tickets',
+              label: 'Support Tickets',
+              icon: <Headphones className="h-[17px] w-[17px]" strokeWidth={1.75} />,
             },
             {
               href: '/admin?tab=abuse',

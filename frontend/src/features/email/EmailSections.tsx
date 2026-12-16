@@ -1571,7 +1571,9 @@ function BuyMailboxes({ billing, plans, onPaid, fb }: { billing: MailBillingDto;
                       type="button"
                       onClick={() => setPlanCode(p.code)}
                       className={`rounded-[10px] border p-4 text-left transition-colors ${
-                        p.code === planCode ? 'border-[#65a30d] bg-[#f7fee7] ring-1 ring-[#65a30d]' : 'border-[#e5e5e5] hover:border-[#a3a3a3]'
+                        p.code === planCode
+                          ? 'border-[#65a30d] bg-[#f7fee7] ring-1 ring-[#65a30d] dark:bg-[#1f2913]'
+                          : 'border-[#e5e5e5] hover:border-[#a3a3a3] dark:border-[#2c3127] dark:bg-[#191c16] dark:hover:border-[#4d5940]'
                       }`}
                     >
                       <div className="text-[14px] font-semibold text-[#171717]">{p.name}</div>

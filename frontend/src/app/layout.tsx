@@ -3,13 +3,13 @@ import { IBM_Plex_Sans, IBM_Plex_Mono } from 'next/font/google';
 import { ClientErrorTracker } from '@/components/ClientErrorTracker';
 import { DocumentTitle } from '@/components/DocumentTitle';
 import { SiteTickerBanner } from '@/components/SiteTickerBanner';
-import { SupportChatbot } from '@/components/SupportChatbot';
+import { DeferredSupportChatbot } from '@/components/DeferredSupportChatbot';
 import { ThemeProvider } from '@/components/ThemeProvider';
 import './globals.css';
 
 const plexSans = IBM_Plex_Sans({
   subsets: ['latin'],
-  weight: ['300', '400', '500', '600', '700'],
+  weight: ['400', '500', '600', '700'],
   variable: '--font-sans',
   display: 'swap',
 });
@@ -44,7 +44,7 @@ export default function RootLayout({
           <DocumentTitle />
           <SiteTickerBanner />
           {children}
-          <SupportChatbot />
+          <DeferredSupportChatbot />
         </ThemeProvider>
       </body>
     </html>

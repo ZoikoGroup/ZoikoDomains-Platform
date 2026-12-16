@@ -466,3 +466,44 @@ export async function saveMailPlanAdmin(
   );
   return data.plan;
 }
+
+// ---------------------------------------------------------------------------
+// Customer Support Tickets
+// ---------------------------------------------------------------------------
+
+export async function fetchAdminSupportTickets(): Promise<import('@zoiko/shared').SupportTicketDto[]> {
+  const data = await adminFetch<{ tickets: import('@zoiko/shared').SupportTicketDto[] }>(
+    '/admin/support/tickets',
+    {},
+    'Unable to load support tickets',
+  );
+  return data.tickets;
+}
+
+export async function updateAdminSupportTicketStatus(
+  ticketId: string,
+  status: import('@zoiko/shared').SupportTicketDto['status'],
+  note?: string,
+): Promise<import('@zoiko/shared').SupportTicketDto> {
+  const data = await adminFetch<{ ticket: import('@zoiko/shared').SupportTicketDto }>(
+    `/admin/support/tickets/${encodeURIComponent(ticketId)}`,
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status, ...(note?.trim() ? { note: note.trim() } : {}) }),
+    },
+    'Unable to update support ticket',
+  );
+  return data.ticket;
+}
+
+export async function disableAdminCustomerTwoFactor(
+  userId: string,
+): Promise<import('@zoiko/shared').AuthUser> {
+  const data = await adminFetch<{ customer: import('@zoiko/shared').AuthUser }>(
+    `/admin/customers/${encodeURIComponent(userId)}/2fa/disable`,
+    { method: 'POST' },
+    'Unable to turn off 2FA for customer',
+  );
+  return data.customer;
+}

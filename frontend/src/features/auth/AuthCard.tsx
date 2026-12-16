@@ -27,7 +27,7 @@ export function AuthCard({ maxWidthClass = 'max-w-[460px]', children }: AuthCard
 
   return (
     <div
-      className={`w-full ${maxWidthClass} rounded-[24px] bg-[#e9ecef] px-3 pb-[14px] shadow-[0px_0px_0px_6px_rgba(255,255,255,0.08),0px_0px_60px_0px_rgba(214,245,60,0.4),0px_30px_60px_0px_rgba(0,0,0,0.45)] sm:px-[14px]`}
+      className={`zoiko-auth-light-card w-full ${maxWidthClass} rounded-[24px] bg-[#e9ecef] px-3 pb-[14px] shadow-[0px_0px_0px_6px_rgba(255,255,255,0.08),0px_0px_60px_0px_rgba(214,245,60,0.4),0px_30px_60px_0px_rgba(0,0,0,0.45)] sm:px-[14px]`}
     >
       {/* Top Tablist */}
       <div
