@@ -1,6 +1,8 @@
 import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
+import { whiteLabel } from './domain/white-label.js';
+
 function resolveFrontendOrigin(req: FastifyRequest): string {
   const configured = process.env.FRONTEND_URL ?? process.env.APP_URL;
   if (configured) return configured.replace(/\/$/, '');
@@ -393,7 +395,8 @@ export function buildApp(
         type: `https://zoikodomains.com/problems/${err.code.toLowerCase()}`,
         title: err.code,
         status: err.status,
-        detail: err.message,
+        // Customers never see upstream provider names; admin screens get the raw text for support.
+        detail: req.url.startsWith('/v1/admin') ? err.message : whiteLabel(err.message),
         instance: req.url,
         ...err.extra,
       });
@@ -3418,7 +3421,7 @@ function publicOp(op: import('./store/types.js').Operation) {
     domainName: op.nameALabel,
     domainId: op.domainId,
     state: op.state,
-    reason: op.reason,
+    reason: whiteLabel(op.reason),
     years: op.years,
     price: { amountMinor: op.priceMinor, currency: op.currency },
     nextAction: op.state === 'UNKNOWN_OUTCOME' || op.state === 'SUBMITTING' ? 'RECONCILE' : null,

@@ -376,3 +376,8 @@ html {
 html:has([data-no-ui-zoom]) {
   --ui-zoom: 1;
 }
+
+/* Webmail fills the window like a desktop mail app (fixed panels, full-height compose): never scaled. */
+html[data-webmail] {
+  --ui-zoom: 1;
+}
