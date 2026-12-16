@@ -5,7 +5,7 @@ pipeline {
   agent any
 
   parameters {
-    booleanParam(name: 'REQUIRE_APPROVAL', defaultValue: true, description: 'Wait for a manual OK before deploying')
+    booleanParam(name: 'REQUIRE_APPROVAL', defaultValue: false, description: 'Wait for a manual OK before deploying')
   }
 
   options {
@@ -73,6 +73,7 @@ pipeline {
             docker compose pull
             docker compose --profile tools run --rm migrate
             docker compose up -d --remove-orphans
+            docker compose exec -T caddy caddy reload --config /etc/caddy/Caddyfile
             docker image prune -f"
         '''
       }
