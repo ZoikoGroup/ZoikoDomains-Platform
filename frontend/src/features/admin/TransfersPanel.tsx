@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { formatMoneyMinor } from '@zoiko/shared';
 import {
+  attachAdminDomain,
   completeAdminRefund,
   downloadAdminEvidence,
   fetchAdminTransfers,
@@ -166,6 +167,8 @@ export function TransfersPanel({
         <span className="font-semibold">Verify</span> to cross-check our records against the registrar and Stripe live before
         approving any refund or complaint.
       </div>
+
+      <AttachDomainForm onNotice={onNotice} onError={onError} />
 
       <div className="flex items-center gap-2">
         {(['active', 'all'] as Filter[]).map((f) => (
@@ -366,5 +369,49 @@ export function TransfersPanel({
         </div>
       )}
     </div>
+  );
+}
+
+/**
+ * A domain that reached our registrar without an order (e.g. a .uk tag changed before ordering).
+ * Confirm the customer owns it first (registrar email / screenshot of their old registrar account).
+ */
+function AttachDomainForm({ onNotice, onError }: { onNotice: (m: string) => void; onError: (m: string) => void }) {
+  const [domain, setDomain] = useState('');
+  const [email, setEmail] = useState('');
+  const [busy, setBusy] = useState(false);
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!window.confirm(`Attach ${domain} to ${email}?\n\nOnly do this after confirming they own the domain.`)) return;
+    setBusy(true);
+    try {
+      const r = await attachAdminDomain(domain.trim(), email.trim());
+      onNotice(`${r.domainName} added to ${email}`);
+      setDomain('');
+      setEmail('');
+    } catch (err) {
+      onError(err instanceof Error ? err.message : 'Unable to attach domain');
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <form onSubmit={submit} className="rounded-[10px] border border-[#e5e5e5] bg-white px-4 py-3">
+      <div className="text-[13px] font-semibold text-[#171717]">Attach a domain to a customer</div>
+      <p className="mt-0.5 text-[12.5px] text-[#737373]">
+        For a domain already in our registrar account with no order (for example a .uk IPS tag changed before ordering).
+        Confirm the customer owns it first. Not charged; renew it from their account.
+      </p>
+      <div className="mt-2 flex flex-wrap gap-2">
+        <input required value={domain} onChange={(e) => setDomain(e.target.value)} placeholder="example.co.uk"
+          className="h-9 min-w-[200px] flex-1 rounded-[8px] border border-[#e5e5e5] px-3 text-[13px]" />
+        <input required type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="customer@email.com"
+          className="h-9 min-w-[220px] flex-1 rounded-[8px] border border-[#e5e5e5] px-3 text-[13px]" />
+        <button type="submit" disabled={busy}
+          className="h-9 rounded-[8px] bg-[#171717] px-4 text-[13px] font-medium text-white disabled:opacity-50">
+          {busy ? 'Attaching…' : 'Attach domain'}
+        </button>
+      </div>
+    </form>
   );
 }
