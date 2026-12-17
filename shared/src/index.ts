@@ -797,6 +797,14 @@ export const UpdateProfileSchema = z
         message: msg,
       });
     }
+    const secondaryDigits = (val.secondaryPhone ?? '').replace(/\D/g, '').length;
+    if (secondaryDigits > 0 && (secondaryDigits < 7 || secondaryDigits > 15)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['secondaryPhone'],
+        message: 'Enter a valid secondary phone number (country code and number, up to 15 digits)',
+      });
+    }
     if (val.accountType === 'business' && (!val.companyName || val.companyName.length < 2)) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
@@ -870,6 +878,7 @@ export interface AuthUser {
   twoFactorEnabled: boolean;
   twoFactorMethod?: 'authenticator' | 'email' | 'sms';
   totpConfigured?: boolean;
+  createdAt?: string;
   passwordUpdatedAt?: string;
   role?: 'customer' | 'admin';
   /** Set for administrators: what they are allowed to do. */
@@ -1270,6 +1279,10 @@ export interface OrderDto {
   /** What was bought (from the order's quote). */
   orderType?: 'REGISTER' | 'RENEW' | 'ADDON' | 'TRANSFER';
   stripePaymentIntentId?: string | null;
+  /** Part of the card payment (price + tax) already refunded. Equals the full payment once REFUNDED. */
+  refundedMinor?: number;
+  /** True while the order waits for an admin's fraud review (the card is only authorized; nothing is registered yet). */
+  fraudHold?: boolean;
   consentVersion: string;
   acceptedAt: string;
   createdAt: string;
@@ -2905,6 +2918,7 @@ export type ChatbotAction =
   | {
       type: 'add_to_cart';
       label: string;
+      autoAdd?: boolean;
       domain: {
         domainName: string;
         displayName: string;
@@ -2987,6 +3001,7 @@ const CHATBOT_ALLOWED_ROUTE_PREFIXES = [
   '/billing/orders',
   '/bulk',
   '/account',
+  '/forgot-password',
   '/support',
   '/docs',
   '/status',
@@ -3176,6 +3191,83 @@ const CHATBOT_CANONICAL_TERMS = [
   'signup',
   'latest',
   'recent',
+  'current',
+  'currently',
+  'registrar',
+  'registrant',
+  'registry',
+  'rgp',
+  'wdrp',
+  'udrp',
+  'ips',
+  'tag',
+  'nominet',
+  'epp',
+  'authcode',
+  'authcodes',
+  'tld',
+  'tlds',
+  'gtld',
+  'cctld',
+  'whois',
+  'propagation',
+  'aaaa',
+  'txt',
+  'srv',
+  'caa',
+  'ttl',
+  'spf',
+  'dkim',
+  'dmarc',
+  'ssl',
+  'tls',
+  'https',
+  'webmail',
+  'mailbox',
+  'mailboxes',
+  'alias',
+  'aliases',
+  'quota',
+  'storage',
+  '2fa',
+  'totp',
+  'otp',
+  'authenticator',
+  'passkey',
+  'passkeys',
+  'session',
+  'sessions',
+  'verify',
+  'verified',
+  'verification',
+  'unverified',
+  'abuse',
+  'phishing',
+  'malware',
+  'spam',
+  'hold',
+  'holds',
+  'suspended',
+  'suspend',
+  'restore',
+  'recovery',
+  'recover',
+  'bulk',
+  'csv',
+  'export',
+  'import',
+  'tax',
+  'vat',
+  'gst',
+  'exempt',
+  'exemption',
+  'credit',
+  'credits',
+  'dispute',
+  'disputes',
+  'chargeback',
+  'partial',
+  'receipts',
   'website',
   'websites',
   'connections',
@@ -3266,6 +3358,31 @@ const CHATBOT_PROTECTED_WORDS = new Set<string>([
   'want',
   'need',
   'some',
+  'another',
+  'other',
+  'existing',
+  'change',
+  'switch',
+  'move',
+  'keep',
+  'hide',
+  'reveal',
+  'copy',
+  'upload',
+  'download',
+  'delete',
+  'remove',
+  'cancel',
+  'active',
+  'expired',
+  'pending',
+  'failed',
+  'paused',
+  'explore',
+  'setup',
+  'configure',
+  'setting',
+  'settings',
   'more',
   'many',
   'much',
@@ -3714,6 +3831,240 @@ export function buildChatbotReply(input: {
     });
   }
 
+  {
+    // Plain-language definitions of common terms. Only for "what is / means / explain" style questions
+    // or a bare term, never for "how do I ..." requests, which have their own step-by-step answers.
+    const GLOSSARY: Array<{ re: RegExp; reply: string; label?: string; href?: string; next?: string[] }> = [
+      {
+        re: /\b(authenticator|totp|google authenticator|microsoft authenticator|authy)\b/,
+        reply:
+          'An authenticator app (for example Google Authenticator, Microsoft Authenticator or Authy) is a phone app that shows a 6-digit code which changes every 30 seconds. With two-factor authentication (2FA) turned on, you enter that code as well as your password when you sign in, so a stolen password alone cannot open your account. You can pair an authenticator app in Account → Security.',
+        label: 'Open Account Security',
+        href: '/account?tab=security',
+        next: ['How do I enable 2FA?', 'What is step-up verification?'],
+      },
+      {
+        re: /\b(2fa|two[- ]?factor|two[- ]?step|2[- ]?step|mfa|multi[- ]?factor)\b/,
+        reply:
+          'Two-factor authentication (2FA) adds a second check after your password: a 6-digit code from an authenticator app on your phone, or a code sent to your email. Even if someone learns your password, they cannot sign in without that code. You can turn it on in Account → Security.',
+        label: 'Open Account Security',
+        href: '/account?tab=security',
+        next: ['What is an authenticator app?', 'How do I enable 2FA?'],
+      },
+      {
+        re: /\bstep[- ]?up\b/,
+        reply:
+          'Step-up verification is an extra check asked before a sensitive action, such as removing a saved card or changing security settings. You confirm with a fresh 6-digit verification code, even though you are already signed in.',
+        label: 'Open Account Security',
+        href: '/account?tab=security',
+        next: ['What is 2FA?', 'How do I enable 2FA?'],
+      },
+      {
+        re: /\bpass ?keys?\b/,
+        reply:
+          'Passkeys are not available on Zoiko Domains yet. To protect your account you can use two-factor authentication with an authenticator app, and review or end your active sign-in sessions in Account → Security.',
+        label: 'Open Account Security',
+        href: '/account?tab=security',
+        next: ['What is 2FA?', 'How do I enable 2FA?'],
+      },
+      {
+        re: /\b(auto[- ]?renew(?:al)?)\b/,
+        reply:
+          'Auto-renew renews a domain automatically before it expires, charging your saved card (the one marked "Used for auto-renew") about 14 days before expiry, so you do not lose the domain by forgetting. You can switch it on or off for each domain in Renewals → Auto-renewal.',
+        label: 'Open Auto-renew',
+        href: '/renewals?tab=auto',
+        next: ['How do I turn on auto-renew?', 'How do I add a card?'],
+      },
+      {
+        re: /\b(grace period|redemption|expired domain|domain expir(?:y|ation|es))\b/,
+        reply:
+          'When a domain passes its expiry date it is not deleted straight away. There is usually a short grace period when you can still renew normally, then a redemption period when it can still be restored for an extra fee. Exact timing depends on the extension. Turning on auto-renew avoids all of this.',
+        label: 'Open Renewals',
+        href: '/renewals',
+        next: ['What is auto-renew?', 'How do I renew a domain?'],
+      },
+      {
+        re: /\b(domain lock|transfer lock|registrar lock)\b/,
+        reply:
+          'A domain lock (transfer lock) stops your domain from being transferred to another registrar without your approval. Zoiko Domains includes the registrar transfer lock free with CORE protection. To move a domain away you first unlock it and get its authorization (EPP) code.',
+        label: 'Open My Domains',
+        href: '/domains',
+        next: ['What is an EPP code?', 'How do I transfer a domain?'],
+      },
+      {
+        re: /\bregistrant\b/,
+        reply:
+          'The registrant is the legal owner of a domain: the person or company whose contact details are on the registration. Keep these details accurate and verify your email, because registries can suspend domains with unverified contact details.',
+        label: 'Open Account',
+        href: '/account',
+        next: ['Is WHOIS privacy free?', 'What is a registrar?'],
+      },
+      {
+        re: /\bregistrar\b/,
+        reply:
+          'A registrar is a company authorised to register and manage domain names for customers. Here you search, buy, renew and transfer your domains through Zoiko Domains.',
+        label: 'Search for a domain',
+        href: '/domains/search',
+        next: ['What is a registrant?', 'How do I buy a domain?'],
+      },
+      {
+        re: /\bttl\b|\btime to live\b/,
+        reply:
+          'TTL (time to live) is how many seconds DNS servers keep a record before checking for changes. A low TTL such as 300 makes changes show up faster; a higher one such as 3600 means fewer lookups. You set it on each record in DNS & Security.',
+        label: 'Open DNS & Security',
+        href: '/dns-security',
+        next: ['What is DNS propagation?', 'What are nameservers?'],
+      },
+      {
+        re: /\bpropagation\b|\bpropagate\b/,
+        reply:
+          'DNS propagation is the time it takes for a DNS change to be seen everywhere on the internet. Record changes usually show within minutes, up to the record’s TTL. Changing nameservers can take longer, up to 24–48 hours in some cases.',
+        label: 'Open DNS & Security',
+        href: '/dns-security',
+        next: ['What is TTL?', 'What are nameservers?'],
+      },
+      {
+        re: /\bspf\b/,
+        reply:
+          'SPF (Sender Policy Framework) is a TXT record that lists which servers are allowed to send email for your domain. It helps stop others from sending mail pretending to be you, and helps your own mail avoid spam folders.',
+        label: 'Open DNS & Security',
+        href: '/dns-security',
+        next: ['What is DKIM?', 'What is DMARC?'],
+      },
+      {
+        re: /\bdkim\b/,
+        reply:
+          'DKIM adds a digital signature to your outgoing email. A public key published in a DNS TXT record lets receiving servers check the message really came from your domain and was not changed on the way.',
+        label: 'Open DNS & Security',
+        href: '/dns-security',
+        next: ['What is SPF?', 'What is DMARC?'],
+      },
+      {
+        re: /\bdmarc\b/,
+        reply:
+          'DMARC is a DNS TXT record that tells receiving mail servers what to do when an email fails SPF or DKIM checks (nothing, send to spam, or reject), and where to send reports about it.',
+        label: 'Open DNS & Security',
+        href: '/dns-security',
+        next: ['What is SPF?', 'What is DKIM?'],
+      },
+      {
+        re: /\b(child (?:ns|nameservers?)|glue records?|glue)\b/,
+        reply:
+          'A child nameserver (glue record) is a nameserver under your own domain, such as ns1.yourdomain.com, with its IP address registered at the registry. You need one when your domain acts as its own nameserver. Create them in DNS & Security → Child NS.',
+        label: 'Open Child NS',
+        href: '/dns-security?tab=child_ns',
+        next: ['What are nameservers?', 'Manage DNS records'],
+      },
+      {
+        re: /\b(301|302|permanent redirect|temporary redirect)\b/,
+        reply:
+          'A 301 redirect tells browsers and search engines a page has moved permanently, so they remember the new address. A 302 is temporary, so the original address stays the main one. Set up domain forwarding in Websites & Email → Domain Forwarding.',
+        label: 'Open Domain Forwarding',
+        href: '/connections?tab=domain-forwarding',
+        next: ['How do I forward my domain?'],
+      },
+      {
+        re: /\b(subdomains?)\b/,
+        reply:
+          'A subdomain is a prefix added to your domain, such as blog.example.com or shop.example.com. Each one can point to a different server or service. You create them in DNS & Security.',
+        label: 'Open Subdomains',
+        href: '/dns-security?tab=subdomains',
+        next: ['What is a CNAME record?', 'Manage DNS records'],
+      },
+      {
+        re: /\b(dns zone|zone file)\b|^zone$/,
+        reply:
+          'A DNS zone is the collection of DNS records for your domain (A, MX, TXT and so on). It is stored on your domain’s nameservers and tells the internet where your website and email live.',
+        label: 'Open DNS & Security',
+        href: '/dns-security',
+        next: ['What is DNS?', 'What are nameservers?'],
+      },
+      {
+        re: /\b(ip address|ipv4|ipv6)\b/,
+        reply:
+          'An IP address is the numeric address of a server on the internet. IPv4 looks like 203.0.113.10 and IPv6 looks like 2001:db8::1. DNS A and AAAA records connect your domain name to these addresses.',
+        label: 'Open DNS & Security',
+        href: '/dns-security',
+        next: ['What is an A record?', 'What is DNS?'],
+      },
+      {
+        re: /\b(cctld|country code)\b/,
+        reply:
+          'A ccTLD is a country-code extension such as .uk, .in or .de. Some require you to live in, or have a presence in, that country, and some need extra registration details at checkout.',
+        label: 'Search for a domain',
+        href: '/domains/search',
+        next: ['What extensions do you support?', 'What is a TLD?'],
+      },
+      {
+        re: /\bicann\b/,
+        reply:
+          'ICANN is the organisation that coordinates the domain name system worldwide and sets the rules registrars follow. One rule is that new registrants must verify their email address, which is why Zoiko Domains asks you to confirm yours.',
+        label: 'Open Account',
+        href: '/account',
+        next: ['What is a registrar?', 'What is a TLD?'],
+      },
+      {
+        re: /\bpremium domains?\b/,
+        reply:
+          'A premium domain is a short or popular name that the registry prices higher than a normal domain, for registration and often for renewal too. The price is shown in domain search before you add it to the cart.',
+        label: 'Search for a domain',
+        href: '/domains/search',
+        next: ['How do I buy a domain?'],
+      },
+      {
+        re: /\b(authorize[- ]first|authorization hold|card hold|authorise[- ]first)\b/,
+        reply:
+          'With authorize-first, your card is only authorized (held) at checkout. The money is captured after the registry confirms your domain registration. If the registration fails, the hold is released and you are not charged.',
+        label: 'Open Billing',
+        href: '/billing/orders',
+        next: ['Do you offer refunds?', 'How do I add a card?'],
+      },
+    ];
+
+    const FAQ: Array<{ re: RegExp; reply: string; label: string; href: string; next: string[] }> = [
+      {
+        re: /\b(forgot|forgotten|forget|lost|reset|recover)\b.*\bpassword\b|\bpassword\b.*\b(forgot|forgotten|reset|recover)\b/,
+        reply:
+          'To reset a forgotten password: open the sign-in page, choose Reset Password (or Forgot password?), enter your account email and follow the link we send you to set a new one. If you are already signed in, you can change it in Account → Security.',
+        label: 'Open Reset Password',
+        href: '/forgot-password',
+        next: ['How do I enable 2FA?', 'Contact support'],
+      },
+      {
+        re: /\brefund (?:policy|rules?|terms)\b|\bmoney back\b|\b(?:are|is) (?:domain )?(?:purchases|orders?|domains?) (?:refundable|final)\b|\bcan i (?:get )?(?:a )?refund\b/,
+        reply:
+          'Domain purchases are final and non-refundable once the registration completes. Your card is only authorized at checkout, so if a registration fails the hold is released and you are not charged. Released authorizations and any credits appear in Billing → Refunds & Credits.',
+        label: 'Open Refunds & Credits',
+        href: '/billing/orders?tab=refunds',
+        next: ['What is authorize-first?', 'Contact support'],
+      },
+    ];
+    const faqHit = FAQ.find((g) => g.re.test(raw.toLowerCase()));
+    if (faqHit) {
+      return makeChatbotResult({
+        reply: faqHit.reply,
+        action: { type: 'navigate', label: faqHit.label, href: faqHit.href, autoRedirect: false },
+        suggestions: faqHit.next,
+      });
+    }
+    const asksHow = /\b(how (?:do|can|to|would)|steps|enable|disable|turn (?:on|off)|set ?up|change|reset|remove|delete|add|create|connect|cancel)\b/.test(q);
+    const asksDefinition =
+      /^(what|whats|what's|define|explain|meaning|tell me about)\b/.test(q) ||
+      /\b(means?|mens|meaning|definition|stands? for|full form|stand for)\b/.test(q);
+    const bareTerm = q.split(/\s+/).filter(Boolean).length <= 3;
+    if (!asksHow && (asksDefinition || bareTerm)) {
+      const rawQ = raw.toLowerCase();
+      const hit = GLOSSARY.find((g) => g.re.test(rawQ)) ?? GLOSSARY.find((g) => g.re.test(q));
+      if (hit) {
+        return makeChatbotResult({
+          reply: hit.reply,
+          action: hit.href ? { type: 'navigate', label: hit.label ?? 'Open', href: hit.href, autoRedirect: false } : undefined,
+          suggestions: hit.next ?? ['What is DNS?', 'How do I buy a domain?'],
+        });
+      }
+    }
+  }
+
   // Verified how-to answers for the main parts of the website.
   if (/^(how|where|what|can|could|is|are|does|do|why|which|i want|i need|help|steps)\b|\?\s*$/.test(q)) {
     const kb: Array<{ test: RegExp; reply: string; label: string; href: string; suggestions: string[] }> = [
@@ -3772,6 +4123,7 @@ export function buildChatbotReply(input: {
 
   if (input.availabilityCheck && domainMention && !ownedDomain) {
     const chk = input.availabilityCheck;
+    const wantsAddToCart = /\b(add|put|place)\b.*\bcart\b|\bto\s+(?:my\s+)?cart\b/i.test(q);
     if (chk.available) {
       const bundleItems: ChatbotBundleSuggestion[] = [
         {
@@ -3796,9 +4148,12 @@ export function buildChatbotReply(input: {
         },
       ];
       return makeChatbotResult({
-        reply: `${chk.displayName} is available for ${formatChatbotUsd(chk.unitPriceMinor)} (${chk.years} yr${chk.years > 1 ? 's' : ''})${chk.premium ? ' [Premium]' : ''}, including free CORE security and WHOIS privacy. You can add it to your cart below or bundle it with Zoiko Mail & Zoiko Cloud.`,
+        reply: wantsAddToCart
+          ? `Added ${chk.displayName} (${formatChatbotUsd(chk.unitPriceMinor)} for ${chk.years} yr${chk.years > 1 ? 's' : ''}${chk.premium ? ', Premium' : ''}, including free CORE security and WHOIS privacy) to your cart.`
+          : `${chk.displayName} is available for ${formatChatbotUsd(chk.unitPriceMinor)} (${chk.years} yr${chk.years > 1 ? 's' : ''})${chk.premium ? ' [Premium]' : ''}, including free CORE security and WHOIS privacy. You can add it to your cart below or bundle it with Zoiko Mail & Zoiko Cloud.`,
         action: {
           type: 'add_to_cart',
+          autoAdd: wantsAddToCart,
           label: `Add ${chk.displayName} to Cart`,
           domain: {
             domainName: chk.domainName,
@@ -3815,7 +4170,7 @@ export function buildChatbotReply(input: {
     }
     const sld = chk.displayName.split('.')[0] ?? chk.displayName;
     return makeChatbotResult({
-      reply: `${chk.displayName} is already registered. You can search alternative extensions or transfer it if you already own it.`,
+      reply: `${chk.displayName} is not available — it is already registered. You can search alternative extensions or transfer it if you already own it.`,
       action: {
         type: 'navigate',
         label: `Search alternatives for ${sld}`,
@@ -3823,6 +4178,31 @@ export function buildChatbotReply(input: {
         autoRedirect: false,
       },
       suggestions: ['How do transfers work?', 'What extensions do you support?'],
+    });
+  }
+
+  if (domainMention && /\b(add|put|place)\b.*\bcart\b|\bto\s+(?:my\s+)?cart\b/i.test(q)) {
+    if (ownedDomain) {
+      return makeChatbotResult({
+        reply: `You already own ${ownedDomain.nameULabel}, so it doesn't need to be added as a new registration. You can manage or renew it from My Domains.`,
+        action: {
+          type: 'navigate',
+          label: `Open ${ownedDomain.nameULabel}`,
+          href: `/domains/${ownedDomain.domainId}`,
+          autoRedirect: false,
+        },
+        suggestions: ['Renew my domain', 'Open Cart'],
+      });
+    }
+    return makeChatbotResult({
+      reply: `I couldn't verify live availability for ${domainMention} right now, so I didn't add it to your cart yet. You can check and add it directly on Domain Search.`,
+      action: {
+        type: 'navigate',
+        label: `Check ${domainMention}`,
+        href: `/domains/search?q=${encodeURIComponent(domainMention)}`,
+        autoRedirect: false,
+      },
+      suggestions: [`Is ${domainMention} available?`, 'Open Domain Search'],
     });
   }
 
@@ -4075,7 +4455,7 @@ export function buildChatbotReply(input: {
     if (/\b(zoikoid|zoiko\s*id)\b/.test(q)) {
       return makeChatbotResult({
         reply:
-          'Zoiko iD (zoikoid.com) is Zoiko’s unified identity and access platform — it provides single sign-on, account security, 2FA, and passkey/session management across Zoiko Domains, Zoiko Mail, and Zoiko Cloud. You can manage your security and connected login settings in Account Settings.',
+          'Zoiko iD (zoikoid.com) is Zoiko’s unified identity and access platform — it provides single sign-on, account security, 2FA, and session management across Zoiko Domains, Zoiko Mail, and Zoiko Cloud. You can manage your security and connected login settings in Account Settings.',
         action: {
           type: 'navigate',
           label: 'Open Account Security',
@@ -4255,10 +4635,10 @@ export function buildChatbotReply(input: {
         suggestions: ['Manage DNS records', 'Domain forwarding'],
       });
     }
-    if (/\b(lifecycle|grace period|redemption|pending delete)\b/.test(q)) {
+    if (/\b(lifecycle|grace period|redemption|rgp|pending delete)\b/.test(q)) {
       return makeChatbotResult({
         reply:
-          'Domain lifecycle: Active -> Expired Grace Period (usually ~30 days, renewable at standard rate) -> Redemption Period (usually ~30 days, requires a restore fee) -> Pending Delete -> Released for anyone to register. Turning on Auto-Renew prevents accidental expiry.',
+          'Domain lifecycle: Active -> Expired Grace Period (usually ~30 days, renewable at standard rate) -> Redemption Grace Period / RGP (usually ~30 days, requires a restore fee) -> Pending Delete -> Released for anyone to register. Turning on Auto-Renew prevents accidental expiry.',
         action: {
           type: 'navigate',
           label: 'Open Renewals',
@@ -4266,6 +4646,45 @@ export function buildChatbotReply(input: {
           autoRedirect: false,
         },
         suggestions: ['Check renewals', 'How do I buy a domain?'],
+      });
+    }
+    if (/\b(wdrp|whois data reminder|registrant verification)\b/.test(q)) {
+      return makeChatbotResult({
+        reply:
+          'ICANN requires registrants to verify their contact email within 15 days of registration or contact changes, and sends an annual WDRP (WHOIS Data Reminder Policy) email to confirm details are accurate. Unverified domains can be placed on hold until confirmed.',
+        action: {
+          type: 'navigate',
+          label: 'Open My Domains',
+          href: '/domains',
+          autoRedirect: false,
+        },
+        suggestions: ['What is WHOIS privacy?', 'What is a domain hold?'],
+      });
+    }
+    if (/\b(ips tag|nominet)\b/.test(q)) {
+      return makeChatbotResult({
+        reply:
+          `UK domains (.uk, .co.uk, .org.uk) transfer via Nominet IPS tag instead of an EPP code: place your transfer order at Zoiko Domains first, then ask your current registrar to set the IPS tag to ${OPENPROVIDER_IPS_TAG}.`,
+        action: {
+          type: 'navigate',
+          label: 'Open Transfers',
+          href: '/transfers',
+          autoRedirect: false,
+        },
+        suggestions: ['Start Inbound Transfer', 'What is an EPP code?'],
+      });
+    }
+    if (/\b(clienthold|serverhold|domain hold|udrp)\b/.test(q)) {
+      return makeChatbotResult({
+        reply:
+          'A domain hold (clientHold or serverHold) temporarily pauses DNS resolution so the site and email stop working—typically due to unverified registrant email, billing issues, or abuse. A UDRP lock freezes transfers/changes during a trademark or ownership dispute.',
+        action: {
+          type: 'navigate',
+          label: 'Contact Support',
+          href: '/support',
+          autoRedirect: false,
+        },
+        suggestions: ['What is registrant verification?', 'Open Transfers'],
       });
     }
     if (/\b(ssl|https|certificate|tls)\b/.test(q)) {
@@ -4489,7 +4908,8 @@ export function buildChatbotReply(input: {
   if (
     /\b(buy|purchase|register|search|find|check availability|get a domain|new domain|price|pricing|cost|how to buy|premium|comprar|acheter|kaufen|شراء|डोमेन|खरीदना|कीमत|سعر)\b/i.test(
       q,
-    )
+    ) &&
+    !/\b(transfers?|epp|auth codes?|authcodes?)\b/i.test(q)
   ) {
     const href = domainMention
       ? `/domains/search?q=${encodeURIComponent(domainMention)}`
@@ -4614,6 +5034,41 @@ export function buildChatbotReply(input: {
       },
       suggestions: ['Manage DNS records', 'Change nameservers'],
     });
+  }
+
+  {
+    const recordInfo: Record<string, { what: string; example: string }> = {
+      A: { what: 'An A record points a domain or subdomain to an IPv4 address, which is how your domain finds your website server.', example: 'Host @ (or www), Value 203.0.113.10' },
+      AAAA: { what: 'An AAAA record is like an A record but points to an IPv6 address.', example: 'Host @ (or www), Value 2001:db8::1' },
+      CNAME: { what: 'A CNAME record makes one hostname an alias of another, so it follows wherever the target points. It is used for subdomains such as www, and cannot be set on the bare domain (@).', example: 'Host www, Value yourapp.example.com' },
+      MX: { what: 'An MX record tells the internet which mail servers receive email for your domain. The priority number decides which server is tried first (lower is first).', example: 'Host @, Value mail.example.com, Priority 10' },
+      TXT: { what: 'A TXT record stores text for your domain. It is mostly used to prove you own the domain (for Google, Microsoft and similar services) and for email security settings such as SPF, DKIM and DMARC.', example: 'Host @, Value v=spf1 include:_spf.google.com ~all' },
+      SRV: { what: 'An SRV record says which server and port a particular service uses, for example chat, calling or other services that need a port number.', example: 'Host _sip._tcp, Priority 10, Value 5 5060 sip.example.com' },
+      CAA: { what: 'A CAA record controls which certificate authorities are allowed to issue SSL certificates for your domain.', example: 'Host @, Value 0 issue "letsencrypt.org"' },
+      NS: { what: 'An NS record names the nameservers that answer DNS questions for a domain or subdomain. To change the nameservers of the whole domain, use the Nameservers tab instead.', example: 'Host sub, Value ns1.example.com' },
+    };
+    const typeMatch = /\b(aaaa|cname|mx|txt|srv|caa)\b/.exec(q) ?? /\b(a|ns) records?\b/.exec(q);
+    if (typeMatch && !/\b(nameservers?|dnssec|child ns|glue)\b/.test(q)) {
+      const type = typeMatch[1]!.toUpperCase();
+      const info = recordInfo[type]!;
+      const isHowTo = /\b(add|create|set|setup|set up|configure|make|enter|how)\b/.test(q);
+      const isExplain = /\b(what|whats|explain|meaning|mean|define|use|used|purpose|why)\b/.test(q);
+      const bare = q.replace(/\b(records?|dns|type|the|a|an|of)\b/g, '').replace(/[^a-z]/g, '') === type.toLowerCase();
+      if (isHowTo) {
+        return makeChatbotResult({
+          reply: `To add a ${type} record: open DNS & Security, choose your domain, stay on the DNS Records tab, and under "Add DNS Record" pick type ${type}, fill in Host, Value and TTL, then press Add Record. Example: ${info.example}. Changes usually show within a few minutes, up to the TTL.`,
+          action: { type: 'navigate', label: 'Open DNS & Security', href: '/dns-security', autoRedirect: true },
+          suggestions: ['What is a TXT record?', 'Set up Google Workspace'],
+        });
+      }
+      if (isExplain || bare) {
+        return makeChatbotResult({
+          reply: `${info.what} Example: ${info.example}. You can add or edit ${type} records in DNS & Security.`,
+          action: { type: 'navigate', label: 'Open DNS & Security', href: '/dns-security', autoRedirect: true },
+          suggestions: [`How to add a ${type} record`, 'What is DNS?'],
+        });
+      }
+    }
   }
 
   if (/\b(dns|nameservers?|cname|mx|txt|aaaa|srv|caa|dnssec|subdomains?|child ns|glue|zone|rollback|undo)\b/.test(q)) {
@@ -5407,4 +5862,26 @@ export interface DnsVerifyResultDto {
   delegationProblem: string | null;
   results: DnsRecordVerifyDto[];
   checkedAt: string;
+}
+
+export type DomainHoldType = 'CLIENT_HOLD' | 'SERVER_HOLD' | 'UDRP_LOCK';
+
+export interface AdminIcannDomainDto {
+  domainId: string;
+  tenantId: string;
+  nameALabel: string;
+  nameULabel: string;
+  lifecycleState: string;
+  expiresAt: string | null;
+  registrarLock: boolean;
+  transferLockUntil: string | null;
+  registrantEmail: string | null;
+  ownerEmail: string | null;
+  holdType: DomainHoldType | null;
+  holdReason: string | null;
+  holdBy: string | null;
+  holdAt: string | null;
+  verificationStatus: 'VERIFIED' | 'PENDING' | 'FAILED' | 'UNKNOWN';
+  verificationDeadline: string | null;
+  lastWdrpSentAt: string | null;
 }

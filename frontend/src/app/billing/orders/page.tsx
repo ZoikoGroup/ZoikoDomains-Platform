@@ -196,7 +196,9 @@ function OrdersContent() {
                                 ? 'Declined'
                                 : order.paymentState === 'REFUNDED'
                                   ? 'Refunded'
-                                  : 'Processing'}
+                                  : order.fraudHold
+                                    ? 'Under review'
+                                    : 'Processing'}
                         </span>
                       </td>
                       <td className="py-3 pr-4">
@@ -246,7 +248,7 @@ function OrdersContent() {
       )}
 
       {activeTab === 'payment-methods' && (
-        <section className="rounded-[12px] border border-[#e5e5e5] bg-white p-6 space-y-4 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+        <section className="rounded-[12px] border border-[#e5e5e5] bg-white p-6 space-y-4 mb-24 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#eeeeee] pb-4">
             <div className="flex items-center gap-2.5">
               <CreditCard className="h-4 w-4 text-[#4d7c0f]" strokeWidth={2} />

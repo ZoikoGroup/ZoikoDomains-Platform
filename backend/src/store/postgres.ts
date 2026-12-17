@@ -17,6 +17,7 @@ import type {
   DomainActivityCategory,
   DomainActivityLogDto,
   DomainContactsDto,
+  DomainHoldType,
   DomainRedirectDto,
   EmailDeliveryHistoryItemDto,
   EmailPreferencesDto,
@@ -66,6 +67,10 @@ import {
   type OperationAction,
   type OperationState,
   type AutoRenewAttempt,
+  type AutoRenewAttemptRow,
+  type JobRunRecord,
+  type RegistrarCallRecord,
+  type RegistrarCallStats,
   type ChatbotHistoryMessage,
   type AutoRenewOutcome,
   type RegistrarAccountRecord,
@@ -85,6 +90,12 @@ import {
   abuseReference,
   TermsAcceptance,
   type AdminCustomerNote,
+  type AccountCreditEntry,
+  type PaymentDisputeRecord,
+  type BlocklistEntry,
+  type BlocklistKind,
+  type FraudReviewRecord,
+  type FraudReviewStatus,
 } from './types.js';
 import type { BulkItemStatus, BulkJobDto, BulkJobKind } from '@zoiko/shared';
 import type { AddonPricingRuleRecord } from '../domain/addons.js';
@@ -94,7 +105,7 @@ const OP_COLUMNS = `operation_id, tenant_id, idempotency_key, request_hash, acti
 
 const USER_COLUMNS = `user_id, tenant_id, customer_id, email, username, password_hash, password_updated_at, display_name, first_name, last_name,
   account_type, company_name, tax_id, country, phone, secondary_phone, default_currency, address_line1, city, state_region, postal_code,
-  email_verified, onboarding_completed, two_factor_enabled, two_factor_method, totp_secret, role, stripe_customer_id, registrar_contact_handle, admin_role, suspended_at, suspended_reason, suspended_by, created_at, updated_at`;
+  email_verified, onboarding_completed, two_factor_enabled, two_factor_method, totp_secret, role, stripe_customer_id, registrar_contact_handle, admin_role, suspended_at, suspended_reason, suspended_by, tax_exempt, tax_exempt_reason, tax_exempt_by, created_at, updated_at`;
 
 const QUOTE_COLUMNS = `quote_id, tenant_id, user_id, domain_alabel, domain_ulabel, tld, operation, years,
   unit_price_minor, renewal_minor, total_minor, wholesale_unit_minor, commission_bps, currency, premium, sponsor_id, quote_hash, expires_at,
@@ -103,11 +114,69 @@ const QUOTE_COLUMNS = `quote_id, tenant_id, user_id, domain_alabel, domain_ulabe
 const ORDER_COLUMNS = `order_id, tenant_id, user_id, quote_id, idempotency_key, payment_state, fulfillment_state,
   operation_id, domain_id, domain_alabel, years, total_minor, addons_total_minor, coupon_code, discount_minor,
   wholesale_total_minor, commission_bps, currency, auto_renew, tax_minor, tax,
-  stripe_payment_intent_id, stripe_payment_method_id, consent_version, accepted_at, created_at, updated_at,
+  stripe_payment_intent_id, stripe_payment_method_id, refunded_minor, fraud_hold, consent_version, accepted_at, created_at, updated_at,
   (SELECT q.operation FROM quotes q WHERE q.quote_id = orders.quote_id) AS order_type`;
 
 const NOTIFICATION_COLUMNS = `notification_id, tenant_id, category, title, detail, target_route,
   action_required, read_at, created_at`;
+
+function mapBlocklistEntry(row: Record<string, unknown>): BlocklistEntry {
+  return {
+    entryId: String(row.entry_id),
+    kind: row.kind as BlocklistKind,
+    value: String(row.value),
+    reason: String(row.reason),
+    createdBy: String(row.created_by),
+    createdAt: new Date(row.created_at as string).toISOString(),
+  };
+}
+
+function mapFraudReview(row: Record<string, unknown>): FraudReviewRecord {
+  return {
+    reviewId: String(row.review_id),
+    tenantId: String(row.tenant_id),
+    userId: (row.user_id as string | null) ?? null,
+    orderIds: ((row.order_ids as string[] | null) ?? []).map(String),
+    paymentIntentId: (row.payment_intent_id as string | null) ?? null,
+    reasons: Array.isArray(row.reasons) ? (row.reasons as unknown[]).map(String) : [],
+    totalMinor: Number(row.total_minor),
+    currency: String(row.currency).trim(),
+    clientIp: (row.client_ip as string | null) ?? null,
+    status: row.status as FraudReviewStatus,
+    decidedBy: (row.decided_by as string | null) ?? null,
+    decisionReason: (row.decision_reason as string | null) ?? null,
+    decidedAt: row.decided_at ? new Date(row.decided_at as string).toISOString() : null,
+    createdAt: new Date(row.created_at as string).toISOString(),
+  };
+}
+
+function mapAccountCredit(row: Record<string, unknown>): AccountCreditEntry {
+  return {
+    creditId: String(row.credit_id),
+    userId: String(row.user_id),
+    amountMinor: Number(row.amount_minor),
+    currency: String(row.currency).trim(),
+    reason: String(row.reason),
+    actorEmail: String(row.actor_email),
+    createdAt: new Date(row.created_at as string).toISOString(),
+  };
+}
+
+function mapPaymentDispute(row: Record<string, unknown>): PaymentDisputeRecord {
+  return {
+    disputeId: String(row.dispute_id),
+    tenantId: String(row.tenant_id),
+    orderId: (row.order_id as string | null) ?? null,
+    paymentIntentId: (row.payment_intent_id as string | null) ?? null,
+    amountMinor: Number(row.amount_minor),
+    currency: String(row.currency).trim(),
+    reason: (row.reason as string | null) ?? null,
+    status: String(row.status),
+    evidenceDueBy: row.evidence_due_by ? new Date(row.evidence_due_by as string).toISOString() : null,
+    openedAt: new Date(row.opened_at as string).toISOString(),
+    updatedAt: new Date(row.updated_at as string).toISOString(),
+  };
+}
 
 function mapAdminCustomerNote(row: Record<string, unknown>): AdminCustomerNote {
   return {
@@ -226,6 +295,7 @@ export class PostgresStore implements Store {
       `SELECT d.domain_id, d.tenant_id, d.name_alabel, d.name_ulabel, d.lifecycle_state, d.expires_at,
               d.auto_renew, d.registrar_lock, d.transfer_lock_until, d.dnssec_enabled, d.privacy_enabled,
               d.nameservers, d.contacts, d.dnssec_ds_records,
+              d.hold_type, d.hold_reason, d.hold_by, d.hold_at, d.last_wdrp_sent_at,
               h.sponsor_id, h.account_id, cs.epoch
        FROM domains d
        LEFT JOIN current_sponsorship cs ON cs.domain_id = d.domain_id
@@ -272,6 +342,7 @@ export class PostgresStore implements Store {
       `SELECT d.domain_id, d.tenant_id, d.name_alabel, d.name_ulabel, d.lifecycle_state, d.expires_at,
               d.auto_renew, d.registrar_lock, d.dnssec_enabled, d.privacy_enabled,
               d.nameservers, d.contacts, d.dnssec_ds_records,
+              d.hold_type, d.hold_reason, d.hold_by, d.hold_at, d.last_wdrp_sent_at,
               h.sponsor_id, h.account_id, cs.epoch
        FROM domains d
        LEFT JOIN current_sponsorship cs ON cs.domain_id = d.domain_id
@@ -405,6 +476,144 @@ export class PostgresStore implements Store {
     );
   }
 
+  async listRecentAutoRenewAttempts(since: string, limit: number): Promise<AutoRenewAttemptRow[]> {
+    const r = await this.pool.query(
+      `SELECT a.domain_id, a.tenant_id, a.expires_at, a.outcome, a.detail, a.order_id, a.attempted_at,
+              d.name_ulabel, d.expires_at AS domain_expires_at, d.auto_renew
+       FROM auto_renew_attempts a JOIN domains d ON d.domain_id = a.domain_id
+       WHERE a.attempted_at >= $1 ORDER BY a.attempted_at DESC LIMIT $2`,
+      [since, limit],
+    );
+    return r.rows.map((row) => ({
+      domainId: row.domain_id as string,
+      tenantId: row.tenant_id as string,
+      expiresAt: new Date(row.expires_at as string).toISOString(),
+      outcome: row.outcome as AutoRenewOutcome,
+      detail: (row.detail as string | null) ?? null,
+      orderId: (row.order_id as string | null) ?? null,
+      attemptedAt: new Date(row.attempted_at as string).toISOString(),
+      domainName: row.name_ulabel as string,
+      domainExpiresAt: row.domain_expires_at ? new Date(row.domain_expires_at as string).toISOString() : null,
+      domainAutoRenew: Boolean(row.auto_renew),
+    }));
+  }
+
+  async recordRegistrarCalls(entries: Array<Omit<RegistrarCallRecord, 'logId'>>): Promise<void> {
+    if (entries.length === 0) return;
+    await this.pool.query(
+      `INSERT INTO registrar_api_log (at, account_id, method, operation, status, ok, duration_ms, error)
+       SELECT * FROM unnest($1::timestamptz[], $2::text[], $3::text[], $4::text[], $5::int[], $6::boolean[], $7::int[], $8::text[])`,
+      [
+        entries.map((e) => e.at),
+        entries.map((e) => e.accountId),
+        entries.map((e) => e.method),
+        entries.map((e) => e.operation),
+        entries.map((e) => e.status),
+        entries.map((e) => e.ok),
+        entries.map((e) => e.durationMs),
+        entries.map((e) => e.error),
+      ],
+    );
+  }
+
+  async listRegistrarCalls(opts: { failedOnly?: boolean; minDurationMs?: number; limit: number }): Promise<RegistrarCallRecord[]> {
+    const r = await this.pool.query(
+      `SELECT * FROM registrar_api_log
+       WHERE ($1::boolean IS NOT TRUE OR NOT ok) AND ($2::int IS NULL OR duration_ms >= $2)
+       ORDER BY at DESC, log_id DESC LIMIT $3`,
+      [opts.failedOnly ?? false, opts.minDurationMs ?? null, opts.limit],
+    );
+    return r.rows.map((row) => ({
+      logId: String(row.log_id),
+      at: new Date(row.at as string).toISOString(),
+      accountId: row.account_id as string,
+      method: row.method as string,
+      operation: row.operation as string,
+      status: row.status === null ? null : Number(row.status),
+      ok: Boolean(row.ok),
+      durationMs: Number(row.duration_ms),
+      error: (row.error as string | null) ?? null,
+    }));
+  }
+
+  async registrarCallStats(since: string): Promise<RegistrarCallStats> {
+    const [t, ops] = await Promise.all([
+      this.pool.query(
+        `SELECT count(*)::int AS total, count(*) FILTER (WHERE NOT ok)::int AS failed,
+                COALESCE(round(avg(duration_ms)), 0)::int AS avg_ms, COALESCE(max(duration_ms), 0)::int AS max_ms,
+                COALESCE(percentile_cont(0.95) WITHIN GROUP (ORDER BY duration_ms), 0)::int AS p95_ms
+         FROM registrar_api_log WHERE at >= $1`,
+        [since],
+      ),
+      this.pool.query(
+        `SELECT operation, count(*)::int AS total, count(*) FILTER (WHERE NOT ok)::int AS failed, round(avg(duration_ms))::int AS avg_ms
+         FROM registrar_api_log WHERE at >= $1 GROUP BY operation ORDER BY failed DESC, total DESC LIMIT 12`,
+        [since],
+      ),
+    ]);
+    const row = t.rows[0] as Record<string, number>;
+    return {
+      total: row.total ?? 0,
+      failed: row.failed ?? 0,
+      avgMs: row.avg_ms ?? 0,
+      p95Ms: row.p95_ms ?? 0,
+      maxMs: row.max_ms ?? 0,
+      byOperation: ops.rows.map((o: Record<string, unknown>) => ({
+        operation: o.operation as string,
+        total: Number(o.total),
+        failed: Number(o.failed),
+        avgMs: Number(o.avg_ms),
+      })),
+    };
+  }
+
+  async pruneRegistrarCalls(before: string): Promise<number> {
+    const r = await this.pool.query(`DELETE FROM registrar_api_log WHERE at < $1`, [before]);
+    return r.rowCount ?? 0;
+  }
+
+  async getRegistrarSetting<T>(key: string): Promise<T | null> {
+    const r = await this.pool.query(`SELECT value FROM registrar_settings WHERE key = $1`, [key]);
+    return r.rows[0] ? (r.rows[0].value as T) : null;
+  }
+
+  async setRegistrarSetting(key: string, value: unknown, updatedBy: string | null): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO registrar_settings (key, value, updated_by, updated_at) VALUES ($1, $2, $3, now())
+       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by, updated_at = now()`,
+      [key, JSON.stringify(value), updatedBy],
+    );
+  }
+
+  async recordJobRun(input: Omit<JobRunRecord, 'runId'>): Promise<JobRunRecord> {
+    const r = await this.pool.query(
+      `INSERT INTO job_runs (trigger, steps, started_by, started_at, duration_ms, status, summary, errors)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING run_id`,
+      [input.trigger, input.steps, input.startedBy, input.startedAt, input.durationMs, input.status, JSON.stringify(input.summary), JSON.stringify(input.errors)],
+    );
+    return { ...input, runId: r.rows[0].run_id as string };
+  }
+
+  async listJobRuns(limit: number): Promise<JobRunRecord[]> {
+    const r = await this.pool.query(`SELECT * FROM job_runs ORDER BY started_at DESC LIMIT $1`, [limit]);
+    return r.rows.map((row) => ({
+      runId: row.run_id as string,
+      trigger: row.trigger as JobRunRecord['trigger'],
+      steps: (row.steps as string[]) ?? [],
+      startedBy: (row.started_by as string | null) ?? null,
+      startedAt: new Date(row.started_at as string).toISOString(),
+      durationMs: Number(row.duration_ms),
+      status: row.status as JobRunRecord['status'],
+      summary: (row.summary as Record<string, unknown>) ?? {},
+      errors: (row.errors as string[]) ?? [],
+    }));
+  }
+
+  async pruneJobRuns(before: string): Promise<number> {
+    const r = await this.pool.query(`DELETE FROM job_runs WHERE started_at < $1`, [before]);
+    return r.rowCount ?? 0;
+  }
+
   async listAutoRenewAttempts(domainId: string, expiresAt: string): Promise<AutoRenewAttempt[]> {
     const r = await this.pool.query(
       `SELECT domain_id, tenant_id, expires_at, outcome, detail, order_id, attempted_at
@@ -517,6 +726,7 @@ export class PostgresStore implements Store {
       `SELECT d.domain_id, d.tenant_id, d.name_alabel, d.name_ulabel, d.lifecycle_state, d.expires_at,
               d.auto_renew, d.registrar_lock, d.transfer_lock_until, d.dnssec_enabled, d.privacy_enabled,
               d.nameservers, d.contacts, d.dnssec_ds_records,
+              d.hold_type, d.hold_reason, d.hold_by, d.hold_at, d.last_wdrp_sent_at,
               h.sponsor_id, h.account_id, cs.epoch
        FROM domains d
        LEFT JOIN current_sponsorship cs ON cs.domain_id = d.domain_id
@@ -532,6 +742,7 @@ export class PostgresStore implements Store {
       `SELECT d.domain_id, d.tenant_id, d.name_alabel, d.name_ulabel, d.lifecycle_state, d.expires_at,
               d.auto_renew, d.registrar_lock, d.transfer_lock_until, d.dnssec_enabled, d.privacy_enabled,
               d.nameservers, d.contacts, d.dnssec_ds_records,
+              d.hold_type, d.hold_reason, d.hold_by, d.hold_at, d.last_wdrp_sent_at,
               h.sponsor_id, h.account_id, cs.epoch
        FROM domains d
        LEFT JOIN current_sponsorship cs ON cs.domain_id = d.domain_id
@@ -556,8 +767,14 @@ export class PostgresStore implements Store {
       dnssecDsRecords?: DnssecDsRecordDto[];
       lifecycleState?: string;
       expiresAt?: string | null;
+      holdType?: DomainHoldType | null;
+      holdReason?: string | null;
+      holdBy?: string | null;
+      holdAt?: string | null;
+      lastWdrpSentAt?: string | null;
     },
   ): Promise<DomainRecord | null> {
+    const clearHold = patch.holdType === null;
     const r = await this.pool.query(
       `UPDATE domains
        SET auto_renew = COALESCE($3, auto_renew),
@@ -570,6 +787,11 @@ export class PostgresStore implements Store {
            dnssec_ds_records = COALESCE($9::jsonb, dnssec_ds_records),
            lifecycle_state = COALESCE($10, lifecycle_state),
            expires_at = COALESCE($11, expires_at),
+           hold_type = CASE WHEN $13::boolean THEN NULL ELSE COALESCE($14, hold_type) END,
+           hold_reason = CASE WHEN $13::boolean THEN NULL ELSE COALESCE($15, hold_reason) END,
+           hold_by = CASE WHEN $13::boolean THEN NULL ELSE COALESCE($16, hold_by) END,
+           hold_at = CASE WHEN $13::boolean THEN NULL ELSE COALESCE($17, hold_at) END,
+           last_wdrp_sent_at = COALESCE($18, last_wdrp_sent_at),
            updated_at = now()
        WHERE tenant_id = $1 AND domain_id = $2
        RETURNING domain_id`,
@@ -586,6 +808,12 @@ export class PostgresStore implements Store {
         patch.lifecycleState ?? null,
         patch.expiresAt ?? null,
         patch.transferLockUntil ?? null,
+        clearHold,
+        patch.holdType ?? null,
+        patch.holdReason ?? null,
+        patch.holdBy ?? null,
+        patch.holdAt ?? null,
+        patch.lastWdrpSentAt ?? null,
       ],
     );
     if (!r.rows[0]) return null;
@@ -1400,8 +1628,8 @@ export class PostgresStore implements Store {
          tenant_id, user_id, quote_id, idempotency_key, payment_state, fulfillment_state,
          domain_alabel, years, total_minor, wholesale_total_minor, commission_bps, currency, auto_renew,
          stripe_payment_intent_id, stripe_payment_method_id, consent_version, addons_total_minor, coupon_code, discount_minor,
-         tax_minor, tax
-       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21::jsonb)
+         tax_minor, tax, fraud_hold
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21::jsonb,$22)
        ON CONFLICT (tenant_id, idempotency_key) DO NOTHING
        RETURNING ${ORDER_COLUMNS}`,
       [
@@ -1426,6 +1654,7 @@ export class PostgresStore implements Store {
         input.discountMinor ?? 0,
         input.taxMinor ?? 0,
         input.tax ? JSON.stringify(input.tax) : null,
+        Boolean(input.fraudHold),
       ],
     );
     if (r.rows[0]) return { order: mapOrder(r.rows[0]), created: true };
@@ -1444,8 +1673,11 @@ export class PostgresStore implements Store {
       domainId?: string | null;
       stripePaymentIntentId?: string | null;
       stripePaymentMethodId?: string | null;
+      refundedMinor?: number;
+      fraudHold?: boolean;
       /** Compare-and-set: only update when the order is still in this payment state. */
       expectPaymentState?: OrderPaymentState;
+      expectRefundedMinor?: number;
     },
   ): Promise<OrderDto | null> {
     const r = await this.pool.query(
@@ -1456,8 +1688,11 @@ export class PostgresStore implements Store {
          domain_id = COALESCE($6, domain_id),
          stripe_payment_intent_id = COALESCE($7, stripe_payment_intent_id),
          stripe_payment_method_id = COALESCE($8, stripe_payment_method_id),
+         refunded_minor = COALESCE($10, refunded_minor),
+         fraud_hold = COALESCE($12, fraud_hold),
          updated_at = now()
        WHERE tenant_id = $1 AND order_id = $2 AND ($9::text IS NULL OR payment_state = $9)
+         AND ($11::int IS NULL OR refunded_minor = $11)
        RETURNING ${ORDER_COLUMNS}`,
       [
         tenantId,
@@ -1469,6 +1704,9 @@ export class PostgresStore implements Store {
         patch.stripePaymentIntentId ?? null,
         patch.stripePaymentMethodId ?? null,
         patch.expectPaymentState ?? null,
+        patch.refundedMinor ?? null,
+        patch.expectRefundedMinor ?? null,
+        patch.fraudHold ?? null,
       ],
     );
     return r.rows[0] ? mapOrder(r.rows[0]) : null;
@@ -1878,6 +2116,7 @@ export class PostgresStore implements Store {
       `SELECT d.domain_id, d.tenant_id, d.name_alabel, d.name_ulabel, d.lifecycle_state, d.expires_at,
               d.auto_renew, d.registrar_lock, d.transfer_lock_until, d.dnssec_enabled, d.privacy_enabled,
               d.nameservers, d.contacts, d.dnssec_ds_records,
+              d.hold_type, d.hold_reason, d.hold_by, d.hold_at, d.last_wdrp_sent_at,
               h.sponsor_id, h.account_id, cs.epoch
        FROM domains d
        LEFT JOIN current_sponsorship cs ON cs.domain_id = d.domain_id
@@ -1934,7 +2173,6 @@ export class PostgresStore implements Store {
         stripeCustomerId: _sc,
         registrarContactHandle: _rch,
         totpSecret,
-        createdAt: _c,
         updatedAt: _u,
         ...rest
       } = u;
@@ -1975,6 +2213,112 @@ export class PostgresStore implements Store {
       [userId, limit],
     );
     return r.rows.map((row: Record<string, unknown>) => mapAdminCustomerNote(row));
+  }
+
+  async setUserTaxExempt(userId: string, exemption: { reason: string; by: string } | null): Promise<StoredUser> {
+    const r = await this.pool.query(
+      `UPDATE users SET tax_exempt = $2, tax_exempt_reason = $3, tax_exempt_by = $4, updated_at = now()
+       WHERE user_id = $1 RETURNING ${USER_COLUMNS}`,
+      [userId, Boolean(exemption), exemption?.reason ?? null, exemption?.by ?? null],
+    );
+    if (!r.rows[0]) throw new Error(`Unknown user ${userId}`);
+    return mapUser(r.rows[0]);
+  }
+
+  async addAccountCredit(input: { userId: string; amountMinor: number; currency: string; reason: string; actorEmail: string }): Promise<AccountCreditEntry> {
+    const r = await this.pool.query(
+      `INSERT INTO account_credits (user_id, amount_minor, currency, reason, actor_email)
+       VALUES ($1, $2, $3, $4, $5)
+       RETURNING credit_id, user_id, amount_minor, currency, reason, actor_email, created_at`,
+      [input.userId, input.amountMinor, input.currency.toUpperCase(), input.reason, input.actorEmail],
+    );
+    return mapAccountCredit(r.rows[0]!);
+  }
+
+  async listAccountCredits(userId: string, limit = 100): Promise<AccountCreditEntry[]> {
+    const r = await this.pool.query(
+      `SELECT credit_id, user_id, amount_minor, currency, reason, actor_email, created_at
+       FROM account_credits WHERE user_id = $1 ORDER BY created_at DESC LIMIT $2`,
+      [userId, limit],
+    );
+    return r.rows.map((row: Record<string, unknown>) => mapAccountCredit(row));
+  }
+
+  async getAccountCreditBalances(userId: string): Promise<Array<{ currency: string; balanceMinor: number }>> {
+    const r = await this.pool.query(
+      `SELECT currency, SUM(amount_minor)::int AS balance FROM account_credits WHERE user_id = $1 GROUP BY currency ORDER BY currency`,
+      [userId],
+    );
+    return r.rows.map((row: Record<string, unknown>) => ({ currency: String(row.currency).trim(), balanceMinor: Number(row.balance) }));
+  }
+
+  async upsertPaymentDispute(input: Omit<PaymentDisputeRecord, 'openedAt' | 'updatedAt'>): Promise<PaymentDisputeRecord> {
+    const r = await this.pool.query(
+      `INSERT INTO payment_disputes (dispute_id, tenant_id, order_id, payment_intent_id, amount_minor, currency, reason, status, evidence_due_by)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+       ON CONFLICT (dispute_id) DO UPDATE SET status = EXCLUDED.status, reason = EXCLUDED.reason,
+         evidence_due_by = EXCLUDED.evidence_due_by, amount_minor = EXCLUDED.amount_minor, updated_at = now()
+       RETURNING *`,
+      [input.disputeId, input.tenantId, input.orderId, input.paymentIntentId, input.amountMinor, input.currency.toUpperCase(), input.reason, input.status, input.evidenceDueBy],
+    );
+    return mapPaymentDispute(r.rows[0]!);
+  }
+
+  async listPaymentDisputes(limit = 200): Promise<PaymentDisputeRecord[]> {
+    const r = await this.pool.query(`SELECT * FROM payment_disputes ORDER BY opened_at DESC LIMIT $1`, [limit]);
+    return r.rows.map((row: Record<string, unknown>) => mapPaymentDispute(row));
+  }
+
+  async addBlocklistEntry(input: { kind: BlocklistKind; value: string; reason: string; createdBy: string }): Promise<BlocklistEntry> {
+    const r = await this.pool.query(
+      `INSERT INTO fraud_blocklist (kind, value, reason, created_by) VALUES ($1, $2, $3, $4)
+       ON CONFLICT (kind, value) DO UPDATE SET kind = EXCLUDED.kind
+       RETURNING *`,
+      [input.kind, input.value, input.reason, input.createdBy],
+    );
+    return mapBlocklistEntry(r.rows[0]!);
+  }
+
+  async listBlocklist(): Promise<BlocklistEntry[]> {
+    const r = await this.pool.query(`SELECT * FROM fraud_blocklist ORDER BY created_at DESC`);
+    return r.rows.map((row: Record<string, unknown>) => mapBlocklistEntry(row));
+  }
+
+  async removeBlocklistEntry(entryId: string): Promise<BlocklistEntry | null> {
+    const r = await this.pool.query(`DELETE FROM fraud_blocklist WHERE entry_id = $1 RETURNING *`, [entryId]);
+    return r.rows[0] ? mapBlocklistEntry(r.rows[0]) : null;
+  }
+
+  async createFraudReview(input: Omit<FraudReviewRecord, 'reviewId' | 'status' | 'decidedBy' | 'decisionReason' | 'decidedAt' | 'createdAt'>): Promise<FraudReviewRecord> {
+    const r = await this.pool.query(
+      `INSERT INTO fraud_reviews (tenant_id, user_id, order_ids, payment_intent_id, reasons, total_minor, currency, client_ip)
+       VALUES ($1, $2, $3::uuid[], $4, $5::jsonb, $6, $7, $8)
+       RETURNING *`,
+      [input.tenantId, input.userId, input.orderIds, input.paymentIntentId, JSON.stringify(input.reasons), input.totalMinor, input.currency.toUpperCase(), input.clientIp],
+    );
+    return mapFraudReview(r.rows[0]!);
+  }
+
+  async getFraudReview(reviewId: string): Promise<FraudReviewRecord | null> {
+    const r = await this.pool.query(`SELECT * FROM fraud_reviews WHERE review_id = $1`, [reviewId]);
+    return r.rows[0] ? mapFraudReview(r.rows[0]) : null;
+  }
+
+  async listFraudReviews(status?: FraudReviewStatus, limit = 200): Promise<FraudReviewRecord[]> {
+    const r = await this.pool.query(
+      `SELECT * FROM fraud_reviews WHERE ($1::text IS NULL OR status = $1) ORDER BY created_at DESC LIMIT $2`,
+      [status ?? null, limit],
+    );
+    return r.rows.map((row: Record<string, unknown>) => mapFraudReview(row));
+  }
+
+  async decideFraudReview(reviewId: string, decision: { status: Exclude<FraudReviewStatus, 'PENDING'>; decidedBy: string; reason: string }): Promise<FraudReviewRecord | null> {
+    const r = await this.pool.query(
+      `UPDATE fraud_reviews SET status = $2, decided_by = $3, decision_reason = $4, decided_at = now()
+       WHERE review_id = $1 AND status = 'PENDING' RETURNING *`,
+      [reviewId, decision.status, decision.decidedBy, decision.reason],
+    );
+    return r.rows[0] ? mapFraudReview(r.rows[0]) : null;
   }
 
   async createAuditLog(input: {
@@ -2968,6 +3312,11 @@ function mapDomain(row: Record<string, unknown>): DomainRecord {
     nameservers: Array.isArray(row.nameservers) ? presentNameservers(row.nameservers as string[]) : [],
     contacts: (row.contacts as DomainContactsDto | null) ?? {},
     dnssecDsRecords: Array.isArray(row.dnssec_ds_records) ? (row.dnssec_ds_records as DnssecDsRecordDto[]) : [],
+    holdType: (row.hold_type as DomainHoldType | null) ?? null,
+    holdReason: (row.hold_reason as string | null) ?? null,
+    holdBy: (row.hold_by as string | null) ?? null,
+    holdAt: row.hold_at ? new Date(row.hold_at as string).toISOString() : null,
+    lastWdrpSentAt: row.last_wdrp_sent_at ? new Date(row.last_wdrp_sent_at as string).toISOString() : null,
   };
 }
 
@@ -3069,6 +3418,9 @@ function mapUser(row: Record<string, unknown>): StoredUser {
     suspendedAt: row.suspended_at ? new Date(row.suspended_at as string).toISOString() : null,
     suspendedReason: (row.suspended_reason as string | null) ?? null,
     suspendedBy: (row.suspended_by as string | null) ?? null,
+    taxExempt: Boolean(row.tax_exempt),
+    taxExemptReason: (row.tax_exempt_reason as string | null) ?? null,
+    taxExemptBy: (row.tax_exempt_by as string | null) ?? null,
     isFirstLogin: false,
     authProvider: 'zoiko-id-oidc',
     createdAt: new Date(row.created_at as string).toISOString(),
@@ -3214,6 +3566,8 @@ function mapOrder(row: Record<string, unknown>): OrderDto {
     domainId: (row.domain_id as string | null) ?? null,
     orderType: (row.order_type as OrderDto['orderType']) ?? undefined,
     stripePaymentIntentId: (row.stripe_payment_intent_id as string | null) ?? null,
+    refundedMinor: Number(row.refunded_minor ?? 0),
+    fraudHold: Boolean(row.fraud_hold),
     consentVersion: String(row.consent_version),
     acceptedAt: new Date(row.accepted_at as string).toISOString(),
     createdAt: new Date(row.created_at as string).toISOString(),

@@ -131,21 +131,21 @@ input[type="radio"] {
   }
 }
 
-/* Site-wide Dark Mode Theme */
+/* Site-wide Dark Mode Theme (neutral black/charcoal matching live) */
 html.dark:not(:has([data-no-ui-zoom])) {
-  --bg-canvas: #11130f;
-  --bg-card: #191c16;
-  --bg-raised: #22261e;
-  --ink-primary: #f3f4f1;
-  --ink-secondary: #b6bcb0;
-  --ink-muted: #8b9185;
+  --bg-canvas: #0d0d0d;
+  --bg-card: #161616;
+  --bg-raised: #202020;
+  --ink-primary: #f5f5f5;
+  --ink-secondary: #b3b3b3;
+  --ink-muted: #8a8a8a;
   --hairline: rgba(255, 255, 255, 0.1);
   --hairline-strong: rgba(255, 255, 255, 0.18);
 }
 
 html.dark:not(:has([data-no-ui-zoom])) body {
-  background-color: #11130f;
-  color: #f3f4f1;
+  background-color: #0d0d0d;
+  color: #f5f5f5;
 }
 
 html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#fafafa\],
@@ -153,12 +153,12 @@ html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#fafafa\]\/70,
 html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#f8f9fa\],
 html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#f6f8f4\],
 html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#f4f5f4\] {
-  background-color: #11130f !important;
+  background-color: #0d0d0d !important;
 }
 
 html.dark:not(:has([data-no-ui-zoom])) .bg-white,
 html.dark:not(:has([data-no-ui-zoom])) .bg-white\/95 {
-  background-color: #191c16 !important;
+  background-color: #161616 !important;
 }
 
 html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#f4f4f5\],
@@ -166,7 +166,7 @@ html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#f4f5f7\],
 html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#f3f5f0\],
 html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#f8fafc\],
 html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#eceff4\] {
-  background-color: #22261e !important;
+  background-color: #202020 !important;
 }
 
 html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#f4f9ec\],
@@ -211,7 +211,7 @@ html.dark:not(:has([data-no-ui-zoom])) .hover\:bg-\[\#fafafa\]:hover,
 html.dark:not(:has([data-no-ui-zoom])) .hover\:bg-\[\#f7faf2\]:hover,
 html.dark:not(:has([data-no-ui-zoom])) .hover\:bg-\[\#f4f9ec\]:hover,
 html.dark:not(:has([data-no-ui-zoom])) .hover\:bg-\[\#ecfccb\]\/40:hover {
-  background-color: #282d23 !important;
+  background-color: #262626 !important;
 }
 
 html.dark:not(:has([data-no-ui-zoom])) .text-\[\#171717\],
@@ -220,7 +220,7 @@ html.dark:not(:has([data-no-ui-zoom])) .text-\[\#0e1a12\],
 html.dark:not(:has([data-no-ui-zoom])) .text-\[\#1e2a21\],
 html.dark:not(:has([data-no-ui-zoom])) .text-\[\#252820\],
 html.dark:not(:has([data-no-ui-zoom])) .text-\[\#334155\] {
-  color: #f3f4f1 !important;
+  color: #f5f5f5 !important;
 }
 
 html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#D8EC36\],
@@ -235,13 +235,13 @@ html.dark:not(:has([data-no-ui-zoom])) .text-\[\#404040\],
 html.dark:not(:has([data-no-ui-zoom])) .text-\[\#4b564d\],
 html.dark:not(:has([data-no-ui-zoom])) .text-\[\#3c4a3f\],
 html.dark:not(:has([data-no-ui-zoom])) .text-\[\#525866\] {
-  color: #b6bcb0 !important;
+  color: #b3b3b3 !important;
 }
 
 html.dark:not(:has([data-no-ui-zoom])) .text-\[\#737373\],
 html.dark:not(:has([data-no-ui-zoom])) .text-\[\#6b7280\],
 html.dark:not(:has([data-no-ui-zoom])) .text-\[\#9aa39b\] {
-  color: #8b9185 !important;
+  color: #8a8a8a !important;
 }
 
 html.dark:not(:has([data-no-ui-zoom])) .text-\[\#4d7c0f\],
@@ -255,13 +255,83 @@ html.dark:not(:has([data-no-ui-zoom])) .text-\[\#dc2626\] {
   color: #f87171 !important;
 }
 
-html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#dc2626\]\/\[0\.05\] {
+html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#dc2626\]\/\[0\.05\],
+html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#fef2f2\],
+html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#fef3f2\],
+html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#fee2e2\] {
   background-color: rgba(220, 38, 38, 0.14) !important;
 }
 
+html.dark:not(:has([data-no-ui-zoom])) .border-\[\#fecaca\] {
+  border-color: rgba(248, 113, 113, 0.35) !important;
+}
+
+html.dark:not(:has([data-no-ui-zoom])) .text-\[\#b91c1c\],
+html.dark:not(:has([data-no-ui-zoom])) .text-\[\#991b1b\] {
+  color: #fca5a5 !important;
+}
+
+html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#fef3e2\],
+html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#fff7ed\] {
+  background-color: #272213 !important;
+}
+
+html.dark:not(:has([data-no-ui-zoom])) .border-\[\#fde68a\] {
+  border-color: rgba(245, 158, 11, 0.35) !important;
+}
+
+html.dark:not(:has([data-no-ui-zoom])) .text-\[\#9a5b13\],
+html.dark:not(:has([data-no-ui-zoom])) .text-\[\#92400e\],
+html.dark:not(:has([data-no-ui-zoom])) .text-\[\#9a3412\] {
+  color: #fcd34d !important;
+}
+
+html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#dcfce7\],
+html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#ecfdf5\] {
+  background-color: rgba(34, 197, 94, 0.16) !important;
+}
+
+html.dark:not(:has([data-no-ui-zoom])) .border-\[\#a7f3d0\],
+html.dark:not(:has([data-no-ui-zoom])) .border-\[\#d9f99d\] {
+  border-color: rgba(132, 204, 22, 0.35) !important;
+}
+
+html.dark:not(:has([data-no-ui-zoom])) .text-\[\#166534\],
+html.dark:not(:has([data-no-ui-zoom])) .text-\[\#047857\] {
+  color: #86efac !important;
+}
+
+html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#dbeafe\] {
+  background-color: rgba(59, 130, 246, 0.18) !important;
+}
+
+html.dark:not(:has([data-no-ui-zoom])) .text-\[\#1e40af\],
+html.dark:not(:has([data-no-ui-zoom])) .text-\[\#1d4ed8\] {
+  color: #93c5fd !important;
+}
+
+html.dark:not(:has([data-no-ui-zoom])) .text-\[\#52525b\] {
+  color: #b3b3b3 !important;
+}
+
+html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#e5e5e5\],
 html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#e6eae3\],
 html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#cdd3c8\] {
-  background-color: #2c3127 !important;
+  background-color: #292929 !important;
+}
+
+html.dark:not(:has([data-no-ui-zoom])) .border-\[\#171717\],
+html.dark:not(:has([data-no-ui-zoom])) .focus\:border-\[\#171717\]:focus,
+html.dark:not(:has([data-no-ui-zoom])) .focus\:border-\[\#181a15\]:focus {
+  border-color: #a3e635 !important;
+}
+
+/* Focus rings and outlines that were dark-on-dark. */
+html.dark:not(:has([data-no-ui-zoom])) .focus\:ring-\[\#171717\]\/8:focus {
+  --tw-ring-color: rgba(163, 230, 53, 0.25) !important;
+}
+html.dark:not(:has([data-no-ui-zoom])) .focus-visible\:outline-\[\#181a15\]:focus-visible {
+  outline-color: #a3e635 !important;
 }
 
 html.dark:not(:has([data-no-ui-zoom])) .border-\[\#e5e5e5\],
@@ -273,23 +343,42 @@ html.dark:not(:has([data-no-ui-zoom])) .border-\[\#d5dad2\],
 html.dark:not(:has([data-no-ui-zoom])) .border-\[\#d9e8c5\],
 html.dark:not(:has([data-no-ui-zoom])) .border-\[\#f0f0f0\],
 html.dark:not(:has([data-no-ui-zoom])) .border-\[\#f4f4f5\] {
-  border-color: #2c3127 !important;
+  border-color: #292929 !important;
 }
 
 html.dark:not(:has([data-no-ui-zoom])) .divide-\[\#e5e5e5\] > :not(:last-child),
 html.dark:not(:has([data-no-ui-zoom])) .divide-\[\#eeeeee\] > :not(:last-child),
 html.dark:not(:has([data-no-ui-zoom])) .divide-\[\#d5dad2\] > :not(:last-child),
 html.dark:not(:has([data-no-ui-zoom])) .divide-\[\#f4f4f5\] > :not(:last-child),
-html.dark:not(:has([data-no-ui-zoom])) .divide-\[\#f0f0f0\] > :not(:last-child) {
-  border-color: #2c3127 !important;
+html.dark:not(:has([data-no-ui-zoom])) .divide-\[\#f0f0f0\] > :not(:last-child),
+html.dark:not(:has([data-no-ui-zoom])) .divide-\[\#f0f0f2\] > :not(:last-child) {
+  border-color: #292929 !important;
 }
 
 html.dark:not(:has([data-no-ui-zoom])) input,
 html.dark:not(:has([data-no-ui-zoom])) select,
 html.dark:not(:has([data-no-ui-zoom])) textarea {
-  background-color: #141711 !important;
-  color: #f3f4f1 !important;
-  border-color: #343a2e !important;
+  background-color: #121212 !important;
+  color: #f5f5f5 !important;
+}
+
+/* Resting border only: error (red) and focus borders below must stay visible. */
+html.dark:not(:has([data-no-ui-zoom])) input:not([aria-invalid="true"]):not(:focus),
+html.dark:not(:has([data-no-ui-zoom])) select:not([aria-invalid="true"]):not(:focus),
+html.dark:not(:has([data-no-ui-zoom])) textarea:not([aria-invalid="true"]):not(:focus) {
+  border-color: #2e2e2e !important;
+}
+
+html.dark:not(:has([data-no-ui-zoom])) input[aria-invalid="true"],
+html.dark:not(:has([data-no-ui-zoom])) select[aria-invalid="true"],
+html.dark:not(:has([data-no-ui-zoom])) textarea[aria-invalid="true"] {
+  border-color: #f87171 !important;
+}
+
+html.dark:not(:has([data-no-ui-zoom])) input:focus:not([aria-invalid="true"]),
+html.dark:not(:has([data-no-ui-zoom])) select:focus:not([aria-invalid="true"]),
+html.dark:not(:has([data-no-ui-zoom])) textarea:focus:not([aria-invalid="true"]) {
+  border-color: #a3e635 !important;
 }
 
 html.dark:not(:has([data-no-ui-zoom])) input::placeholder,
@@ -428,4 +517,102 @@ html.dark:not(:has([data-no-ui-zoom])) input.peer.sr-only[type="checkbox"]:check
 }
 html.dark:not(:has([data-no-ui-zoom])) input.peer.sr-only[type="checkbox"]:focus-visible + span {
   box-shadow: 0 0 0 2px rgba(216, 236, 54, 0.5);
+}
+
+/* Dark mode: colours that had no dark equivalent (light panels, tracks, tinted text). */
+html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#eff6ff\] {
+  background-color: rgba(59, 130, 246, 0.14) !important;
+}
+
+html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#f5f5f5\],
+html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#efefef\],
+html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#eeeeee\],
+html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#e5e5e5\]\/70 {
+  background-color: #2a2f24 !important;
+}
+
+html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#d4d4d8\],
+html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#d4d4d4\] {
+  background-color: #3d4434 !important;
+}
+
+html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#f0fdf4\] {
+  background-color: rgba(34, 197, 94, 0.14) !important;
+}
+
+html.dark:not(:has([data-no-ui-zoom])) .border-\[\#bbf7d0\] {
+  border-color: rgba(34, 197, 94, 0.35) !important;
+}
+
+html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#fdf2f4\] {
+  background-color: rgba(244, 63, 94, 0.14) !important;
+}
+
+html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#fde6c4\],
+html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#fef08a\],
+html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#fef3e2\]\/60 {
+  background-color: rgba(245, 158, 11, 0.18) !important;
+}
+
+html.dark:not(:has([data-no-ui-zoom])) .border-\[\#e5e7eb\] {
+  border-color: rgba(255, 255, 255, 0.14) !important;
+}
+
+html.dark:not(:has([data-no-ui-zoom])) .text-\[\#be123c\] {
+  color: #fda4af !important;
+}
+
+html.dark:not(:has([data-no-ui-zoom])) .text-\[\#b45309\] {
+  color: #fbbf24 !important;
+}
+
+html.dark:not(:has([data-no-ui-zoom])) .text-\[\#15803d\] {
+  color: #86efac !important;
+}
+
+html.dark:not(:has([data-no-ui-zoom])) .text-\[\#365314\] {
+  color: #d9f99d !important;
+}
+
+html.dark:not(:has([data-no-ui-zoom])) .text-\[\#2563eb\] {
+  color: #93c5fd !important;
+}
+
+html.dark:not(:has([data-no-ui-zoom])) .text-\[\#065f46\] {
+  color: #6ee7b7 !important;
+}
+
+html.dark:not(:has([data-no-ui-zoom])) .text-\[\#0a7c78\] {
+  color: #5eead4 !important;
+}
+
+html.dark:not(:has([data-no-ui-zoom])) .hover\:bg-\[\#f7fee7\]:hover {
+  background-color: rgba(216, 236, 54, 0.12) !important;
+}
+
+/* Danger hovers: soft red tint instead of a light flash. */
+html.dark:not(:has([data-no-ui-zoom])) .hover\:bg-\[\#fef2f2\]:hover {
+  background-color: rgba(220, 38, 38, 0.14) !important;
+}
+html.dark:not(:has([data-no-ui-zoom])) .hover\:bg-\[\#fee2e2\]:hover {
+  background-color: rgba(220, 38, 38, 0.22) !important;
+}
+
+/* Dark-on-dark surfaces and light rings: lift them so they stay visible. */
+html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#181a15\] {
+  background-color: #2f3529 !important;
+}
+html.dark:not(:has([data-no-ui-zoom])) .border-\[\#181a15\],
+html.dark:not(:has([data-no-ui-zoom])) .hover\:border-\[\#181a15\]:hover,
+html.dark:not(:has([data-no-ui-zoom])) .hover\:border-\[\#d4d4d4\]:hover {
+  border-color: #4b5340 !important;
+}
+html.dark:not(:has([data-no-ui-zoom])) .ring-\[\#e5e5e5\] {
+  --tw-ring-color: #343a2e !important;
+}
+
+/* Search box inside dropdown lists: sits on the list itself, no field box of its own. */
+html.dark:not(:has([data-no-ui-zoom])) input.zoiko-inner-search.zoiko-inner-search {
+  background-color: transparent !important;
+  border-color: transparent !important;
 }

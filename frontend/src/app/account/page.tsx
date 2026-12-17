@@ -54,6 +54,7 @@ import {
   type ContactProfileDraft,
 } from '@/features/auth/ContactProfileFields';
 import { COUNTRIES } from '@/features/auth/countries';
+import { formatPhoneValue, parseStoredPhone, PhoneField, phoneValueError, type PhoneValue } from '@/features/auth/PhoneField';
 import { PortalShell, usePortal } from '@/features/portal/PortalShell';
 import { authAdapter } from '@/lib/auth-adapter';
 
@@ -130,7 +131,10 @@ function AccountContent() {
   const [firstName, setFirstName] = useState('');
   const [lastName, setLastName] = useState('');
   const [profile, setProfile] = useState<ContactProfileDraft>(() => buildDraftFromUser(user).profile);
-  const [secondaryPhone, setSecondaryPhone] = useState(user.secondaryPhone ?? '');
+  const [secondaryPhone, setSecondaryPhone] = useState<PhoneValue>(() => {
+    const p = buildDraftFromUser(user).profile;
+    return parseStoredPhone(user.secondaryPhone, { dialCountryCode: p.dialCountryCode, dialCode: p.phoneDialCode });
+  });
   const [taxId, setTaxId] = useState(user.taxId ?? '');
   const [defaultCurrency, setDefaultCurrency] = useState<'USD' | 'EUR' | 'GBP' | 'INR' | 'CAD' | 'AUD'>(
     (user.defaultCurrency as 'USD' | 'EUR' | 'GBP' | 'INR' | 'CAD' | 'AUD') || 'USD',
@@ -444,7 +448,12 @@ function AccountContent() {
       setFirstName(initial.firstName);
       setLastName(initial.lastName);
       setProfile(initial.profile);
-      setSecondaryPhone(user.secondaryPhone ?? '');
+      setSecondaryPhone(
+        parseStoredPhone(user.secondaryPhone, {
+          dialCountryCode: initial.profile.dialCountryCode,
+          dialCode: initial.profile.phoneDialCode,
+        }),
+      );
       setTaxId(user.taxId ?? '');
       setDefaultCurrency(
         (user.defaultCurrency as 'USD' | 'EUR' | 'GBP' | 'INR' | 'CAD' | 'AUD') || 'USD',
@@ -492,17 +501,21 @@ function AccountContent() {
       city: profile.city.trim(),
       stateRegion: profile.stateRegion.trim(),
       postalCode: profile.postalCode.trim(),
-      secondaryPhone: secondaryPhone.trim(),
+      secondaryPhone: formatPhoneValue(secondaryPhone),
       defaultCurrency,
     };
 
     const parsed = UpdateProfileSchema.safeParse(payload);
-    if (!parsed.success) {
+    const secondaryError = phoneValueError(secondaryPhone);
+    if (!parsed.success || secondaryError) {
       const nextErrors: Record<string, string> = {};
-      for (const issue of parsed.error.issues) {
-        const key = String(issue.path[0] ?? 'form');
-        if (!nextErrors[key]) nextErrors[key] = issue.message;
+      if (!parsed.success) {
+        for (const issue of parsed.error.issues) {
+          const key = String(issue.path[0] ?? 'form');
+          if (!nextErrors[key]) nextErrors[key] = issue.message;
+        }
       }
+      if (secondaryError) nextErrors.secondaryPhone = secondaryError;
       setErrors(nextErrors);
       return;
     }
@@ -993,14 +1006,12 @@ function AccountContent() {
               )}
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <Input
+                <PhoneField
                   label="Secondary mobile phone (optional)"
                   name="secondaryPhone"
-                  type="tel"
-                  placeholder="+1 555 019 2834"
                   value={secondaryPhone}
-                  onChange={(e) => {
-                    setSecondaryPhone(e.target.value);
+                  onChange={(next) => {
+                    setSecondaryPhone(next);
                     clearError('secondaryPhone');
                   }}
                   error={errors.secondaryPhone}

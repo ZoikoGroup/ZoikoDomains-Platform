@@ -228,7 +228,7 @@ function CartContent() {
           </p>
           <Link
             href="/domains/search"
-            className="mt-5 inline-flex h-10 items-center gap-2 rounded-[8px] bg-[#D8EC36] px-5 text-[13.5px] font-medium font-semibold text-[#181a15] hover:bg-[#086965]"
+            className="mt-5 inline-flex h-10 items-center gap-2 rounded-[8px] bg-[#D8EC36] px-5 text-[13.5px] font-semibold text-[#181a15] hover:bg-[#cbe028]"
           >
             <span>Select Domains</span>
             <ArrowRight className="h-4 w-4" strokeWidth={2} />

@@ -21,6 +21,8 @@ export interface TaxCustomer {
   line1?: string | null;
   /** Normalized VAT / GST / business tax ID, business accounts only. */
   taxId?: string | null;
+  /** Admin-approved tax exemption (the customer is not charged tax). */
+  exempt?: boolean;
 }
 
 export interface TaxLineInput {
@@ -93,6 +95,7 @@ export class StripeTaxGateway implements TaxGateway {
             ...(c.line1 ? { line1: c.line1 } : {}),
           },
           address_source: 'billing',
+          ...(c.exempt ? { tax_exempt: 'exempt' as const } : {}),
           ...(c.taxId && rule
             ? { tax_ids: [{ type: rule.type as Stripe.Tax.CalculationCreateParams.CustomerDetails.TaxId.Type, value: c.taxId }] }
             : {}),

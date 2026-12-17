@@ -6,6 +6,25 @@ import type { Money } from '../domain/money.js';
  * Adapters only translate protocols. They never own tenant, customer, billing or
  * entitlement truth, and they never decide routing.
  */
+/** One call made to the registrar's API, as recorded for diagnostics (never contains credentials or request bodies). */
+export interface RegistrarCallLog {
+  at: string;
+  accountId: string;
+  method: string;
+  /** The endpoint with ids and domain names removed, e.g. "GET /domains". */
+  operation: string;
+  /** HTTP status when there was a response. */
+  status: number | null;
+  ok: boolean;
+  durationMs: number;
+  error: string | null;
+}
+
+export interface RegistrarBalance {
+  amount: number;
+  currency: string;
+}
+
 export interface RegistrarAdapter {
   /** Stable id for this adapter/account, stored on every operation (route pinning). */
   readonly accountId: string;
@@ -19,6 +38,10 @@ export interface RegistrarAdapter {
   getDomain(name: string): Promise<RegistrarDomain | null>;
   listDomains(): Promise<RegistrarDomain[]>;
   getResellerStats?(): Promise<ResellerStats>;
+  /** Receives every API call (timing and outcome) so admins can see errors and slow calls. */
+  setCallObserver?(observer: (entry: RegistrarCallLog) => void): void;
+  /** Funds left in the reseller account; null when the registrar does not expose it. */
+  getAccountBalance?(): Promise<RegistrarBalance | null>;
   /**
    * Whether the registry for this domain ending allows WHOIS privacy (e.g. .us, .ca, .eu
    * forbid it). `tld` has no leading dot. Adapters should cache the answer.

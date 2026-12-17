@@ -187,13 +187,77 @@ export async function fetchAdminOrders(): Promise<OrderDto[]> {
 }
 
 /** `override` is required to refund a domain the customer actually received (logged as such). */
-export async function refundAdminOrder(orderId: string, reason: string, override = false): Promise<OrderDto> {
+/** `amountMinor` refunds only part of the payment (price + tax); leave it out to refund everything that is left. */
+export async function refundAdminOrder(orderId: string, reason: string, override = false, amountMinor?: number): Promise<OrderDto> {
   const data = await adminFetch<{ order: OrderDto }>(
     `/admin/orders/${encodeURIComponent(orderId)}/refund`,
-    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reason, ...(override ? { override: true } : {}) }) },
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reason, ...(override ? { override: true } : {}), ...(amountMinor ? { amountMinor } : {}) }),
+    },
     'Unable to refund order',
   );
   return data.order;
+}
+
+export interface FraudReview {
+  reviewId: string;
+  status: 'PENDING' | 'APPROVED' | 'REJECTED' | 'EXPIRED';
+  customerEmail: string | null;
+  accountAgeDays: number | null;
+  ageHours: number;
+  reasons: string[];
+  totalMinor: number;
+  currency: string;
+  clientIp: string | null;
+  decidedBy: string | null;
+  decisionReason: string | null;
+  decidedAt: string | null;
+  createdAt: string;
+  orders: Array<{ orderId: string; domainName: string; years: number; totalMinor: number; taxMinor: number; currency: string }>;
+}
+
+export async function fetchFraudReviews(status?: FraudReview['status']): Promise<FraudReview[]> {
+  const data = await adminFetch<{ reviews: FraudReview[] }>(`/admin/fraud/reviews${status ? `?status=${status}` : ''}`, {}, 'Unable to load the review queue');
+  return data.reviews;
+}
+
+export async function decideFraudReview(reviewId: string, decision: 'approve' | 'reject', reason: string): Promise<void> {
+  await adminFetch(
+    `/admin/fraud/reviews/${encodeURIComponent(reviewId)}/${decision}`,
+    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reason }) },
+    'Unable to save the decision',
+  );
+}
+
+export type BlocklistKind = 'email' | 'email_domain' | 'ip' | 'domain';
+
+export interface BlocklistEntry {
+  entryId: string;
+  kind: BlocklistKind;
+  value: string;
+  reason: string;
+  createdBy: string;
+  createdAt: string;
+}
+
+export async function fetchBlocklist(): Promise<BlocklistEntry[]> {
+  const data = await adminFetch<{ entries: BlocklistEntry[] }>('/admin/fraud/blocklist', {}, 'Unable to load the blocklist');
+  return data.entries;
+}
+
+export async function addBlocklistEntry(input: { kind: BlocklistKind; value: string; reason: string }): Promise<BlocklistEntry> {
+  const data = await adminFetch<{ entry: BlocklistEntry }>(
+    '/admin/fraud/blocklist',
+    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) },
+    'Unable to add to the blocklist',
+  );
+  return data.entry;
+}
+
+export async function removeBlocklistEntry(entryId: string): Promise<void> {
+  await adminFetch(`/admin/fraud/blocklist/${encodeURIComponent(entryId)}`, { method: 'DELETE' }, 'Unable to remove the entry');
 }
 
 export interface ReconciliationIssue {
@@ -768,5 +832,206 @@ export async function setAdminAccountRole(userId: string, adminRole: AdminAccoun
     `/admin/admins/${encodeURIComponent(userId)}/role`,
     { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ adminRole }) },
     'Unable to change the role',
+  );
+}
+
+// ---- Background jobs ----
+
+export type JobStep =
+  | 'reconcile'
+  | 'transfers'
+  | 'auto-renew'
+  | 'reminders'
+  | 'expiry-sync'
+  | 'registrant-verification'
+  | 'auto-park'
+  | 'settle-payments'
+  | 'mail-billing'
+  | 'own-domains'
+  | 'invoices'
+  | 'email-outbox';
+
+export interface JobRun {
+  runId: string;
+  trigger: 'scheduled' | 'manual';
+  steps: string[];
+  startedBy: string | null;
+  startedAt: string;
+  durationMs: number;
+  status: 'OK' | 'ERRORS' | 'FAILED';
+  summary: Record<string, unknown>;
+  errors: string[];
+}
+
+export interface FailedRenewal {
+  domainId: string;
+  tenantId: string;
+  domainName: string;
+  customerEmail: string | null;
+  expiresAt: string;
+  attempts: number;
+  gaveUp: boolean;
+  autoRenew: boolean;
+  lastOutcome: string;
+  lastDetail: string | null;
+  lastAttemptAt: string;
+}
+
+export interface StuckOperation {
+  operationId: string;
+  tenantId: string;
+  action: string;
+  domainName: string;
+  state: string;
+  reason: string | null;
+  updatedAt: string;
+}
+
+export interface JobsOverview {
+  canRun: boolean;
+  runnerAvailable: boolean;
+  steps: JobStep[];
+  runs: JobRun[];
+  failedRenewals: FailedRenewal[];
+  stuckOperations: StuckOperation[];
+}
+
+export function fetchJobsOverview(): Promise<JobsOverview> {
+  return adminFetch<JobsOverview>('/admin/jobs', {}, 'Unable to load background jobs');
+}
+
+export function runJobsNow(steps?: JobStep[]): Promise<{ summary: { errors: string[] } }> {
+  return adminFetch(
+    '/admin/jobs/run',
+    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(steps && steps.length > 0 ? { steps } : {}) },
+    'Unable to run the job',
+  );
+}
+
+export function retryRenewal(domainId: string, tenantId: string, reason: string): Promise<{ outcome: string; error?: string }> {
+  return adminFetch(
+    `/admin/jobs/renewals/${encodeURIComponent(domainId)}/retry`,
+    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tenantId, reason }) },
+    'Unable to retry the renewal',
+  );
+}
+
+export function recheckOperation(operationId: string): Promise<{ state: string; reason: string | null }> {
+  return adminFetch(`/admin/jobs/operations/${encodeURIComponent(operationId)}/recheck`, { method: 'POST' }, 'Unable to check with the registrar');
+}
+
+// ---- Registrar diagnostics ----
+
+export interface RegistrarCall {
+  logId: string;
+  at: string;
+  method: string;
+  operation: string;
+  status: number | null;
+  ok: boolean;
+  durationMs: number;
+  error: string | null;
+}
+
+export type RegistrarBalanceView =
+  | { available: true; amount: number; currency: string }
+  | { available: false; reason: string };
+
+export interface RegistrarOverview {
+  canManage: boolean;
+  accountId: string | null;
+  loggingAvailable: boolean;
+  stats: {
+    total: number;
+    failed: number;
+    avgMs: number;
+    p95Ms: number;
+    maxMs: number;
+    byOperation: Array<{ operation: string; total: number; failed: number; avgMs: number }>;
+  };
+  balance: RegistrarBalanceView;
+  thresholds: { warnBelow: number | null; criticalBelow: number | null };
+}
+
+export interface RegistrarSyncResult {
+  domainName: string;
+  notHeldByRegistrar: boolean;
+  changes: Array<{ field: 'expiresAt' | 'registrarLock' | 'autoRenew' | 'nameservers' | 'lifecycleState'; ours: unknown; registrar: unknown }>;
+  applied: boolean;
+}
+
+export function fetchRegistrarOverview(refreshBalance = false): Promise<RegistrarOverview> {
+  return adminFetch<RegistrarOverview>(`/admin/registrar${refreshBalance ? '?refreshBalance=1' : ''}`, {}, 'Unable to load registrar diagnostics');
+}
+
+export async function fetchRegistrarCalls(filter: 'all' | 'failed' | 'slow'): Promise<RegistrarCall[]> {
+  const qs = filter === 'failed' ? '?failed=1&limit=150' : filter === 'slow' ? '?slowMs=2000&limit=150' : '?limit=150';
+  const data = await adminFetch<{ calls: RegistrarCall[] }>(`/admin/registrar/calls${qs}`, {}, 'Unable to load the API log');
+  return data.calls;
+}
+
+export function saveRegistrarThresholds(warnBelow: number | null, criticalBelow: number | null): Promise<unknown> {
+  return adminFetch(
+    '/admin/registrar/thresholds',
+    { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ warnBelow, criticalBelow }) },
+    'Unable to save the alert limits',
+  );
+}
+
+export function syncRegistrarDomain(domainName: string, apply: boolean, reason?: string): Promise<RegistrarSyncResult> {
+  return adminFetch<RegistrarSyncResult>(
+    '/admin/registrar/sync',
+    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ domainName, apply, ...(reason ? { reason } : {}) }) },
+    'Unable to sync the domain',
+  );
+}
+
+export async function fetchIcannDomains(
+  filter: 'all' | 'holds' | 'unverified' | 'rgp' = 'all',
+  search?: string,
+): Promise<import('@zoiko/shared').AdminIcannDomainDto[]> {
+  const qs = new URLSearchParams({ filter });
+  if (search) qs.set('search', search);
+  const data = await adminFetch<{ items: import('@zoiko/shared').AdminIcannDomainDto[] }>(
+    `/admin/icann/domains?${qs.toString()}`,
+    {},
+    'Unable to load ICANN compliance domains',
+  );
+  return data.items;
+}
+
+export function setIcannDomainHold(
+  domainId: string,
+  holdType: import('@zoiko/shared').DomainHoldType | null,
+  reason: string,
+): Promise<{ ok: boolean }> {
+  return adminFetch<{ ok: boolean }>(
+    `/admin/icann/domains/${encodeURIComponent(domainId)}/hold`,
+    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ holdType, reason }) },
+    'Unable to update domain hold',
+  );
+}
+
+export function resendIcannVerification(domainId: string): Promise<{ ok: boolean; sentTo: string }> {
+  return adminFetch<{ ok: boolean; sentTo: string }>(
+    `/admin/icann/domains/${encodeURIComponent(domainId)}/resend-verification`,
+    { method: 'POST' },
+    'Unable to resend verification email',
+  );
+}
+
+export function resendIcannWdrp(domainId: string): Promise<{ ok: boolean; sentAt: string; sentTo: string }> {
+  return adminFetch<{ ok: boolean; sentAt: string; sentTo: string }>(
+    `/admin/icann/domains/${encodeURIComponent(domainId)}/resend-wdrp`,
+    { method: 'POST' },
+    'Unable to send WDRP reminder',
+  );
+}
+
+export function restoreIcannDomain(domainId: string, reason: string): Promise<{ ok: boolean }> {
+  return adminFetch<{ ok: boolean }>(
+    `/admin/icann/domains/${encodeURIComponent(domainId)}/restore`,
+    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reason }) },
+    'Unable to restore domain',
   );
 }

@@ -41,6 +41,15 @@ export interface StripeWebhookEvent {
   paymentIntentId?: string;
   /** charge.refunded only: whole charge refunded. */
   refundedFully?: boolean;
+  /** charge.dispute.* events: the chargeback as Stripe reports it. */
+  dispute?: {
+    id: string;
+    amountMinor: number;
+    currency: string;
+    reason: string | null;
+    status: string;
+    evidenceDueBy: string | null;
+  };
 }
 
 export interface StripeReceiptInfo {
@@ -292,7 +301,19 @@ export class RealStripeGateway implements StripeGateway {
     // charge.refunded: `refunded` is true only when the whole charge was refunded.
     const refundedFully =
       event.type === 'charge.refunded' ? Boolean((event.data.object as { refunded?: boolean }).refunded) : undefined;
-    return { id: event.id, type: event.type, paymentIntentId, refundedFully };
+    let dispute: StripeWebhookEvent['dispute'];
+    if (event.type.startsWith('charge.dispute.')) {
+      const d = event.data.object as Stripe.Dispute;
+      dispute = {
+        id: d.id,
+        amountMinor: d.amount,
+        currency: d.currency,
+        reason: d.reason ?? null,
+        status: d.status,
+        evidenceDueBy: d.evidence_details?.due_by ? new Date(d.evidence_details.due_by * 1000).toISOString() : null,
+      };
+    }
+    return { id: event.id, type: event.type, paymentIntentId, refundedFully, ...(dispute ? { dispute } : {}) };
   }
 }
 
@@ -376,6 +397,8 @@ export class PaymentService {
       city: u?.city?.trim() || null,
       line1: u?.addressLine1?.trim() || null,
       taxId: u?.accountType === 'business' ? (u.taxId ?? null) : null,
+      // Admin-set exemption; only honoured together with a tax ID on a business account.
+      exempt: Boolean(u?.taxExempt && u.accountType === 'business' && u.taxId),
     };
   }
 
@@ -970,6 +993,20 @@ export class PaymentService {
   private async applyWebhookEvent(event: StripeWebhookEvent): Promise<void> {
     if (event.paymentIntentId) {
       const orders = await this.store.findOrdersByPaymentIntent(event.paymentIntentId);
+      if (event.dispute && orders[0]) {
+        // Keep every chargeback (opened, updated, won or lost) so the admin panel can list and track it.
+        await this.store.upsertPaymentDispute({
+          disputeId: event.dispute.id,
+          tenantId: orders[0].tenantId,
+          orderId: orders[0].orderId,
+          paymentIntentId: event.paymentIntentId,
+          amountMinor: event.dispute.amountMinor,
+          currency: event.dispute.currency,
+          reason: event.dispute.reason,
+          status: event.dispute.status,
+          evidenceDueBy: event.dispute.evidenceDueBy,
+        });
+      }
       for (const order of orders) {
         if (event.type === 'payment_intent.succeeded' && order.paymentState === 'AUTHORIZED') {
           await this.store.updateOrder(order.tenantId, order.orderId, { paymentState: 'CAPTURED', expectPaymentState: 'AUTHORIZED' });
@@ -1000,6 +1037,7 @@ export class PaymentService {
           // Refund issued (by us or from the Stripe dashboard): keep our records truthful.
           const refunded = await this.store.updateOrder(order.tenantId, order.orderId, {
             paymentState: 'REFUNDED',
+            refundedMinor: order.totalMinor + (order.taxMinor ?? 0),
             expectPaymentState: 'CAPTURED',
           });
           if (refunded) await this.store.createNotification({

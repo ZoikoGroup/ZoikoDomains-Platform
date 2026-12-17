@@ -4,7 +4,7 @@ import { Select } from '@/components/ui/ListSelect';
 import React, { useEffect, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { ChevronLeft, Download, Search } from 'lucide-react';
-import { formatMoneyMinor } from '@zoiko/shared';
+import { formatMoneyMinor, type AuthUser } from '@zoiko/shared';
 import {
   adminAccountAction,
   adminAddCustomerNote,
@@ -13,6 +13,8 @@ import {
   adminSetDomainNameservers,
   downloadAdminCustomerPdf,
   fetchAdminCustomerDetail,
+  fetchAdminCustomers,
+  fetchAdminDomains,
   searchAdminCustomers,
   type AdminAccountAction,
   type AdminCustomer,
@@ -81,6 +83,8 @@ export function CustomerLookupPanel({ adminRole = 'super_admin' }: { adminRole?:
   const [noteText, setNoteText] = useState('');
   const [safetyReason, setSafetyReason] = useState('');
   const [safetyError, setSafetyError] = useState<string | null>(null);
+  const [allCustomers, setAllCustomers] = useState<AuthUser[] | null>(null);
+  const [allDomains, setAllDomains] = useState<ManagedDomainDto[]>([]);
 
   function openManage(id: string) {
     setManageId((cur) => (cur === id ? null : id));
@@ -212,6 +216,38 @@ export function CustomerLookupPanel({ adminRole = 'super_admin' }: { adminRole?:
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [customerParam]);
 
+  // Load & auto-refresh the full customer directory (newest first) while no search/detail is active.
+  useEffect(() => {
+    let cancelled = false;
+    const loadDirectory = async () => {
+      try {
+        const [custs, doms] = await Promise.all([fetchAdminCustomers(), fetchAdminDomains()]);
+        if (!cancelled) {
+          setAllCustomers(
+            [...custs].sort((a, b) => (b.createdAt ?? '').localeCompare(a.createdAt ?? '')),
+          );
+          setAllDomains(doms);
+        }
+      } catch {
+        if (!cancelled && allCustomers === null) setAllCustomers([]);
+      }
+    };
+    void loadDirectory();
+    const timer = window.setInterval(() => {
+      if (!detail && !results) void loadDirectory();
+    }, 10_000);
+    const onFocus = () => {
+      if (!detail && !results) void loadDirectory();
+    };
+    window.addEventListener('focus', onFocus);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      window.removeEventListener('focus', onFocus);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [detail, results]);
+
   const c = detail?.customer;
 
   return (
@@ -225,25 +261,151 @@ export function CustomerLookupPanel({ adminRole = 'super_admin' }: { adminRole?:
         </div>
       </div>
 
-      <form onSubmit={(e) => void runSearch(e)} className="mt-4 flex flex-wrap items-end gap-3">
+      <form onSubmit={(e) => void runSearch(e)} autoComplete="off" className="mt-4 flex flex-wrap items-end gap-3">
         <div className="min-w-[260px] flex-1">
           <Input
             label="Name, email, mobile number or customer ID"
+            name="customer_lookup_query"
+            autoComplete="off"
+            data-form-type="other"
+            data-lpignore="true"
             placeholder="e.g. Priya Nair, priya@example.com, 98765 43210, 13363933"
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => {
+              const v = e.target.value;
+              setQuery(v);
+              if (v.trim() === '' && !detail) {
+                setResults(null);
+                setError(null);
+              }
+            }}
             leftElement={<Search className="h-4 w-4" />}
           />
         </div>
         <Button type="submit" variant="primary" loading={searching} loadingText="Searching">
           Search
         </Button>
+        {(results || detail) && (
+          <Button
+            type="button"
+            variant="secondary"
+            onClick={() => {
+              setQuery('');
+              setResults(null);
+              setDetail(null);
+              setError(null);
+            }}
+          >
+            All customers
+          </Button>
+        )}
       </form>
 
       {error && (
         <p role="alert" className="mt-3 rounded-[8px] bg-[#fef2f2] px-3 py-2 text-[13px] text-[#dc2626]">
           {error}
         </p>
+      )}
+
+      {!detail && !results && (
+        <div className="mt-5">
+          <div className="flex items-center justify-between gap-2 pb-2">
+            <h3 className="text-[14px] font-semibold text-[#171717]">
+              All Customers ({allCustomers?.length ?? 0})
+            </h3>
+            <span className="text-[11.5px] text-[#737373]">Newest first · auto-updates</span>
+          </div>
+          {allCustomers === null ? (
+            <p className="py-4 text-[13px] text-[#737373]">Loading customers…</p>
+          ) : allCustomers.length === 0 ? (
+            <p className="rounded-[8px] border border-[#e5e5e5] bg-[#fafafa] px-4 py-3 text-[13px] text-[#525252]">
+              No customers found yet.
+            </p>
+          ) : (
+            <ul className="divide-y divide-[#f0f0f0] rounded-[8px] border border-[#e5e5e5]">
+              {allCustomers.map((cust) => {
+                const isNew =
+                  cust.createdAt &&
+                  Date.now() - new Date(cust.createdAt).getTime() < 24 * 60 * 60 * 1000;
+                const location = [cust.city, cust.stateRegion, cust.country].filter(Boolean).join(', ');
+                const owned = allDomains.filter((d) => d.tenantId === cust.tenantId);
+                return (
+                  <li key={cust.userId}>
+                    <button
+                      type="button"
+                      onClick={() => void open(cust.userId)}
+                      disabled={loadingId === cust.userId}
+                      className="flex w-full flex-col gap-1.5 px-4 py-3 text-left transition-colors hover:bg-[#fafafa] disabled:opacity-60 cursor-pointer"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-[14px] font-semibold text-[#171717]">{cust.displayName}</span>
+                            {isNew && (
+                              <span className="rounded-full bg-[#ecfccb] px-2 py-0.5 text-[10.5px] font-semibold text-[#3f6212]">
+                                New
+                              </span>
+                            )}
+                            {cust.customerId && (
+                              <span className="rounded bg-[#f4f4f5] px-1.5 py-0.5 font-mono text-[11px] text-[#525252]">
+                                #{cust.customerId}
+                              </span>
+                            )}
+                            {cust.suspendedAt && <Pill tone="warn">Suspended</Pill>}
+                          </div>
+                          <span className="block text-[12.5px] text-[#525252]">
+                            {cust.email}{' '}
+                            <span className={cust.emailVerified ? 'text-[#166534]' : 'text-[#92400e]'}>
+                              ({cust.emailVerified ? 'Verified' : 'Unverified'})
+                            </span>
+                          </span>
+                        </div>
+                        <span className="flex items-center gap-2">
+                          <Pill tone={cust.role === 'admin' ? 'warn' : 'neutral'}>
+                            {cust.role === 'admin' ? 'Admin' : 'Customer'} · {cust.twoFactorEnabled ? '2FA' : 'No 2FA'}
+                          </Pill>
+                          <span className="text-[12.5px] font-medium text-[#4d7c0f]">
+                            {loadingId === cust.userId ? 'Opening…' : 'View details →'}
+                          </span>
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[12px] text-[#737373]">
+                        <span>
+                          {cust.accountType === 'business'
+                            ? `Business${cust.companyName ? ` · ${cust.companyName}` : ''}`
+                            : 'Personal'}
+                        </span>
+                        {cust.phone && <span>Phone: {cust.phone}</span>}
+                        {location && <span>Location: {location}</span>}
+                        {cust.defaultCurrency && <span>Currency: {cust.defaultCurrency}</span>}
+                        {cust.createdAt && <span>Joined: {dateTime(cust.createdAt)}</span>}
+                      </div>
+                      {owned.length > 0 && (
+                        <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
+                          <span className="text-[11.5px] font-medium text-[#737373]">
+                            Domains ({owned.length}):
+                          </span>
+                          {owned.map((d) => (
+                            <span
+                              key={d.domainId}
+                              className="inline-flex items-center gap-1.5 rounded-[6px] border border-[#e5e5e5] bg-[#fafafa] px-2 py-0.5 text-[12px] text-[#171717]"
+                            >
+                              <span className="font-medium">{d.nameALabel}</span>
+                              <span className="rounded-full bg-[#ecfdf5] px-1.5 text-[10.5px] font-medium text-[#047857]">
+                                {d.lifecycleState}
+                              </span>
+                              <span className="text-[11px] text-[#737373]">exp {dateOnly(d.expiresAt)}</span>
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
       )}
 
       {!detail && results && (

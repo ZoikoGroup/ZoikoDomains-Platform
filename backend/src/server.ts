@@ -10,6 +10,7 @@ import { DomainDnsService } from './services/domain-dns-service.js';
 import { DomainService } from './services/domain-service.js';
 import { EmailService } from './services/email-service.js';
 import { LifecycleJobs, LifecycleJobScheduler } from './services/lifecycle-jobs.js';
+import { RegistrarDiagnostics } from './services/registrar-diagnostics.js';
 import { PaymentService, RealStripeGateway } from './services/payment-service.js';
 import { StripeTaxGateway, TaxService } from './services/tax-service.js';
 import { InvoiceService } from './services/invoice-service.js';
@@ -242,8 +243,17 @@ async function main(): Promise<void> {
     smtpSecure: process.env.WEBMAIL_SMTP_SECURE === 'true',
     allowInsecureTls: config.NODE_ENV !== 'production' && process.env.WEBMAIL_ALLOW_INSECURE_TLS === 'true',
   });
+  const registrarDiagnostics = new RegistrarDiagnostics(store, registrar, emailService, config.ALERT_EMAIL, {
+    info: (m) => console.log(m),
+    warn: (m) => console.warn(m),
+    error: (m) => console.error(m),
+  });
+  registrarDiagnostics.start();
+  const lifecycleRef: { current: { jobs: LifecycleJobs; scheduler: LifecycleJobScheduler } | null } = { current: null };
   const app = buildApp(domainService, authService, {
     logger: true,
+    lifecycle: lifecycleRef,
+    registrarDiagnostics,
     riskSweep: config.ALERT_EMAIL ? { alertEmail: config.ALERT_EMAIL, intervalMs: 6 * 60 * 60 * 1000 } : undefined,
     seller,
     invoiceService,
@@ -294,7 +304,8 @@ async function main(): Promise<void> {
   }
 
   let scheduler: LifecycleJobScheduler | null = null;
-  if (config.JOBS_ENABLED) {
+  {
+    // Built even when the timer is off so an admin can still run a pass by hand.
     const jobs = new LifecycleJobs(
       store,
       registrar,
@@ -314,8 +325,11 @@ async function main(): Promise<void> {
       (fn) => withAdvisoryLock(LIFECYCLE_LOCK_KEY, fn),
       { info: (m) => app.log.info(m), warn: (m) => app.log.warn(m), error: (m) => app.log.error(m) },
     );
-    scheduler.start();
-    app.log.info(`[lifecycle] jobs every ${config.JOBS_INTERVAL_SECONDS}s`);
+    lifecycleRef.current = { jobs, scheduler };
+    if (config.JOBS_ENABLED) {
+      scheduler.start();
+      app.log.info(`[lifecycle] jobs every ${config.JOBS_INTERVAL_SECONDS}s`);
+    }
   }
 
   if (config.MONITORING_ENABLED) {
@@ -326,6 +340,7 @@ async function main(): Promise<void> {
   const shutdown = async () => {
     monitoringService.stop();
     await scheduler?.stop();
+    await registrarDiagnostics.stop();
     await forwardingApp?.close();
     await app.close();
     await pool.end();

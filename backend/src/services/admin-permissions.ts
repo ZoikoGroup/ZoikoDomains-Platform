@@ -16,6 +16,12 @@ export type AdminPermission =
   | 'abuse.manage'
   | 'orders.view'
   | 'billing.manage' // refunds, reconciliation, financial reports
+  | 'fraud.manage' // review held orders, manage the blocklist
+  | 'jobs.view' // background job history, failed renewals
+  | 'jobs.run' // run jobs now, retry renewals (can charge cards): super admin only
+  | 'registrar.view' // registrar API log, balance
+  | 'registrar.manage' // force-sync a domain, set balance alert limits: super admin only
+  | 'icann.manage' // ICANN contact verification, WDRP, clientHold/serverHold/UDRP locks, RGP restore
   | 'pricing' // prices, intro offers, add-ons, coupons, mail plans
   | 'system.manage' // monitoring, ticker, incident notices
   | 'audit.view'
@@ -32,6 +38,10 @@ const SUPPORT: AdminPermission[] = [
   'tickets.manage',
   'abuse.manage',
   'orders.view',
+  'fraud.manage',
+  'jobs.view',
+  'registrar.view',
+  'icann.manage',
 ];
 
 const FINANCE: AdminPermission[] = [
@@ -41,6 +51,9 @@ const FINANCE: AdminPermission[] = [
   'domains.extend',
   'orders.view',
   'billing.manage',
+  'fraud.manage',
+  'jobs.view',
+  'registrar.view',
   'pricing',
 ];
 

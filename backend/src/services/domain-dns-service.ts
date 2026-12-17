@@ -937,14 +937,23 @@ export class DomainDnsService {
 
   async deleteDnsRecord(actor: AuthUser, domainId: string, recordId: string): Promise<void> {
     const domain = await this.requireDomain(actor.tenantId, domainId);
-    await this.pullLiveZone(actor.tenantId, domainId); // never overwrite changes made at the DNS provider
+    const synced = await this.pullLiveZone(actor.tenantId, domainId); // never overwrite changes made at the DNS provider
     const before = await this.store.listDnsRecords(actor.tenantId, domainId);
     const existing = before.find((r) => r.recordId === recordId);
+    // The record was only in our copy and the provider no longer has it: it is already gone, so the delete is done.
+    if (!existing && synced) return;
     if (!existing) throw new ProblemError(404, 'RECORD_NOT_FOUND', 'DNS record not found');
 
     await this.store.deleteDnsRecord(actor.tenantId, domainId, recordId);
     const allRecords = await this.store.listDnsRecords(actor.tenantId, domainId);
-    await this.syncZoneOrRollback(actor.tenantId, domainId, domain.nameALabel, before, allRecords);
+    try {
+      await this.syncZoneOrRollback(actor.tenantId, domainId, domain.nameALabel, before, allRecords);
+    } catch (err) {
+      // Removing the last record: if the provider has no zone for this domain there is nothing left to clear there.
+      const gone = allRecords.length === 0 && /zone[^.]*(not\s+found|not\s+exist|does\s+not)|not\s+found/i.test(err instanceof Error ? err.message : '');
+      if (!gone) throw err;
+      await this.store.replaceDnsRecords(actor.tenantId, domainId, []).catch(() => undefined);
+    }
 
     const summary = `Deleted ${existing.type} record ${existing.name} (${existing.value})`;
     await this.store.createDnsHistory({

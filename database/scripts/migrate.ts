@@ -27,12 +27,20 @@ const RENAMED: Record<string, string> = {
   '010_user_profile_fields.sql': '012_user_profile_fields.sql',
   '011_account_security_info.sql': '013_account_security_info.sql',
   '012_step_up_verification.sql': '014_step_up_verification.sql',
-  // Renumbered after main added 060_mailbox_cancel_at_renewal.
-  '060_admin_customer_notes.sql': '061_admin_customer_notes.sql',
-  '061_user_suspension.sql': '062_user_suspension.sql',
-  '062_admin_roles.sql': '063_admin_roles.sql',
-  // Renumbered after the admin migrations took 061-063.
+  // Renumbered after main added 060_mailbox_cancel_at_renewal and 064-066.
   '061_normalize_postcodes.sql': '064_normalize_postcodes.sql',
+  '060_admin_customer_notes.sql': '062_admin_customer_notes.sql',
+  '061_admin_customer_notes.sql': '062_admin_customer_notes.sql',
+  '061_user_suspension.sql': '063_user_suspension.sql',
+  '062_user_suspension.sql': '063_user_suspension.sql',
+  '062_admin_roles.sql': '067_admin_roles.sql',
+  '063_admin_roles.sql': '067_admin_roles.sql',
+  '064_admin_roles.sql': '067_admin_roles.sql',
+  '065_billing_controls.sql': '068_billing_controls.sql',
+  '066_fraud_queue.sql': '069_fraud_queue.sql',
+  '067_job_runs.sql': '070_job_runs.sql',
+  '068_registrar_diagnostics.sql': '071_registrar_diagnostics.sql',
+  '069_icann_compliance_holds.sql': '072_icann_compliance_holds.sql',
 };
 
 /** Fail fast if two migration files share a numeric prefix (ambiguous ordering). */

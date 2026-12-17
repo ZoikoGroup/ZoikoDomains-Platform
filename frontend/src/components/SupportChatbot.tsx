@@ -131,6 +131,7 @@ export function SupportChatbot() {
   const [ticketError, setTicketError] = useState<string | null>(null);
   const [listening, setListening] = useState(false);
   const [alerts, setAlerts] = useState<string[]>([]);
+  const [authenticated, setAuthenticated] = useState(false);
   const [copiedTranscript, setCopiedTranscript] = useState(false);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
@@ -186,6 +187,7 @@ export function SupportChatbot() {
         if (!active || !data?.authenticated) {
           return;
         }
+        setAuthenticated(true);
         if (Array.isArray(data.alerts) && data.alerts.length > 0) {
           setAlerts(data.alerts);
         }
@@ -553,7 +555,7 @@ export function SupportChatbot() {
 
       try {
         const controller = new AbortController();
-        const timeoutId = window.setTimeout(() => controller.abort(), 5_000);
+        const timeoutId = window.setTimeout(() => controller.abort(), 12_000);
         const res = await fetch(`${API_BASE}/support/chat`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -571,10 +573,13 @@ export function SupportChatbot() {
           suggestions?: string[];
         };
       } catch {
+        const isPortalPath = /^\/(overview|domains(?!\/search)|dns-security|transfers|renewals|account|billing|cart|checkout|support|admin|bulk|email|connections|notifications)\b/.test(
+          pathname,
+        );
         data = buildChatbotReply({
           message: trimmed,
           currentPath: pathname,
-          authenticated: false,
+          authenticated: authenticated || isPortalPath,
           history,
         });
       }
@@ -590,12 +595,23 @@ export function SupportChatbot() {
         !isAuthPage && navAction?.autoRedirect && navAction.href && pathname !== targetBase,
       );
 
+      let autoAddedToCart = false;
+      if (data.action?.type === 'add_to_cart' && data.action.autoAdd) {
+        addToCart({
+          ...data.action.domain,
+          autoRenew: true,
+          selectedAddons: ['whois_privacy'],
+        });
+        autoAddedToCart = true;
+      }
+
       const botMsgId = data.messageId || `b-${Date.now()}`;
       const botMsg: ChatMessage = {
         id: botMsgId,
         role: 'assistant',
         text: data.reply,
         action: data.action,
+        addedToCart: autoAddedToCart,
         redirecting: shouldAutoRedirect,
       };
       setMessages((prev) => [...prev, botMsg]);

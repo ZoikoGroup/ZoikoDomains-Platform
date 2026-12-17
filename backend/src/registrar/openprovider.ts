@@ -15,6 +15,8 @@ import {
   type RegisterRequest,
   type RegisterResult,
   type RegistrarAdapter,
+  type RegistrarBalance,
+  type RegistrarCallLog,
   type RegistrarDomain,
   type RegistrarDomainStatus,
   type ResellerStats,
@@ -111,6 +113,7 @@ export class OpenproviderAdapter implements RegistrarAdapter {
   private readonly availabilityCache = new Map<string, { value: AvailabilityResult; expires: number }>();
   private readonly fetchFn: typeof fetch;
 
+  private observer?: (entry: RegistrarCallLog) => void;
   private cachedToken?: { value: string; expiresAt: number };
   private inflightLogin?: Promise<string>;
 
@@ -343,6 +346,45 @@ export class OpenproviderAdapter implements RegistrarAdapter {
     return out;
   }
 
+  setCallObserver(observer: (entry: RegistrarCallLog) => void): void {
+    this.observer = observer;
+  }
+
+  /**
+   * Funds in the reseller account. Openprovider's reseller record carries the balance; the exact field
+   * is not guaranteed, so this returns null (shown as "unavailable") instead of guessing.
+   */
+  async getAccountBalance(): Promise<RegistrarBalance | null> {
+    const data = await this.call<Record<string, unknown>>('GET', '/resellers');
+    const first = (Array.isArray(data.results) ? data.results[0] : data) as Record<string, unknown> | undefined;
+    const bal = (first?.balance ?? (first?.reseller as Record<string, unknown> | undefined)?.balance ?? (first?.credentials as Record<string, unknown> | undefined)?.balance) as unknown;
+    const amount = typeof bal === 'number' ? bal : typeof bal === 'string' ? Number(bal) : bal && typeof bal === 'object' ? Number((bal as { balance?: unknown; amount?: unknown }).balance ?? (bal as { amount?: unknown }).amount) : NaN;
+    if (!Number.isFinite(amount)) return null;
+    const cur = (first?.currency ?? (bal as { currency?: unknown } | null)?.currency ?? 'EUR') as unknown;
+    return { amount, currency: typeof cur === 'string' && cur.length === 3 ? cur.toUpperCase() : 'EUR' };
+  }
+
+  /** Records one API call for diagnostics. Never throws and never includes request bodies or tokens. */
+  private observe(method: string, path: string, startedAt: number, outcome: { ok: true } | { ok: false; error: unknown }): void {
+    if (!this.observer) return;
+    const operation = `${method} ${path.split('?')[0]!.split('/').map((s) => (/^\d+$/.test(s) ? ':id' : s.includes('.') || s.includes('%2E') ? ':name' : s)).join('/')}`;
+    const err = outcome.ok ? null : outcome.error;
+    try {
+      this.observer({
+        at: new Date(startedAt).toISOString(),
+        accountId: this.accountId,
+        method,
+        operation,
+        status: err instanceof RegistrarError ? (err.status ?? null) : outcome.ok ? 200 : null,
+        ok: outcome.ok,
+        durationMs: Math.max(0, Date.now() - startedAt),
+        error: err ? (err instanceof Error ? err.message : String(err)).slice(0, 300) : null,
+      });
+    } catch {
+      // diagnostics must never affect a registrar call
+    }
+  }
+
   async getResellerStats(): Promise<ResellerStats> {
     const data = await this.call<{
       customer?: { total?: number };
@@ -425,6 +467,24 @@ export class OpenproviderAdapter implements RegistrarAdapter {
       ttl: r.ttl,
       ...(r.priority != null ? { prio: r.priority } : {}),
     }));
+    const current = mappedRecords.length === 0 ? await this.getDnsZoneRecords(clean).catch(() => null) : null;
+    if (current && current.length > 0) {
+      // Emptying a zone that has records: remove them (an empty replace list is not accepted by the provider).
+      await this.call('PUT', `/dns/zones/${encodeURIComponent(clean)}`, {
+        name: clean,
+        type: 'master',
+        records: {
+          remove: current.map((r) => ({
+            type: r.type,
+            name: r.name === '@' ? '' : r.name,
+            value: r.value,
+            ttl: r.ttl,
+            ...(r.priority != null ? { prio: r.priority } : {}),
+          })),
+        },
+      });
+      return;
+    }
     try {
       await this.call('PUT', `/dns/zones/${encodeURIComponent(clean)}`, {
         name: clean,
@@ -435,11 +495,17 @@ export class OpenproviderAdapter implements RegistrarAdapter {
       });
     } catch (err) {
       if (isZoneMissing(err)) {
-        await this.call('POST', '/dns/zones', {
-          domain: splitDomain(clean),
-          type: 'master',
-          records: mappedRecords,
-        });
+        try {
+          await this.call('POST', '/dns/zones', {
+            domain: splitDomain(clean),
+            type: 'master',
+            records: mappedRecords,
+          });
+        } catch (createErr) {
+          // The zone exists, so the first failure is the real reason; do not hide it behind "already exists".
+          if (createErr instanceof RegistrarError && /already exists/i.test(createErr.message)) throw err;
+          throw createErr;
+        }
         return;
       }
       throw err;
@@ -731,15 +797,25 @@ export class OpenproviderAdapter implements RegistrarAdapter {
     if (this.inflightLogin) return this.inflightLogin;
 
     this.inflightLogin = (async () => {
-      const raw = await this.requestJson<OpEnvelope<{ token?: string }>>(
-        'POST',
-        '/auth/login',
-        { username: this.opts.username, password: this.opts.password, ip: '0.0.0.0' },
-      );
+      const startedAt = Date.now();
+      let raw: OpEnvelope<{ token?: string }>;
+      try {
+        raw = await this.requestJson<OpEnvelope<{ token?: string }>>(
+          'POST',
+          '/auth/login',
+          { username: this.opts.username, password: this.opts.password, ip: '0.0.0.0' },
+        );
+      } catch (err) {
+        this.observe('POST', '/auth/login', startedAt, { ok: false, error: err });
+        throw err;
+      }
       const token = raw.data?.token;
       if (!token) {
-        throw new RegistrarError('REJECTED', raw.desc || 'Registrar authentication failed', 401);
+        const failure = new RegistrarError('REJECTED', raw.desc || 'Registrar authentication failed', 401);
+        this.observe('POST', '/auth/login', startedAt, { ok: false, error: failure });
+        throw failure;
       }
+      this.observe('POST', '/auth/login', startedAt, { ok: true });
       this.cachedToken = { value: token, expiresAt: Date.now() + TOKEN_TTL_MS };
       return token;
     })().finally(() => {
@@ -757,6 +833,7 @@ export class OpenproviderAdapter implements RegistrarAdapter {
     timeoutMs = this.timeoutMs,
   ): Promise<T> {
     const token = await this.getToken();
+    const startedAt = Date.now();
     try {
       const envelope = await this.requestJson<OpEnvelope<T>>(method, path, body, token, timeoutMs);
       if (envelope.code !== undefined && envelope.code !== 0) {
@@ -767,8 +844,10 @@ export class OpenproviderAdapter implements RegistrarAdapter {
           [envelope.desc || `Registrar error ${envelope.code}`, detail && `Registry message: ${detail}`].filter(Boolean).join(' '),
         );
       }
+      this.observe(method, path, startedAt, { ok: true });
       return (envelope.data ?? {}) as T;
     } catch (err) {
+      this.observe(method, path, startedAt, { ok: false, error: err });
       if (err instanceof RegistrarError && err.status === 401 && !retriedAuth) {
         this.cachedToken = undefined;
         await this.getToken(true);
