@@ -47,7 +47,12 @@ const STEP_UP_SECRET = process.env.STEP_UP_SECRET || randomBytes(32).toString('h
 export class AuthService {
   constructor(
     private readonly store: Store,
-    private readonly opts: { exposeDevPreviewOtp: boolean },
+    /**
+     * adminSignupDomains (temporary, for setting up the first admins): a verified account whose email
+     * is on one of these domains becomes an admin the first time it signs in at /admin/signin.
+     * Empty or unset turns it off.
+     */
+    private readonly opts: { exposeDevPreviewOtp: boolean; adminSignupDomains?: string[] },
     private readonly emailService?: EmailService,
   ) {}
 
@@ -372,11 +377,25 @@ export class AuthService {
   > {
     const parsed = LoginRequestSchema.parse(input);
     const email = parsed.email.trim().toLowerCase();
-    const user = await this.store.findUserByEmail(email);
+    let user = await this.store.findUserByEmail(email);
 
     // Always run the hash, even for unknown emails, so response time does not reveal accounts.
     if (!verifyPassword(parsed.password, user?.passwordHash ?? DUMMY_PASSWORD_HASH) || !user) {
       throw new ProblemError(401, 'INVALID_CREDENTIALS', 'Invalid administrator email or password');
+    }
+    // Temporary admin sign-up: correct password + verified email on an allowed company domain.
+    const domain = email.split('@')[1] ?? '';
+    if (user.role !== 'admin' && user.emailVerified && (this.opts.adminSignupDomains ?? []).includes(domain)) {
+      user = await this.store.updateUser(user.userId, { role: 'admin' });
+      await this.store
+        .createAuditLog({
+          actorUserId: user.userId,
+          actorEmail: user.email,
+          action: 'ADMIN_SELF_SIGNUP',
+          target: user.userId,
+          detail: { domain },
+        })
+        .catch(() => undefined);
     }
     if (user.role !== 'admin') {
       throw new ProblemError(403, 'ADMIN_REQUIRED', 'Only administrator accounts can sign in here');
@@ -1017,7 +1036,7 @@ export class AuthService {
   }
 }
 
-function hashPassword(password: string): string {
+export function hashPassword(password: string): string {
   const salt = randomBytes(16).toString('hex');
   const derived = scryptSync(password, salt, 64).toString('hex');
   return `scrypt$${salt}$${derived}`;
