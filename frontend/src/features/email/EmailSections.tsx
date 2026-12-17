@@ -545,7 +545,7 @@ export function UsersSection({
   }
 
   async function remove(m: MailboxDto) {
-    const mode = askDeleteMode(m);
+    const mode = askDeleteMode(m, overview.reusableSeats);
     if (!mode) return;
     if (!(await ensureStepUp())) return;
     await run(m.mailboxId, () => mailApi.deleteMailbox(m.mailboxId, mode), `${m.address} deleted`, 'Unable to delete mailbox');
@@ -705,7 +705,16 @@ export function UsersSection({
  * Asks how to delete one mailbox. Returns null if the owner backs out.
  * A mailbox already cancelled at renewal has given up its seat, so there is nothing to choose.
  */
-export function askDeleteMode(m: MailboxDto): 'KEEP_SLOT' | 'STOP_PAYING' | null {
+export function askDeleteMode(m: MailboxDto, reusableSeats = true): 'KEEP_SLOT' | 'STOP_PAYING' | null {
+  // Providers that delete a mailbox outright (no reusable empty seat) free the seat immediately:
+  // there is nothing to "keep", so ask once and make the billing effect clear.
+  if (!reusableSeats) {
+    return window.confirm(
+      `Delete ${m.address} now?\n\nAll its mail is removed permanently and this frees up a seat on your plan — your mailbox count drops by one. There is no refund for the current period, and this cannot be undone.`,
+    )
+      ? 'STOP_PAYING'
+      : null;
+  }
   if (!window.confirm(`Delete ${m.address} now?\n\nAll its mail is removed permanently. This cannot be undone.`)) return null;
   if (m.cancelAtRenewal) return 'STOP_PAYING';
   const stop = window.confirm(

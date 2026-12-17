@@ -164,6 +164,7 @@ export class MailService {
       domains: domains.map((d) => domainDto(d, mailboxes)),
       mailHost: this.host.mailHost,
       forwardingAvailable: this.host.supportsForwarding !== false,
+      reusableSeats: this.host.reusableSeats !== false,
       domainWarnings: await this.domainWarnings(tenantId, domains),
     };
   }
@@ -699,13 +700,18 @@ export class MailService {
     const box = await this.requireMailbox(actor.tenantId, mailboxId);
     // Provider first: if it fails nothing has changed here. The row + seat change then commit together.
     if (box.providerRef) await this.callHost(() => this.host.deleteMailbox(box.providerRef!));
-    const res = await this.mail.deleteMailboxAndSeat(actor.tenantId, mailboxId, mode === 'STOP_PAYING');
+    // On a provider that deletes the mailbox outright (no reusable empty seat, e.g. Openprovider) the
+    // seat is gone the moment the mailbox is: drop one purchased seat now and never hold/re-buy an
+    // empty slot. Otherwise KEEP_SLOT keeps the paid seat and STOP_PAYING drops it at renewal.
+    const immediate = this.host.reusableSeats === false;
+    const release = immediate ? 'IMMEDIATE' : mode === 'STOP_PAYING' ? 'RENEWAL' : 'NONE';
+    const res = await this.mail.deleteMailboxAndSeat(actor.tenantId, mailboxId, release);
     if (!res.deleted) return; // a concurrent delete already finished the job
     await this.vault?.forget(box.address).catch(() => undefined);
     await this.mail.deleteMailboxTwoFactor(box.address).catch(() => undefined);
-    await this.event(actor, 'MAILBOX_DELETED', box.address, { mode, seatReleased: res.seatReleased, wasCancelled: Boolean(box.cancelAtRenewal) });
-    // The provider ended that seat with the mailbox; buy it back only when we are still paying for it.
-    if (box.providerRef && mode === 'KEEP_SLOT' && !box.cancelAtRenewal) await this.replaceProviderSeat(actor.tenantId);
+    await this.event(actor, 'MAILBOX_DELETED', box.address, { mode, release, seatReleased: res.seatReleased, wasCancelled: Boolean(box.cancelAtRenewal) });
+    // The provider ended that seat with the mailbox; buy it back only when we keep a reusable paid slot.
+    if (!immediate && box.providerRef && mode === 'KEEP_SLOT' && !box.cancelAtRenewal) await this.replaceProviderSeat(actor.tenantId);
   }
 
   /**

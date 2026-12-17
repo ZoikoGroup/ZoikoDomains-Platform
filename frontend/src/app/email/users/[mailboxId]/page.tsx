@@ -60,7 +60,7 @@ function MailboxPageContent() {
   }
 
   async function remove(m: MailboxDto) {
-    const mode = askDeleteMode(m);
+    const mode = askDeleteMode(m, overview?.reusableSeats ?? true);
     if (!mode) return;
     if (!(await ensure())) return;
     setBusy('delete');

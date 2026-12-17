@@ -41,7 +41,7 @@ function setup() {
   const advance = (ms: number) => {
     clock += ms;
   };
-  return { store, mailStore, host, mail, own, txt, publish, advance };
+  return { store, mailStore, host, mail, own, txt, publish, advance, resolver };
 }
 
 describe('own domains: proving ownership', () => {
@@ -159,6 +159,33 @@ describe('own domains: activation and mailboxes', () => {
 
     // Mailboxes exist: the domain cannot be removed until they are deleted.
     await expect(own.remove(A, d.claimId)).rejects.toMatchObject({ code: 'MAIL_DOMAIN_IN_USE' });
+  });
+
+  it('emails the customer when an admin activates the domain', async () => {
+    const ctx = setup();
+    const user = await ctx.store.createUser({
+      tenantId: A.tenantId,
+      customerId: 'C-1',
+      email: 'owner@customer.test',
+      passwordHash: 'x',
+      displayName: 'Owner One',
+    } as Parameters<typeof ctx.store.createUser>[0]);
+    const actor = { tenantId: A.tenantId, userId: user.userId };
+    const notices: Array<{ to: string; heading: string }> = [];
+    const own = new ExternalMailDomains(ctx.mailStore, ctx.store, ctx.mail, ctx.resolver, () => new Date(), {
+      sendMailPlanNoticeEmail: async (m) => {
+        notices.push({ to: m.to, heading: m.heading });
+      },
+    });
+
+    const req = await own.request(actor, DOMAIN);
+    ctx.publish(req.ownershipRecord.fqdn, req.ownershipRecord.value!);
+    const d = await own.check(actor, req.claimId);
+    await own.adminSetActivationCode(ADMIN, d.claimId, OP_CODE);
+    ctx.publish(`_openprovider-domain-verification.${DOMAIN}`, OP_CODE);
+    await own.adminActivate(ADMIN, d.claimId);
+
+    expect(notices).toEqual([{ to: 'owner@customer.test', heading: `Email is now active for ${DOMAIN}` }]);
   });
 
   it('removing an unused domain removes its email too', async () => {

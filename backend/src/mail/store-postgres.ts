@@ -2,6 +2,7 @@ import type pg from 'pg';
 import {
   MailUniqueViolation,
   seatsAfterRelease,
+  seatsAfterImmediateRelease,
   type MailboxCancelResult,
   type MailAliasRecord,
   type MailDomainRecord,
@@ -437,15 +438,22 @@ export class PostgresMailStore implements MailStore {
     });
   }
 
-  async deleteMailboxAndSeat(tenantId: string, id: string, releaseSeat: boolean) {
+  async deleteMailboxAndSeat(tenantId: string, id: string, release: 'NONE' | 'RENEWAL' | 'IMMEDIATE') {
     return this.seatTx(tenantId, async (c, subRow) => {
       const del = await c.query(`DELETE FROM mailboxes WHERE tenant_id = $1 AND mailbox_id = $2 RETURNING cancel_at_renewal`, [tenantId, id]);
       if (!del.rows[0]) return { deleted: false, seatReleased: false };
-      if (!releaseSeat || del.rows[0].cancel_at_renewal || !subRow) return { deleted: true, seatReleased: false };
+      if (release === 'NONE' || del.rows[0].cancel_at_renewal || !subRow) return { deleted: true, seatReleased: false };
       const sub = mapSub(subRow);
       const kept = await c.query(`SELECT count(*)::int AS n FROM mailboxes WHERE tenant_id = $1 AND NOT cancel_at_renewal`, [tenantId]);
-      await c.query(`UPDATE mail_subscriptions SET pending_seats = $2, updated_at = now() WHERE subscription_id = $1`,
-        [sub.subscriptionId, seatsAfterRelease(sub, Number(kept.rows[0].n))]);
+      const keptN = Number(kept.rows[0].n);
+      if (release === 'IMMEDIATE') {
+        const next = seatsAfterImmediateRelease(sub, keptN);
+        await c.query(`UPDATE mail_subscriptions SET seats = $2, pending_seats = $3, updated_at = now() WHERE subscription_id = $1`,
+          [sub.subscriptionId, next.seats, next.pendingSeats]);
+      } else {
+        await c.query(`UPDATE mail_subscriptions SET pending_seats = $2, updated_at = now() WHERE subscription_id = $1`,
+          [sub.subscriptionId, seatsAfterRelease(sub, keptN)]);
+      }
       return { deleted: true, seatReleased: true };
     });
   }

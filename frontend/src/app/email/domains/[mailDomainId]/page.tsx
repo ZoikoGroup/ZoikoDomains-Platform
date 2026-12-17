@@ -313,6 +313,12 @@ function ElsewhereDnsRecords({ mailDomainId, fb }: { mailDomainId: string; fb: F
           </tbody>
         </table>
       </div>
+      <p className="rounded-[8px] bg-[#f4f5f4] px-3 py-2 text-[12px] leading-[18px] text-[#525252]">
+        Just added these at your DNS provider? Even once they show <span className="font-medium text-[#3f6212]">Live</span> here, your
+        DNS provider (such as GoDaddy) and the email provider can take a few minutes to a few hours to finish propagating and verifying them,
+        so sending and receiving may not work right away. Check the propagation status in your DNS provider&rsquo;s dashboard, then use
+        <span className="font-medium"> Check now</span> again.
+      </p>
       <button
         type="button"
         onClick={() => void check()}
