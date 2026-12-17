@@ -314,6 +314,7 @@ export function buildApp(
       path === '/v1/auth/login/verify-2fa' ||
       path === '/v1/admin/auth/login' ||
       path === '/v1/admin/auth/login/verify-2fa' ||
+      path === '/v1/admin/auth/signup' ||
       path === '/v1/auth/signup' ||
       path.startsWith('/v1/auth/signup/') ||
       path.startsWith('/v1/auth/step-up/') ||
@@ -2408,6 +2409,25 @@ export function buildApp(
     }
     setSessionCookie(reply, result.rawToken, result.maxAgeSec, isProd);
     return { user: result.user };
+  });
+
+  // Temporary: create the first admin accounts without an email code. Turn off via ADMIN_SIGNUP_DOMAINS="".
+  app.post('/v1/admin/auth/signup', async (req, reply) => {
+    const parsed = z
+      .object({
+        email: z.string().email(),
+        password: z.string().min(8).max(200),
+        firstName: z.string().trim().max(80).optional().default(''),
+        lastName: z.string().trim().max(80).optional().default(''),
+      })
+      .parse(req.body);
+    const result = await authService.adminSelfSignup(parsed, {
+      userAgent: req.headers['user-agent'],
+      ipAddress: req.ip,
+      location: extractRequestLocation(req),
+    });
+    setSessionCookie(reply, result.rawToken, result.maxAgeSec, isProd);
+    return reply.status(201).send({ user: result.user });
   });
 
   app.post('/v1/admin/auth/login/verify-2fa', async (req, reply) => {

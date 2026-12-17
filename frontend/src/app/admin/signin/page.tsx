@@ -177,10 +177,10 @@ export default function AdminSignInPage() {
               <div className="rounded-[8px] border border-[#e5e5e5] bg-[#fafafa] px-3.5 py-3 text-[12.5px] text-[#525252]">
                 <p className="font-semibold text-[#171717]">New administrator?</p>
                 <p className="mt-1">
-                  Create an account with your <span className="font-medium text-[#171717]">@zoikodomains.com</span> email,
-                  then sign in here: the account becomes an administrator.
+                  Create an account with your <span className="font-medium text-[#171717]">@zoikodomains.com</span> email.
+                  It becomes an administrator right away — no email code needed.
                 </p>
-                <Link href="/signup" className="mt-2 inline-block font-semibold text-[#0a7c78] hover:underline">
+                <Link href="/admin/signup" className="mt-2 inline-block font-semibold text-[#0a7c78] hover:underline">
                   Create administrator account →
                 </Link>
               </div>
