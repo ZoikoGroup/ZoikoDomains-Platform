@@ -18,19 +18,23 @@ async function setup(domains: string[] | undefined, email: string, emailVerified
 }
 
 describe('temporary admin sign-up on /admin/signin', () => {
-  it('promotes a verified company-domain account on first admin sign-in', async () => {
+  it('promotes a company-domain account on first admin sign-in (no email code needed)', async () => {
     const { store, auth } = await setup(['zoikodomains.com'], 'boss@zoikodomains.com');
     const res = await auth.loginAdmin({ email: 'boss@zoikodomains.com', password: 'Str0ng!Passw0rd#' });
     expect('user' in res && res.user.role).toBe('admin');
     expect((await store.findUserByEmail('boss@zoikodomains.com'))?.role).toBe('admin');
   });
 
-  it('never promotes other domains, unverified emails, wrong passwords, or when turned off', async () => {
+  it('promotes even an unverified company-domain account (verification is bypassed)', async () => {
+    const { store, auth } = await setup(['zoikodomains.com'], 'new@zoikodomains.com', false);
+    const res = await auth.loginAdmin({ email: 'new@zoikodomains.com', password: 'Str0ng!Passw0rd#' });
+    expect('user' in res && res.user.role).toBe('admin');
+    expect((await store.findUserByEmail('new@zoikodomains.com'))?.emailVerified).toBe(true);
+  });
+
+  it('never promotes other domains, wrong passwords, or when turned off', async () => {
     const other = await setup(['zoikodomains.com'], 'someone@gmail.com');
     await expect(other.auth.loginAdmin({ email: 'someone@gmail.com', password: 'Str0ng!Passw0rd#' })).rejects.toMatchObject({ code: 'ADMIN_REQUIRED' });
-
-    const unverified = await setup(['zoikodomains.com'], 'new@zoikodomains.com', false);
-    await expect(unverified.auth.loginAdmin({ email: 'new@zoikodomains.com', password: 'Str0ng!Passw0rd#' })).rejects.toMatchObject({ code: 'ADMIN_REQUIRED' });
 
     const wrong = await setup(['zoikodomains.com'], 'x@zoikodomains.com');
     await expect(wrong.auth.loginAdmin({ email: 'x@zoikodomains.com', password: 'nope-nope-nope' })).rejects.toMatchObject({ code: 'INVALID_CREDENTIALS' });
