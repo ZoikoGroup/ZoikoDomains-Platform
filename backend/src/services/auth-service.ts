@@ -383,10 +383,12 @@ export class AuthService {
     if (!verifyPassword(parsed.password, user?.passwordHash ?? DUMMY_PASSWORD_HASH) || !user) {
       throw new ProblemError(401, 'INVALID_CREDENTIALS', 'Invalid administrator email or password');
     }
-    // Temporary admin sign-up: correct password + verified email on an allowed company domain.
+    // Temporary admin sign-up: a correct password on an allowed company domain is enough.
+    // No email code and no 2FA are required, so the first admins can be set up quickly.
+    // Turn this off (ADMIN_SIGNUP_DOMAINS="") as soon as the admin accounts exist.
     const domain = email.split('@')[1] ?? '';
-    if (user.role !== 'admin' && user.emailVerified && (this.opts.adminSignupDomains ?? []).includes(domain)) {
-      user = await this.store.updateUser(user.userId, { role: 'admin' });
+    if (user.role !== 'admin' && (this.opts.adminSignupDomains ?? []).includes(domain)) {
+      user = await this.store.updateUser(user.userId, { role: 'admin', emailVerified: true });
       await this.store
         .createAuditLog({
           actorUserId: user.userId,
