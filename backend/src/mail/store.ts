@@ -73,7 +73,41 @@ export interface MailDomainRecord {
   status: MailDomainStatus;
   providerRef: string | null;
   createdAt: string;
+  /** Domain registered elsewhere: code from the Openprovider panel for its ownership TXT record. */
+  verificationCode?: string | null;
+  verifiedAt?: string | null;
+  verifiedBy?: string | null;
 }
+
+export type MailDomainPatch = Partial<
+  Pick<MailDomainRecord, 'status' | 'providerRef' | 'dnsMode' | 'verificationCode' | 'verifiedAt' | 'verifiedBy'>
+>;
+
+export type MailDomainClaimStatus = 'PENDING' | 'VERIFIED' | 'CONFLICT' | 'CANCELED' | 'EXPIRED';
+
+/** An account's claim to a domain registered elsewhere (see migration 066). */
+export interface MailDomainClaimRecord {
+  claimId: string;
+  tenantId: string;
+  requestedBy: string | null;
+  domainName: string;
+  token: string;
+  status: MailDomainClaimStatus;
+  mailDomainId: string | null;
+  lastCheckedAt: string | null;
+  verifiedAt: string | null;
+  ownershipOk: boolean | null;
+  ownershipCheckedAt: string | null;
+  closedReason: string | null;
+  createdAt: string;
+}
+
+export type MailDomainClaimPatch = Partial<
+  Pick<
+    MailDomainClaimRecord,
+    'status' | 'mailDomainId' | 'lastCheckedAt' | 'verifiedAt' | 'ownershipOk' | 'ownershipCheckedAt' | 'closedReason'
+  >
+>;
 
 export interface MailboxRecord {
   mailboxId: string;
@@ -195,9 +229,16 @@ export interface MailStore {
   updateMailDomain(
     tenantId: string,
     mailDomainId: string,
-    patch: Partial<Pick<MailDomainRecord, 'status' | 'providerRef' | 'dnsMode'>>,
+    patch: MailDomainPatch,
   ): Promise<MailDomainRecord | null>;
   deleteMailDomain(tenantId: string, mailDomainId: string): Promise<void>;
+
+  /** Throws MailUniqueViolation if this account already has an open claim on the domain. */
+  createClaim(input: Pick<MailDomainClaimRecord, 'tenantId' | 'requestedBy' | 'domainName' | 'token'>): Promise<MailDomainClaimRecord>;
+  getClaim(claimId: string): Promise<MailDomainClaimRecord | null>;
+  listClaims(tenantId: string): Promise<MailDomainClaimRecord[]>;
+  listAllClaims(): Promise<MailDomainClaimRecord[]>;
+  updateClaim(claimId: string, patch: MailDomainClaimPatch): Promise<MailDomainClaimRecord | null>;
 
   createMailbox(input: New<MailboxRecord, 'mailboxId' | 'createdAt'>): Promise<MailboxRecord>;
   getMailbox(tenantId: string, mailboxId: string): Promise<MailboxRecord | null>;
@@ -373,7 +414,7 @@ export class MemoryMailStore implements MailStore {
   async listMailDomains(tenantId: string) {
     return this.domains.filter((x) => x.tenantId === tenantId).map(clone);
   }
-  async updateMailDomain(tenantId: string, id: string, patch: Partial<Pick<MailDomainRecord, 'status' | 'providerRef' | 'dnsMode'>>) {
+  async updateMailDomain(tenantId: string, id: string, patch: MailDomainPatch) {
     const d = this.domains.find((x) => x.tenantId === tenantId && x.mailDomainId === id);
     if (!d) return null;
     Object.assign(d, patch);
@@ -382,6 +423,44 @@ export class MemoryMailStore implements MailStore {
   async deleteMailDomain(tenantId: string, id: string) {
     this.domains = this.domains.filter((x) => !(x.tenantId === tenantId && x.mailDomainId === id));
     this.forwards = this.forwards.filter((x) => x.mailDomainId !== id);
+  }
+
+  claims: MailDomainClaimRecord[] = [];
+  async createClaim(input: Pick<MailDomainClaimRecord, 'tenantId' | 'requestedBy' | 'domainName' | 'token'>) {
+    const open = (c: MailDomainClaimRecord) => c.status === 'PENDING' || c.status === 'VERIFIED' || c.status === 'CONFLICT';
+    if (this.claims.some((c) => open(c) && c.tenantId === input.tenantId && c.domainName === input.domainName)) {
+      throw new MailUniqueViolation('Mail domain claim');
+    }
+    const rec: MailDomainClaimRecord = {
+      ...input,
+      claimId: randomUUID(),
+      status: 'PENDING',
+      mailDomainId: null,
+      lastCheckedAt: null,
+      verifiedAt: null,
+      ownershipOk: null,
+      ownershipCheckedAt: null,
+      closedReason: null,
+      createdAt: now(),
+    };
+    this.claims.push(rec);
+    return clone(rec);
+  }
+  async getClaim(claimId: string) {
+    const c = this.claims.find((x) => x.claimId === claimId);
+    return c ? clone(c) : null;
+  }
+  async listClaims(tenantId: string) {
+    return this.claims.filter((x) => x.tenantId === tenantId).map(clone);
+  }
+  async listAllClaims() {
+    return this.claims.map(clone);
+  }
+  async updateClaim(claimId: string, patch: MailDomainClaimPatch) {
+    const c = this.claims.find((x) => x.claimId === claimId);
+    if (!c) return null;
+    Object.assign(c, patch);
+    return clone(c);
   }
 
   async createMailbox(input: New<MailboxRecord, 'mailboxId' | 'createdAt'>) {

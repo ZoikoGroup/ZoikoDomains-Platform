@@ -91,6 +91,7 @@ import { addonAvailability } from './domain/addons.js';
 import type { MailService } from './mail/mail-service.js';
 import type { MailBillingService } from './mail/mail-billing.js';
 import { registerMailRoutes } from './mail/routes.js';
+import type { ExternalMailDomains } from './mail/external-domains.js';
 import { registerWebmailRoutes, type WebmailRouteDeps } from './webmail/routes.js';
 import { ProblemError } from './services/errors.js';
 import type { AuthService } from './services/auth-service.js';
@@ -256,6 +257,7 @@ export function buildApp(
     /** Zoiko Mail (email for domains). */
     mailService?: MailService;
     mailBilling?: MailBillingService;
+    externalMailDomains?: ExternalMailDomains;
     /** Zoiko webmail (mail.zoikodomains.com) backed by the reseller's IMAP/SMTP servers. */
     webmail?: Omit<WebmailRouteDeps, 'isProd'>;
     /** Inbox alerted about public abuse reports. */
@@ -3881,9 +3883,11 @@ export function buildApp(
     registerMailRoutes(app, {
       mail: opts.mailService,
       billing: opts.mailBilling,
+      externalDomains: opts.externalMailDomains,
       requireSession: (req) => requireSession(req),
       requireStepUp,
       requireAdmin: (r) => requireAdmin(r, 'pricing'),
+      requireDomainAdmin: (r) => requireAdmin(r, 'domains.manage'),
       audit: async (admin, action, target, detail) => {
         await adminStore?.createAuditLog({ actorUserId: admin.userId, actorEmail: admin.email, action, target, detail });
       },

@@ -5,6 +5,9 @@ import {
   type MailboxCancelResult,
   type MailAliasRecord,
   type MailDomainRecord,
+  type MailDomainPatch,
+  type MailDomainClaimRecord,
+  type MailDomainClaimPatch,
   type MailEventRecord,
   type MailForwardRecord,
   type MailPlanRecord,
@@ -80,6 +83,25 @@ const mapDomain = (r: Row): MailDomainRecord => ({
   dnsMode: r.dns_mode as MailDomainRecord['dnsMode'],
   status: r.status as MailDomainRecord['status'],
   providerRef: str(r.provider_ref),
+  createdAt: iso(r.created_at),
+  verificationCode: str(r.verification_code),
+  verifiedAt: r.verified_at ? iso(r.verified_at) : null,
+  verifiedBy: str(r.verified_by),
+});
+
+const mapClaim = (r: Row): MailDomainClaimRecord => ({
+  claimId: String(r.claim_id),
+  tenantId: String(r.tenant_id),
+  requestedBy: str(r.requested_by),
+  domainName: String(r.domain_name),
+  token: String(r.token),
+  status: r.status as MailDomainClaimRecord['status'],
+  mailDomainId: str(r.mail_domain_id),
+  lastCheckedAt: r.last_checked_at ? iso(r.last_checked_at) : null,
+  verifiedAt: r.verified_at ? iso(r.verified_at) : null,
+  ownershipOk: r.ownership_ok === null || r.ownership_ok === undefined ? null : Boolean(r.ownership_ok),
+  ownershipCheckedAt: r.ownership_checked_at ? iso(r.ownership_checked_at) : null,
+  closedReason: str(r.closed_reason),
   createdAt: iso(r.created_at),
 });
 
@@ -262,17 +284,75 @@ export class PostgresMailStore implements MailStore {
     const r = await this.pool.query(`SELECT * FROM mail_domains WHERE tenant_id = $1 ORDER BY domain_name`, [tenantId]);
     return r.rows.map(mapDomain);
   }
-  async updateMailDomain(tenantId: string, id: string, patch: Partial<Pick<MailDomainRecord, 'status' | 'providerRef' | 'dnsMode'>>) {
+  async updateMailDomain(tenantId: string, id: string, patch: MailDomainPatch) {
     const r = await this.pool.query(
       `UPDATE mail_domains SET status = COALESCE($3, status), provider_ref = COALESCE($4, provider_ref),
-              dns_mode = COALESCE($5, dns_mode), updated_at = now()
+              dns_mode = COALESCE($5, dns_mode), verification_code = COALESCE($6, verification_code),
+              verified_at = COALESCE($7::timestamptz, verified_at), verified_by = COALESCE($8, verified_by),
+              updated_at = now()
        WHERE tenant_id = $1 AND mail_domain_id = $2 RETURNING *`,
-      [tenantId, id, patch.status ?? null, patch.providerRef ?? null, patch.dnsMode ?? null],
+      [
+        tenantId,
+        id,
+        patch.status ?? null,
+        patch.providerRef ?? null,
+        patch.dnsMode ?? null,
+        patch.verificationCode ?? null,
+        patch.verifiedAt ?? null,
+        patch.verifiedBy ?? null,
+      ],
     );
     return r.rows[0] ? mapDomain(r.rows[0]) : null;
   }
   async deleteMailDomain(tenantId: string, id: string) {
     await this.pool.query(`DELETE FROM mail_domains WHERE tenant_id = $1 AND mail_domain_id = $2`, [tenantId, id]);
+  }
+
+  async createClaim(input: Pick<MailDomainClaimRecord, 'tenantId' | 'requestedBy' | 'domainName' | 'token'>) {
+    const r = await this.pool
+      .query(
+        `INSERT INTO mail_domain_claims (tenant_id, requested_by, domain_name, token) VALUES ($1,$2,$3,$4) RETURNING *`,
+        [input.tenantId, input.requestedBy, input.domainName, input.token],
+      )
+      .catch(uniqueOr<pg.QueryResult>('Mail domain claim'));
+    return mapClaim(r.rows[0]);
+  }
+  async getClaim(claimId: string) {
+    const r = await this.pool.query(`SELECT * FROM mail_domain_claims WHERE claim_id = $1`, [claimId]);
+    return r.rows[0] ? mapClaim(r.rows[0]) : null;
+  }
+  async listClaims(tenantId: string) {
+    const r = await this.pool.query(`SELECT * FROM mail_domain_claims WHERE tenant_id = $1 ORDER BY created_at DESC`, [tenantId]);
+    return r.rows.map(mapClaim);
+  }
+  async listAllClaims() {
+    const r = await this.pool.query(`SELECT * FROM mail_domain_claims ORDER BY created_at DESC`);
+    return r.rows.map(mapClaim);
+  }
+  async updateClaim(claimId: string, patch: MailDomainClaimPatch) {
+    const cols: string[] = [];
+    const vals: unknown[] = [claimId];
+    const map: Record<string, string> = {
+      status: 'status',
+      mailDomainId: 'mail_domain_id',
+      lastCheckedAt: 'last_checked_at',
+      verifiedAt: 'verified_at',
+      ownershipOk: 'ownership_ok',
+      ownershipCheckedAt: 'ownership_checked_at',
+      closedReason: 'closed_reason',
+    };
+    for (const [k, col] of Object.entries(map)) {
+      if (k in patch) {
+        vals.push((patch as Record<string, unknown>)[k] ?? null);
+        cols.push(`${col} = $${vals.length}`);
+      }
+    }
+    if (cols.length === 0) return this.getClaim(claimId);
+    const r = await this.pool.query(
+      `UPDATE mail_domain_claims SET ${cols.join(', ')}, updated_at = now() WHERE claim_id = $1 RETURNING *`,
+      vals,
+    );
+    return r.rows[0] ? mapClaim(r.rows[0]) : null;
   }
 
   async createMailbox(input: Omit<MailboxRecord, 'mailboxId' | 'createdAt'>) {

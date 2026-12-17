@@ -67,7 +67,7 @@ function MailboxPageContent() {
     try {
       await mailApi.deleteMailbox(m.mailboxId, mode);
       fb.ok(`${m.address} deleted`);
-      router.push('/email?tab=users');
+      router.push(domainHref);
     } catch (err) {
       fb.fail(err, 'Unable to delete mailbox');
     } finally {
@@ -76,6 +76,7 @@ function MailboxPageContent() {
   }
 
   const domainName = overview?.domains.find((d) => d.mailDomainId === box?.mailDomainId)?.domainName ?? '';
+  const domainHref = box ? `/email/domains/${encodeURIComponent(box.mailDomainId)}` : '/email?tab=domains';
 
   return (
     <div className="mx-auto w-full max-w-[1000px] space-y-5 px-6 py-8">
@@ -84,13 +85,17 @@ function MailboxPageContent() {
           Email
         </Link>
         <span>/</span>
-        <Link href="/email?tab=users" className="hover:text-[#171717] hover:underline">
-          Email users
+        <Link href="/email?tab=domains" className="hover:text-[#171717] hover:underline">
+          Domains
         </Link>
         {box && (
           <>
             <span>/</span>
-            <span className="truncate text-[#171717]">{box.address}</span>
+            <Link href={domainHref} className="font-mono hover:text-[#171717] hover:underline">
+              {domainName}
+            </Link>
+            <span>/</span>
+            <span className="truncate text-[#171717]">{box.localPart}</span>
           </>
         )}
       </nav>
@@ -109,7 +114,7 @@ function MailboxPageContent() {
       ) : (
         <>
           <div className="flex flex-wrap items-center gap-4">
-            <Link href="/email?tab=users" aria-label="Back to Email users" className="rounded-[8px] p-1.5 text-[#737373] hover:bg-[#f4f4f5]">
+            <Link href={domainHref} aria-label={`Back to ${domainName}`} className="rounded-[8px] p-1.5 text-[#737373] hover:bg-[#f4f4f5]">
               <ChevronLeft className="h-5 w-5" />
             </Link>
             <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-[#ecfccb] text-[18px] font-semibold uppercase text-[#3f6212]">
@@ -117,7 +122,12 @@ function MailboxPageContent() {
             </span>
             <div className="min-w-0 flex-1">
               <h1 className="truncate font-mono text-[20px] font-semibold text-[#171717]">{box.address}</h1>
-              <p className="text-[13px] text-[#737373]">{box.displayName}</p>
+              <p className="text-[13px] text-[#737373]">
+                {box.displayName} · on{' '}
+                <Link href={domainHref} className="font-mono text-[#4d7c0f] hover:underline">
+                  {domainName}
+                </Link>
+              </p>
             </div>
             <StatusPill status={box.status} />
           </div>

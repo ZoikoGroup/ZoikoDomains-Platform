@@ -4,7 +4,7 @@ import { Select } from '@/components/ui/ListSelect';
 import { openWebmail } from './openWebmail';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
-import { AlertTriangle, AtSign, ChevronRight, Copy, Eye, EyeOff, Forward, Globe, Inbox, Monitor, Plus, Trash2 } from 'lucide-react';
+import { AlertTriangle, AtSign, Check, Search, ChevronRight, Copy, Eye, EyeOff, Forward, Globe, Inbox, Monitor, Plus, Trash2 } from 'lucide-react';
 import {
   formatMoneyMinor,
   mailPasswordProblems,
@@ -177,7 +177,7 @@ export function OverviewSection({
             </>
           )}
           <div className="mt-3 flex gap-3 text-[12.5px] font-medium">
-            <Link href="/email?tab=users" className="text-[#4d7c0f] hover:underline">Manage users</Link>
+            <Link href="/email?tab=users" className="text-[#4d7c0f] hover:underline">All mailboxes</Link>
             <Link href="/email?tab=billing" className="text-[#4d7c0f] hover:underline">{total === 0 ? (used > 0 ? 'Choose a plan' : 'Buy mailboxes') : 'Add mailboxes'}</Link>
           </div>
         </div>
@@ -224,14 +224,21 @@ export function OverviewSection({
         ) : (
           <ul className="mt-3 divide-y divide-[#f4f4f5]">
             {overview.domains.map((d) => (
-              <li key={d.mailDomainId} className="flex items-center justify-between py-2.5 text-[13px]">
-                <span className="flex items-center gap-2 font-mono text-[#171717]">
-                  <Globe className="h-4 w-4 text-[#737373]" strokeWidth={1.75} /> {d.domainName}
-                </span>
-                <span className="flex items-center gap-3">
-                  <span className="text-[#737373]">{plural(d.mailboxCount, 'mailbox')}</span>
-                  <StatusPill status={d.status} />
-                </span>
+              <li key={d.mailDomainId}>
+                <Link
+                  href={`/email/domains/${encodeURIComponent(d.mailDomainId)}`}
+                  className="-mx-2 flex items-center justify-between rounded-[8px] px-2 py-2.5 text-[13px] hover:bg-[#fafafa]"
+                >
+                  <span className="flex items-center gap-2 font-mono text-[#171717]">
+                    <Globe className="h-4 w-4 text-[#737373]" strokeWidth={1.75} /> {d.domainName}
+                    <DomainKind elsewhere={Boolean(d.registeredElsewhere)} />
+                  </span>
+                  <span className="flex items-center gap-3">
+                    <span className="text-[#737373]">{plural(d.mailboxCount, 'mailbox')}</span>
+                    <StatusPill status={d.status} />
+                    <ChevronRight className="h-4 w-4 text-[#a3a3a3]" />
+                  </span>
+                </Link>
               </li>
             ))}
           </ul>
@@ -260,9 +267,23 @@ function Setting({ label, value, fb }: { label: string; value: string; fb: Feedb
   );
 }
 
+/** Where the domain is registered: with us, or at another registrar. */
+export function DomainKind({ elsewhere }: { elsewhere: boolean }) {
+  return (
+    <span
+      className={`rounded-full px-2 py-0.5 font-sans text-[11px] font-medium ${
+        elsewhere ? 'bg-[#f0f9ff] text-[#075985]' : 'bg-[#f4f4f5] text-[#525252]'
+      }`}
+    >
+      {elsewhere ? 'Registered elsewhere' : 'Registered with Zoiko'}
+    </span>
+  );
+}
+
 export function StatusPill({ status }: { status: string }) {
   const map: Record<string, [string, string]> = {
     ACTIVE: ['Active', 'bg-[#dcfce7] text-[#166534]'],
+    PENDING_VERIFICATION: ['Verifying ownership', 'bg-[#e0f2fe] text-[#075985]'],
     PENDING_DNS: ['Setting up', 'bg-[#fef3c7] text-[#92400e]'],
     SUSPENDED: ['Suspended', 'bg-[#fee2e2] text-[#991b1b]'],
     PAST_DUE: ['Payment due', 'bg-[#fef3c7] text-[#92400e]'],
@@ -278,10 +299,11 @@ export function StatusPill({ status }: { status: string }) {
 // Add email to a domain
 // ---------------------------------------------------------------------------
 
-export function AddDomainSection({ existing, onDone, fb }: { existing: string[]; onDone: () => void; fb: Feedback }) {
+export function AddDomainSection({ existing, onDone, fb, bare = false }: { existing: string[]; onDone: () => void; fb: Feedback; bare?: boolean }) {
   const [domains, setDomains] = useState<ManagedDomainDto[] | null>(null);
-  const [choice, setChoice] = useState('');
+  const [choice, setChoice] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
+  const [query, setQuery] = useState('');
 
   useEffect(() => {
     listManagedDomains()
@@ -290,39 +312,54 @@ export function AddDomainSection({ existing, onDone, fb }: { existing: string[];
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  async function addOne(name: string): Promise<string> {
+    let res = await mailApi.enableDomain(name);
+    if (res.dns === 'MX_CONFLICT') {
+      const ok = window.confirm(
+        `${res.domain.domainName} already receives email at ${res.otherMx.join(', ')}.\n\n` +
+          'Switch its email to Zoiko Mail? Mail will stop arriving at the old service once DNS updates.',
+      );
+      if (ok) res = await mailApi.applyDns(res.domain.mailDomainId, true);
+    }
+    return res.dns === 'APPLIED'
+      ? `${res.domain.domainName}: DNS records were set up automatically.`
+      : res.dns === 'EXTERNAL'
+        ? `${res.domain.domainName}: uses other nameservers, add the DNS records shown on its DNS & setup tab.`
+        : `${res.domain.domainName}: existing email was left as it is; you can switch it on its DNS & setup tab.`;
+  }
+
   async function submit(e: React.FormEvent) {
     e.preventDefault();
-    if (!choice) return;
+    if (choice.length === 0) return;
     setBusy(true);
-    try {
-      let res = await mailApi.enableDomain(choice);
-      if (res.dns === 'MX_CONFLICT') {
-        const ok = window.confirm(
-          `${res.domain.domainName} already receives email at ${res.otherMx.join(', ')}.\n\n` +
-            'Switch its email to Zoiko Mail? Mail will stop arriving at the old service once DNS updates.',
-        );
-        if (ok) res = await mailApi.applyDns(res.domain.mailDomainId, true);
+    const done: string[] = [];
+    const failed: string[] = [];
+    let lastErr: unknown = null;
+    for (const name of choice) {
+      try {
+        done.push(await addOne(name));
+      } catch (err) {
+        failed.push(name);
+        lastErr = err;
       }
-      fb.ok(
-        res.dns === 'APPLIED'
-          ? `Email added to ${res.domain.domainName}. DNS records were set up automatically.`
-          : res.dns === 'EXTERNAL'
-            ? `Email added to ${res.domain.domainName}. It uses other nameservers: add the DNS records shown under Domains & DNS.`
-            : `Email added to ${res.domain.domainName}. Its existing email was left as it is; you can switch it under Domains & DNS.`,
-      );
-      onDone();
-    } catch (err) {
-      fb.fail(err, 'Unable to add email to this domain');
-    } finally {
-      setBusy(false);
     }
+    setBusy(false);
+    if (failed.length > 0) {
+      fb.fail(lastErr, `Unable to add email to ${failed.join(', ')}${done.length ? ` (${done.length} other${done.length === 1 ? '' : 's'} added)` : ''}`);
+      setChoice(failed);
+      if (done.length) onDone();
+      return;
+    }
+    fb.ok(done.length === 1 ? `Email added. ${done[0]}` : `Email added to ${done.length} domains. ${done.join(' ')}`);
+    onDone();
   }
 
   return (
-    <form onSubmit={(e) => void submit(e)} className={card}>
-      <h2 className="text-[15px] font-semibold text-[#171717]">Add email to a domain</h2>
+    <div className="space-y-4">
+    <form onSubmit={(e) => void submit(e)} className={bare ? '' : card}>
+      {!bare && <h2 className="text-[15px] font-semibold text-[#171717]">Add email to a domain</h2>}
       <p className="mt-0.5 text-[13px] text-[#737373]">
-        Choose one of your domains. If it uses Zoiko nameservers, we set up its mail DNS records (MX, SPF, DKIM, DMARC) automatically.
+        Choose one or more of your domains. If it uses Zoiko nameservers, we set up its mail DNS records (MX, SPF, DKIM, DMARC) automatically.
       </p>
       {domains === null ? (
         <p className="mt-3 text-[13px] text-[#737373]">Loading your domains…</p>
@@ -331,10 +368,20 @@ export function AddDomainSection({ existing, onDone, fb }: { existing: string[];
           No active domains without email. <Link href="/domains" className="font-medium text-[#4d7c0f] hover:underline">Register a domain</Link> first.
         </p>
       ) : (
+        bare ? (
+          <DomainPicker
+            domains={domains}
+            query={query}
+            onQuery={setQuery}
+            choice={choice}
+            onChoice={setChoice}
+            busy={busy}
+          />
+        ) : (
         <div className="mt-3 flex flex-wrap items-end gap-2">
           <label className={`${labelCls} min-w-[260px]`}>
             Domain
-            <Select className={inputCls} value={choice} onChange={(e) => setChoice(e.target.value)}>
+            <Select className={inputCls} value={choice[0] ?? ''} onChange={(e) => setChoice(e.target.value ? [e.target.value] : [])}>
               <option value="">Select a domain…</option>
               {domains.map((d) => (
                 <option key={d.domainId} value={d.nameALabel}>
@@ -343,12 +390,104 @@ export function AddDomainSection({ existing, onDone, fb }: { existing: string[];
               ))}
             </Select>
           </label>
-          <Button type="submit" variant="primary" loading={busy} loadingText="Adding" disabled={!choice}>
+          <Button type="submit" variant="primary" loading={busy} loadingText="Adding" disabled={choice.length === 0}>
             Add email
           </Button>
         </div>
+        )
       )}
     </form>
+    </div>
+  );
+}
+
+
+
+/** Searchable list of domains that stays inside its container (used in the Add domain dialog). */
+function DomainPicker({
+  domains,
+  query,
+  onQuery,
+  choice,
+  onChoice,
+  busy,
+}: {
+  domains: ManagedDomainDto[];
+  query: string;
+  onQuery: (v: string) => void;
+  choice: string[];
+  onChoice: (v: string[]) => void;
+  busy: boolean;
+}) {
+  const q = query.trim().toLowerCase();
+  const toggle = (n: string) => onChoice(choice.includes(n) ? choice.filter((c) => c !== n) : [...choice, n]);
+  const allShown = (list: ManagedDomainDto[]) => list.length > 0 && list.every((d) => choice.includes(d.nameALabel));
+  const shown = q ? domains.filter((d) => `${d.nameULabel} ${d.nameALabel}`.toLowerCase().includes(q)) : domains;
+  return (
+    <div className="mt-4 space-y-3">
+      <div className="relative">
+        <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#a3a3a3]" />
+        <input
+          className={`${inputCls} h-10 pl-9`}
+          placeholder={`Search ${domains.length} domain${domains.length === 1 ? '' : 's'}`}
+          value={query}
+          onChange={(e) => onQuery(e.target.value)}
+          autoFocus
+          spellCheck={false}
+          aria-label="Search your domains"
+        />
+      </div>
+      <div className="flex items-center justify-between text-[12.5px] text-[#737373]">
+        <span>{choice.length === 0 ? 'Select one or more domains' : `${choice.length} selected`}</span>
+        {shown.length > 1 && (
+          <button
+            type="button"
+            className="font-medium text-[#4d7c0f] hover:underline"
+            onClick={() =>
+              allShown(shown)
+                ? onChoice(choice.filter((c) => !shown.some((d) => d.nameALabel === c)))
+                : onChoice([...new Set([...choice, ...shown.map((d) => d.nameALabel)])])
+            }
+          >
+            {allShown(shown) ? 'Clear selection' : q ? 'Select all matches' : 'Select all'}
+          </button>
+        )}
+      </div>
+      <div role="group" aria-label="Your domains" className="max-h-[260px] overflow-y-auto rounded-[10px] border border-[#e5e5e5]">
+        {shown.length === 0 ? (
+          <p className="px-4 py-6 text-center text-[13px] text-[#737373]">No domains match “{query}”.</p>
+        ) : (
+          shown.map((d) => {
+            const on = choice.includes(d.nameALabel);
+            return (
+              <button
+                key={d.domainId}
+                type="button"
+                role="checkbox"
+                aria-checked={on}
+                onClick={() => toggle(d.nameALabel)}
+                className={`flex w-full items-center gap-3 border-b border-[#f4f4f5] px-4 py-2.5 text-left text-[13.5px] last:border-b-0 ${
+                  on ? 'bg-[#f7fee7] font-semibold text-[#171717]' : 'text-[#404040] hover:bg-[#fafafa]'
+                }`}
+              >
+                <span
+                  className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-[4px] border ${on ? 'border-[#65a30d] bg-[#65a30d]' : 'border-[#d4d4d4]'}`}
+                >
+                  {on && <Check className="h-3 w-3 text-white" strokeWidth={3} />}
+                </span>
+                <span className="flex-1 truncate">{d.nameULabel || d.nameALabel}</span>
+                <span className="text-[11.5px] font-normal text-[#a3a3a3]">{(d.nameservers?.length ?? 0) === 0 ? 'Zoiko DNS' : 'Custom DNS'}</span>
+              </button>
+            );
+          })
+        )}
+      </div>
+      <div className="flex justify-end">
+        <Button type="submit" variant="primary" loading={busy} loadingText="Adding" disabled={choice.length === 0}>
+          {choice.length === 0 ? 'Select a domain' : choice.length === 1 ? `Add email to ${choice[0]}` : `Add email to ${choice.length} domains`}
+        </Button>
+      </div>
+    </div>
   );
 }
 
@@ -358,19 +497,24 @@ export function AddDomainSection({ existing, onDone, fb }: { existing: string[];
 
 export function UsersSection({
   overview,
-  mailboxes,
+  mailboxes: allMailboxes,
   reload,
   ensureStepUp,
   fb,
+  mailDomainId: scope,
 }: {
   overview: MailOverviewDto;
   mailboxes: MailboxDto[];
   reload: () => Promise<void>;
   ensureStepUp: () => Promise<boolean>;
   fb: Feedback;
+  /** Only this domain's mailboxes, and new ones are created on it. */
+  mailDomainId?: string;
 }) {
+  const mailboxes = scope ? allMailboxes.filter((m) => m.mailDomainId === scope) : allMailboxes;
+  const usable = overview.domains.filter((d) => d.status !== 'PENDING_VERIFICATION');
   const [creating, setCreating] = useState(false);
-  const [form, setForm] = useState({ mailDomainId: '', localPart: '', displayName: '', password: '' });
+  const [form, setForm] = useState({ mailDomainId: scope ?? '', localPart: '', displayName: '', password: '' });
   const [busy, setBusy] = useState<string | null>(null);
   const seatsLeft = overview.seatsPurchased - overview.seatsUsed;
   const domainName = (id: string) => overview.domains.find((d) => d.mailDomainId === id)?.domainName ?? '';
@@ -412,13 +556,16 @@ export function UsersSection({
       <div className={card}>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h2 className="text-[15px] font-semibold text-[#171717]">Email users</h2>
+            <h2 className="text-[15px] font-semibold text-[#171717]">
+              {scope ? `Mailboxes on ${domainName(scope)}` : 'All mailboxes'}
+            </h2>
             <p className="text-[13px] text-[#737373]">
-              {overview.seatsUsed} of {overview.seatsPurchased} mailboxes used
+              {scope ? `${plural(mailboxes.length, 'mailbox')} here · ` : ''}
+              {overview.seatsUsed} of {overview.seatsPurchased} mailboxes used on your plan
               {seatsLeft <= 0 && overview.seatsPurchased > 0 ? ' · all in use' : ''}
             </p>
           </div>
-          {seatsLeft > 0 && overview.domains.length > 0 ? (
+          {seatsLeft > 0 && (scope ? usable.some((d) => d.mailDomainId === scope) : usable.length > 0) ? (
             <Button variant="primary" onClick={() => setCreating((v) => !v)}>
               <Plus className="mr-1 h-4 w-4" /> Create mailbox
             </Button>
@@ -429,7 +576,13 @@ export function UsersSection({
           )}
         </div>
         {overview.domains.length === 0 && (
-          <p className="mt-3 text-[13px] text-[#737373]">Add email to a domain first (Overview).</p>
+          <p className="mt-3 text-[13px] text-[#737373]">
+            Add email to a domain first ({' '}
+            <Link href="/email?tab=domains" className="font-medium text-[#4d7c0f] hover:underline">
+              Domains
+            </Link>
+            ).
+          </p>
         )}
 
         {creating && (
@@ -439,14 +592,18 @@ export function UsersSection({
               <div className="flex items-center gap-1">
                 <input className={inputCls} placeholder="name" value={form.localPart} onChange={(e) => setForm({ ...form, localPart: e.target.value })} />
                 <span className="text-[13px] text-[#737373]">@</span>
-                <Select className={inputCls} value={form.mailDomainId} onChange={(e) => setForm({ ...form, mailDomainId: e.target.value })}>
-                  <option value="">domain</option>
-                  {overview.domains.map((d) => (
-                    <option key={d.mailDomainId} value={d.mailDomainId}>
-                      {d.domainName}
-                    </option>
-                  ))}
-                </Select>
+                {scope ? (
+                  <span className="whitespace-nowrap font-mono text-[13px] text-[#171717]">{domainName(scope)}</span>
+                ) : (
+                  <Select className={inputCls} value={form.mailDomainId} onChange={(e) => setForm({ ...form, mailDomainId: e.target.value })}>
+                    <option value="">domain</option>
+                    {usable.map((d) => (
+                      <option key={d.mailDomainId} value={d.mailDomainId}>
+                        {d.domainName}
+                      </option>
+                    ))}
+                  </Select>
+                )}
               </div>
             </label>
             <label className={labelCls}>
@@ -483,10 +640,28 @@ export function UsersSection({
         )}
       </div>
 
-      {mailboxes.length > 0 && (
-        <div className={`${card} p-0`}>
+      {(scope
+        ? [{ id: scope, boxes: mailboxes }]
+        : overview.domains.map((d) => ({ id: d.mailDomainId, boxes: mailboxes.filter((m) => m.mailDomainId === d.mailDomainId) })).filter((g) => g.boxes.length > 0)
+      ).map(({ id, boxes }) => boxes.length === 0 ? (
+        <p key={id} className={`${card} text-[13px] text-[#737373]`}>No mailboxes on this domain yet.</p>
+      ) : (
+        <div key={id} className={`${card} p-0`}>
+          {!scope && (
+            <Link
+              href={`/email/domains/${encodeURIComponent(id)}`}
+              className="flex items-center justify-between gap-2 rounded-t-[12px] border-b border-[#f4f4f5] bg-[#fafafa] px-6 py-3 hover:bg-[#f4f4f5]"
+            >
+              <span className="flex items-center gap-2 font-mono text-[13.5px] font-semibold text-[#171717]">
+                <Globe className="h-4 w-4 text-[#737373]" strokeWidth={1.75} /> {domainName(id)}
+              </span>
+              <span className="flex items-center gap-1 text-[12.5px] text-[#737373]">
+                {plural(boxes.length, 'mailbox')} <ChevronRight className="h-4 w-4" />
+              </span>
+            </Link>
+          )}
           <ul className="divide-y divide-[#f4f4f5]">
-            {mailboxes.map((m) => {
+            {boxes.map((m) => {
               const usedPct = Math.min(100, Math.round((m.usedMb / Math.max(1, m.storageGb * 1024)) * 100));
               return (
                 <li key={m.mailboxId}>
@@ -520,7 +695,7 @@ export function UsersSection({
             })}
           </ul>
         </div>
-      )}
+      ))}
     </div>
   );
 }
@@ -912,9 +1087,11 @@ function RecoveryEmailEditor({
 // Forwards
 // ---------------------------------------------------------------------------
 
-export function ForwardsSection({ overview, fb }: { overview: MailOverviewDto; fb: Feedback }) {
-  const [forwards, setForwards] = useState<MailForwardDto[] | null>(null);
-  const [form, setForm] = useState({ mailDomainId: '', localPart: '', targets: '' });
+export function ForwardsSection({ overview, fb, mailDomainId: scope }: { overview: MailOverviewDto; fb: Feedback; mailDomainId?: string }) {
+  const [allForwards, setForwards] = useState<MailForwardDto[] | null>(null);
+  const forwards = allForwards && scope ? allForwards.filter((f) => f.mailDomainId === scope) : allForwards;
+  const scopeName = scope ? overview.domains.find((d) => d.mailDomainId === scope)?.domainName ?? '' : '';
+  const [form, setForm] = useState({ mailDomainId: scope ?? '', localPart: '', targets: '' });
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(async () => {
@@ -962,14 +1139,18 @@ export function ForwardsSection({ overview, fb }: { overview: MailOverviewDto; f
               <div className="flex items-center gap-1">
                 <input className={inputCls} placeholder="sales" value={form.localPart} onChange={(e) => setForm({ ...form, localPart: e.target.value })} />
                 <span className="text-[13px] text-[#737373]">@</span>
-                <Select className={inputCls} value={form.mailDomainId} onChange={(e) => setForm({ ...form, mailDomainId: e.target.value })}>
-                  <option value="">domain</option>
-                  {overview.domains.map((d) => (
-                    <option key={d.mailDomainId} value={d.mailDomainId}>
-                      {d.domainName}
-                    </option>
-                  ))}
-                </Select>
+                {scope ? (
+                  <span className="whitespace-nowrap font-mono text-[13px] text-[#171717]">{scopeName}</span>
+                ) : (
+                  <Select className={inputCls} value={form.mailDomainId} onChange={(e) => setForm({ ...form, mailDomainId: e.target.value })}>
+                    <option value="">domain</option>
+                    {overview.domains.filter((d) => d.status !== 'PENDING_VERIFICATION').map((d) => (
+                      <option key={d.mailDomainId} value={d.mailDomainId}>
+                        {d.domainName}
+                      </option>
+                    ))}
+                  </Select>
+                )}
               </div>
             </label>
             <label className={labelCls}>
@@ -984,7 +1165,7 @@ export function ForwardsSection({ overview, fb }: { overview: MailOverviewDto; f
       </form>
 
       <div className={card}>
-        <h2 className="text-[15px] font-semibold text-[#171717]">Forwards</h2>
+        <h2 className="text-[15px] font-semibold text-[#171717]">{scope ? `Forwards on ${scopeName}` : 'Forwards'}</h2>
         {forwards === null ? (
           <p className="mt-3 text-[13px] text-[#737373]">Loading…</p>
         ) : forwards.length === 0 ? (
@@ -1050,7 +1231,7 @@ export function DomainsSection({
   }
 
   useEffect(() => {
-    for (const d of overview.domains) void check(d.mailDomainId);
+    for (const d of overview.domains) if (!d.registeredElsewhere) void check(d.mailDomainId);
   }, [overview.domains]);
 
   async function apply(id: string, name: string, replaceMx: boolean) {
@@ -1099,8 +1280,16 @@ export function DomainsSection({
     }
   }
 
-  if (overview.domains.length === 0) {
-    return <p className={`${card} text-[13px] text-[#737373]`}>No domains have email yet. Add one from the Overview.</p>;
+  if (overview.domains.filter((d) => !d.registeredElsewhere).length === 0) {
+    return (
+      <p className={`${card} text-[13px] text-[#737373]`}>
+        No domains registered with us have email yet. Add one from the Overview. Domains registered elsewhere are under{' '}
+        <Link href="/email?tab=domains" className="font-medium text-[#4d7c0f] hover:underline">
+          Own domains
+        </Link>
+        .
+      </p>
+    );
   }
   const pill = (state: string) => {
     const ok = state === 'OK';
@@ -1118,6 +1307,7 @@ export function DomainsSection({
   return (
     <div className="space-y-4">
       {overview.domains.map((d) => {
+        if (d.registeredElsewhere) return null; // managed under Own domains, one page per domain
         const c = checks[d.mailDomainId];
         const external = (c && c !== 'error' ? c.dnsMode : d.dnsMode) === 'EXTERNAL';
         const zoneIssues = c && c !== 'error' ? c.records.some((r) => r.zone !== 'OK') : false;
