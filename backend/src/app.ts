@@ -4,6 +4,11 @@ import { readFileSync } from 'node:fs';
 import { whiteLabel } from './domain/white-label.js';
 import { buildInfo } from './build-info.js';
 
+/** What has been refunded so far on an order (price + tax); legacy fully refunded orders count in full. */
+function refundedSoFar(o: { paymentState: string; totalMinor: number; taxMinor?: number; refundedMinor?: number }): number {
+  return o.paymentState === 'REFUNDED' ? o.totalMinor + (o.taxMinor ?? 0) : (o.refundedMinor ?? 0);
+}
+
 function resolveFrontendOrigin(req: FastifyRequest): string {
   const configured = process.env.FRONTEND_URL ?? process.env.APP_URL;
   if (configured) return configured.replace(/\/$/, '');
@@ -83,12 +88,19 @@ import {
   findTldPolicy,
   generateDomainIdeaCandidates,
   transferRuleFor,
+  formatMoneyMinor,
+  normalizeTaxId,
+  validateTaxId,
 } from '@zoiko/shared';
+import { matchBlocklist, normalizeBlocklistValue } from './domain/fraud.js';
+import type { BlocklistKind } from './store/types.js';
 import { brandedDefaultNameservers } from './domain/nameservers.js';
 import { z } from 'zod';
 import type { RegistrarAdapter } from './registrar/types.js';
 import { addonAvailability } from './domain/addons.js';
 import type { MailService } from './mail/mail-service.js';
+import type { RegistrarDiagnostics } from './services/registrar-diagnostics.js';
+import { LIFECYCLE_STEPS, type LifecycleJobs, type LifecycleJobScheduler } from './services/lifecycle-jobs.js';
 import type { MailBillingService } from './mail/mail-billing.js';
 import { registerMailRoutes } from './mail/routes.js';
 import { registerWebmailRoutes, type WebmailRouteDeps } from './webmail/routes.js';
@@ -262,6 +274,10 @@ export function buildApp(
     abuseEmail?: string;
     /** Uptime monitoring & error tracking service. */
     monitoringService?: MonitoringService;
+    /** Background lifecycle jobs; filled in by the server once they are built (admin Jobs tab). */
+    lifecycle?: { current: { jobs: LifecycleJobs; scheduler: LifecycleJobScheduler } | null };
+    /** Registrar API log, balance alerts and force-sync (admin Registrar tab). */
+    registrarDiagnostics?: RegistrarDiagnostics;
   } = {},
 ): FastifyInstance {
   const isProd = opts.isProduction ?? process.env.NODE_ENV === 'production';
@@ -750,6 +766,12 @@ export function buildApp(
   // --- Auth endpoints ---
   app.post('/v1/auth/signup', async (req, reply) => {
     const parsed = signupBody.parse(req.body);
+    if (adminStore) {
+      const hit = matchBlocklist(await adminStore.listBlocklist(), { email: parsed.account.email, ip: req.ip });
+      if (hit) {
+        throw new ProblemError(403, 'SIGNUP_BLOCKED', 'We could not create this account. Contact support if you think this is a mistake.');
+      }
+    }
     const result = await authService.startSignup(parsed);
     return reply.status(201).send(result);
   });
@@ -1275,7 +1297,8 @@ export function buildApp(
       try {
         const results = await Promise.race([
           service.checkAvailability([candidateDomain]),
-          new Promise<null>((resolve) => setTimeout(() => resolve(null), 2_000)),
+          // An "add to cart" request is worth waiting longer for than a casual question.
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), /\b(add|put|place)\b.*\bcart\b/.test(msgLower) ? 10_000 : 4_500)),
         ]);
         const first = results?.[0];
         if (first && !first.checkFailed) {
@@ -1725,7 +1748,8 @@ export function buildApp(
     paymentService?.getPublicConfig() ?? { configured: false, publishableKey: null },
   );
 
-  app.get('/v1/ticker', async () => {
+  app.get('/v1/ticker', async (_req, reply) => {
+    reply.header('Cache-Control', 'public, max-age=30, stale-while-revalidate=60');
     if (!adminStore) return { ticker: null };
     const ticker = await adminStore.getSiteTicker();
     const hasMessages = (ticker.messages?.length ?? 0) > 0 || Boolean(ticker.message.trim());
@@ -1901,7 +1925,7 @@ export function buildApp(
     const user = await requireSession(req);
     const key = requireIdempotencyKey(req);
     const body = CreateOrderRequestSchema.parse(req.body);
-    const { order, operation, replayed } = await service.createOrderFromQuote({
+    const { order, operation, replayed, held } = await service.createOrderFromQuote({
       tenantId: user.tenantId,
       userId: user.userId,
       idempotencyKey: key,
@@ -1913,6 +1937,7 @@ export function buildApp(
       couponCode: body.couponCode,
       couponCodes: body.couponCodes,
       authCode: body.authCode,
+      clientIp: req.ip,
     });
     await recordConsent(req, user, [order.orderId]);
     const addons = await service.listOrderAddons(user.tenantId, order.orderId);
@@ -1920,7 +1945,7 @@ export function buildApp(
     return reply
       .status(status)
       .header('Location', `/v1/orders/${order.orderId}`)
-      .send({ order, operation: operation ? publicOp(operation) : null, addons, replayed });
+      .send({ order, operation: operation ? publicOp(operation) : null, addons, replayed, ...(held ? { held: true } : {}) });
   });
 
   app.post('/v1/orders/checkout', async (req, reply) => {
@@ -1936,6 +1961,7 @@ export function buildApp(
       paymentIntentId: body.paymentIntentId,
       couponCode: body.couponCode,
       couponCodes: body.couponCodes,
+      clientIp: req.ip,
     });
     if (body.bulkJobId && bulkService) {
       await bulkService
@@ -2007,6 +2033,20 @@ export function buildApp(
   app.get('/v1/orders', async (req) => {
     const user = await requireSession(req);
     return { orders: await service.listOrders(user.tenantId) };
+  });
+
+  /** The signed-in customer's account credit: balance per currency and recent changes (no internal reasons or admin names). */
+  app.get('/v1/billing/credits', async (req) => {
+    const user = await requireSession(req);
+    if (!adminStore) return { balances: [], entries: [] };
+    const [balances, entries] = await Promise.all([
+      adminStore.getAccountCreditBalances(user.userId),
+      adminStore.listAccountCredits(user.userId, 25),
+    ]);
+    return {
+      balances,
+      entries: entries.map((e) => ({ creditId: e.creditId, amountMinor: e.amountMinor, currency: e.currency, createdAt: e.createdAt })),
+    };
   });
 
   app.get<{ Params: { id: string } }>('/v1/orders/:id', async (req) => {
@@ -2480,6 +2520,8 @@ export function buildApp(
         'payment_intent.payment_failed',
         'charge.refunded',
         'charge.dispute.created',
+        'charge.dispute.updated',
+        'charge.dispute.closed',
       ],
       /** Authorized more than a day ago and not yet captured/released (waiting on a registrar). */
       awaitingSettlement: orders.filter((o) => o.paymentState === 'AUTHORIZED' && new Date(o.createdAt).getTime() < dayAgo).length,
@@ -2867,9 +2909,7 @@ export function buildApp(
     );
     const { reg, stripe } = await liveTransferSources(order);
     const siblings = order.stripePaymentIntentId ? await adminStore.findOrdersByPaymentIntent(order.stripePaymentIntentId) : [order];
-    const refundedOnSamePaymentMinor = siblings
-      .filter((o) => o.paymentState === 'REFUNDED')
-      .reduce((sum, o) => sum + o.totalMinor + (o.taxMinor ?? 0), 0);
+    const refundedOnSamePaymentMinor = siblings.reduce((sum, o) => sum + refundedSoFar(o), 0);
     const result = verifyTransfer({
       domainName: order.domainName,
       order: {
@@ -2915,19 +2955,17 @@ export function buildApp(
     if (!adminStore || !paymentService?.isConfigured()) throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Payments are not configured');
     const orderId = uuidParamSchema.parse(req.params.id);
     const order = await adminStore.findOrderByIdAdmin(orderId);
-    if (!order || order.paymentState !== 'REFUNDED' || !order.stripePaymentIntentId) {
+    if (!order || refundedSoFar(order) <= 0 || !order.stripePaymentIntentId) {
       throw new ProblemError(409, 'NOT_A_PENDING_REFUND', 'Only orders marked REFUNDED with a Stripe payment can be completed');
     }
     const summary = await paymentService.paymentSummary(order.stripePaymentIntentId);
     if (!summary) throw new ProblemError(503, 'STRIPE_UNAVAILABLE', 'Stripe could not be read; try again');
     const siblings = await adminStore.findOrdersByPaymentIntent(order.stripePaymentIntentId);
-    const expected = siblings
-      .filter((o) => o.paymentState === 'REFUNDED')
-      .reduce((sum, o) => sum + o.totalMinor + (o.taxMinor ?? 0), 0);
+    const expected = siblings.reduce((sum, o) => sum + refundedSoFar(o), 0);
     if (summary.amountRefundedMinor >= expected) {
       throw new ProblemError(409, 'ALREADY_REFUNDED_AT_STRIPE', 'Stripe already shows this refund. Nothing to do.');
     }
-    const amount = Math.min(order.totalMinor + (order.taxMinor ?? 0), expected - summary.amountRefundedMinor);
+    const amount = Math.min(refundedSoFar(order), expected - summary.amountRefundedMinor);
     await paymentService.refundIntent(order.stripePaymentIntentId, amount, `refund:${order.orderId}`);
     await adminStore.createAuditLog({
       actorUserId: admin.userId,
@@ -2945,7 +2983,12 @@ export function buildApp(
     if (!adminStore) throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
     const orderId = uuidParamSchema.parse(req.params.id);
     const body = z
-      .object({ reason: z.string().trim().min(3).max(500), override: z.boolean().optional() })
+      .object({
+        reason: z.string().trim().min(3).max(500),
+        override: z.boolean().optional(),
+        /** Part of the payment to refund (price + tax, minor units). Leave out to refund everything that is left. */
+        amountMinor: z.number().int().positive().optional(),
+      })
       .parse(req.body ?? {});
     const order = await adminStore.findOrderByIdAdmin(orderId);
     if (!order) throw new ProblemError(404, 'ORDER_NOT_FOUND', 'Order not found');
@@ -2992,25 +3035,43 @@ export function buildApp(
     if (!order.stripePaymentIntentId || !paymentService?.isConfigured()) {
       throw new ProblemError(409, 'REFUND_UNAVAILABLE', 'This order has no Stripe payment to refund');
     }
-    // Claim the order first (CAPTURED -> REFUNDED in one conditional update): of two
+    const gross = order.totalMinor + (order.taxMinor ?? 0);
+    const before = order.refundedMinor ?? 0;
+    const remaining = gross - before;
+    if (remaining <= 0) throw new ProblemError(409, 'ORDER_NOT_REFUNDABLE', 'This order was already refunded');
+    const amount = body.amountMinor ?? remaining;
+    if (amount > remaining) {
+      throw new ProblemError(422, 'REFUND_TOO_LARGE', `Only ${formatMoneyMinor(remaining, order.currency)} is left to refund on this order`);
+    }
+    const after = before + amount;
+    const full = after >= gross;
+    // Claim the amount first (one conditional update on the state and the amount already refunded): of two
     // simultaneous refund requests only one wins, so the card is never refunded twice.
     const claimed = await adminStore.updateOrder(order.tenantId, order.orderId, {
-      paymentState: 'REFUNDED',
+      refundedMinor: after,
+      ...(full ? { paymentState: 'REFUNDED' as const } : {}),
       expectPaymentState: 'CAPTURED',
+      expectRefundedMinor: before,
     });
     if (!claimed) throw new ProblemError(409, 'ORDER_NOT_REFUNDABLE', 'This order was already refunded or changed');
     try {
-      await paymentService.refundIntent(order.stripePaymentIntentId, order.totalMinor + (order.taxMinor ?? 0), `refund:${order.orderId}`);
+      // The whole-order key stays `refund:<orderId>` so "Complete refund at Stripe" can safely repeat it.
+      await paymentService.refundIntent(order.stripePaymentIntentId, amount, before === 0 && full ? `refund:${order.orderId}` : `refund:${order.orderId}:${before}:${amount}`);
     } catch (err) {
-      await adminStore.updateOrder(order.tenantId, order.orderId, { paymentState: 'CAPTURED', expectPaymentState: 'REFUNDED' });
+      await adminStore.updateOrder(order.tenantId, order.orderId, {
+        refundedMinor: before,
+        paymentState: 'CAPTURED',
+        expectPaymentState: full ? 'REFUNDED' : 'CAPTURED',
+        expectRefundedMinor: after,
+      });
       throw err;
     }
     await adminStore
       .createNotification({
         tenantId: order.tenantId,
         category: 'billing',
-        title: `Refund issued for ${order.domainName}`,
-        detail: 'Your payment has been refunded to the original card. It usually appears within 5-10 business days.',
+        title: `${full ? 'Refund' : 'Partial refund'} issued for ${order.domainName}`,
+        detail: `${full ? 'Your payment' : `${formatMoneyMinor(amount, order.currency)} of your payment`} has been refunded to the original card. It usually appears within 5-10 business days.`,
         targetRoute: `/billing/orders/${order.orderId}`,
         actionRequired: false,
       })
@@ -3020,9 +3081,729 @@ export function buildApp(
       actorEmail: admin.email,
       action: delivered ? 'ORDER_REFUNDED_OVERRIDE' : 'ORDER_REFUNDED',
       target: order.orderId,
-      detail: { domainName: order.domainName, amountMinor: order.totalMinor, currency: order.currency, reason: body.reason, delivered },
+      detail: { domainName: order.domainName, amountMinor: amount, partial: !full, refundedTotalMinor: after, currency: order.currency, reason: body.reason, delivered },
     });
-    return { order: { ...order, paymentState: 'REFUNDED' as const } };
+    if (emailService) {
+      const owner = await adminStore.findOwnerEmailByTenant(order.tenantId).catch(() => null);
+      if (owner) {
+        await emailService
+          .sendRefundIssuedEmail({
+            userId: owner.userId,
+            to: owner.email,
+            name: owner.displayName,
+            domainName: order.domainName,
+            totalFormatted: formatMoneyMinor(amount, order.currency),
+            orderId: order.orderId,
+          })
+          .catch(() => undefined);
+      }
+    }
+    return {
+      order: { ...order, refundedMinor: after, paymentState: full ? ('REFUNDED' as const) : order.paymentState },
+      refundedMinor: amount,
+    };
+  });
+
+  // --- Fraud & risk: held checkouts and the blocklist ---
+
+  /** Held checkouts, newest first. A hold whose card authorization has lapsed is marked EXPIRED on the way. */
+  // ---- Registrar diagnostics: API log, balance and alert limits, force-sync ----
+  app.get('/v1/admin/registrar', async (req) => {
+    const admin = await requireAdmin(req, 'registrar.view');
+    const diag = opts.registrarDiagnostics;
+    if (!diag || !adminStore) throw new ProblemError(503, 'REGISTRAR_DIAGNOSTICS_UNAVAILABLE', 'Registrar diagnostics are not available on this server');
+    const q = z.object({ refreshBalance: z.enum(['1', 'true']).optional() }).parse(req.query ?? {});
+    await diag.flush();
+    const [stats, balance, thresholds] = await Promise.all([
+      adminStore.registrarCallStats(new Date(Date.now() - 24 * 3_600_000).toISOString()),
+      diag.balance(Boolean(q.refreshBalance)),
+      diag.thresholds(),
+    ]);
+    return {
+      canManage: adminCan(admin, 'registrar.manage'),
+      accountId: registrar?.accountId ?? null,
+      loggingAvailable: diag.supportsLogs,
+      stats,
+      balance,
+      thresholds,
+    };
+  });
+
+  app.get('/v1/admin/registrar/calls', async (req) => {
+    await requireAdmin(req, 'registrar.view');
+    const diag = opts.registrarDiagnostics;
+    if (!diag || !adminStore) throw new ProblemError(503, 'REGISTRAR_DIAGNOSTICS_UNAVAILABLE', 'Registrar diagnostics are not available on this server');
+    const q = z
+      .object({
+        failed: z.enum(['1', 'true']).optional(),
+        slowMs: z.coerce.number().int().min(1).max(600_000).optional(),
+        limit: z.coerce.number().int().min(1).max(300).default(100),
+      })
+      .parse(req.query ?? {});
+    await diag.flush();
+    return { calls: await adminStore.listRegistrarCalls({ failedOnly: Boolean(q.failed), minDurationMs: q.slowMs, limit: q.limit }) };
+  });
+
+  app.put('/v1/admin/registrar/thresholds', async (req) => {
+    const admin = await requireAdmin(req, 'registrar.manage');
+    const diag = opts.registrarDiagnostics;
+    if (!diag || !adminStore) throw new ProblemError(503, 'REGISTRAR_DIAGNOSTICS_UNAVAILABLE', 'Registrar diagnostics are not available on this server');
+    const body = z.object({ warnBelow: z.number().min(0).max(10_000_000).nullable(), criticalBelow: z.number().min(0).max(10_000_000).nullable() }).parse(req.body ?? {});
+    const thresholds = await diag.saveThresholds(body, admin.email);
+    await adminStore.createAuditLog({
+      actorUserId: admin.userId,
+      actorEmail: admin.email,
+      action: 'REGISTRAR_THRESHOLDS_SET',
+      target: 'registrar',
+      detail: { ...thresholds },
+    });
+    return { thresholds };
+  });
+
+  app.post('/v1/admin/registrar/sync', async (req) => {
+    const admin = await requireAdmin(req, 'registrar.manage');
+    const diag = opts.registrarDiagnostics;
+    if (!diag || !adminStore) throw new ProblemError(503, 'REGISTRAR_DIAGNOSTICS_UNAVAILABLE', 'Registrar diagnostics are not available on this server');
+    const body = z.object({ domainName: z.string().trim().min(3).max(253), apply: z.boolean().default(false), reason: z.string().trim().max(500).optional() }).parse(req.body ?? {});
+    if (body.apply && (body.reason ?? '').length < 3) throw new ProblemError(422, 'REASON_REQUIRED', 'Give a reason of at least 3 characters');
+    const result = await diag.forceSync(body.domainName, body.apply);
+    if (result.applied) {
+      await adminStore.createAuditLog({
+        actorUserId: admin.userId,
+        actorEmail: admin.email,
+        action: 'DOMAIN_FORCE_SYNCED',
+        target: result.domainId,
+        detail: { domainName: result.domainName, reason: body.reason, changes: result.changes.map((c) => c.field) },
+      });
+    }
+    return result;
+  });
+
+  // ---- Background jobs: history, failed renewals, stuck registrations, run now ----
+  const JOB_STEP_SCHEMA = z.enum(LIFECYCLE_STEPS);
+
+  app.get('/v1/admin/jobs', async (req) => {
+    const admin = await requireAdmin(req, 'jobs.view');
+    if (!adminStore) throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
+    const runs = await adminStore.listJobRuns(100);
+
+    // Failed renewals: attempts for an expiry date that never succeeded and are still unresolved.
+    const since = new Date(Date.now() - 60 * 86_400_000).toISOString();
+    const attempts = await adminStore.listRecentAutoRenewAttempts(since, 1000);
+    const groups = new Map<string, typeof attempts>();
+    for (const a of attempts) {
+      const key = `${a.domainId}|${a.expiresAt}`;
+      groups.set(key, [...(groups.get(key) ?? []), a]);
+    }
+    const failedRenewals = [];
+    for (const list of groups.values()) {
+      const latest = list[0]!;
+      if (list.some((a) => a.outcome === 'RENEWED' || a.outcome === 'PENDING')) continue;
+      if (latest.domainExpiresAt && new Date(latest.domainExpiresAt).getTime() !== new Date(latest.expiresAt).getTime()) continue;
+      const owner = await adminStore.findOwnerEmailByTenant(latest.tenantId);
+      failedRenewals.push({
+        domainId: latest.domainId,
+        tenantId: latest.tenantId,
+        domainName: latest.domainName,
+        customerEmail: owner?.email ?? null,
+        expiresAt: latest.expiresAt,
+        attempts: list.length,
+        gaveUp: list.length >= 3,
+        autoRenew: latest.domainAutoRenew,
+        lastOutcome: latest.outcome,
+        lastDetail: latest.detail,
+        lastAttemptAt: latest.attemptedAt,
+      });
+      if (failedRenewals.length >= 100) break;
+    }
+
+    // Registrations / renewals whose registrar answer is still unknown after a few minutes.
+    const stale = await adminStore.listStaleOperations({
+      states: ['SUBMITTING', 'UNKNOWN_OUTCOME', 'REVIEW_REQUIRED'],
+      updatedBefore: new Date(Date.now() - 2 * 60 * 1000).toISOString(),
+      limit: 100,
+    });
+    return {
+      canRun: adminCan(admin, 'jobs.run'),
+      runnerAvailable: Boolean(opts.lifecycle?.current),
+      steps: LIFECYCLE_STEPS,
+      runs,
+      failedRenewals,
+      stuckOperations: stale.map((o) => ({
+        operationId: o.operationId,
+        tenantId: o.tenantId,
+        action: o.action,
+        domainName: o.nameALabel,
+        state: o.state,
+        reason: o.reason,
+        updatedAt: o.updatedAt,
+      })),
+    };
+  });
+
+  app.post('/v1/admin/jobs/run', async (req) => {
+    const admin = await requireAdmin(req, 'jobs.run');
+    if (!adminStore) throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
+    const control = opts.lifecycle?.current;
+    if (!control) throw new ProblemError(503, 'JOBS_UNAVAILABLE', 'Background jobs are not running on this server');
+    const body = z.object({ steps: z.array(JOB_STEP_SCHEMA).max(LIFECYCLE_STEPS.length).optional() }).parse(req.body ?? {});
+    const only = body.steps && body.steps.length > 0 ? body.steps : undefined;
+    const result = await control.scheduler.runExclusive(() => control.jobs.execute('manual', { only, startedBy: admin.email }));
+    if (result.busy) throw new ProblemError(409, 'JOBS_BUSY', 'A background pass is already running. Try again in a minute.');
+    await adminStore.createAuditLog({
+      actorUserId: admin.userId,
+      actorEmail: admin.email,
+      action: 'JOB_RUN_MANUAL',
+      target: only ? only.join(',') : 'all',
+      detail: { errors: result.value.errors.length },
+    });
+    return { summary: result.value };
+  });
+
+  app.post<{ Params: { domainId: string } }>('/v1/admin/jobs/renewals/:domainId/retry', async (req) => {
+    const admin = await requireAdmin(req, 'jobs.run');
+    if (!adminStore) throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
+    const control = opts.lifecycle?.current;
+    if (!control) throw new ProblemError(503, 'JOBS_UNAVAILABLE', 'Background jobs are not running on this server');
+    const domainId = uuidParamSchema.parse(req.params.domainId);
+    const body = z.object({ tenantId: z.string().min(1), reason: z.string().trim().min(3).max(500) }).parse(req.body ?? {});
+    const result = await control.scheduler.runExclusive(() => control.jobs.retryRenewal(body.tenantId, domainId));
+    if (result.busy) throw new ProblemError(409, 'JOBS_BUSY', 'A background pass is already running. Try again in a minute.');
+    await adminStore.createAuditLog({
+      actorUserId: admin.userId,
+      actorEmail: admin.email,
+      action: 'RENEWAL_RETRIED',
+      target: domainId,
+      detail: { reason: body.reason, outcome: result.value.outcome },
+    });
+    return result.value;
+  });
+
+  app.post<{ Params: { id: string } }>('/v1/admin/jobs/operations/:id/recheck', async (req) => {
+    const admin = await requireAdmin(req, 'jobs.run');
+    if (!adminStore) throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
+    const operationId = uuidParamSchema.parse(req.params.id);
+    const existing = await adminStore.getOperationById(operationId);
+    if (!existing) throw new ProblemError(404, 'OPERATION_NOT_FOUND', 'Operation not found');
+    const op = await service.reconcile(existing.tenantId, existing.operationId);
+    await adminStore.createAuditLog({
+      actorUserId: admin.userId,
+      actorEmail: admin.email,
+      action: 'OPERATION_RECHECKED',
+      target: operationId,
+      detail: { domainName: existing.nameALabel, state: op.state },
+    });
+    return { state: op.state, reason: op.reason ?? null };
+  });
+
+  app.get('/v1/admin/fraud/reviews', async (req) => {
+    await requireAdmin(req, 'fraud.manage');
+    if (!adminStore) throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
+    const q = z.object({ status: z.enum(['PENDING', 'APPROVED', 'REJECTED', 'EXPIRED']).optional() }).parse(req.query ?? {});
+    const reviews = await adminStore.listFraudReviews(q.status, 200);
+    const items = [];
+    for (const r of reviews) {
+      let status = r.status;
+      const orders = (await Promise.all(r.orderIds.map((id) => adminStore.getOrder(r.tenantId, id)))).filter((o): o is NonNullable<typeof o> => Boolean(o));
+      if (status === 'PENDING' && orders.some((o) => !o.fraudHold || o.paymentState !== 'AUTHORIZED')) {
+        await adminStore.decideFraudReview(r.reviewId, { status: 'EXPIRED', decidedBy: 'system', reason: 'The card authorization lapsed before a decision was made' });
+        status = 'EXPIRED';
+      }
+      const user = r.userId ? await adminStore.findUserById(r.userId) : null;
+      const ageDays = user ? Math.floor((Date.now() - new Date(user.createdAt).getTime()) / 86_400_000) : null;
+      items.push({
+        ...r,
+        status,
+        customerEmail: user?.email ?? null,
+        accountAgeDays: ageDays,
+        ageHours: Math.floor((Date.now() - new Date(r.createdAt).getTime()) / 3_600_000),
+        orders: orders.map((o) => ({ orderId: o.orderId, domainName: o.domainName, years: o.years, totalMinor: o.totalMinor, taxMinor: o.taxMinor ?? 0, currency: o.currency })),
+      });
+    }
+    return { reviews: q.status ? items.filter((i) => i.status === q.status) : items };
+  });
+
+  async function decideReview(req: FastifyRequest, params: { id: string }, outcome: 'APPROVED' | 'REJECTED') {
+    const admin = await requireAdmin(req, 'fraud.manage');
+    if (!adminStore) throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
+    const reviewId = uuidParamSchema.parse(params.id);
+    const body = z.object({ reason: z.string().trim().min(3, 'Give a short reason (3+ characters)').max(500) }).parse(req.body ?? {});
+    const review = await adminStore.getFraudReview(reviewId);
+    if (!review) throw new ProblemError(404, 'REVIEW_NOT_FOUND', 'Review not found');
+    if (review.status !== 'PENDING') throw new ProblemError(409, 'REVIEW_ALREADY_DECIDED', `This review was already ${review.status.toLowerCase()}`);
+    // Check the orders are still waiting before claiming the decision.
+    await service.heldOrdersFor(review);
+    const claimed = await adminStore.decideFraudReview(reviewId, { status: outcome, decidedBy: admin.email, reason: body.reason });
+    if (!claimed) throw new ProblemError(409, 'REVIEW_ALREADY_DECIDED', 'Someone else already decided this review');
+    let orders;
+    try {
+      if (outcome === 'APPROVED') orders = await service.releaseHeldCheckout(review);
+      else await service.rejectHeldCheckout(review);
+    } finally {
+      await adminStore.createAuditLog({
+        actorUserId: admin.userId,
+        actorEmail: admin.email,
+        action: outcome === 'APPROVED' ? 'FRAUD_REVIEW_APPROVED' : 'FRAUD_REVIEW_REJECTED',
+        target: review.reviewId,
+        detail: { orderIds: review.orderIds, reasons: review.reasons, decisionReason: body.reason },
+      });
+    }
+    return { review: claimed, ...(orders ? { orders } : {}) };
+  }
+  app.post<{ Params: { id: string } }>('/v1/admin/fraud/reviews/:id/approve', (req) => decideReview(req, req.params, 'APPROVED'));
+  app.post<{ Params: { id: string } }>('/v1/admin/fraud/reviews/:id/reject', (req) => decideReview(req, req.params, 'REJECTED'));
+
+  app.get('/v1/admin/fraud/blocklist', async (req) => {
+    await requireAdmin(req, 'fraud.manage');
+    if (!adminStore) throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
+    return { entries: await adminStore.listBlocklist() };
+  });
+
+  app.post('/v1/admin/fraud/blocklist', async (req) => {
+    const admin = await requireAdmin(req, 'fraud.manage');
+    if (!adminStore) throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
+    const body = z
+      .object({
+        kind: z.enum(['email', 'email_domain', 'ip', 'domain']),
+        value: z.string().trim().min(2).max(253),
+        reason: z.string().trim().min(3, 'Give a short reason (3+ characters)').max(500),
+      })
+      .parse(req.body ?? {});
+    const value = normalizeBlocklistValue(body.kind as BlocklistKind, body.value);
+    if (!value) {
+      const hint = { email: 'an email address', email_domain: 'a domain such as example.com', ip: 'an IP address', domain: 'a domain name or a pattern such as *paypal*' }[body.kind];
+      throw new ProblemError(422, 'BLOCKLIST_VALUE_INVALID', `Enter ${hint}`);
+    }
+    const entry = await adminStore.addBlocklistEntry({ kind: body.kind, value, reason: body.reason, createdBy: admin.email });
+    await adminStore.createAuditLog({ actorUserId: admin.userId, actorEmail: admin.email, action: 'BLOCKLIST_ADDED', target: `${body.kind}:${value}`, detail: { reason: body.reason } });
+    return { entry };
+  });
+
+  app.delete<{ Params: { id: string } }>('/v1/admin/fraud/blocklist/:id', async (req) => {
+    const admin = await requireAdmin(req, 'fraud.manage');
+    if (!adminStore) throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
+    const removed = await adminStore.removeBlocklistEntry(uuidParamSchema.parse(req.params.id));
+    if (!removed) throw new ProblemError(404, 'ENTRY_NOT_FOUND', 'Blocklist entry not found');
+    await adminStore.createAuditLog({ actorUserId: admin.userId, actorEmail: admin.email, action: 'BLOCKLIST_REMOVED', target: `${removed.kind}:${removed.value}`, detail: {} });
+    return { ok: true };
+  });
+
+  /** Send the customer a copy of an order's invoice or credit note (PDF attached). */
+  app.post<{ Params: { id: string } }>('/v1/admin/orders/:id/resend-invoice', async (req) => {
+    const admin = await requireAdmin(req, 'billing.manage');
+    if (!adminStore) throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
+    if (!opts.invoiceService) throw new ProblemError(503, 'INVOICES_UNAVAILABLE', 'Invoices are not configured');
+    if (!emailService) throw new ProblemError(503, 'EMAIL_UNAVAILABLE', 'Email is not configured');
+    const orderId = uuidParamSchema.parse(req.params.id);
+    const body = z.object({ kind: z.enum(['INVOICE', 'CREDIT_NOTE']).default('INVOICE') }).parse(req.body ?? {});
+    const order = await adminStore.findOrderByIdAdmin(orderId);
+    if (!order) throw new ProblemError(404, 'ORDER_NOT_FOUND', 'Order not found');
+    const owner = await adminStore.findOwnerEmailByTenant(order.tenantId);
+    if (!owner) throw new ProblemError(409, 'NO_RECIPIENT', 'This order has no account email to send to');
+    const pdf = await opts.invoiceService.pdfFor(order, body.kind);
+    const documentNumber = pdf.filename.replace(/\.pdf$/i, '');
+    try {
+      await emailService.sendInvoiceCopyEmail({
+        userId: owner.userId,
+        to: owner.email,
+        name: owner.displayName,
+        domainName: order.domainName,
+        documentLabel: body.kind === 'CREDIT_NOTE' ? 'Credit note' : 'Invoice',
+        documentNumber,
+        orderId: order.orderId,
+        pdf,
+      });
+    } catch (err) {
+      throw new ProblemError(502, 'EMAIL_FAILED', err instanceof Error ? err.message : 'The email could not be sent');
+    }
+    await adminStore.createAuditLog({
+      actorUserId: admin.userId,
+      actorEmail: admin.email,
+      action: 'INVOICE_RESENT',
+      target: order.orderId,
+      detail: { domainName: order.domainName, kind: body.kind, documentNumber, sentTo: owner.email },
+    });
+    return { ok: true, documentNumber, sentTo: owner.email };
+  });
+
+  /** ICANN compliance & domain holds: list domains with verification, hold, WDRP, and RGP state. */
+  app.get('/v1/admin/icann/domains', async (req) => {
+    await requireAdmin(req, 'icann.manage');
+    if (!adminStore) throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
+    const q = z
+      .object({
+        filter: z.enum(['all', 'holds', 'unverified', 'rgp']).optional(),
+        search: z.string().max(120).optional(),
+      })
+      .parse(req.query);
+
+    const allDomains = await adminStore.listAllDomains(1000);
+    const verifications = opts.registrar?.listRegistrantVerifications
+      ? await opts.registrar.listRegistrantVerifications().catch(() => [])
+      : [];
+    const verMap = new Map(verifications.map((v) => [v.domainName.toLowerCase(), v] as const));
+
+    const ownerCache = new Map<string, string | null>();
+    const items = await Promise.all(
+      allDomains.map(async (d) => {
+        if (!ownerCache.has(d.tenantId)) {
+          const owner = await adminStore.findOwnerEmailByTenant(d.tenantId).catch(() => null);
+          ownerCache.set(d.tenantId, owner?.email ?? null);
+        }
+        const ver = verMap.get(d.nameALabel.toLowerCase());
+        return {
+          domainId: d.domainId,
+          tenantId: d.tenantId,
+          nameALabel: d.nameALabel,
+          nameULabel: d.nameULabel,
+          lifecycleState: d.lifecycleState,
+          expiresAt: d.expiresAt,
+          registrarLock: d.registrarLock,
+          transferLockUntil: d.transferLockUntil ?? null,
+          registrantEmail: d.contacts?.registrant?.email ?? null,
+          ownerEmail: ownerCache.get(d.tenantId) ?? null,
+          holdType: d.holdType ?? null,
+          holdReason: d.holdReason ?? null,
+          holdBy: d.holdBy ?? null,
+          holdAt: d.holdAt ?? null,
+          verificationStatus: ver?.status ?? ('UNKNOWN' as const),
+          verificationDeadline: ver?.deadline ?? null,
+          lastWdrpSentAt: d.lastWdrpSentAt ?? null,
+        };
+      }),
+    );
+
+    const term = q.search?.trim().toLowerCase() ?? '';
+    const filtered = items.filter((item) => {
+      if (q.filter === 'holds' && !item.holdType) return false;
+      if (q.filter === 'unverified' && item.verificationStatus !== 'PENDING' && item.verificationStatus !== 'FAILED') return false;
+      if (q.filter === 'rgp' && item.lifecycleState !== 'EXPIRED' && item.lifecycleState !== 'REDEMPTION' && item.lifecycleState !== 'GRACE') {
+        return false;
+      }
+      if (!term) return true;
+      return (
+        item.nameULabel.toLowerCase().includes(term) ||
+        item.nameALabel.toLowerCase().includes(term) ||
+        (item.ownerEmail ?? '').toLowerCase().includes(term) ||
+        (item.registrantEmail ?? '').toLowerCase().includes(term)
+      );
+    });
+
+    return { items: filtered };
+  });
+
+  /** Apply or lift an ICANN hold / UDRP dispute lock on a domain. */
+  app.post('/v1/admin/icann/domains/:domainId/hold', async (req) => {
+    const admin = await requireAdmin(req, 'icann.manage');
+    if (!adminStore) throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
+    const { domainId } = z.object({ domainId: z.string().min(1) }).parse(req.params);
+    const body = z
+      .object({
+        holdType: z.enum(['CLIENT_HOLD', 'SERVER_HOLD', 'UDRP_LOCK']).nullable(),
+        reason: z.string().trim().min(3, 'Enter a reason (at least 3 characters)').max(500),
+      })
+      .parse(req.body);
+
+    const domain = (await adminStore.listAllDomains(5000)).find((d) => d.domainId === domainId);
+    if (!domain) throw new ProblemError(404, 'DOMAIN_NOT_FOUND', 'Domain not found');
+
+    const nowIso = new Date().toISOString();
+    const updated = await adminStore.updateDomainSettings(domain.tenantId, domain.domainId, {
+      holdType: body.holdType,
+      holdReason: body.holdType ? body.reason : null,
+      holdBy: body.holdType ? admin.email : null,
+      holdAt: body.holdType ? nowIso : null,
+      ...(body.holdType === 'UDRP_LOCK' ? { registrarLock: true } : {}),
+    });
+    if (!updated) throw new ProblemError(404, 'DOMAIN_NOT_FOUND', 'Domain not found');
+
+    await adminStore.createDomainActivityLog({
+      tenantId: domain.tenantId,
+      domainId: domain.domainId,
+      actorUserId: admin.userId,
+      actorEmail: admin.email,
+      category: 'LOCK',
+      action: body.holdType ? `ICANN_${body.holdType}_APPLIED` : 'ICANN_HOLD_LIFTED',
+      summary: body.holdType
+        ? `Admin applied ${body.holdType} (${body.reason})`
+        : `Admin lifted domain hold (${body.reason})`,
+      detail: { holdType: body.holdType, reason: body.reason },
+    });
+
+    await adminStore.createNotification({
+      tenantId: domain.tenantId,
+      category: 'security',
+      title: body.holdType
+        ? `${domain.nameULabel}: ${body.holdType.replace('_', ' ')} applied`
+        : `${domain.nameULabel}: domain hold lifted`,
+      detail: body.reason,
+      targetRoute: `/domains/${domain.domainId}`,
+      actionRequired: Boolean(body.holdType),
+    });
+
+    await adminStore.createAuditLog({
+      actorUserId: admin.userId,
+      actorEmail: admin.email,
+      action: body.holdType ? 'ICANN_HOLD_APPLIED' : 'ICANN_HOLD_LIFTED',
+      target: domain.nameULabel,
+      detail: { domainId: domain.domainId, holdType: body.holdType, reason: body.reason },
+    });
+
+    return { ok: true, domain: updated };
+  });
+
+  /** Resend ICANN registrant contact verification email for a domain. */
+  app.post('/v1/admin/icann/domains/:domainId/resend-verification', async (req) => {
+    const admin = await requireAdmin(req, 'icann.manage');
+    if (!adminStore) throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
+    const { domainId } = z.object({ domainId: z.string().min(1) }).parse(req.params);
+    const domain = (await adminStore.listAllDomains(5000)).find((d) => d.domainId === domainId);
+    if (!domain) throw new ProblemError(404, 'DOMAIN_NOT_FOUND', 'Domain not found');
+
+    const owner = await adminStore.findOwnerEmailByTenant(domain.tenantId);
+    const recipient = domain.contacts?.registrant?.email || owner?.email;
+    if (!recipient) throw new ProblemError(400, 'NO_RECIPIENT', 'No registrant or owner email on file');
+
+    if (!emailService) throw new ProblemError(503, 'EMAIL_UNAVAILABLE', 'Email service is not configured');
+    await emailService.sendRegistrantVerificationEmail({
+      to: recipient,
+      name: owner?.displayName ?? domain.contacts?.registrant?.firstName ?? '',
+      userId: owner?.userId,
+      domainName: domain.nameULabel,
+      deadline: null,
+      failed: false,
+    });
+
+    await adminStore.createNotification({
+      tenantId: domain.tenantId,
+      category: 'security',
+      title: `Verify contact email for ${domain.nameULabel}`,
+      detail: 'An administrator resent your ICANN registrant verification email. Please confirm your contact details.',
+      targetRoute: `/domains/${domain.domainId}`,
+      actionRequired: true,
+    });
+
+    await adminStore.createAuditLog({
+      actorUserId: admin.userId,
+      actorEmail: admin.email,
+      action: 'ICANN_VERIFICATION_RESENT',
+      target: domain.nameULabel,
+      detail: { domainId: domain.domainId, sentTo: recipient },
+    });
+
+    return { ok: true, sentTo: recipient };
+  });
+
+  /** Send annual ICANN WDRP (WHOIS Data Reminder Policy) email for a domain. */
+  app.post('/v1/admin/icann/domains/:domainId/resend-wdrp', async (req) => {
+    const admin = await requireAdmin(req, 'icann.manage');
+    if (!adminStore) throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
+    const { domainId } = z.object({ domainId: z.string().min(1) }).parse(req.params);
+    const domain = (await adminStore.listAllDomains(5000)).find((d) => d.domainId === domainId);
+    if (!domain) throw new ProblemError(404, 'DOMAIN_NOT_FOUND', 'Domain not found');
+
+    const owner = await adminStore.findOwnerEmailByTenant(domain.tenantId);
+    const registrantEmail = domain.contacts?.registrant?.email || owner?.email;
+    if (!registrantEmail) throw new ProblemError(400, 'NO_RECIPIENT', 'No registrant or owner email on file');
+
+    if (!emailService) throw new ProblemError(503, 'EMAIL_UNAVAILABLE', 'Email service is not configured');
+    await emailService.sendAnnualWhoisReminderEmail({
+      to: owner?.email || registrantEmail,
+      name: owner?.displayName ?? domain.contacts?.registrant?.firstName ?? '',
+      domainName: domain.nameULabel,
+      registrantEmail,
+      domainId: domain.domainId,
+      userId: owner?.userId,
+    });
+
+    const sentAt = new Date().toISOString();
+    await adminStore.updateDomainSettings(domain.tenantId, domain.domainId, { lastWdrpSentAt: sentAt });
+
+    await adminStore.createAuditLog({
+      actorUserId: admin.userId,
+      actorEmail: admin.email,
+      action: 'ICANN_WDRP_SENT',
+      target: domain.nameULabel,
+      detail: { domainId: domain.domainId, sentTo: owner?.email || registrantEmail },
+    });
+
+    return { ok: true, sentAt, sentTo: owner?.email || registrantEmail };
+  });
+
+  /** Admin RGP / Expired domain recovery: restores an expired or redemption domain back to ACTIVE. */
+  app.post('/v1/admin/icann/domains/:domainId/restore', async (req) => {
+    const admin = await requireAdmin(req, 'icann.manage');
+    if (!adminStore) throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
+    const { domainId } = z.object({ domainId: z.string().min(1) }).parse(req.params);
+    const body = z
+      .object({
+        reason: z.string().trim().min(3, 'Enter a recovery reason (at least 3 characters)').max(500),
+      })
+      .parse(req.body);
+
+    const domain = (await adminStore.listAllDomains(5000)).find((d) => d.domainId === domainId);
+    if (!domain) throw new ProblemError(404, 'DOMAIN_NOT_FOUND', 'Domain not found');
+
+    let expiresAt = domain.expiresAt;
+    if (opts.registrar?.restoreDomain) {
+      try {
+        const res = await opts.registrar.restoreDomain(domain.nameALabel);
+        if (res.expiresAt) expiresAt = res.expiresAt;
+      } catch (err) {
+        if (opts.registrar && process.env.REGISTRAR_PROVIDER === 'openprovider') {
+          throw err;
+        }
+      }
+    }
+
+    const updated = await adminStore.updateDomainSettings(domain.tenantId, domain.domainId, {
+      lifecycleState: 'ACTIVE',
+      expiresAt,
+      holdType: null,
+      holdReason: null,
+      holdBy: null,
+      holdAt: null,
+    });
+    if (!updated) throw new ProblemError(404, 'DOMAIN_NOT_FOUND', 'Domain not found');
+
+    await adminStore.createDomainActivityLog({
+      tenantId: domain.tenantId,
+      domainId: domain.domainId,
+      actorUserId: admin.userId,
+      actorEmail: admin.email,
+      category: 'LIFECYCLE',
+      action: 'DOMAIN_RESTORED_BY_ADMIN',
+      summary: `Admin restored domain ${domain.nameULabel} to ACTIVE (${body.reason})`,
+      detail: { expiresAt, reason: body.reason },
+    });
+
+    await adminStore.createNotification({
+      tenantId: domain.tenantId,
+      category: 'renewal',
+      title: `${domain.nameULabel} has been restored`,
+      detail: `An administrator recovered your domain and restored it to active status (${body.reason}).`,
+      targetRoute: `/domains/${domain.domainId}`,
+      actionRequired: false,
+    });
+
+    await adminStore.createAuditLog({
+      actorUserId: admin.userId,
+      actorEmail: admin.email,
+      action: 'ICANN_RGP_RESTORE',
+      target: domain.nameULabel,
+      detail: { domainId: domain.domainId, expiresAt, reason: body.reason },
+    });
+
+    return { ok: true, domain: updated };
+  });
+
+  /** Chargebacks reported by Stripe, newest first, with the order they belong to. */
+  app.get('/v1/admin/disputes', async (req) => {
+    await requireAdmin(req, 'orders.view');
+    if (!adminStore) throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
+    const disputes = await adminStore.listPaymentDisputes(200);
+    const items = await Promise.all(
+      disputes.map(async (d) => {
+        const order = d.orderId ? await adminStore.findOrderByIdAdmin(d.orderId) : null;
+        return { ...d, domainName: order?.domainName ?? null };
+      }),
+    );
+    return { disputes: items };
+  });
+
+  /** Give or take back account credit (a tracked balance; it is not spent automatically at checkout). */
+  app.post<{ Params: { userId: string } }>('/v1/admin/customers/:userId/credits', async (req) => {
+    const admin = await requireAdmin(req, 'billing.manage');
+    if (!adminStore) throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
+    const userId = uuidParamSchema.parse(req.params.userId);
+    const body = z
+      .object({
+        direction: z.enum(['add', 'remove']),
+        amountMinor: z.number().int().positive().max(1_000_000_00),
+        currency: z.string().trim().length(3).transform((c) => c.toUpperCase()),
+        reason: adminReasonSchema,
+      })
+      .parse(req.body ?? {});
+    const customer = await adminStore.findUserById(userId);
+    if (!customer) throw new ProblemError(404, 'CUSTOMER_NOT_FOUND', 'Customer not found');
+    const signed = body.direction === 'add' ? body.amountMinor : -body.amountMinor;
+    const balance = (await adminStore.getAccountCreditBalances(userId)).find((b) => b.currency === body.currency)?.balanceMinor ?? 0;
+    if (balance + signed < 0) {
+      throw new ProblemError(422, 'CREDIT_BELOW_ZERO', `The customer only has ${formatMoneyMinor(balance, body.currency)} of credit`);
+    }
+    const entry = await adminStore.addAccountCredit({ userId, amountMinor: signed, currency: body.currency, reason: body.reason, actorEmail: admin.email });
+    // Tell the customer (the internal reason stays private).
+    await adminStore
+      .createNotification({
+        tenantId: customer.tenantId,
+        category: 'billing',
+        title: signed > 0 ? 'Account credit added' : 'Account credit adjusted',
+        detail:
+          signed > 0
+            ? `${formatMoneyMinor(signed, body.currency)} was added to your account credit.`
+            : `${formatMoneyMinor(-signed, body.currency)} was taken from your account credit.`,
+        targetRoute: '/billing/orders?tab=refunds',
+        actionRequired: false,
+      })
+      .catch(() => undefined);
+    await adminStore.createAuditLog({
+      actorUserId: admin.userId,
+      actorEmail: admin.email,
+      action: signed > 0 ? 'ACCOUNT_CREDIT_ADDED' : 'ACCOUNT_CREDIT_REMOVED',
+      target: customer.email,
+      detail: { userId, amountMinor: signed, currency: body.currency, reason: body.reason },
+    });
+    return { entry, balances: await adminStore.getAccountCreditBalances(userId) };
+  });
+
+  /** Set, change or clear a business customer's VAT/GST/tax ID. Clearing it also ends any tax exemption. */
+  app.post<{ Params: { userId: string } }>('/v1/admin/customers/:userId/tax-id', async (req) => {
+    const admin = await requireAdmin(req, 'billing.manage');
+    if (!adminStore) throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
+    const userId = uuidParamSchema.parse(req.params.userId);
+    const body = z.object({ taxId: z.string().trim().max(32).nullable(), reason: adminReasonSchema }).parse(req.body ?? {});
+    const customer = await adminStore.findUserById(userId);
+    if (!customer) throw new ProblemError(404, 'CUSTOMER_NOT_FOUND', 'Customer not found');
+    if (customer.accountType !== 'business') {
+      throw new ProblemError(409, 'NOT_A_BUSINESS_ACCOUNT', 'A tax ID can only be added to a business account');
+    }
+    const taxId = body.taxId ? normalizeTaxId(body.taxId) : null;
+    if (taxId) {
+      const problem = validateTaxId(taxId, customer.country);
+      if (problem) throw new ProblemError(422, 'TAX_ID_INVALID', problem);
+    }
+    let updated = await adminStore.updateUser(userId, { taxId });
+    if (!taxId && customer.taxExempt) updated = await adminStore.setUserTaxExempt(userId, null);
+    await adminStore.createAuditLog({
+      actorUserId: admin.userId,
+      actorEmail: admin.email,
+      action: 'CUSTOMER_TAX_ID_CHANGED',
+      target: customer.email,
+      detail: { userId, from: customer.taxId ?? null, to: taxId, reason: body.reason },
+    });
+    return { taxId: updated.taxId ?? null, taxExempt: Boolean(updated.taxExempt) };
+  });
+
+  /** Mark a business customer tax exempt (no tax is charged) or remove it. Needs a tax ID on file and a reason. */
+  app.post<{ Params: { userId: string } }>('/v1/admin/customers/:userId/tax-exempt', async (req) => {
+    const admin = await requireAdmin(req, 'billing.manage');
+    if (!adminStore) throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
+    const userId = uuidParamSchema.parse(req.params.userId);
+    const body = z.object({ exempt: z.boolean(), reason: adminReasonSchema }).parse(req.body ?? {});
+    const customer = await adminStore.findUserById(userId);
+    if (!customer) throw new ProblemError(404, 'CUSTOMER_NOT_FOUND', 'Customer not found');
+    if (body.exempt && (customer.accountType !== 'business' || !customer.taxId)) {
+      throw new ProblemError(409, 'TAX_ID_REQUIRED', 'Add the customer\'s valid tax ID first. Only business accounts with a tax ID can be tax exempt.');
+    }
+    const updated = await adminStore.setUserTaxExempt(userId, body.exempt ? { reason: body.reason, by: admin.email } : null);
+    await adminStore.createAuditLog({
+      actorUserId: admin.userId,
+      actorEmail: admin.email,
+      action: body.exempt ? 'CUSTOMER_TAX_EXEMPT_SET' : 'CUSTOMER_TAX_EXEMPT_REMOVED',
+      target: customer.email,
+      detail: { userId, taxId: customer.taxId ?? null, reason: body.reason },
+    });
+    return { taxExempt: Boolean(updated.taxExempt), reason: updated.taxExemptReason ?? null };
   });
 
   /**
@@ -3067,13 +3848,13 @@ export function buildApp(
       const since = Date.now() - 60 * 24 * 60 * 60 * 1000;
       const refundedByPayment = new Map<string, number>();
       for (const o of orders) {
-        if (o.paymentState !== 'REFUNDED' || !o.stripePaymentIntentId || new Date(o.updatedAt ?? o.createdAt).getTime() < since) continue;
-        refundedByPayment.set(o.stripePaymentIntentId, (refundedByPayment.get(o.stripePaymentIntentId) ?? 0) + o.totalMinor + (o.taxMinor ?? 0));
+        if (refundedSoFar(o) <= 0 || !o.stripePaymentIntentId || new Date(o.updatedAt ?? o.createdAt).getTime() < since) continue;
+        refundedByPayment.set(o.stripePaymentIntentId, (refundedByPayment.get(o.stripePaymentIntentId) ?? 0) + refundedSoFar(o));
       }
       for (const [pi, expected] of [...refundedByPayment].slice(0, 50)) {
         const live = await paymentService.paymentSummary(pi).catch(() => null);
         if (live && live.amountRefundedMinor < expected) {
-          const o = orders.find((x) => x.stripePaymentIntentId === pi && x.paymentState === 'REFUNDED')!;
+          const o = orders.find((x) => x.stripePaymentIntentId === pi && refundedSoFar(x) > 0)!;
           issues.push({ kind: 'REFUND_NOT_AT_STRIPE', severity: 'high', subject: o.domainName, orderId: o.orderId,
             detail: `Marked refunded, but Stripe has refunded ${(live.amountRefundedMinor / 100).toFixed(2)} of ${(expected / 100).toFixed(2)} ${o.currency}. Use "Complete refund at Stripe".` });
         }
@@ -3152,7 +3933,7 @@ export function buildApp(
     if (!adminStore) {
       throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
     }
-    return { customers: await adminStore.listAllCustomers(100) };
+    return { customers: await adminStore.listAllCustomers(500) };
   });
 
   /** Customer lookup by name, email, mobile number, customer id (also username / company). */
@@ -3182,12 +3963,14 @@ export function buildApp(
       updatedAt: _updated,
       ...profile
     } = user;
-    const [domains, orders, tickets, abuseReports, notes] = await Promise.all([
+    const [domains, orders, tickets, abuseReports, notes, creditEntries, creditBalances] = await Promise.all([
       adminStore.listDomains(user.tenantId),
       adminStore.listOrders(user.tenantId),
       adminStore.listSupportTickets(user.userId),
       adminStore.listAbuseReportsByReporterEmail(user.email, 100),
       adminStore.listAdminCustomerNotes(user.userId, 50),
+      adminStore.listAccountCredits(user.userId, 50),
+      adminStore.getAccountCreditBalances(user.userId),
     ]);
     await adminStore.createAuditLog({
       actorUserId: actor.userId,
@@ -3203,6 +3986,7 @@ export function buildApp(
       tickets,
       abuseReports,
       notes,
+      credits: { balances: creditBalances, entries: creditEntries },
     };
   }
 

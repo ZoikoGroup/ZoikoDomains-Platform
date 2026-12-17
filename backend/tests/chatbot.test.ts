@@ -566,4 +566,100 @@ describe('Support Chatbot (/v1/support/chat)', () => {
     await store.upsertSiteTicker({ enabled: false, message: 'Scheduled maintenance tonight', messages: ['Scheduled maintenance tonight'], expiresAt: null });
     expect((await ask('how do I buy a domain?')).reply).not.toMatch(/maintenance/i);
   });
+
+  it('explains DNS record types instead of just opening the DNS page', () => {
+    const ask = (message: string) => buildChatbotReply({ message, authenticated: true });
+    expect(ask('txt').reply).toMatch(/TXT record stores text/i);
+    expect(ask('what is a cname').reply).toMatch(/alias/i);
+    expect(ask('what is mx record').reply).toMatch(/mail servers/i);
+    expect(ask('how to add a TXT record').reply).toMatch(/Add DNS Record/);
+    expect(ask('txt').action).toMatchObject({ autoRedirect: true });
+    // Nameserver questions still go to the nameservers tab.
+    expect(ask('change my nameservers').action).toMatchObject({ href: '/dns-security?tab=nameservers' });
+  });
+
+  it('answers definition questions about common terms accurately', () => {
+    const ask = (message: string) => buildChatbotReply({ message, authenticated: true });
+    expect(ask('authenticator mens').reply).toMatch(/6-digit code which changes every 30 seconds/);
+    expect(ask('what is an authenticator app').reply).toMatch(/Google Authenticator/);
+    expect(ask('what is 2fa').reply).toMatch(/second check after your password/);
+    expect(ask('what is step up verification').reply).toMatch(/sensitive action/);
+    expect(ask('passkey').reply).toMatch(/not available/i);
+    expect(ask('what does ttl mean').reply).toMatch(/seconds/);
+    expect(ask('what is dns propagation').reply).toMatch(/seen everywhere/);
+    expect(ask('what is spf').reply).toMatch(/TXT record/);
+    expect(ask('what is auto renew').action).toMatchObject({ href: '/renewals?tab=auto' });
+    expect(ask('domain lock meaning').reply).toMatch(/transfer lock/i);
+    // Step-by-step requests still get the how-to answer, not a definition.
+    expect(ask('how do I enable 2fa').action).toMatchObject({ href: '/account?tab=security' });
+    expect(ask('how do I enable 2fa').reply).not.toMatch(/6-digit code which changes/);
+  });
+
+  it('auto-adds available domains to cart and reports unavailable ones clearly', () => {
+    const availRes = buildChatbotReply({
+      message: 'Add sanemsathvika.com to cart.',
+      authenticated: true,
+      availabilityCheck: {
+        domainName: 'sanemsathvika.com',
+        displayName: 'sanemsathvika.com',
+        available: true,
+        premium: false,
+        unitPriceMinor: 1299,
+        currency: 'USD',
+        years: 1,
+      },
+    });
+    expect(availRes.action).toMatchObject({
+      type: 'add_to_cart',
+      autoAdd: true,
+      domain: { domainName: 'sanemsathvika.com' },
+    });
+    expect(availRes.reply).toMatch(/Added sanemsathvika\.com/i);
+
+    const unavailRes = buildChatbotReply({
+      message: 'Add google.com to cart.',
+      authenticated: true,
+      availabilityCheck: {
+        domainName: 'google.com',
+        displayName: 'google.com',
+        available: false,
+        premium: false,
+        unitPriceMinor: 1299,
+        currency: 'USD',
+        years: 1,
+      },
+    });
+    expect(unavailRes.action?.type).toBe('navigate');
+    expect(unavailRes.reply).toMatch(/not available|already registered/i);
+
+    const fallbackRes = buildChatbotReply({
+      message: 'Add sanemsathvika.com to cart.',
+      authenticated: true,
+      availabilityCheck: null,
+    });
+    expect(fallbackRes.reply).toMatch(/couldn't verify live availability/i);
+    expect(fallbackRes.action).toMatchObject({ type: 'navigate', href: '/domains/search?q=sanemsathvika.com' });
+  });
+
+  it('does not confuse "current" with "currency" on EPP/transfer questions', () => {
+    const res = buildChatbotReply({
+      message: 'Where to find the EPP code in my current registrar',
+      authenticated: true,
+      currentPath: '/account',
+    });
+    expect(res.action).toMatchObject({ type: 'navigate', href: '/transfers' });
+    expect(res.reply).not.toMatch(/currency/i);
+  });
+
+  it('explains ICANN, RGP, WDRP, IPS tag, and domain holds accurately', () => {
+    const ask = (message: string) => buildChatbotReply({ message, authenticated: true });
+    expect(ask('what is rgp').reply).toMatch(/Redemption Grace Period/i);
+    expect(ask('what is rgp').action).toMatchObject({ href: '/renewals' });
+    expect(ask('what is wdrp').reply).toMatch(/15 days|annual/i);
+    expect(ask('what is ips tag').reply).toMatch(/REGISTRAR-EU/);
+    expect(ask('what is ips tag').action).toMatchObject({ href: '/transfers' });
+    expect(ask('what is clienthold').reply).toMatch(/pauses DNS/i);
+    expect(ask('what is udrp').reply).toMatch(/dispute/i);
+    expect(ask('Explore DNSSEC setup').action).toMatchObject({ href: '/dns-security?tab=dnssec' });
+  });
 });

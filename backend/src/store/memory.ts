@@ -16,6 +16,7 @@ import type {
   DomainActivityCategory,
   DomainActivityLogDto,
   DomainContactsDto,
+  DomainHoldType,
   DomainRedirectDto,
   EmailDeliveryHistoryItemDto,
   EmailPreferencesDto,
@@ -61,6 +62,10 @@ import {
   type Operation,
   type OperationState,
   type AutoRenewAttempt,
+  type AutoRenewAttemptRow,
+  type JobRunRecord,
+  type RegistrarCallRecord,
+  type RegistrarCallStats,
   type ChatbotHistoryMessage,
   type RegistrarAccountRecord,
   type Store,
@@ -79,6 +84,12 @@ import {
   abuseReference,
   TermsAcceptance,
   type AdminCustomerNote,
+  type AccountCreditEntry,
+  type PaymentDisputeRecord,
+  type BlocklistEntry,
+  type BlocklistKind,
+  type FraudReviewRecord,
+  type FraudReviewStatus,
 } from './types.js';
 import type { BulkJobDto, BulkJobItemDto } from '@zoiko/shared';
 import { DEFAULT_ADDON_RULES, type AddonPricingRuleRecord } from '../domain/addons.js';
@@ -326,6 +337,93 @@ export class MemoryStore implements Store {
     });
   }
 
+  readonly jobRuns: JobRunRecord[] = [];
+  readonly registrarCalls: RegistrarCallRecord[] = [];
+  readonly registrarSettings = new Map<string, unknown>();
+
+  async recordRegistrarCalls(entries: Array<Omit<RegistrarCallRecord, 'logId'>>): Promise<void> {
+    for (const e of entries) this.registrarCalls.push({ ...e, logId: String(this.registrarCalls.length + 1) });
+  }
+
+  async listRegistrarCalls(opts: { failedOnly?: boolean; minDurationMs?: number; limit: number }): Promise<RegistrarCallRecord[]> {
+    return this.registrarCalls
+      .filter((c) => (!opts.failedOnly || !c.ok) && (opts.minDurationMs === undefined || c.durationMs >= opts.minDurationMs))
+      .sort((a, b) => b.at.localeCompare(a.at))
+      .slice(0, opts.limit)
+      .map((c) => ({ ...c }));
+  }
+
+  async registrarCallStats(since: string): Promise<RegistrarCallStats> {
+    const rows = this.registrarCalls.filter((c) => c.at >= since);
+    const sorted = rows.map((r) => r.durationMs).sort((a, b) => a - b);
+    const ops = new Map<string, { total: number; failed: number; sum: number }>();
+    for (const r of rows) {
+      const o = ops.get(r.operation) ?? { total: 0, failed: 0, sum: 0 };
+      o.total++;
+      if (!r.ok) o.failed++;
+      o.sum += r.durationMs;
+      ops.set(r.operation, o);
+    }
+    return {
+      total: rows.length,
+      failed: rows.filter((r) => !r.ok).length,
+      avgMs: rows.length ? Math.round(sorted.reduce((a, b) => a + b, 0) / rows.length) : 0,
+      p95Ms: sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))]! : 0,
+      maxMs: sorted.length ? sorted[sorted.length - 1]! : 0,
+      byOperation: [...ops.entries()]
+        .map(([operation, o]) => ({ operation, total: o.total, failed: o.failed, avgMs: Math.round(o.sum / o.total) }))
+        .sort((a, b) => b.failed - a.failed || b.total - a.total)
+        .slice(0, 12),
+    };
+  }
+
+  async pruneRegistrarCalls(before: string): Promise<number> {
+    const keep = this.registrarCalls.filter((c) => c.at >= before);
+    const removed = this.registrarCalls.length - keep.length;
+    this.registrarCalls.length = 0;
+    this.registrarCalls.push(...keep);
+    return removed;
+  }
+
+  async getRegistrarSetting<T>(key: string): Promise<T | null> {
+    return (this.registrarSettings.get(key) as T | undefined) ?? null;
+  }
+
+  async setRegistrarSetting(key: string, value: unknown): Promise<void> {
+    this.registrarSettings.set(key, value);
+  }
+
+
+  async listRecentAutoRenewAttempts(since: string, limit: number): Promise<AutoRenewAttemptRow[]> {
+    return this.autoRenewAttempts
+      .filter((a) => a.attemptedAt >= since)
+      .sort((a, b) => b.attemptedAt.localeCompare(a.attemptedAt))
+      .slice(0, limit)
+      .flatMap((a) => {
+        const d = this.domains.get(a.domainId);
+        if (!d) return [];
+        return [{ ...a, domainName: d.nameULabel, domainExpiresAt: d.expiresAt ?? null, domainAutoRenew: d.autoRenew }];
+      });
+  }
+
+  async recordJobRun(input: Omit<JobRunRecord, 'runId'>): Promise<JobRunRecord> {
+    const rec: JobRunRecord = { ...input, runId: randomUUID() };
+    this.jobRuns.push(rec);
+    return { ...rec };
+  }
+
+  async listJobRuns(limit: number): Promise<JobRunRecord[]> {
+    return [...this.jobRuns].sort((a, b) => b.startedAt.localeCompare(a.startedAt)).slice(0, limit).map((r) => ({ ...r }));
+  }
+
+  async pruneJobRuns(before: string): Promise<number> {
+    const keep = this.jobRuns.filter((r) => r.startedAt >= before);
+    const removed = this.jobRuns.length - keep.length;
+    this.jobRuns.length = 0;
+    this.jobRuns.push(...keep);
+    return removed;
+  }
+
   async listAutoRenewAttempts(domainId: string, expiresAt: string): Promise<AutoRenewAttempt[]> {
     const exp = new Date(expiresAt).toISOString();
     return this.autoRenewAttempts
@@ -430,6 +528,11 @@ export class MemoryStore implements Store {
       dnssecDsRecords?: DnssecDsRecordDto[];
       lifecycleState?: string;
       expiresAt?: string | null;
+      holdType?: DomainHoldType | null;
+      holdReason?: string | null;
+      holdBy?: string | null;
+      holdAt?: string | null;
+      lastWdrpSentAt?: string | null;
     },
   ): Promise<DomainRecord | null> {
     const d = this.domains.get(domainId);
@@ -444,6 +547,11 @@ export class MemoryStore implements Store {
     if (patch.dnssecDsRecords !== undefined) d.dnssecDsRecords = [...patch.dnssecDsRecords];
     if (patch.lifecycleState !== undefined) d.lifecycleState = patch.lifecycleState;
     if (patch.expiresAt !== undefined) d.expiresAt = patch.expiresAt;
+    if (patch.holdType !== undefined) d.holdType = patch.holdType;
+    if (patch.holdReason !== undefined) d.holdReason = patch.holdReason;
+    if (patch.holdBy !== undefined) d.holdBy = patch.holdBy;
+    if (patch.holdAt !== undefined) d.holdAt = patch.holdAt;
+    if (patch.lastWdrpSentAt !== undefined) d.lastWdrpSentAt = patch.lastWdrpSentAt;
     return { ...d };
   }
 
@@ -1137,6 +1245,7 @@ export class MemoryStore implements Store {
       orderType: this.quotes.get(input.quoteId)?.operation,
       stripePaymentIntentId: input.stripePaymentIntentId ?? null,
       stripePaymentMethodId: input.stripePaymentMethodId ?? null,
+      fraudHold: Boolean(input.fraudHold),
       consentVersion: input.consentVersion,
       acceptedAt: now,
       createdAt: now,
@@ -1157,13 +1266,19 @@ export class MemoryStore implements Store {
       domainId?: string | null;
       stripePaymentIntentId?: string | null;
       stripePaymentMethodId?: string | null;
+      refundedMinor?: number;
+      fraudHold?: boolean;
       /** Compare-and-set: only update when the order is still in this payment state. */
       expectPaymentState?: OrderPaymentState;
+      expectRefundedMinor?: number;
     },
   ): Promise<OrderDto | null> {
     const o = this.orders.get(orderId);
     if (!o || o.tenantId !== tenantId) return null;
     if (patch.expectPaymentState !== undefined && o.paymentState !== patch.expectPaymentState) return null;
+    if (patch.expectRefundedMinor !== undefined && (o.refundedMinor ?? 0) !== patch.expectRefundedMinor) return null;
+    if (patch.refundedMinor !== undefined) o.refundedMinor = patch.refundedMinor;
+    if (patch.fraudHold !== undefined) o.fraudHold = patch.fraudHold;
     if (patch.paymentState !== undefined) o.paymentState = patch.paymentState;
     if (patch.fulfillmentState !== undefined) o.fulfillmentState = patch.fulfillmentState;
     if (patch.operationId !== undefined) o.operationId = patch.operationId;
@@ -1555,7 +1670,6 @@ export class MemoryStore implements Store {
           stripeCustomerId: _sc,
           registrarContactHandle: _rch,
           totpSecret,
-          createdAt: _c,
           updatedAt: _u,
           ...rest
         } = u;
@@ -1591,6 +1705,87 @@ export class MemoryStore implements Store {
 
   async listAdminCustomerNotes(userId: string, limit = 100): Promise<AdminCustomerNote[]> {
     return this.adminCustomerNotes.filter((n) => n.userId === userId).slice(0, limit).map((n) => ({ ...n }));
+  }
+
+  async setUserTaxExempt(userId: string, exemption: { reason: string; by: string } | null): Promise<StoredUser> {
+    const user = this.users.get(userId);
+    if (!user) throw new Error(`Unknown user ${userId}`);
+    user.taxExempt = Boolean(exemption);
+    user.taxExemptReason = exemption?.reason ?? null;
+    user.taxExemptBy = exemption?.by ?? null;
+    user.updatedAt = new Date().toISOString();
+    return { ...user };
+  }
+
+  readonly accountCredits: AccountCreditEntry[] = [];
+  async addAccountCredit(input: { userId: string; amountMinor: number; currency: string; reason: string; actorEmail: string }): Promise<AccountCreditEntry> {
+    const entry: AccountCreditEntry = { creditId: randomUUID(), ...input, currency: input.currency.toUpperCase(), createdAt: new Date().toISOString() };
+    this.accountCredits.unshift(entry);
+    return { ...entry };
+  }
+  async listAccountCredits(userId: string, limit = 100): Promise<AccountCreditEntry[]> {
+    return this.accountCredits.filter((c) => c.userId === userId).slice(0, limit).map((c) => ({ ...c }));
+  }
+  async getAccountCreditBalances(userId: string): Promise<Array<{ currency: string; balanceMinor: number }>> {
+    const sums = new Map<string, number>();
+    for (const c of this.accountCredits) if (c.userId === userId) sums.set(c.currency, (sums.get(c.currency) ?? 0) + c.amountMinor);
+    return [...sums.entries()].map(([currency, balanceMinor]) => ({ currency, balanceMinor }));
+  }
+
+  readonly blocklist: BlocklistEntry[] = [];
+  async addBlocklistEntry(input: { kind: BlocklistKind; value: string; reason: string; createdBy: string }): Promise<BlocklistEntry> {
+    const existing = this.blocklist.find((e) => e.kind === input.kind && e.value === input.value);
+    if (existing) return { ...existing };
+    const entry: BlocklistEntry = { entryId: randomUUID(), ...input, createdAt: new Date().toISOString() };
+    this.blocklist.unshift(entry);
+    return { ...entry };
+  }
+  async listBlocklist(): Promise<BlocklistEntry[]> {
+    return this.blocklist.map((e) => ({ ...e }));
+  }
+  async removeBlocklistEntry(entryId: string): Promise<BlocklistEntry | null> {
+    const i = this.blocklist.findIndex((e) => e.entryId === entryId);
+    if (i < 0) return null;
+    return { ...this.blocklist.splice(i, 1)[0]! };
+  }
+
+  readonly fraudReviews = new Map<string, FraudReviewRecord>();
+  async createFraudReview(input: Omit<FraudReviewRecord, 'reviewId' | 'status' | 'decidedBy' | 'decisionReason' | 'decidedAt' | 'createdAt'>): Promise<FraudReviewRecord> {
+    const rec: FraudReviewRecord = { ...input, reviewId: randomUUID(), status: 'PENDING', decidedBy: null, decisionReason: null, decidedAt: null, createdAt: new Date().toISOString() };
+    this.fraudReviews.set(rec.reviewId, rec);
+    return { ...rec };
+  }
+  async getFraudReview(reviewId: string): Promise<FraudReviewRecord | null> {
+    const r = this.fraudReviews.get(reviewId);
+    return r ? { ...r } : null;
+  }
+  async listFraudReviews(status?: FraudReviewStatus, limit = 200): Promise<FraudReviewRecord[]> {
+    return [...this.fraudReviews.values()]
+      .filter((r) => !status || r.status === status)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .slice(0, limit)
+      .map((r) => ({ ...r }));
+  }
+  async decideFraudReview(reviewId: string, decision: { status: Exclude<FraudReviewStatus, 'PENDING'>; decidedBy: string; reason: string }): Promise<FraudReviewRecord | null> {
+    const r = this.fraudReviews.get(reviewId);
+    if (!r || r.status !== 'PENDING') return null;
+    r.status = decision.status;
+    r.decidedBy = decision.decidedBy;
+    r.decisionReason = decision.reason;
+    r.decidedAt = new Date().toISOString();
+    return { ...r };
+  }
+
+  readonly paymentDisputes = new Map<string, PaymentDisputeRecord>();
+  async upsertPaymentDispute(input: Omit<PaymentDisputeRecord, 'openedAt' | 'updatedAt'>): Promise<PaymentDisputeRecord> {
+    const now = new Date().toISOString();
+    const existing = this.paymentDisputes.get(input.disputeId);
+    const rec: PaymentDisputeRecord = { ...input, openedAt: existing?.openedAt ?? now, updatedAt: now };
+    this.paymentDisputes.set(input.disputeId, rec);
+    return { ...rec };
+  }
+  async listPaymentDisputes(limit = 200): Promise<PaymentDisputeRecord[]> {
+    return [...this.paymentDisputes.values()].sort((a, b) => b.openedAt.localeCompare(a.openedAt)).slice(0, limit).map((d) => ({ ...d }));
   }
 
   async createAuditLog(input: {

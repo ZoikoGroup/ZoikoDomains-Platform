@@ -24,6 +24,7 @@ import type {
   DomainActivityCategory,
   DomainActivityLogDto,
   DomainContactsDto,
+  DomainHoldType,
   DomainRedirectDto,
   EmailDeliveryHistoryItemDto,
   EmailPreferencesDto,
@@ -123,6 +124,11 @@ export interface DomainRecord {
   nameservers?: string[];
   contacts?: DomainContactsDto;
   dnssecDsRecords?: DnssecDsRecordDto[];
+  holdType?: DomainHoldType | null;
+  holdReason?: string | null;
+  holdBy?: string | null;
+  holdAt?: string | null;
+  lastWdrpSentAt?: string | null;
 }
 
 export interface ConfirmRegistration {
@@ -163,6 +169,10 @@ export interface StoredUser extends AuthUser {
   suspendedAt?: string | null;
   suspendedReason?: string | null;
   suspendedBy?: string | null;
+  /** Set by an admin; the customer is not charged tax. Needs a tax ID on file and a written reason. */
+  taxExempt?: boolean;
+  taxExemptReason?: string | null;
+  taxExemptBy?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -307,6 +317,8 @@ export interface NewQuoteInput {
 }
 
 export interface NewOrderInput {
+  /** Hold for fraud review: set when the checkout tripped a risk rule. */
+  fraudHold?: boolean;
   tenantId: string;
   userId: string;
   quoteId: string;
@@ -381,6 +393,50 @@ export interface AutoRenewAttempt {
   attemptedAt: string;
 }
 
+/** One background lifecycle pass (scheduled, or run by an admin). */
+export interface JobRunRecord {
+  runId: string;
+  trigger: 'scheduled' | 'manual';
+  /** Steps that ran; empty = the full pass. */
+  steps: string[];
+  startedBy: string | null;
+  startedAt: string;
+  durationMs: number;
+  status: 'OK' | 'ERRORS' | 'FAILED';
+  summary: Record<string, unknown>;
+  errors: string[];
+}
+
+/** One recorded registrar API call (see registrar_api_log). */
+export interface RegistrarCallRecord {
+  logId: string;
+  at: string;
+  accountId: string;
+  method: string;
+  operation: string;
+  status: number | null;
+  ok: boolean;
+  durationMs: number;
+  error: string | null;
+}
+
+export interface RegistrarCallStats {
+  total: number;
+  failed: number;
+  avgMs: number;
+  p95Ms: number;
+  maxMs: number;
+  byOperation: Array<{ operation: string; total: number; failed: number; avgMs: number }>;
+}
+
+/** An auto-renew attempt with the domain it was for. */
+export interface AutoRenewAttemptRow extends AutoRenewAttempt {
+  domainName: string;
+  /** The domain's expiry now; a later date than expiresAt means it was renewed since. */
+  domainExpiresAt: string | null;
+  domainAutoRenew: boolean;
+}
+
 export interface EmailOutboxItem {
   outboxId: string;
   userId: string | null;
@@ -394,6 +450,63 @@ export interface EmailOutboxItem {
   maxAttempts: number;
   nextAttemptAt: string;
   lastError: string | null;
+}
+
+/** One line in a customer's account-credit ledger (positive = credit given, negative = used or removed). */
+export interface AccountCreditEntry {
+  creditId: string;
+  userId: string;
+  amountMinor: number;
+  currency: string;
+  reason: string;
+  actorEmail: string;
+  createdAt: string;
+}
+
+export type BlocklistKind = 'email' | 'email_domain' | 'ip' | 'domain';
+
+export interface BlocklistEntry {
+  entryId: string;
+  kind: BlocklistKind;
+  value: string;
+  reason: string;
+  createdBy: string;
+  createdAt: string;
+}
+
+export type FraudReviewStatus = 'PENDING' | 'APPROVED' | 'REJECTED' | 'EXPIRED';
+
+/** A checkout held for an admin's decision. */
+export interface FraudReviewRecord {
+  reviewId: string;
+  tenantId: string;
+  userId: string | null;
+  orderIds: string[];
+  paymentIntentId: string | null;
+  reasons: string[];
+  totalMinor: number;
+  currency: string;
+  clientIp: string | null;
+  status: FraudReviewStatus;
+  decidedBy: string | null;
+  decisionReason: string | null;
+  decidedAt: string | null;
+  createdAt: string;
+}
+
+/** A chargeback reported by Stripe. */
+export interface PaymentDisputeRecord {
+  disputeId: string;
+  tenantId: string;
+  orderId: string | null;
+  paymentIntentId: string | null;
+  amountMinor: number;
+  currency: string;
+  reason: string | null;
+  status: string;
+  evidenceDueBy: string | null;
+  openedAt: string;
+  updatedAt: string;
 }
 
 /** Internal admin note about a customer. */
@@ -435,6 +548,18 @@ export interface Store {
   /** Undo a claim when the reminder could not be delivered, so the next run retries it. */
   releaseExpiryReminder(domainId: string, expiresAt: string, daysBefore: number): Promise<void>;
   recordAutoRenewAttempt(input: Omit<AutoRenewAttempt, 'attemptedAt'>): Promise<void>;
+  /** Cross-tenant: attempts since a date, newest first (admin Jobs tab). */
+  listRecentAutoRenewAttempts(since: string, limit: number): Promise<AutoRenewAttemptRow[]>;
+  recordRegistrarCalls(entries: Array<Omit<RegistrarCallRecord, 'logId'>>): Promise<void>;
+  listRegistrarCalls(opts: { failedOnly?: boolean; minDurationMs?: number; limit: number }): Promise<RegistrarCallRecord[]>;
+  registrarCallStats(since: string): Promise<RegistrarCallStats>;
+  pruneRegistrarCalls(before: string): Promise<number>;
+  getRegistrarSetting<T>(key: string): Promise<T | null>;
+  setRegistrarSetting(key: string, value: unknown, updatedBy: string | null): Promise<void>;
+  recordJobRun(input: Omit<JobRunRecord, 'runId'>): Promise<JobRunRecord>;
+  listJobRuns(limit: number): Promise<JobRunRecord[]>;
+  /** Deletes runs older than the date; returns how many. */
+  pruneJobRuns(before: string): Promise<number>;
   listAutoRenewAttempts(domainId: string, expiresAt: string): Promise<AutoRenewAttempt[]>;
   /** Most recent card on this tenant's paid orders (candidate for off-session renewals). */
   findReusablePaymentMethod(tenantId: string): Promise<string | null>;
@@ -461,6 +586,11 @@ export interface Store {
       dnssecDsRecords?: DnssecDsRecordDto[];
       lifecycleState?: string;
       expiresAt?: string | null;
+      holdType?: DomainHoldType | null;
+      holdReason?: string | null;
+      holdBy?: string | null;
+      holdAt?: string | null;
+      lastWdrpSentAt?: string | null;
     },
   ): Promise<DomainRecord | null>;
 
@@ -618,8 +748,13 @@ export interface Store {
       domainId?: string | null;
       stripePaymentIntentId?: string | null;
       stripePaymentMethodId?: string | null;
+      /** Total refunded so far (price + tax). */
+      refundedMinor?: number;
+      fraudHold?: boolean;
       /** Compare-and-set: only update when the order is still in this payment state. */
       expectPaymentState?: OrderPaymentState;
+      /** Compare-and-set: only update when refundedMinor still has this value (guards parallel partial refunds). */
+      expectRefundedMinor?: number;
     },
   ): Promise<OrderDto | null>;
   listOrders(tenantId: string): Promise<OrderDto[]>;
@@ -688,6 +823,22 @@ export interface Store {
   countAdmins(): Promise<number>;
   addAdminCustomerNote(input: { userId: string; authorUserId: string; authorEmail: string; note: string }): Promise<AdminCustomerNote>;
   listAdminCustomerNotes(userId: string, limit?: number): Promise<AdminCustomerNote[]>;
+  /** Tax exemption (admin-set). Pass null to remove it. */
+  setUserTaxExempt(userId: string, exemption: { reason: string; by: string } | null): Promise<StoredUser>;
+  addAccountCredit(input: { userId: string; amountMinor: number; currency: string; reason: string; actorEmail: string }): Promise<AccountCreditEntry>;
+  listAccountCredits(userId: string, limit?: number): Promise<AccountCreditEntry[]>;
+  /** Sum of the ledger per currency. */
+  getAccountCreditBalances(userId: string): Promise<Array<{ currency: string; balanceMinor: number }>>;
+  upsertPaymentDispute(input: Omit<PaymentDisputeRecord, 'openedAt' | 'updatedAt'>): Promise<PaymentDisputeRecord>;
+  listPaymentDisputes(limit?: number): Promise<PaymentDisputeRecord[]>;
+  addBlocklistEntry(input: { kind: BlocklistKind; value: string; reason: string; createdBy: string }): Promise<BlocklistEntry>;
+  listBlocklist(): Promise<BlocklistEntry[]>;
+  removeBlocklistEntry(entryId: string): Promise<BlocklistEntry | null>;
+  createFraudReview(input: Omit<FraudReviewRecord, 'reviewId' | 'status' | 'decidedBy' | 'decisionReason' | 'decidedAt' | 'createdAt'>): Promise<FraudReviewRecord>;
+  getFraudReview(reviewId: string): Promise<FraudReviewRecord | null>;
+  listFraudReviews(status?: FraudReviewStatus, limit?: number): Promise<FraudReviewRecord[]>;
+  /** Compare-and-set: only decides a review that is still PENDING. Returns null when it was already decided. */
+  decideFraudReview(reviewId: string, decision: { status: Exclude<FraudReviewStatus, 'PENDING'>; decidedBy: string; reason: string }): Promise<FraudReviewRecord | null>;
   getOperationById(operationId: string): Promise<Operation | null>;
   /** A registration or transfer for this name that has not finished yet (any workspace). */
   findOpenOperationByName(aLabel: string): Promise<Operation | null>;

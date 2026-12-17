@@ -413,10 +413,14 @@ function MultiCheckoutInner() {
             <CheckCircle2 className="h-6 w-6 text-[#4d7c0f]" />
             <div>
               <h1 className="text-[20px] font-semibold text-[#171717]">
-                {completedOrders.length} domain orders submitted
+                {completedOrders.every((o) => o.fraudHold)
+                  ? 'Your order is under review'
+                  : `${completedOrders.length} domain orders submitted`}
               </h1>
               <p className="text-[13px] text-[#525252]">
-                Inspect each order receipt or manage your newly registered domains below.
+                {completedOrders.every((o) => o.fraudHold)
+                  ? 'We are checking your order before registering. This usually takes up to one business day. Your card has not been charged, and we will update you in your notifications.'
+                  : 'Inspect each order receipt or manage your newly registered domains below.'}
               </p>
             </div>
           </div>
@@ -429,8 +433,11 @@ function MultiCheckoutInner() {
                     {order.domainName}
                   </div>
                   <div className="text-[12px] text-[#525252]">
-                    {order.paymentState === 'CAPTURED' ? 'Paid · Final sale' : order.paymentState === 'VOIDED' ? 'Not charged' : 'Processing'} ·{' '}
-                    {order.fulfillmentState === 'CONFIRMED' ? 'Active' : order.fulfillmentState === 'FAILED' ? 'Unavailable' : 'Pending'}
+                    {order.fraudHold && order.paymentState === 'AUTHORIZED'
+                      ? 'Under review · Not charged yet'
+                      : `${order.paymentState === 'CAPTURED' ? 'Paid · Final sale' : order.paymentState === 'VOIDED' ? 'Not charged' : 'Processing'} · ${
+                          order.fulfillmentState === 'CONFIRMED' ? 'Active' : order.fulfillmentState === 'FAILED' ? 'Unavailable' : 'Pending'
+                        }`}
                   </div>
                 </div>
                 <Link
@@ -446,7 +453,7 @@ function MultiCheckoutInner() {
           <div className="mt-5 flex flex-wrap gap-3">
             <Link
               href="/domains"
-              className="inline-flex h-10 items-center rounded-[8px] bg-[#D8EC36] px-5 text-[13.5px] font-medium font-semibold text-[#181a15] hover:bg-[#086965]"
+              className="inline-flex h-10 items-center rounded-[8px] bg-[#D8EC36] px-5 text-[13.5px] font-semibold text-[#181a15] hover:bg-[#cbe028]"
             >
               Go to My domains
             </Link>

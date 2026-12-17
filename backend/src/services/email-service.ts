@@ -30,6 +30,7 @@ export type EmailEventKey =
   | 'billing.payment_voided'
   | 'billing.renewal_receipt'
   | 'billing.refund_issued'
+  | 'billing.invoice_copy'
   | 'billing.autorenew_payment_failed'
   | 'billing.mail_plan_notice'
   | 'domain.registered'
@@ -62,6 +63,7 @@ const MANDATORY_EVENTS = new Set<EmailEventKey>([
   'billing.payment_voided',
   'billing.renewal_receipt',
   'billing.refund_issued',
+  'billing.invoice_copy',
   'billing.autorenew_payment_failed',
   'billing.mail_plan_notice',
   'domain.expiring_reminder',
@@ -117,6 +119,8 @@ export interface EmailSendPayload {
   text: string;
   /** Extra headers, e.g. List-Unsubscribe / List-Unsubscribe-Post (RFC 8058). */
   headers?: Record<string, string>;
+  /** Files sent with the email (e.g. an invoice PDF). */
+  attachments?: Array<{ filename: string; content: Buffer }>;
 }
 
 export interface EmailTransport {
@@ -139,6 +143,7 @@ class ResendTransport implements EmailTransport {
       html: payload.html,
       text: payload.text,
       ...(payload.headers ? { headers: payload.headers } : {}),
+      ...(payload.attachments ? { attachments: payload.attachments } : {}),
     });
     if (error) {
       return { id: null, error: error.message };
@@ -374,6 +379,7 @@ export class EmailService {
     subject: string;
     html: string;
     text: string;
+    attachments?: Array<{ filename: string; content: Buffer }>;
     throwOnFailure?: boolean;
   }): Promise<void> {
     const allowed = await this.shouldSend(input.userId ?? undefined, input.eventKey);
@@ -433,6 +439,7 @@ export class EmailService {
         html,
         text,
         ...(headers ? { headers } : {}),
+        ...(input.attachments ? { attachments: input.attachments } : {}),
       });
 
       if (result.error) {
@@ -1067,6 +1074,45 @@ export class EmailService {
       subject,
       html,
       text,
+    });
+  }
+
+  /** A copy of an invoice or credit note, sent again at the customer's request (PDF attached). */
+  async sendInvoiceCopyEmail(input: {
+    to: string;
+    name: string;
+    domainName: string;
+    documentLabel: string;
+    documentNumber: string;
+    orderId: string;
+    pdf: { filename: string; bytes: Uint8Array };
+    userId?: string;
+  }): Promise<void> {
+    const subject = `${input.documentLabel} ${input.documentNumber} for ${input.domainName} — Zoiko Domains`;
+    const bodyHtml = `<p style="margin:0 0 12px;">Hi ${esc(input.name || 'there')},</p>
+      <p style="margin:0;">As requested, here is a copy of your ${esc(input.documentLabel.toLowerCase())}. It is attached to this email and always available from your order page.</p>`;
+    const html = this.renderZoikoEmailLayout({
+      layout: 'L2',
+      preheader: `${input.documentLabel} ${input.documentNumber} for ${input.domainName}.`,
+      heading: `Your ${input.documentLabel.toLowerCase()}`,
+      bodyHtml,
+      details: [
+        { label: 'Document', value: input.documentNumber, mono: true },
+        { label: 'Domain', value: input.domainName, mono: true },
+      ],
+      ctaLabel: 'View Order',
+      ctaUrl: `${this.appUrl}/billing/orders/${input.orderId}`,
+    });
+    const text = `${input.documentLabel} ${input.documentNumber} for ${input.domainName} is attached. You can also download it from ${this.appUrl}/billing/orders/${input.orderId}.`;
+    await this.dispatch({
+      userId: input.userId ?? null,
+      to: input.to,
+      eventKey: 'billing.invoice_copy',
+      subject,
+      html,
+      text,
+      attachments: [{ filename: input.pdf.filename, content: Buffer.from(input.pdf.bytes) }],
+      throwOnFailure: true,
     });
   }
 

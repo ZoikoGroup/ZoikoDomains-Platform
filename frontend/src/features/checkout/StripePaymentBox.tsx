@@ -2,8 +2,9 @@
 
 import React, { useEffect, useMemo, useState } from 'react';
 import { Elements, PaymentElement, useElements, useStripe } from '@stripe/react-stripe-js';
-import { loadStripe, type Stripe } from '@stripe/stripe-js';
+import { loadStripe, type Appearance, type Stripe } from '@stripe/stripe-js';
 import { CreditCard, Lock } from 'lucide-react';
+import { guessCountryCode, HIDE_STRIPE_COUNTRY, StripeCountryField } from './StripeCountryField';
 
 const stripeCache = new Map<string, Promise<Stripe | null>>();
 
@@ -27,6 +28,7 @@ function InnerPaymentForm({
 }) {
   const stripe = useStripe();
   const elements = useElements();
+  const [country, setCountry] = useState(guessCountryCode);
 
   useEffect(() => {
     if (!stripe || !elements) {
@@ -38,6 +40,7 @@ function InnerPaymentForm({
       const result = await stripe.confirmPayment({
         elements,
         redirect: 'if_required',
+        confirmParams: { payment_method_data: { billing_details: { address: { country } } } },
       });
       if (result.error) {
         throw new Error(result.error.message ?? 'Card verification failed. Please check your details.');
@@ -50,11 +53,12 @@ function InnerPaymentForm({
     });
 
     return () => onBindConfirm(null);
-  }, [stripe, elements, onBindConfirm]);
+  }, [stripe, elements, onBindConfirm, country]);
 
   return (
     <div className="space-y-3">
-      <PaymentElement options={{ layout: 'tabs' }} />
+      <PaymentElement options={{ layout: 'tabs', fields: HIDE_STRIPE_COUNTRY }} />
+      <StripeCountryField value={country} onChange={setCountry} />
       <p className="flex items-center gap-1.5 text-[12px] text-[#737373]">
         <Lock className="h-3.5 w-3.5 text-[#0a7c78]" strokeWidth={1.75} />
         {note}
@@ -74,8 +78,49 @@ interface StripePaymentBoxProps {
   note?: string;
 }
 
+/** Stripe Elements look for light and dark mode, matching the portal. */
+export function stripeAppearance(isDark: boolean): Appearance {
+  return isDark
+    ? {
+        theme: 'night',
+        variables: {
+          colorPrimary: '#D8EC36',
+          colorPrimaryText: '#181a15',
+          colorBackground: '#1a1d16',
+          colorText: '#f5f5f5',
+          colorTextSecondary: '#b5b5b5',
+          colorTextPlaceholder: '#7c8272',
+          colorDanger: '#f87171',
+          borderRadius: '6px',
+        },
+        rules: {
+          '.Label': { color: '#e5e5e5' },
+          '.TermsText': { color: '#b5b5b5' },
+          '.Input': { backgroundColor: '#12140f', borderColor: '#33382b', color: '#f5f5f5' },
+          '.Input:focus': { borderColor: '#D8EC36', boxShadow: '0 0 0 1px #D8EC36' },
+          '.Tab': { backgroundColor: '#12140f', borderColor: '#33382b', color: '#e5e5e5' },
+          '.Tab:hover': { backgroundColor: '#1d2216', borderColor: '#6b7a2a', color: '#ffffff' },
+          '.Tab--selected': { backgroundColor: '#232b14', borderColor: '#D8EC36', color: '#ffffff', boxShadow: '0 0 0 1px #D8EC36' },
+          '.Tab--selected:hover': { backgroundColor: '#2a3418', borderColor: '#D8EC36', color: '#ffffff' },
+          '.Tab--selected:focus': { borderColor: '#D8EC36', boxShadow: '0 0 0 2px rgba(216, 236, 54, 0.4)' },
+          '.TabLabel': { color: '#e5e5e5' },
+          '.TabLabel--selected': { color: '#ffffff' },
+          '.TabIcon': { fill: '#e5e5e5', color: '#e5e5e5' },
+          '.TabIcon:hover': { fill: '#ffffff', color: '#ffffff' },
+          '.TabIcon--selected': { fill: '#D8EC36', color: '#D8EC36' },
+          '.TabIcon--selected:hover': { fill: '#D8EC36', color: '#D8EC36' },
+          '.CheckboxInput': { backgroundColor: '#12140f', borderColor: '#33382b' },
+          '.CheckboxInput--checked': { backgroundColor: '#D8EC36', borderColor: '#D8EC36' },
+        },
+      }
+    : {
+        theme: 'stripe',
+        variables: { colorPrimary: '#0a7c78', colorText: '#171717', borderRadius: '6px' },
+      };
+}
+
 /** Follows the portal's dark mode (html.dark) so Stripe's labels stay readable on a dark card. */
-function useIsDark(): boolean {
+export function useIsDark(): boolean {
   const [dark, setDark] = useState(false);
   useEffect(() => {
     const root = document.documentElement;
@@ -133,33 +178,7 @@ export function StripePaymentBox({
         <Elements
           key={isDark ? 'dark' : 'light'}
           stripe={stripePromise}
-          options={{
-            clientSecret,
-            appearance: isDark
-              ? {
-                  theme: 'night',
-                  variables: {
-                    colorPrimary: '#D8EC36',
-                    colorBackground: '#1a1d16',
-                    colorText: '#f5f5f5',
-                    colorTextSecondary: '#b5b5b5',
-                    colorTextPlaceholder: '#7c8272',
-                    colorDanger: '#f87171',
-                    borderRadius: '6px',
-                  },
-                  rules: {
-                    '.Label': { color: '#e5e5e5' },
-                    '.TermsText': { color: '#b5b5b5' },
-                    '.Input': { backgroundColor: '#12140f', borderColor: '#33382b', color: '#f5f5f5' },
-                    '.Tab': { backgroundColor: '#12140f', borderColor: '#33382b', color: '#e5e5e5' },
-                    '.Tab--selected': { borderColor: '#D8EC36', color: '#ffffff' },
-                  },
-                }
-              : {
-                  theme: 'stripe',
-                  variables: { colorPrimary: '#0a7c78', colorText: '#171717', borderRadius: '6px' },
-                },
-          }}
+          options={{ clientSecret, appearance: stripeAppearance(isDark) }}
         >
           <InnerPaymentForm onBindConfirm={onBindConfirm} note={note} />
         </Elements>

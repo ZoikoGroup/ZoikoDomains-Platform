@@ -6,6 +6,8 @@ import { loadStripe, type Stripe } from '@stripe/stripe-js';
 import { CreditCard, Plus, Trash2 } from 'lucide-react';
 import type { SavedCardDto, StepUpMethod } from '@zoiko/shared';
 import { Button } from '@/components/ui/Button';
+import { stripeAppearance, useIsDark } from '@/features/checkout/StripePaymentBox';
+import { guessCountryCode, HIDE_STRIPE_COUNTRY, StripeCountryField } from '@/features/checkout/StripeCountryField';
 import { authAdapter } from '@/lib/auth-adapter';
 import { listSavedCards, removeSavedCard, setDefaultCard, startAddCard } from '@/lib/domain-api';
 
@@ -20,6 +22,7 @@ function AddCardForm({ onDone, onCancel }: { onDone: () => void; onCancel: () =>
   const elements = useElements();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [country, setCountry] = useState(guessCountryCode);
 
   async function save(e: React.FormEvent) {
     e.preventDefault();
@@ -30,7 +33,10 @@ function AddCardForm({ onDone, onCancel }: { onDone: () => void; onCancel: () =>
     const result = await stripe.confirmSetup({
       elements,
       redirect: 'if_required',
-      confirmParams: { return_url: `${window.location.origin}/billing/orders?tab=payment-methods` },
+      confirmParams: {
+        payment_method_data: { billing_details: { address: { country } } },
+        return_url: `${window.location.origin}/billing/orders?tab=payment-methods`,
+      },
     });
     setBusy(false);
     if (result.error) return setError(result.error.message ?? 'The card could not be saved.');
@@ -39,7 +45,8 @@ function AddCardForm({ onDone, onCancel }: { onDone: () => void; onCancel: () =>
 
   return (
     <form onSubmit={save} className="space-y-3 rounded-[10px] border border-[#e5e5e5] p-4">
-      <PaymentElement options={{ layout: 'tabs' }} />
+      <PaymentElement options={{ layout: 'tabs', fields: HIDE_STRIPE_COUNTRY }} />
+      <StripeCountryField value={country} onChange={setCountry} />
       {error && <p className="text-[12.5px] text-[#dc2626]">{error}</p>}
       <div className="flex gap-2">
         <Button type="submit" variant="primary" loading={busy} loadingText="Saving card">
@@ -59,6 +66,7 @@ function AddCardForm({ onDone, onCancel }: { onDone: () => void; onCancel: () =>
  * Removing a card asks for a fresh 6-digit verification (step-up).
  */
 export function SavedCardsPanel({ publishableKey, totpConfigured }: { publishableKey: string | null; totpConfigured: boolean }) {
+  const isDark = useIsDark();
   const [cards, setCards] = useState<SavedCardDto[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -230,7 +238,7 @@ export function SavedCardsPanel({ publishableKey, totpConfigured }: { publishabl
       )}
 
       {clientSecret && stripePromise ? (
-        <Elements stripe={stripePromise} options={{ clientSecret, appearance: { theme: 'stripe' } }}>
+        <Elements key={isDark ? 'dark' : 'light'} stripe={stripePromise} options={{ clientSecret, appearance: stripeAppearance(isDark) }}>
           <AddCardForm
             onCancel={() => setClientSecret(null)}
             onDone={() => {

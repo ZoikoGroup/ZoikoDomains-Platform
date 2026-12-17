@@ -519,6 +519,11 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
               icon: <ArrowLeftRight className="h-[17px] w-[17px]" strokeWidth={1.75} />,
             },
             {
+              href: '/admin?tab=icann',
+              label: 'ICANN & Holds',
+              icon: <ShieldAlert className="h-[17px] w-[17px]" strokeWidth={1.75} />,
+            },
+            {
               href: '/admin?tab=directory',
               label: 'Customers & Domains',
               icon: <Users className="h-[17px] w-[17px]" strokeWidth={1.75} />,
@@ -1136,7 +1141,7 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
         <aside
           onMouseEnter={() => setSidebarHovered(true)}
           onMouseLeave={() => setSidebarHovered(false)}
-          className={`sticky top-0 hidden h-screen shrink-0 flex-col justify-between overflow-hidden bg-[#181a15] transition-[width] duration-150 ease-out lg:flex ${
+          className={`sticky top-0 hidden h-screen shrink-0 flex-col justify-between overflow-hidden bg-[#121212] transition-[width] duration-150 ease-out lg:flex ${
             sidebarExpanded ? 'w-[236px]' : 'w-[68px]'
           }`}
         >
@@ -1150,7 +1155,7 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
               className="fixed inset-0 bg-black/40"
               onClick={() => setMobileMenuOpen(false)}
             />
-            <aside className="relative z-10 flex h-full w-[252px] max-w-[85vw] flex-col justify-between overflow-y-auto bg-[#181a15] shadow-xl">
+            <aside className="relative z-10 flex h-full w-[252px] max-w-[85vw] flex-col justify-between overflow-y-auto bg-[#121212] shadow-xl">
               <button
                 type="button"
                 aria-label="Close navigation menu"
@@ -1285,7 +1290,7 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
                   {unreadCount > 0 && (
                     <span
                       aria-hidden="true"
-                      className="absolute right-0.5 top-0.5 flex h-[16px] min-w-[16px] items-center justify-center rounded-full bg-[#D8EC36] px-1 text-[10px] font-bold leading-none tabular-nums text-[#181a15] ring-2 ring-white"
+                      className="absolute right-0.5 top-0.5 flex h-[16px] min-w-[16px] items-center justify-center rounded-full bg-[#D8EC36] px-1 text-[10px] font-bold leading-none tabular-nums text-[#181a15] ring-2 ring-white dark:ring-[#161616]"
                     >
                       {unreadCount > 9 ? '9+' : unreadCount}
                     </span>
@@ -1431,7 +1436,7 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
                   {cartCount > 0 && (
                     <span
                       aria-hidden="true"
-                      className="absolute right-0.5 top-0.5 flex h-[16px] min-w-[16px] items-center justify-center rounded-full bg-[#D8EC36] px-1 text-[10px] font-bold leading-none tabular-nums text-[#181a15] ring-2 ring-white"
+                      className="absolute right-0.5 top-0.5 flex h-[16px] min-w-[16px] items-center justify-center rounded-full bg-[#D8EC36] px-1 text-[10px] font-bold leading-none tabular-nums text-[#181a15] ring-2 ring-white dark:ring-[#161616]"
                     >
                       {cartCount > 9 ? '9+' : cartCount}
                     </span>

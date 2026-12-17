@@ -13,6 +13,8 @@ import {
 import { calculateRetailMinor, PricingService } from '../src/services/pricing-service.js';
 import { MemoryStore } from '../src/store/memory.js';
 import { LifecycleJobs } from '../src/services/lifecycle-jobs.js';
+import { InvoiceService } from '../src/services/invoice-service.js';
+import { EmailService, type EmailSendPayload } from '../src/services/email-service.js';
 
 const DOMAIN_RETAIL = calculateRetailMinor(1299, { commissionBps: 3000, minMarginMinor: 0, roundingMode: 'EXACT' });
 // Fake registrar transfer wholesale 1099 + default 30% commission.
@@ -61,7 +63,7 @@ class MockStripe implements StripeGateway {
   }
 }
 
-async function harness(registrarOpts?: ConstructorParameters<typeof FakeRegistrarAdapter>[0]) {
+async function harness(registrarOpts?: ConstructorParameters<typeof FakeRegistrarAdapter>[0], extra: Record<string, unknown> = {}) {
   const store = new MemoryStore();
   await store.ensureAccount({
     accountId: 'fake-a', providerId: 'fake', sponsorId: 'fake-sponsor-a', mode: 'SYNTHETIC', environment: 'TEST',
@@ -73,7 +75,7 @@ async function harness(registrarOpts?: ConstructorParameters<typeof FakeRegistra
   const domainDnsService = new DomainDnsService(store, registrar);
   const domains = new DomainService(store, registrar, paymentService, pricingService);
   const auth = new AuthService(store, { exposeDevPreviewOtp: true });
-  const app = buildApp(domains, auth, { paymentService, pricingService, domainDnsService, store, registrar });
+  const app = buildApp(domains, auth, { paymentService, pricingService, domainDnsService, store, registrar, ...extra });
   return { app, store, registrar, stripe, domains };
 }
 type H = Awaited<ReturnType<typeof harness>>;
@@ -857,5 +859,211 @@ describe('proactive protections', () => {
     const admin = await adminCookie(h);
     const rec = (await h.app.inject({ method: 'GET', url: '/v1/admin/reconciliation', headers: { cookie: admin } })).json();
     expect(rec.issues.map((i: { kind: string }) => i.kind)).toContain('AUTH_HOLD_EXPIRING');
+  });
+});
+
+describe('admin billing controls', () => {
+  const refund = (h: H, cookie: string, orderId: string, payload: Record<string, unknown>) =>
+    h.app.inject({ method: 'POST', url: `/v1/admin/orders/${orderId}/refund`, headers: { cookie }, payload });
+
+  it('refunds part of an order, tracks the rest, and refuses more than is left', async () => {
+    const h = await harness();
+    const u = await signUp(h, 'partial@zoiko.test');
+    const placed = await buyDomain(h, u.cookie, 'partial-refund.com', 'pr-1');
+    const admin = await adminCookie(h);
+    const tenantId = await tenantOf(h, u.userId);
+    const total = (await h.store.getOrder(tenantId, placed.order.orderId))!.totalMinor;
+
+    const first = await refund(h, admin, placed.order.orderId, { reason: 'Goodwill', override: true, amountMinor: 300 });
+    expect(first.statusCode).toBe(200);
+    expect(h.stripe.refunds).toEqual([{ id: expect.any(String), amount: 300 }]);
+    let o = (await h.store.getOrder(tenantId, placed.order.orderId))!;
+    expect(o.paymentState).toBe('CAPTURED');
+    expect(o.refundedMinor).toBe(300);
+
+    const tooMuch = await refund(h, admin, placed.order.orderId, { reason: 'Too much', override: true, amountMinor: total });
+    expect(tooMuch.statusCode).toBe(422);
+    expect(h.stripe.refunds).toHaveLength(1);
+
+    const rest = await refund(h, admin, placed.order.orderId, { reason: 'Rest', override: true });
+    expect(rest.statusCode).toBe(200);
+    expect(h.stripe.refunds[1]).toEqual({ id: expect.any(String), amount: total - 300 });
+    o = (await h.store.getOrder(tenantId, placed.order.orderId))!;
+    expect(o.paymentState).toBe('REFUNDED');
+    expect(o.refundedMinor).toBe(total);
+
+    const again = await refund(h, admin, placed.order.orderId, { reason: 'Again', override: true, amountMinor: 1 });
+    expect(again.statusCode).toBe(409);
+  });
+
+  it('a failed partial refund restores the amount that can still be refunded', async () => {
+    const h = await harness();
+    const u = await signUp(h, 'partial-fail@zoiko.test');
+    const placed = await buyDomain(h, u.cookie, 'partial-fail.com', 'pf-1');
+    const admin = await adminCookie(h);
+    const tenantId = await tenantOf(h, u.userId);
+    h.stripe.refundPaymentIntent = async () => { throw new Error('stripe down'); };
+    const failed = await refund(h, admin, placed.order.orderId, { reason: 'try', override: true, amountMinor: 200 });
+    expect(failed.statusCode).toBe(500);
+    const o = (await h.store.getOrder(tenantId, placed.order.orderId))!;
+    expect(o.paymentState).toBe('CAPTURED');
+    expect(o.refundedMinor ?? 0).toBe(0);
+  });
+
+  it('lists chargebacks that Stripe reports', async () => {
+    const h = await harness();
+    const u = await signUp(h, 'dispute@zoiko.test');
+    const q = (await quote(h, u.cookie, { domainName: 'disputed.com' })).json().quote;
+    const pi = await authorize(h, u.cookie, [q.quoteId]);
+    await order(h, u.cookie, 'dp-1', { quoteId: q.quoteId, paymentIntentId: pi.paymentIntentId });
+    const admin = await adminCookie(h);
+    h.stripe.nextEvent = {
+      id: 'evt_dp_1', type: 'charge.dispute.created', paymentIntentId: pi.paymentIntentId,
+      dispute: { id: 'dp_1', amountMinor: 1500, currency: 'usd', reason: 'fraudulent', status: 'needs_response', evidenceDueBy: '2027-01-10T00:00:00.000Z' },
+    };
+    const hook = await h.app.inject({
+      method: 'POST', url: '/v1/webhooks/stripe', headers: { 'stripe-signature': 'valid_sig', 'content-type': 'application/json' },
+      payload: JSON.stringify({ id: 'evt_dp_1' }),
+    });
+    expect(hook.statusCode).toBe(200);
+    const list = await h.app.inject({ method: 'GET', url: '/v1/admin/disputes', headers: { cookie: admin } });
+    expect(list.statusCode).toBe(200);
+    expect(list.json().disputes).toEqual([
+      expect.objectContaining({ disputeId: 'dp_1', status: 'needs_response', domainName: 'disputed.com', amountMinor: 1500 }),
+    ]);
+    expect((await h.app.inject({ method: 'GET', url: '/v1/admin/disputes', headers: { cookie: u.cookie } })).statusCode).toBe(403);
+  });
+
+  it('keeps an account credit ledger that cannot go below zero', async () => {
+    const h = await harness();
+    const u = await signUp(h, 'credit@zoiko.test');
+    const admin = await adminCookie(h);
+    const url = `/v1/admin/customers/${u.userId}/credits`;
+    const post = (payload: Record<string, unknown>, cookie = admin) => h.app.inject({ method: 'POST', url, headers: { cookie }, payload });
+
+    expect((await post({ direction: 'add', amountMinor: 1000, currency: 'usd', reason: 'Service outage' }, u.cookie)).statusCode).toBe(403);
+    expect((await post({ direction: 'add', amountMinor: 1000, currency: 'usd', reason: 'Service outage' })).statusCode).toBe(200);
+    expect((await post({ direction: 'remove', amountMinor: 400, currency: 'USD', reason: 'Used on renewal' })).statusCode).toBe(200);
+    const over = await post({ direction: 'remove', amountMinor: 700, currency: 'USD', reason: 'Too much taken' });
+    expect(over.statusCode).toBe(422);
+
+    const detail = (await h.app.inject({ method: 'GET', url: `/v1/admin/customers/${u.userId}`, headers: { cookie: admin } })).json();
+    expect(detail.credits.balances).toEqual([{ currency: 'USD', balanceMinor: 600 }]);
+    expect(detail.credits.entries).toHaveLength(2);
+
+    // The customer sees their own balance and changes, but never the internal reason or the admin's email.
+    const mine = await h.app.inject({ method: 'GET', url: '/v1/billing/credits', headers: { cookie: u.cookie } });
+    expect(mine.statusCode).toBe(200);
+    expect(mine.json().balances).toEqual([{ currency: 'USD', balanceMinor: 600 }]);
+    expect(mine.json().entries).toHaveLength(2);
+    expect(JSON.stringify(mine.json())).not.toMatch(/Service outage|Used on renewal|ops-admin/);
+    const notes = await h.store.listNotifications(await tenantOf(h, u.userId));
+    expect(notes.some((n) => n.title === 'Account credit added' && n.detail.includes('$10.00'))).toBe(true);
+    expect((await h.app.inject({ method: 'GET', url: '/v1/billing/credits' })).statusCode).toBe(401);
+  });
+
+  it('only exempts a business customer from tax when a tax ID is on file, and ending the ID ends the exemption', async () => {
+    const h = await harness();
+    const u = await signUp(h, 'exempt@zoiko.test');
+    const admin = await adminCookie(h);
+    const exempt = (exemptFlag: boolean, cookie = admin) =>
+      h.app.inject({ method: 'POST', url: `/v1/admin/customers/${u.userId}/tax-exempt`, headers: { cookie }, payload: { exempt: exemptFlag, reason: 'Resale certificate on file' } });
+    const taxId = (value: string | null) =>
+      h.app.inject({ method: 'POST', url: `/v1/admin/customers/${u.userId}/tax-id`, headers: { cookie: admin }, payload: { taxId: value, reason: 'Checked with the customer' } });
+
+    expect((await exempt(true)).statusCode).toBe(409);
+    expect((await exempt(true, u.cookie)).statusCode).toBe(403);
+    expect((await taxId('12-3456789')).statusCode).toBe(200);
+    expect((await exempt(true)).json()).toMatchObject({ taxExempt: true });
+    const stored = (await h.store.findUserById(u.userId))!;
+    expect(stored).toMatchObject({ taxId: '123456789', taxExempt: true, taxExemptReason: 'Resale certificate on file' });
+
+    // The customer never sees the exemption details on their own profile.
+    const me = (await h.app.inject({ method: 'GET', url: '/v1/auth/me', headers: { cookie: u.cookie } })).json();
+    expect(JSON.stringify(me)).not.toContain('Resale certificate');
+
+    expect((await taxId(null)).json()).toMatchObject({ taxId: null, taxExempt: false });
+    expect((await h.store.findUserById(u.userId))!.taxExempt).toBe(false);
+  });
+
+  it('emails a copy of the invoice with the PDF attached', async () => {
+    const sent: EmailSendPayload[] = [];
+    const h = await harness();
+    // Rebuild the app with an invoice service and an email service that share this harness's store.
+    const invoiceService = new InvoiceService(h.store, { legalName: 'Zoiko Tech Inc.', address: null, taxIds: [] });
+    const emails = new EmailService(h.store, {
+      from: 'Zoiko <no-reply@zoiko.test>', replyTo: 'support@zoiko.test', appUrl: 'https://app.zoiko.test',
+      transport: { send: async (p) => { sent.push(p); return { id: 'e1' }; } },
+    });
+    const h2 = { ...h, app: buildApp(h.domains, new AuthService(h.store, { exposeDevPreviewOtp: true }), {
+      paymentService: new PaymentService(h.store, h.stripe, { publishableKey: 'pk_test', webhookSecret: 'whsec' }),
+      pricingService: new PricingService(h.store), store: h.store, registrar: h.registrar, invoiceService, emailService: emails,
+    }) };
+    const u = await signUp(h2, 'invoice-copy@zoiko.test');
+    const placed = await buyDomain(h2, u.cookie, 'invoice-copy.com', 'ic-1');
+    const admin = await adminCookie(h2);
+    const url = `/v1/admin/orders/${placed.order.orderId}/resend-invoice`;
+    expect((await h2.app.inject({ method: 'POST', url, headers: { cookie: u.cookie }, payload: {} })).statusCode).toBe(403);
+    const res = await h2.app.inject({ method: 'POST', url, headers: { cookie: admin }, payload: { kind: 'INVOICE' } });
+    expect(res.statusCode).toBe(200);
+    const mail = sent.find((m) => m.subject.includes('Invoice'));
+    expect(mail?.to).toBe('invoice-copy@zoiko.test');
+    expect(mail?.attachments?.[0]?.filename).toMatch(/\.pdf$/);
+    expect(mail?.attachments?.[0]?.content.subarray(0, 4).toString()).toBe('%PDF');
+  });
+});
+
+describe('held orders and the card authorization', () => {
+  async function heldWithCard(h: H, email: string) {
+    const u = await signUp(h, email);
+    const quoteIds: string[] = [];
+    for (const name of ['hold-a.com', 'hold-b.com', 'hold-c.com', 'hold-d.com']) {
+      quoteIds.push((await quote(h, u.cookie, { domainName: name })).json().quote.quoteId);
+    }
+    const pi = await authorize(h, u.cookie, quoteIds);
+    const res = await h.app.inject({
+      method: 'POST', url: '/v1/orders/checkout', headers: { cookie: u.cookie, 'idempotency-key': `hold-card-${email}` },
+      payload: { items: quoteIds.map((quoteId) => ({ quoteId, autoRenew: false })), acceptedTerms: true, paymentIntentId: pi.paymentIntentId },
+    });
+    expect(res.statusCode).toBe(200);
+    const admin = await adminCookie(h);
+    const review = (await h.store.listFraudReviews('PENDING'))[0]!;
+    return { u, pi, admin, review };
+  }
+
+  it('does not charge or release the card while an order is held', async () => {
+    const h = await harness();
+    const { pi, review } = await heldWithCard(h, 'hold-wait@zoiko.test');
+    expect(h.stripe.captured).toEqual([]);
+    expect(h.stripe.canceled).toEqual([]);
+    expect(review.paymentIntentId).toBe(pi.paymentIntentId);
+    // A background settlement pass must leave a fresh hold alone.
+    expect(await h.domains.settleStaleAuthorizations(Date.now())).toBe(0);
+    expect(h.stripe.canceled).toEqual([]);
+  });
+
+  it('charges once for everything delivered when the hold is approved', async () => {
+    const h = await harness();
+    const { pi, admin, review } = await heldWithCard(h, 'hold-approve@zoiko.test');
+    const res = await h.app.inject({ method: 'POST', url: `/v1/admin/fraud/reviews/${review.reviewId}/approve`, headers: { cookie: admin }, payload: { reason: 'Checked' } });
+    expect(res.statusCode).toBe(200);
+    expect(h.stripe.captured).toHaveLength(1);
+    expect(h.stripe.captured[0]!.id).toBe(pi.paymentIntentId);
+    expect(h.stripe.canceled).toEqual([]);
+    for (const id of review.orderIds) {
+      expect(await h.store.getOrder(review.tenantId, id)).toMatchObject({ paymentState: 'CAPTURED', fulfillmentState: 'CONFIRMED', fraudHold: false });
+    }
+  });
+
+  it('releases the card hold, charging nothing, when the hold is rejected', async () => {
+    const h = await harness();
+    const { pi, admin, review } = await heldWithCard(h, 'hold-reject@zoiko.test');
+    const res = await h.app.inject({ method: 'POST', url: `/v1/admin/fraud/reviews/${review.reviewId}/reject`, headers: { cookie: admin }, payload: { reason: 'Looks stolen' } });
+    expect(res.statusCode).toBe(200);
+    expect(h.stripe.captured).toEqual([]);
+    expect(h.stripe.canceled).toEqual([pi.paymentIntentId]);
+    for (const id of review.orderIds) {
+      expect(await h.store.getOrder(review.tenantId, id)).toMatchObject({ paymentState: 'VOIDED', fulfillmentState: 'FAILED' });
+    }
   });
 });

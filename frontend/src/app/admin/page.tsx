@@ -1,7 +1,8 @@
 'use client';
 
 import { Select } from '@/components/ui/ListSelect';
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import dynamic from 'next/dynamic';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   formatMoneyMinor,
   type AdminAuditLogDto,
@@ -18,16 +19,21 @@ import { ShieldAlert, ShieldCheck } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { PortalShell, usePortal } from '@/features/portal/PortalShell';
-import { AddonCommissionSection } from '@/features/admin/AddonCommissionSection';
-import { IntroOffersPanel } from '@/features/admin/IntroOffersPanel';
-import { MailPlansPanel } from '@/features/admin/MailPlansPanel';
-import { AbuseReportsPanel } from '@/features/admin/AbuseReportsPanel';
-import { MonitoringPanel } from '@/features/admin/MonitoringPanel';
-import { AdminRolesPanel } from '@/features/admin/AdminRolesPanel';
 import { adminCanOpenTab } from '@/lib/admin-permissions';
-import { CustomerLookupPanel } from '@/features/admin/CustomerLookupPanel';
-import { SupportTicketsPanel } from '@/features/admin/SupportTicketsPanel';
-import { TransfersPanel } from '@/features/admin/TransfersPanel';
+
+const AddonCommissionSection = dynamic(() => import('@/features/admin/AddonCommissionSection').then((m) => m.AddonCommissionSection), { ssr: false });
+const IntroOffersPanel = dynamic(() => import('@/features/admin/IntroOffersPanel').then((m) => m.IntroOffersPanel), { ssr: false });
+const MailPlansPanel = dynamic(() => import('@/features/admin/MailPlansPanel').then((m) => m.MailPlansPanel), { ssr: false });
+const AbuseReportsPanel = dynamic(() => import('@/features/admin/AbuseReportsPanel').then((m) => m.AbuseReportsPanel), { ssr: false });
+const MonitoringPanel = dynamic(() => import('@/features/admin/MonitoringPanel').then((m) => m.MonitoringPanel), { ssr: false });
+const AdminRolesPanel = dynamic(() => import('@/features/admin/AdminRolesPanel').then((m) => m.AdminRolesPanel), { ssr: false });
+const CustomerLookupPanel = dynamic(() => import('@/features/admin/CustomerLookupPanel').then((m) => m.CustomerLookupPanel), { ssr: false });
+const SupportTicketsPanel = dynamic(() => import('@/features/admin/SupportTicketsPanel').then((m) => m.SupportTicketsPanel), { ssr: false });
+const TransfersPanel = dynamic(() => import('@/features/admin/TransfersPanel').then((m) => m.TransfersPanel), { ssr: false });
+const FraudRiskPanel = dynamic(() => import('@/features/admin/FraudRiskPanel').then((m) => m.FraudRiskPanel), { ssr: false });
+const JobsPanel = dynamic(() => import('@/features/admin/JobsPanel').then((m) => m.JobsPanel), { ssr: false });
+const RegistrarPanel = dynamic(() => import('@/features/admin/RegistrarPanel').then((m) => m.RegistrarPanel), { ssr: false });
+const IcannCompliancePanel = dynamic(() => import('@/features/admin/IcannCompliancePanel').then((m) => m.IcannCompliancePanel), { ssr: false });
 import {
   createAdminCoupon,
   deleteAdminTicker,
@@ -53,7 +59,7 @@ import {
 } from '@/lib/admin-api';
 import type { ManagedDomainDto } from '@/lib/domain-api';
 
-type AdminTab = 'pricing' | 'coupons' | 'intro' | 'mail-plans' | 'tickets' | 'abuse' | 'ticker' | 'reports' | 'overview' | 'orders' | 'reconciliation' | 'directory' | 'customer-lookup' | 'audit' | 'monitoring' | 'transfers' | 'admins';
+type AdminTab = 'pricing' | 'coupons' | 'intro' | 'mail-plans' | 'tickets' | 'abuse' | 'ticker' | 'reports' | 'overview' | 'orders' | 'fraud' | 'jobs' | 'registrar' | 'icann' | 'reconciliation' | 'directory' | 'customer-lookup' | 'audit' | 'monitoring' | 'transfers' | 'admins';
 
 function previewRetailMinor(
   wholesaleMinor: number,
@@ -194,84 +200,146 @@ function AdminConsoleContent() {
     setDrafts(next);
   }, []);
 
-  const loadAll = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    setRefreshNonce((n) => n + 1);
-    try {
-      // A role may not be allowed to read some of these; skip those instead of failing the whole page.
+  const loadedTabsRef = useRef<Set<string>>(new Set());
+
+  const loadForTab = useCallback(
+    async (targetTab: AdminTab, force = false) => {
+      if (!force && loadedTabsRef.current.has(targetTab)) return;
       const optional = <T,>(p: Promise<T>): Promise<T | null> =>
         p.catch((e) => {
           if (e instanceof Error && /role does not allow/i.test(e.message)) return null;
           throw e;
         });
-      const [ov, pr, ord, cust, dom, logs, cpns, tkr, rep] = await Promise.all([
-        optional(fetchAdminOverview()),
-        optional(fetchAdminPricingRules()),
-        optional(fetchAdminOrders()),
-        optional(fetchAdminCustomers()),
-        optional(fetchAdminDomains()),
-        optional(fetchAdminAuditLogs()),
-        optional(fetchAdminCoupons()),
-        optional(fetchAdminTicker()),
-        optional(fetchAdminReports(reportDays)),
-      ]);
-      if (ov) setOverview(ov);
-      if (pr) {
-        setRules(pr);
-        syncDrafts(pr);
-      }
-      if (ord) setOrders(ord);
-      if (cust) setCustomers(cust);
-      if (dom) setDomains(dom);
-      if (logs) setAuditLogs(logs);
-      if (cpns) setCoupons(cpns);
-      if (rep) setReports(rep);
-      if (tkr) {
-      setSavedTicker(tkr);
-      setTickerEnabled(tkr.enabled);
-      setTickerMessages(
-        tkr.messages && tkr.messages.length > 0
-          ? tkr.messages
-          : tkr.message
-            ? [tkr.message]
-            : [''],
-      );
-      if (tkr.expiresAt) {
-        const d = new Date(tkr.expiresAt);
-        const pad = (n: number) => String(n).padStart(2, '0');
-        setTickerExpiresLocal(
-          `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`,
+
+      const applyTicker = (tkr: SiteTickerDto) => {
+        setSavedTicker(tkr);
+        setTickerEnabled(tkr.enabled);
+        setTickerMessages(
+          tkr.messages && tkr.messages.length > 0
+            ? tkr.messages
+            : tkr.message
+              ? [tkr.message]
+              : [''],
         );
-      } else {
-        setTickerExpiresLocal('');
+        if (tkr.expiresAt) {
+          const d = new Date(tkr.expiresAt);
+          const pad = (n: number) => String(n).padStart(2, '0');
+          setTickerExpiresLocal(
+            `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`,
+          );
+        } else {
+          setTickerExpiresLocal('');
+        }
+      };
+
+      setLoading(true);
+      setError(null);
+      try {
+        if (targetTab === 'overview') {
+          const ov = await optional(fetchAdminOverview());
+          if (ov) setOverview(ov);
+        } else if (targetTab === 'pricing') {
+          const pr = await optional(fetchAdminPricingRules());
+          if (pr) {
+            setRules(pr);
+            syncDrafts(pr);
+          }
+        } else if (targetTab === 'orders' || targetTab === 'reconciliation') {
+          const ord = await optional(fetchAdminOrders());
+          if (ord) setOrders(ord);
+        } else if (targetTab === 'directory') {
+          const [cust, dom] = await Promise.all([
+            optional(fetchAdminCustomers()),
+            optional(fetchAdminDomains()),
+          ]);
+          if (cust) setCustomers(cust);
+          if (dom) setDomains(dom);
+        } else if (targetTab === 'audit') {
+          const logs = await optional(fetchAdminAuditLogs());
+          if (logs) setAuditLogs(logs);
+        } else if (targetTab === 'coupons') {
+          const cpns = await optional(fetchAdminCoupons());
+          if (cpns) setCoupons(cpns);
+        } else if (targetTab === 'ticker') {
+          const tkr = await optional(fetchAdminTicker());
+          if (tkr) applyTicker(tkr);
+        } else if (targetTab === 'reports') {
+          const rep = await optional(fetchAdminReports(reportDays));
+          if (rep) setReports(rep);
+        }
+        loadedTabsRef.current.add(targetTab);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Unable to load admin console');
+      } finally {
+        setLoading(false);
       }
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to load admin console');
-    } finally {
-      setLoading(false);
-    }
-  }, [syncDrafts]);
+    },
+    [reportDays, syncDrafts],
+  );
+
+  const loadAll = useCallback(async () => {
+    loadedTabsRef.current.clear();
+    setRefreshNonce((n) => n + 1);
+    await loadForTab(tab, true);
+  }, [loadForTab, tab]);
 
   useEffect(() => {
     if (user.role === 'admin') {
-      void loadAll();
+      void loadForTab(tab);
     } else {
       setLoading(false);
     }
-  }, [user.role, loadAll]);
+  }, [user.role, tab, loadForTab]);
 
   const filteredCustomers = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return customers;
-    return customers.filter(
+    const sorted = [...customers].sort((a, b) => (b.createdAt ?? '').localeCompare(a.createdAt ?? ''));
+    if (!q) return sorted;
+    return sorted.filter(
       (c) =>
         c.email.toLowerCase().includes(q) ||
         c.displayName.toLowerCase().includes(q) ||
-        c.tenantId.toLowerCase().includes(q),
+        c.tenantId.toLowerCase().includes(q) ||
+        (c.customerId ?? '').toLowerCase().includes(q) ||
+        (c.phone ?? '').toLowerCase().includes(q) ||
+        (c.companyName ?? '').toLowerCase().includes(q) ||
+        (c.country ?? '').toLowerCase().includes(q) ||
+        (c.city ?? '').toLowerCase().includes(q) ||
+        domains.some(
+          (d) =>
+            d.tenantId === c.tenantId &&
+            (d.nameALabel.toLowerCase().includes(q) || d.nameULabel.toLowerCase().includes(q)),
+        ),
     );
-  }, [customers, searchQuery]);
+  }, [customers, domains, searchQuery]);
+
+  // Auto-refresh Customers & Domains every 10s while the directory tab is active so new signups appear automatically.
+  useEffect(() => {
+    if (user.role !== 'admin' || tab !== 'directory') return;
+    let cancelled = false;
+    const refreshDirectory = async () => {
+      try {
+        const [freshCustomers, freshDomains] = await Promise.all([
+          fetchAdminCustomers(),
+          fetchAdminDomains(),
+        ]);
+        if (!cancelled) {
+          setCustomers(freshCustomers);
+          setDomains(freshDomains);
+        }
+      } catch {
+        // Silent background refresh
+      }
+    };
+    const timer = window.setInterval(() => void refreshDirectory(), 10_000);
+    const onFocus = () => void refreshDirectory();
+    window.addEventListener('focus', onFocus);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [user.role, tab]);
 
   const filteredDomains = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -455,6 +523,10 @@ function AdminConsoleContent() {
     { id: 'ticker', label: 'Site Ticker' },
     { id: 'reports', label: 'Reports' },
     { id: 'orders', label: 'Orders & Payments' },
+    { id: 'fraud', label: 'Fraud & Risk' },
+    { id: 'jobs', label: 'Background Jobs' },
+    { id: 'registrar', label: 'Registrar' },
+    { id: 'icann', label: 'ICANN & Holds' },
     { id: 'transfers', label: 'Transfers' },
     { id: 'reconciliation', label: 'Reconciliation' },
     { id: 'directory', label: 'Customers & Domains' },
@@ -1255,7 +1327,9 @@ function AdminConsoleContent() {
                       <td className="py-3 pr-3">{formatMoneyMinor(o.totalMinor, o.currency)}</td>
                       <td className="py-3 pr-3 text-[#525252]">{formatMoneyMinor(wholesale, o.currency)}</td>
                       <td className="py-3 pr-3 font-medium text-[#4d7c0f]">{formatMoneyMinor(margin, o.currency)}</td>
-                      <td className="py-3 pr-3">{humanPaymentLabel(o.paymentState)}</td>
+                      <td className="py-3 pr-3">
+                        {humanPaymentLabel(o.paymentState)}
+                      </td>
                       <td className="py-3 pr-3">{humanFulfillmentLabel(o.fulfillmentState)}</td>
                       <td className="py-3 text-right">
                         {o.operationId && o.fulfillmentState === 'PENDING' ? (
@@ -1302,6 +1376,11 @@ function AdminConsoleContent() {
           </div>
         </div>
       )}
+
+      {tab === 'fraud' && <FraudRiskPanel onError={setError} onNotice={setNotice} refreshTrigger={refreshNonce} />}
+      {tab === 'jobs' && <JobsPanel onError={setError} onNotice={setNotice} refreshTrigger={refreshNonce} />}
+      {tab === 'registrar' && <RegistrarPanel onError={setError} onNotice={setNotice} refreshTrigger={refreshNonce} />}
+      {tab === 'icann' && <IcannCompliancePanel onError={setError} onNotice={setNotice} refreshTrigger={refreshNonce} />}
 
       {tab === 'reconciliation' && (
         <div className="rounded-[10px] border border-[#e5e5e5] bg-white p-5">
@@ -1369,74 +1448,118 @@ function AdminConsoleContent() {
           <div className="max-w-md">
             <Input
               label="Search customers or domains"
-              placeholder="Filter by email, domain, or tenant..."
+              placeholder="Filter by name, email, customer ID, phone, company, or domain..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
             />
           </div>
-          <div className="grid gap-4 lg:grid-cols-2">
-            <div className="rounded-[10px] border border-[#e5e5e5] bg-white p-5">
+          <div className="rounded-[10px] border border-[#e5e5e5] bg-white p-5">
+            <div className="flex items-center justify-between gap-2">
               <h2 className="text-[15px] font-semibold text-[#171717]">
                 Customers ({filteredCustomers.length})
               </h2>
-              <ul className="mt-3 divide-y divide-[#f0f0f0] text-[13.5px]">
-                {filteredCustomers.map((c) => (
-                  <li key={c.userId} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
-                    <div>
-                      <p className="font-medium text-[#171717]">{c.displayName}</p>
-                      <p className="text-[12.5px] text-[#525252]">{c.email}</p>
+              <span className="text-[11.5px] text-[#737373]">Newest first · auto-updates</span>
+            </div>
+            <ul className="mt-3 divide-y divide-[#f0f0f0] text-[13.5px]">
+              {filteredCustomers.map((c) => {
+                const isNew =
+                  c.createdAt && Date.now() - new Date(c.createdAt).getTime() < 24 * 60 * 60 * 1000;
+                const location = [c.city, c.stateRegion, c.country].filter(Boolean).join(', ');
+                const owned = domains.filter((d) => d.tenantId === c.tenantId);
+                return (
+                  <li key={c.userId} className="flex flex-col gap-2 py-3.5">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <p className="font-semibold text-[#171717]">{c.displayName}</p>
+                          {isNew && (
+                            <span className="rounded-full bg-[#ecfccb] px-2 py-0.5 text-[10.5px] font-semibold text-[#3f6212]">
+                              New
+                            </span>
+                          )}
+                          {c.customerId && (
+                            <span className="rounded bg-[#f4f4f5] px-1.5 py-0.5 font-mono text-[11px] text-[#525252]">
+                              #{c.customerId}
+                            </span>
+                          )}
+                          {c.suspendedAt && (
+                            <span className="rounded-full bg-[#fef2f2] px-2 py-0.5 text-[10.5px] font-semibold text-[#b91c1c]">
+                              Suspended
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[12.5px] text-[#525252]">
+                          {c.email}{' '}
+                          <span className={c.emailVerified ? 'text-[#166534]' : 'text-[#92400e]'}>
+                            ({c.emailVerified ? 'Verified' : 'Unverified'})
+                          </span>
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span className="rounded-full bg-[#f4f4f5] px-2.5 py-0.5 text-[11.5px] font-medium text-[#525252]">
+                          {c.role === 'admin' ? 'Admin' : 'Customer'} · {c.twoFactorEnabled ? '2FA' : 'No 2FA'}
+                        </span>
+                        {c.role !== 'admin' && c.twoFactorEnabled && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              setError(null);
+                              setNotice(null);
+                              try {
+                                const updated = await disableAdminCustomerTwoFactor(c.userId);
+                                setCustomers((prev) =>
+                                  prev.map((item) => (item.userId === updated.userId ? updated : item)),
+                                );
+                                setNotice(`Turned off 2FA for ${updated.email}.`);
+                              } catch (err) {
+                                setError(err instanceof Error ? err.message : 'Unable to turn off 2FA');
+                              }
+                            }}
+                            className="rounded-[6px] border border-[#fecaca] bg-[#fef2f2] px-2 py-1 text-[11.5px] font-medium text-[#b91c1c] transition-colors hover:bg-[#fee2e2] cursor-pointer"
+                          >
+                            Turn off 2FA
+                          </button>
+                        )}
+                      </div>
                     </div>
-                    <div className="flex items-center gap-2">
-                      <span className="rounded-full bg-[#f4f4f5] px-2.5 py-0.5 text-[11.5px] font-medium text-[#525252]">
-                        {c.role === 'admin' ? 'Admin' : 'Customer'} · {c.twoFactorEnabled ? '2FA' : 'No 2FA'}
+                    <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[12px] text-[#737373]">
+                      <span>
+                        {c.accountType === 'business'
+                          ? `Business${c.companyName ? ` · ${c.companyName}` : ''}`
+                          : 'Personal'}
                       </span>
-                      {c.role !== 'admin' && c.twoFactorEnabled && (
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            setError(null);
-                            setNotice(null);
-                            try {
-                              const updated = await disableAdminCustomerTwoFactor(c.userId);
-                              setCustomers((prev) =>
-                                prev.map((item) => (item.userId === updated.userId ? updated : item)),
-                              );
-                              setNotice(`Turned off 2FA for ${updated.email}.`);
-                            } catch (err) {
-                              setError(err instanceof Error ? err.message : 'Unable to turn off 2FA');
-                            }
-                          }}
-                          className="rounded-[6px] border border-[#fecaca] bg-[#fef2f2] px-2 py-1 text-[11.5px] font-medium text-[#b91c1c] transition-colors hover:bg-[#fee2e2] cursor-pointer"
-                        >
-                          Turn off 2FA
-                        </button>
+                      {c.phone && <span>Phone: {c.phone}</span>}
+                      {location && <span>Location: {location}</span>}
+                      {c.defaultCurrency && <span>Currency: {c.defaultCurrency}</span>}
+                      {c.createdAt && (
+                        <span>Joined: {new Date(c.createdAt).toLocaleString()}</span>
                       )}
                     </div>
+                    {owned.length > 0 && (
+                      <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                        <span className="text-[11.5px] font-medium text-[#737373]">
+                          Domains ({owned.length}):
+                        </span>
+                        {owned.map((d) => (
+                          <span
+                            key={d.domainId}
+                            className="inline-flex items-center gap-1.5 rounded-[6px] border border-[#e5e5e5] bg-[#fafafa] px-2 py-0.5 text-[12px] text-[#171717]"
+                          >
+                            <span className="font-medium">{d.nameALabel}</span>
+                            <span className="rounded-full bg-[#ecfdf5] px-1.5 py-0.2 text-[10.5px] font-medium text-[#047857]">
+                              {d.lifecycleState}
+                            </span>
+                            <span className="text-[11px] text-[#737373]">
+                              exp {d.expiresAt ? new Date(d.expiresAt).toLocaleDateString() : '—'}
+                            </span>
+                          </span>
+                        ))}
+                      </div>
+                    )}
                   </li>
-                ))}
-              </ul>
-            </div>
-
-            <div className="rounded-[10px] border border-[#e5e5e5] bg-white p-5">
-              <h2 className="text-[15px] font-semibold text-[#171717]">
-                Domains ({filteredDomains.length})
-              </h2>
-              <ul className="mt-3 divide-y divide-[#f0f0f0] text-[13.5px]">
-                {filteredDomains.map((d) => (
-                  <li key={d.domainId} className="flex items-center justify-between py-2.5">
-                    <div>
-                      <p className="font-medium text-[#171717]">{d.nameALabel}</p>
-                      <p className="text-[12.5px] text-[#525252]">
-                        Expires {d.expiresAt ? new Date(d.expiresAt).toLocaleDateString() : '—'}
-                      </p>
-                    </div>
-                    <span className="rounded-full bg-[#ecfdf5] px-2.5 py-0.5 text-[11.5px] font-medium text-[#047857]">
-                      {d.lifecycleState}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            </div>
+                );
+              })}
+            </ul>
           </div>
         </div>
       )}
@@ -1445,26 +1568,28 @@ function AdminConsoleContent() {
         <div className="rounded-[10px] border border-[#e5e5e5] bg-white p-5">
           <h2 className="text-[16px] font-semibold text-[#171717]">Immutable Admin Audit Log</h2>
           <div className="mt-4 overflow-x-auto">
-            <table className="w-full min-w-[680px] text-left text-[13.5px]">
+            <table className="w-full min-w-[780px] table-fixed text-left text-[13.5px]">
               <thead>
                 <tr className="border-b border-[#e5e5e5] text-[12px] uppercase tracking-wide text-[#737373]">
-                  <th className="py-2.5 pr-3">When</th>
-                  <th className="py-2.5 pr-3">Admin</th>
-                  <th className="py-2.5 pr-3">Action</th>
-                  <th className="py-2.5 pr-3">Target</th>
+                  <th className="w-[115px] py-2.5 pr-4">When</th>
+                  <th className="w-[185px] py-2.5 pr-4">Admin</th>
+                  <th className="w-[225px] py-2.5 pr-4">Action</th>
+                  <th className="w-[180px] py-2.5 pr-4">Target</th>
                   <th className="py-2.5">Details</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#f0f0f0]">
                 {auditLogs.map((log) => (
                   <tr key={log.auditId}>
-                    <td className="py-3 pr-3 text-[#525252]">
+                    <td className="py-3 pr-4 align-top text-[#525252]">
                       {new Date(log.createdAt).toLocaleString()}
                     </td>
-                    <td className="py-3 pr-3 font-medium text-[#171717]">{log.actorEmail}</td>
-                    <td className="py-3 pr-3">{log.action}</td>
-                    <td className="py-3 pr-3 font-medium">{log.target}</td>
-                    <td className="py-3 text-[12.5px] text-[#525252]">{JSON.stringify(log.detail)}</td>
+                    <td className="py-3 pr-4 align-top font-medium text-[#171717] break-all">{log.actorEmail}</td>
+                    <td className="py-3 pr-4 align-top break-all">{log.action}</td>
+                    <td className="py-3 pr-4 align-top font-medium break-all">{log.target}</td>
+                    <td className="py-3 align-top font-mono text-[12px] text-[#525252] break-all">
+                      {JSON.stringify(log.detail)}
+                    </td>
                   </tr>
                 ))}
               </tbody>

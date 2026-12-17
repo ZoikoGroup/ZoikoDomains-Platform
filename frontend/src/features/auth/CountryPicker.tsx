@@ -2,6 +2,7 @@
 
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Check, ChevronDown, Search } from 'lucide-react';
+import { useFlipUp } from '@/components/ui/useFlipUp';
 import { COUNTRIES, type CountryOption } from './countries';
 
 interface CountryPickerProps {
@@ -27,6 +28,7 @@ export function CountryPicker({
   const searchRef = useRef<HTMLInputElement>(null);
   const optionRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const [open, setOpen] = useState(false);
+  const flipUp = useFlipUp(rootRef, open, 320);
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
 
@@ -168,7 +170,7 @@ export function CountryPicker({
 
       {open && (
         <div
-          className={`absolute left-0 top-full z-50 mt-1.5 overflow-hidden rounded-[8px] border border-[#e5e5e5] bg-white shadow-[0_8px_24px_rgba(0,0,0,0.08)] ${
+          className={`absolute left-0 z-50 ${flipUp ? 'bottom-full mb-1.5' : 'top-full mt-1.5'} overflow-hidden rounded-[8px] border border-[#e5e5e5] bg-white shadow-[0_8px_24px_rgba(0,0,0,0.08)] ${
             mode === 'dial' ? 'w-[280px] max-w-[calc(100vw-3rem)]' : 'w-full sm:min-w-[260px]'
           }`}
         >
@@ -215,10 +217,10 @@ export function CountryPicker({
                       onClick={() => handlePick(item)}
                       className={`flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-[13px] transition-colors duration-100 cursor-pointer ${
                         isActive
-                          ? 'bg-[#e5e5e5]/70 font-medium text-[#171717]'
+                          ? 'bg-[#ecfccb] font-medium text-[#3f6212]'
                           : isSelected
-                            ? 'bg-[#f4f4f5] font-medium text-[#171717]'
-                            : 'text-[#171717] hover:bg-[#fafafa]'
+                          ? 'bg-[#f7fee7] font-medium text-[#3f6212]'
+                          : 'text-[#171717] hover:bg-[#f7fee7]'
                       }`}
                     >
                       <span className="flex min-w-0 items-center gap-2">

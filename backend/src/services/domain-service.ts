@@ -26,7 +26,7 @@ import {
 } from '../domain/coupons.js';
 import { introRequiredYears, maxDiscountMinor } from '../domain/margin-guard.js';
 import { taxForPartialMinor } from './tax-service.js';
-import { evaluateFraudLimits } from '../domain/fraud.js';
+import { assessFraudRisk, matchBlocklist } from '../domain/fraud.js';
 import { RegistrarError, type AvailabilityResult, type ContactExtensionData, type RegistrarAdapter } from '../registrar/types.js';
 import { OpenOperationConflict, type DomainRecord, type Operation, type Store } from '../store/types.js';
 import { transferRuleFor, type AddonKey, type QuoteAddonLineDto, type TransferCheckDto } from '@zoiko/shared';
@@ -78,13 +78,19 @@ export interface CreateOrderInput {
   couponCodes?: string[];
   /** Internal: pre-allocated discount for multi-item batch checkout. */
   precomputedDiscountMinor?: number;
+  /** The customer's IP address (for the fraud blocklist and the review queue). */
+  clientIp?: string;
+  /** Internal: hold this order for fraud review (set by batch checkout); the reasons are shown to the reviewer. */
+  holdForReview?: string[];
 }
 
 export interface OrderResult {
   order: OrderDto;
-  /** null for ADDON-only orders (no registrar operation). */
+  /** null for ADDON-only orders (no registrar operation) and for orders held for fraud review. */
   operation: Operation | null;
   replayed: boolean;
+  /** True when the order was held for an admin's review: the card is authorized, nothing is registered yet. */
+  held?: boolean;
 }
 
 export interface BatchCheckoutInput {
@@ -96,6 +102,17 @@ export interface BatchCheckoutInput {
   paymentIntentId?: string;
   couponCode?: string;
   couponCodes?: string[];
+  clientIp?: string;
+}
+
+/** What the order fulfilment needs to know about the checkout it belongs to. */
+interface FulfilContext {
+  tenantId: string;
+  userId: string;
+  autoRenew: boolean;
+  paymentIntentId?: string;
+  deferPaymentSettlement?: boolean;
+  authCode?: string;
 }
 
 const RECONCILABLE: Operation['state'][] = ['SUBMITTING', 'UNKNOWN_OUTCOME'];
@@ -686,10 +703,10 @@ export class DomainService {
         ? await this.getOperation(input.tenantId, priorOrder.operationId)
         : null;
       const priorQuote = await this.store.getQuote(input.tenantId, priorOrder.quoteId);
-      if (!op && priorQuote?.operation !== 'ADDON') {
+      if (!op && priorQuote?.operation !== 'ADDON' && !priorOrder.fraudHold) {
         throw new ProblemError(409, 'ORDER_INCOMPLETE', 'Order operation unavailable');
       }
-      return { order: priorOrder, operation: op, replayed: true };
+      return { order: priorOrder, operation: op, replayed: true, ...(priorOrder.fraudHold ? { held: true } : {}) };
     }
 
     const quote = await this.store.getQuote(input.tenantId, input.quoteId);
@@ -735,8 +752,13 @@ export class DomainService {
     const finalOrderTotalMinor = Math.max(0, quote.totalMinor - discountMinor);
 
     await this.assertRegistryEligible(input.tenantId, input.userId, [quote]);
+    let holdReasons: string[] | null = input.holdForReview ?? null;
     if (!input.deferPaymentSettlement && (quote.operation === 'REGISTER' || quote.operation === 'TRANSFER')) {
-      await this.enforceFraudLimits(input.tenantId, input.userId, 1, finalOrderTotalMinor, quote.currency);
+      holdReasons = await this.enforceFraudLimits(input.tenantId, input.userId, 1, finalOrderTotalMinor, quote.currency, {
+        clientIp: input.clientIp,
+        domainNames: [quote.domainName],
+        canHold: quote.operation === 'REGISTER',
+      });
       await this.assertIntroRedeemable(input.tenantId, [quote]);
     }
 
@@ -791,6 +813,7 @@ export class DomainService {
       stripePaymentIntentId: input.paymentIntentId ?? null,
       stripePaymentMethodId: verifiedMethodId,
       consentVersion: CONSENT_VERSION,
+      ...(holdReasons && holdReasons.length > 0 ? { fraudHold: true } : {}),
     });
 
     const knownDomain =
@@ -806,6 +829,28 @@ export class DomainService {
       return this.fulfillAddonOnlyOrder(input, quote, order, knownDomain?.domainId ?? null);
     }
 
+    if (holdReasons && holdReasons.length > 0) {
+      // Held for an admin's review: the card stays authorized (not charged) and nothing is registered yet.
+      if (!input.deferPaymentSettlement) {
+        await this.createFraudReviewFor([order], holdReasons, input.paymentIntentId, quote.currency, input.userId, input.clientIp);
+      }
+      return { order, operation: null, replayed: false, held: true };
+    }
+
+    return this.fulfillPlacedOrder(input, quote, order, { wholesaleTotalMinor, domainSubtotalMinor, discountMinor });
+  }
+
+  /**
+   * Register / transfer / renew for an order that has been created and its quote claimed, then settle the
+   * payment. Used for a normal checkout and again when an admin approves a held order.
+   */
+  private async fulfillPlacedOrder(
+    input: FulfilContext,
+    quote: QuoteDto,
+    order: OrderDto,
+    amounts: { wholesaleTotalMinor: number | null; domainSubtotalMinor: number; discountMinor: number },
+  ): Promise<OrderResult> {
+    const { wholesaleTotalMinor, domainSubtotalMinor, discountMinor } = amounts;
     const registrarExpectedMinor = wholesaleTotalMinor ?? domainSubtotalMinor;
     const opKey = `order:${order.orderId}`;
     let operation: Operation;
@@ -1190,7 +1235,11 @@ export class DomainService {
     const newDomainItemsCount = quotes.filter(
       (x) => x.quote.operation === 'REGISTER' || x.quote.operation === 'TRANSFER',
     ).length;
-    await this.enforceFraudLimits(input.tenantId, input.userId, newDomainItemsCount, finalTotalMinor, currency);
+    const holdReasons = await this.enforceFraudLimits(input.tenantId, input.userId, newDomainItemsCount, finalTotalMinor, currency, {
+      clientIp: input.clientIp,
+      domainNames: quotes.map((x) => x.quote.domainName),
+      canHold: quotes.every((x) => x.quote.operation === 'REGISTER'),
+    });
     await this.assertIntroRedeemable(input.tenantId, quotes.map((x) => x.quote));
     await this.assertRegistryEligible(input.tenantId, input.userId, quotes.map((x) => x.quote));
 
@@ -1227,6 +1276,8 @@ export class DomainService {
           authCode,
           couponCode: appliedCouponCode,
           precomputedDiscountMinor: perItemDiscounts[i] ?? 0,
+          clientIp: input.clientIp,
+          ...(holdReasons ? { holdForReview: holdReasons } : {}),
         });
         orders.push(res.order);
         if (res.operation) operations.push(res.operation);
@@ -1244,6 +1295,15 @@ export class DomainService {
           }
         }
       }
+    }
+
+    if (holdReasons && orders.length > 0) {
+      // The whole basket waits for one decision; the card is only authorized until then.
+      await this.createFraudReviewFor(orders, holdReasons, input.paymentIntentId, currency, input.userId, input.clientIp);
+      if (appliedCouponCodes.length > 0) {
+        await Promise.all(appliedCouponCodes.map((c) => this.store.incrementCouponRedemption(c)));
+      }
+      return { orders, operations };
     }
 
     // One capture for everything delivered, once every item has an outcome. Items still being
@@ -2037,14 +2097,20 @@ export class DomainService {
     }
   }
 
+  /**
+   * Risk checks before a registration or transfer is authorized. Returns null when all is well, or the reasons
+   * the checkout should be held for review. Throws for a blocklist match, an hourly flood, and for limit
+   * breaches that cannot be held (anything other than new domain registrations).
+   */
   private async enforceFraudLimits(
     tenantId: string,
     userId: string | undefined,
     checkoutNewDomainsCount: number,
     checkoutTotalMinor: number,
     currency: string,
-  ): Promise<void> {
-    if (checkoutNewDomainsCount <= 0) return;
+    ctx: { clientIp?: string; domainNames: string[]; canHold: boolean },
+  ): Promise<string[] | null> {
+    if (checkoutNewDomainsCount <= 0) return null;
 
     let resolvedUserId = userId;
     if (!resolvedUserId) {
@@ -2052,6 +2118,19 @@ export class DomainService {
       resolvedUserId = owner?.userId;
     }
     const user = resolvedUserId ? await this.store.findUserById(resolvedUserId) : null;
+
+    // Admin-managed blocklist (IP, email, email domain, domain name): refused with a neutral message.
+    if (user?.role !== 'admin') {
+      const hit = matchBlocklist(await this.store.listBlocklist(), {
+        email: user?.email,
+        ip: ctx.clientIp,
+        domains: ctx.domainNames,
+      });
+      if (hit) {
+        throw new ProblemError(403, 'ORDER_BLOCKED', 'We cannot process this order. Please contact support if you think this is a mistake.');
+      }
+    }
+
     const [domains, orders] = await Promise.all([
       this.store.listDomains(tenantId),
       this.store.listOrders(tenantId),
@@ -2065,30 +2144,149 @@ export class DomainService {
         new Date(o.createdAt).getTime() >= oneHourAgoMs,
     ).length;
 
-    try {
-      evaluateFraudLimits({
-        accountCreatedAt: user?.createdAt ?? null,
-        isAdmin: user?.role === 'admin',
-        existingActiveDomainsCount,
-        recentOneHourOrdersCount,
-        checkoutNewDomainsCount,
-        checkoutTotalMinor,
-        currency,
-      });
-    } catch (err) {
-      if (err instanceof ProblemError && err.code === 'FRAUD_LIMIT_EXCEEDED') {
-        await this.store
-          .createNotification({
-            tenantId,
-            category: 'security',
-            title: 'Order blocked by fraud protection',
-            detail: err.message,
-            targetRoute: '/support',
-            actionRequired: false,
-          })
-          .catch(() => undefined);
+    const assessment = assessFraudRisk({
+      accountCreatedAt: user?.createdAt ?? null,
+      isAdmin: user?.role === 'admin',
+      existingActiveDomainsCount,
+      recentOneHourOrdersCount,
+      checkoutNewDomainsCount,
+      checkoutTotalMinor,
+      currency,
+    });
+    if (assessment.decision === 'ALLOW') return null;
+    if (assessment.decision === 'REVIEW' && ctx.canHold) return assessment.reasons;
+
+    await this.store
+      .createNotification({
+        tenantId,
+        category: 'security',
+        title: 'Order blocked by fraud protection',
+        detail: assessment.message,
+        targetRoute: '/support',
+        actionRequired: false,
+      })
+      .catch(() => undefined);
+    throw new ProblemError(429, 'FRAUD_LIMIT_EXCEEDED', assessment.message);
+  }
+
+  /** Records a held checkout for the admin review queue and tells the customer it is being reviewed. */
+  private async createFraudReviewFor(
+    orders: OrderDto[],
+    reasons: string[],
+    paymentIntentId: string | undefined,
+    currency: string,
+    userId: string | undefined,
+    clientIp: string | undefined,
+  ): Promise<void> {
+    const first = orders[0]!;
+    await this.store.createFraudReview({
+      tenantId: first.tenantId,
+      userId: userId ?? null,
+      orderIds: orders.map((o) => o.orderId),
+      paymentIntentId: paymentIntentId ?? null,
+      reasons,
+      totalMinor: orders.reduce((sum, o) => sum + o.totalMinor + (o.taxMinor ?? 0), 0),
+      currency,
+      clientIp: clientIp ?? null,
+    });
+    const names = orders.map((o) => o.domainName).join(', ');
+    await this.store
+      .createNotification({
+        tenantId: first.tenantId,
+        category: 'billing',
+        title: orders.length === 1 ? `Order under review: ${first.domainName}` : 'Your order is under review',
+        detail: `We are checking your order for ${names}. This usually takes up to one business day. Your card has not been charged, and we will update you here.`,
+        targetRoute: `/billing/orders/${first.orderId}`,
+        actionRequired: false,
+      })
+      .catch(() => undefined);
+  }
+
+  /** The orders of a held checkout, or a 409 when they are no longer waiting (for example the authorization lapsed). */
+  async heldOrdersFor(review: { tenantId: string; orderIds: string[] }): Promise<OrderDto[]> {
+    const orders = (await Promise.all(review.orderIds.map((id) => this.store.getOrder(review.tenantId, id)))).filter(
+      (o): o is OrderDto => Boolean(o),
+    );
+    if (
+      orders.length !== review.orderIds.length ||
+      orders.some((o) => !o.fraudHold || o.paymentState !== 'AUTHORIZED' || o.operationId)
+    ) {
+      throw new ProblemError(409, 'HOLD_NO_LONGER_ACTIVE', 'These orders are no longer waiting for review (the card authorization may have expired).');
+    }
+    return orders;
+  }
+
+  /** Admin approved: run the registrations that were held, then charge what was delivered. */
+  async releaseHeldCheckout(review: {
+    tenantId: string;
+    userId: string | null;
+    paymentIntentId: string | null;
+    orderIds: string[];
+  }): Promise<OrderDto[]> {
+    const held = await this.heldOrdersFor(review);
+    const userId = review.userId ?? (await this.store.findOwnerEmailByTenant(review.tenantId))?.userId;
+    if (!userId) throw new ProblemError(409, 'NO_ACCOUNT_OWNER', 'The account for this order could not be found');
+    const results: OrderDto[] = [];
+    let succeeded = 0;
+    for (const order of held) {
+      await this.store.updateOrder(review.tenantId, order.orderId, { fraudHold: false });
+      const quote = await this.store.getQuote(review.tenantId, order.quoteId);
+      if (!quote) continue;
+      const wholesaleTotalMinor =
+        quote.wholesaleUnitMinor !== null && quote.wholesaleUnitMinor !== undefined ? quote.wholesaleUnitMinor * quote.years : null;
+      try {
+        const res = await this.fulfillPlacedOrder(
+          {
+            tenantId: review.tenantId,
+            userId,
+            autoRenew: order.autoRenew,
+            paymentIntentId: review.paymentIntentId ?? undefined,
+            deferPaymentSettlement: true,
+          },
+          quote,
+          { ...order, fraudHold: false },
+          { wholesaleTotalMinor, domainSubtotalMinor: quote.totalMinor - quote.addonsTotalMinor, discountMinor: order.discountMinor ?? 0 },
+        );
+        results.push(res.order);
+        succeeded++;
+      } catch {
+        // fulfilment already voided this order and told the customer; carry on with the others.
+        const fresh = await this.store.getOrder(review.tenantId, order.orderId);
+        if (fresh) results.push(fresh);
       }
-      throw err;
+    }
+    if (review.paymentIntentId && this.paymentService?.isConfigured()) {
+      if (succeeded > 0) await this.settlePayment(review.tenantId, review.paymentIntentId);
+      else await this.paymentService.cancelIntent(review.paymentIntentId);
+    }
+    const out: OrderDto[] = [];
+    for (const o of results) out.push((await this.store.getOrder(review.tenantId, o.orderId)) ?? o);
+    return out;
+  }
+
+  /** Admin rejected: release the card hold and close the orders. The customer is not told why. */
+  async rejectHeldCheckout(review: {
+    tenantId: string;
+    paymentIntentId: string | null;
+    orderIds: string[];
+  }): Promise<void> {
+    const held = await this.heldOrdersFor(review);
+    if (review.paymentIntentId && this.paymentService?.isConfigured()) {
+      await this.paymentService.cancelIntent(review.paymentIntentId);
+    }
+    for (const order of held) {
+      await this.store.updateOrder(review.tenantId, order.orderId, { paymentState: 'VOIDED', fulfillmentState: 'FAILED', fraudHold: false });
+      await this.addonService?.cancelOrderAddons(order, 'Order was not approved');
+      await this.store
+        .createNotification({
+          tenantId: review.tenantId,
+          category: 'billing',
+          title: `Order not completed: ${order.domainName}`,
+          detail: 'We could not complete this order, and your card was not charged. Contact support if you have questions.',
+          targetRoute: `/billing/orders/${order.orderId}`,
+          actionRequired: false,
+        })
+        .catch(() => undefined);
     }
   }
 }

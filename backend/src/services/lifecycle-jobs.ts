@@ -2,7 +2,7 @@ import type { MailBillingService } from '../mail/mail-billing.js';
 import type { InvoiceService } from './invoice-service.js';
 import type { ForwardingService } from './forwarding-service.js';
 import type { RegistrarAdapter } from '../registrar/types.js';
-import type { DomainRecord, Operation, Store } from '../store/types.js';
+import type { DomainRecord, JobRunRecord, Operation, Store } from '../store/types.js';
 import type { DomainService } from './domain-service.js';
 import type { EmailService } from './email-service.js';
 import type { PaymentService } from './payment-service.js';
@@ -37,6 +37,22 @@ export const DEFAULT_LIFECYCLE_OPTIONS: LifecycleJobOptions = {
   expiredAfterDays: 30,
   batchSize: 100,
 };
+
+/** The steps of one pass, in order. An admin can run any of them on their own. */
+export const LIFECYCLE_STEPS = [
+  'reconcile',
+  'transfers',
+  'auto-renew',
+  'reminders',
+  'expiry-sync',
+  'registrant-verification',
+  'auto-park',
+  'settle-payments',
+  'mail-billing',
+  'invoices',
+  'email-outbox',
+] as const;
+export type LifecycleStep = (typeof LIFECYCLE_STEPS)[number];
 
 export interface JobRunSummary {
   reconciled: number;
@@ -91,7 +107,86 @@ export class LifecycleJobs {
   /** Set after construction: Zoiko Mail renewals and the failed-payment sequence. */
   mailBilling?: MailBillingService;
 
-  async runOnce(): Promise<JobRunSummary> {
+  private lastIdleRecordAt = 0;
+  private lastPruneAt = 0;
+
+  /** True when a pass changed or attempted anything (used to keep the history free of empty rows). */
+  private static hadActivity(s: JobRunSummary): boolean {
+    const renewed = Object.entries(s.autoRenew).some(([k, v]) => !k.startsWith('SKIPPED') && v > 0);
+    return Boolean(
+      s.reconciled || s.transfersChecked || renewed || s.remindersSent || s.expirySynced || s.verificationReminders ||
+        s.domainsParked || s.paymentsSettled || s.emailsRetried || s.invoicesIssued || s.mailRenewed || s.mailRenewalsFailed || s.errors.length,
+    );
+  }
+
+  /**
+   * One pass with history: saves what happened so admins can see it. Scheduled passes that did nothing are
+   * recorded at most once an hour; manual runs are always recorded. History older than 30 days is removed.
+   */
+  async execute(trigger: 'scheduled' | 'manual', opts: { only?: LifecycleStep[]; startedBy?: string } = {}): Promise<JobRunSummary> {
+    const started = this.now();
+    let summary: JobRunSummary | null = null;
+    let failure: string | null = null;
+    try {
+      summary = await this.runOnce(opts.only);
+    } catch (err) {
+      failure = err instanceof Error ? err.message : String(err);
+    }
+    const durationMs = Math.max(0, this.now().getTime() - started.getTime());
+    const active = summary ? LifecycleJobs.hadActivity(summary) : true;
+    const idleDue = started.getTime() - this.lastIdleRecordAt >= 60 * 60 * 1000;
+    if (trigger === 'manual' || active || idleDue) {
+      if (!active) this.lastIdleRecordAt = started.getTime();
+      const { errors, ...counts } = summary ?? { errors: [] as string[] };
+      await this.store
+        .recordJobRun({
+          trigger,
+          steps: opts.only ?? [],
+          startedBy: opts.startedBy ?? null,
+          startedAt: started.toISOString(),
+          durationMs,
+          status: failure ? 'FAILED' : errors.length > 0 ? 'ERRORS' : 'OK',
+          summary: counts,
+          errors: failure ? [failure] : errors,
+        })
+        .catch((err: unknown) => this.log.warn(`[lifecycle] could not save run history: ${String(err)}`));
+      if (started.getTime() - this.lastPruneAt >= DAY_MS) {
+        this.lastPruneAt = started.getTime();
+        await this.store.pruneJobRuns(new Date(started.getTime() - 30 * DAY_MS).toISOString()).catch(() => undefined);
+      }
+    }
+    if (failure) throw new Error(failure);
+    return summary!;
+  }
+
+  /**
+   * Retry one domain's automatic renewal now, ignoring the "gave up" and back-off limits.
+   * Charges the saved card exactly like the scheduled attempt.
+   */
+  async retryRenewal(tenantId: string, domainId: string): Promise<{ outcome: string; error?: string }> {
+    const domain = await this.store.getDomain(tenantId, domainId);
+    if (!domain || !domain.expiresAt || domain.lifecycleState !== 'ACTIVE') {
+      return { outcome: 'SKIPPED_NOT_ACTIVE' };
+    }
+    try {
+      return { outcome: await this.autoRenewOne(domain, true) };
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      await this.store
+        .recordAutoRenewAttempt({
+          domainId: domain.domainId,
+          tenantId: domain.tenantId,
+          expiresAt: domain.expiresAt,
+          outcome: 'ERROR',
+          detail: detail.slice(0, 500),
+          orderId: null,
+        })
+        .catch(() => undefined);
+      return { outcome: 'ERROR', error: detail };
+    }
+  }
+
+  async runOnce(only?: LifecycleStep[]): Promise<JobRunSummary> {
     const summary: JobRunSummary = {
       reconciled: 0,
       transfersChecked: 0,
@@ -105,7 +200,8 @@ export class LifecycleJobs {
       invoicesIssued: 0,
       errors: [],
     };
-    const step = async (name: string, fn: () => Promise<void>) => {
+    const step = async (name: LifecycleStep, fn: () => Promise<void>) => {
+      if (only && !only.includes(name)) return;
       try {
         await fn();
       } catch (err) {
@@ -259,14 +355,14 @@ export class LifecycleJobs {
   }
 
   /** Returns the outcome label (also used for SKIPPED_* cases that are not recorded). */
-  private async autoRenewOne(domain: DomainRecord): Promise<string> {
+  private async autoRenewOne(domain: DomainRecord, force = false): Promise<string> {
     const expiresAt = domain.expiresAt!;
     const attempts = await this.store.listAutoRenewAttempts(domain.domainId, expiresAt);
     if (attempts.some((a) => a.outcome === 'RENEWED' || a.outcome === 'PENDING')) return 'SKIPPED_DONE';
     const failures = attempts.filter((a) => a.outcome !== 'RENEWED' && a.outcome !== 'PENDING');
-    if (failures.length >= this.opts.maxAutoRenewAttempts) return 'SKIPPED_GAVE_UP';
+    if (!force && failures.length >= this.opts.maxAutoRenewAttempts) return 'SKIPPED_GAVE_UP';
     const last = attempts[0];
-    if (last && this.now().getTime() - new Date(last.attemptedAt).getTime() < this.opts.autoRenewRetryMs) {
+    if (!force && last && this.now().getTime() - new Date(last.attemptedAt).getTime() < this.opts.autoRenewRetryMs) {
       return 'SKIPPED_BACKOFF';
     }
     // A renewal already in flight for this domain (manual or previous run) wins.
@@ -584,7 +680,7 @@ export class LifecycleJobScheduler {
     const tick = () => {
       if (this.running) return;
       this.running = this.withLock(async () => {
-        const s = await this.jobs.runOnce();
+        const s = await this.jobs.execute('scheduled');
         const renewed = Object.entries(s.autoRenew)
           .filter(([k]) => !k.startsWith('SKIPPED'))
           .map(([k, v]) => `${k}=${v}`)
@@ -605,6 +701,24 @@ export class LifecycleJobScheduler {
     this.timer = setInterval(tick, this.intervalMs);
     this.timer.unref();
     setTimeout(tick, 5_000).unref();
+  }
+
+  /**
+   * Run something under the same lock and in-process guard as the scheduled pass, so a manual run, a retry
+   * and the timer can never overlap. Returns busy when a pass is already running (here or on another server).
+   */
+  async runExclusive<T>(fn: () => Promise<T>): Promise<{ busy: true } | { busy: false; value: T }> {
+    if (this.running) return { busy: true };
+    let value: T | undefined;
+    const run = this.withLock(async () => {
+      value = await fn();
+    });
+    this.running = run.then(() => undefined, () => undefined).finally(() => {
+      this.running = null;
+    });
+    const got = await run;
+    if (!got) return { busy: true };
+    return { busy: false, value: value as T };
   }
 
   async stop(): Promise<void> {

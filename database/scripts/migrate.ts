@@ -27,10 +27,13 @@ const RENAMED: Record<string, string> = {
   '010_user_profile_fields.sql': '012_user_profile_fields.sql',
   '011_account_security_info.sql': '013_account_security_info.sql',
   '012_step_up_verification.sql': '014_step_up_verification.sql',
-  // Renumbered after main added 060_mailbox_cancel_at_renewal.
-  '060_admin_customer_notes.sql': '061_admin_customer_notes.sql',
-  '061_user_suspension.sql': '062_user_suspension.sql',
-  '062_admin_roles.sql': '063_admin_roles.sql',
+  // Renumbered after main added 060_mailbox_cancel_at_renewal and 061_normalize_postcodes.
+  '060_admin_customer_notes.sql': '062_admin_customer_notes.sql',
+  '061_admin_customer_notes.sql': '062_admin_customer_notes.sql',
+  '061_user_suspension.sql': '063_user_suspension.sql',
+  '062_user_suspension.sql': '063_user_suspension.sql',
+  '062_admin_roles.sql': '064_admin_roles.sql',
+  '063_admin_roles.sql': '064_admin_roles.sql',
 };
 
 /** Fail fast if two migration files share a numeric prefix (ambiguous ordering). */

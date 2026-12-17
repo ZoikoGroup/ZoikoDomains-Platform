@@ -1173,6 +1173,9 @@ function toPublicUser(user: StoredUser): AuthUser {
     passwordHash: _ignored,
     stripeCustomerId: _sc,
     totpSecret,
+    taxExempt: _te,
+    taxExemptReason: _ter,
+    taxExemptBy: _teb,
     createdAt: _c,
     updatedAt: _u,
     ...rest

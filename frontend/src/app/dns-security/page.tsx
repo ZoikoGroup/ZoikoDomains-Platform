@@ -189,6 +189,7 @@ function DnsSecurityInner() {
       await refreshNotifications();
     } catch (err) {
       notify({ type: 'error', message: err instanceof Error ? err.message : 'Action failed' });
+      if (selectedDomainId) await loadBundle(selectedDomainId).catch(() => undefined); // show what is really there now
     } finally {
       setBusy(null);
     }

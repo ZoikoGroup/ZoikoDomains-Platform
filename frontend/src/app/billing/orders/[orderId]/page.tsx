@@ -58,11 +58,19 @@ function formatOrderReference(orderId: string, acceptedAt: string): string {
   return `ZD-${y}${m}${d}-${code}`;
 }
 
-function getPaymentLabel(state: OrderDto['paymentState']): {
+function getPaymentLabel(state: OrderDto['paymentState'], held = false): {
   label: string;
   description: string;
   tone: 'success' | 'neutral' | 'danger';
 } {
+  if (state === 'AUTHORIZED' && held) {
+    return {
+      label: 'Under review',
+      description:
+        'We are checking this order before registering the domain. This usually takes up to one business day. Your card has not been charged, and we will update you here.',
+      tone: 'neutral',
+    };
+  }
   if (state === 'CAPTURED') {
     return {
       label: 'Paid',
@@ -510,7 +518,7 @@ function OrderDetailContent() {
     );
   }
 
-  const payment = getPaymentLabel(order.paymentState);
+  const payment = getPaymentLabel(order.paymentState, order.fraudHold);
   const fulfillment = getFulfillmentLabel(order.fulfillmentState, operation?.reason);
   const totalFormatted = formatMoneyMinor(order.totalMinor, order.currency);
   const grandTotalFormatted = formatMoneyMinor(order.totalMinor + (order.taxMinor ?? 0), order.currency);
