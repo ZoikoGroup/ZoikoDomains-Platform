@@ -183,7 +183,9 @@ async function main(): Promise<void> {
       ownerHandle: e.OPENPROVIDER_MAIL_OWNER_HANDLE || e.OPENPROVIDER_DEFAULT_HANDLE || '',
       mailHost: mailHostOpts.mailHost,
       mxHost: e.OPENPROVIDER_MAIL_MX_HOST || 'mail.op-email.eu',
-      spf: e.OPENPROVIDER_MAIL_SPF || 'v=spf1 include:spf.op-email.eu ~all',
+      // Openprovider's documented record: "mx" covers their mail servers once MX points to them.
+      // (spf.op-email.eu has no SPF record, so including it made SPF fail.)
+      spf: e.OPENPROVIDER_MAIL_SPF && !/spf\.op-email\.eu/i.test(e.OPENPROVIDER_MAIL_SPF) ? e.OPENPROVIDER_MAIL_SPF : 'v=spf1 mx a -all',
     });
   } else if (config.NODE_ENV !== 'production' && process.env.GREENMAIL_API_URL) {
     // Local only: mirror mailboxes/passwords to the GreenMail test server so webmail sign-in works.
