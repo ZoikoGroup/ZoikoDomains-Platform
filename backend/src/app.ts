@@ -103,6 +103,7 @@ import type { RegistrarDiagnostics } from './services/registrar-diagnostics.js';
 import { LIFECYCLE_STEPS, type LifecycleJobs, type LifecycleJobScheduler } from './services/lifecycle-jobs.js';
 import type { MailBillingService } from './mail/mail-billing.js';
 import { registerMailRoutes } from './mail/routes.js';
+import type { ExternalMailDomains } from './mail/external-domains.js';
 import { registerWebmailRoutes, type WebmailRouteDeps } from './webmail/routes.js';
 import { ProblemError } from './services/errors.js';
 import type { AuthService } from './services/auth-service.js';
@@ -268,6 +269,7 @@ export function buildApp(
     /** Zoiko Mail (email for domains). */
     mailService?: MailService;
     mailBilling?: MailBillingService;
+    externalMailDomains?: ExternalMailDomains;
     /** Zoiko webmail (mail.zoikodomains.com) backed by the reseller's IMAP/SMTP servers. */
     webmail?: Omit<WebmailRouteDeps, 'isProd'>;
     /** Inbox alerted about public abuse reports. */
@@ -328,6 +330,7 @@ export function buildApp(
       path === '/v1/auth/login/verify-2fa' ||
       path === '/v1/admin/auth/login' ||
       path === '/v1/admin/auth/login/verify-2fa' ||
+      path === '/v1/admin/auth/signup' ||
       path === '/v1/auth/signup' ||
       path.startsWith('/v1/auth/signup/') ||
       path.startsWith('/v1/auth/step-up/') ||
@@ -2446,6 +2449,25 @@ export function buildApp(
     }
     setSessionCookie(reply, result.rawToken, result.maxAgeSec, isProd);
     return { user: result.user };
+  });
+
+  // Temporary: create the first admin accounts without an email code. Turn off via ADMIN_SIGNUP_DOMAINS="".
+  app.post('/v1/admin/auth/signup', async (req, reply) => {
+    const parsed = z
+      .object({
+        email: z.string().email(),
+        password: z.string().min(8).max(200),
+        firstName: z.string().trim().max(80).optional().default(''),
+        lastName: z.string().trim().max(80).optional().default(''),
+      })
+      .parse(req.body);
+    const result = await authService.adminSelfSignup(parsed, {
+      userAgent: req.headers['user-agent'],
+      ipAddress: req.ip,
+      location: extractRequestLocation(req),
+    });
+    setSessionCookie(reply, result.rawToken, result.maxAgeSec, isProd);
+    return reply.status(201).send({ user: result.user });
   });
 
   app.post('/v1/admin/auth/login/verify-2fa', async (req, reply) => {
@@ -4665,9 +4687,11 @@ export function buildApp(
     registerMailRoutes(app, {
       mail: opts.mailService,
       billing: opts.mailBilling,
+      externalDomains: opts.externalMailDomains,
       requireSession: (req) => requireSession(req),
       requireStepUp,
       requireAdmin: (r) => requireAdmin(r, 'pricing'),
+      requireDomainAdmin: (r) => requireAdmin(r, 'domains.manage'),
       audit: async (admin, action, target, detail) => {
         await adminStore?.createAuditLog({ actorUserId: admin.userId, actorEmail: admin.email, action, target, detail });
       },

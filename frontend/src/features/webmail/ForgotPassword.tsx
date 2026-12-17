@@ -1,7 +1,8 @@
 'use client';
 
+import { BackButton } from '@/components/ui/PageBackButton';
 import React, { useState } from 'react';
-import { ArrowLeft, CheckCircle2, Eye, EyeOff, Loader2 } from 'lucide-react';
+import { CheckCircle2, Eye, EyeOff, Loader2 } from 'lucide-react';
 import { webmail } from '@/lib/webmail-api';
 
 const input =
@@ -63,9 +64,9 @@ export function ForgotPassword({
   }
 
   const back = (
-    <button type="button" onClick={onBack} className="mt-5 inline-flex items-center gap-1.5 text-[13px] font-medium text-[#525252] hover:text-[#171717]">
-      <ArrowLeft className="h-3.5 w-3.5" /> Back to sign in
-    </button>
+    <div className="mt-5">
+      <BackButton onClick={onBack} label="Back to sign in" text="Back to sign in" />
+    </div>
   );
   const err = error && <p className="mt-4 rounded-[8px] bg-[#fef2f2] px-3 py-2 text-[13px] text-[#b91c1c]">{error}</p>;
 

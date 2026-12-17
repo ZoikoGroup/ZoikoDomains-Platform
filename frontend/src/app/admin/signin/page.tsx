@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { Eye, EyeOff, ShieldCheck } from 'lucide-react';
 import { BrandMark } from '@/components/ui/BrandMark';
@@ -83,7 +84,7 @@ export default function AdminSignInPage() {
             Zoiko Domains Admin Console
           </h1>
           <p className="mt-1 text-[13.5px] text-[#525252]">
-            Authorized administrator accounts only. Standard customer accounts cannot sign in here.
+            Authorized administrator accounts only.
           </p>
         </div>
 
@@ -171,6 +172,18 @@ export default function AdminSignInPage() {
               <Button type="submit" fullWidth loading={loading} loadingText="Verifying credentials">
                 Sign in to Admin Console
               </Button>
+
+              {/* Temporary: lets the first administrators create their accounts. */}
+              <div className="rounded-[8px] border border-[#e5e5e5] bg-[#fafafa] px-3.5 py-3 text-[12.5px] text-[#525252]">
+                <p className="font-semibold text-[#171717]">New administrator?</p>
+                <p className="mt-1">
+                  Create an account with your <span className="font-medium text-[#171717]">@zoikodomains.com</span> email.
+                  It becomes an administrator right away — no email code needed.
+                </p>
+                <Link href="/admin/signup" className="mt-2 inline-block font-semibold text-[#0a7c78] hover:underline">
+                  Create administrator account →
+                </Link>
+              </div>
             </>
           )}
         </form>

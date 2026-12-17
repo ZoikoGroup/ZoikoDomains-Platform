@@ -58,7 +58,7 @@ function buildDefaultRecords(domainName: string, forwardingIpv4?: string): Array
         { type: 'CNAME' as const, name: 'www', value: domainName, ttl: 3600, priority: null },
       ]
     : [];
-  return [...web, { type: 'TXT', name: '@', value: 'v=spf1 include:_spf.zoikodomains.com ~all', ttl: 3600, priority: null }];
+  return [...web, { type: 'TXT', name: '@', value: 'v=spf1 ~all', ttl: 3600, priority: null }];
 }
 
 const MANAGEMENT_SYNC_TTL_MS = 60_000;

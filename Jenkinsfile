@@ -18,6 +18,7 @@ pipeline {
     REGION   = 'us-central1'
     REGISTRY = 'us-central1-docker.pkg.dev/project-domain-517305/zoiko'
     APP_HOST = '10.10.0.11'
+    NOTIFY   = 'akshay@zoikogroup.com,vignesh@zoikogroup.com'
     TAG      = "${env.GIT_COMMIT ? env.GIT_COMMIT.take(7) : env.BUILD_NUMBER}"
   }
 
@@ -97,6 +98,61 @@ pipeline {
     always {
       sh 'docker image prune -af --filter "until=24h" || true; docker builder prune -af --filter "until=24h" || true'
     }
-    failure { echo 'Deploy failed. On the app VM: cd /opt/zoiko && docker compose logs --tail=100' }
+
+    success {
+      script {
+        try {
+          emailext(
+            to: env.NOTIFY,
+            subject: "[Zoiko Domains] SUCCESS: deployed ${env.TAG} (build #${env.BUILD_NUMBER})",
+            mimeType: 'text/plain',
+            body: '''Build #${BUILD_NUMBER} of ${JOB_NAME} succeeded and was deployed to production.
+
+Version (commit): ${ENV, var="TAG"}
+Site: https://app.zoikodomains.com
+Build page: ${BUILD_URL}
+
+Changes in this build:
+${CHANGES, showPaths=false}
+'''
+          )
+        } catch (err) {
+          echo "Success email could not be sent: ${err}"
+        }
+      }
+    }
+
+    failure {
+      echo 'See app VM logs: cd /opt/zoiko && docker compose logs --tail=100'
+      script {
+        try {
+          emailext(
+            to: env.NOTIFY,
+            subject: "[Zoiko Domains] FAILED: build #${env.BUILD_NUMBER} (${env.TAG})",
+            mimeType: 'text/plain',
+            attachLog: true,
+            compressLog: false,
+            body: '''Build #${BUILD_NUMBER} of ${JOB_NAME} FAILED.
+If it failed before the Deploy stage, the previous version is still live. If it failed in Deploy or Smoke test, check the log below and the app VM.
+
+Version (commit): ${ENV, var="TAG"}
+Build page: ${BUILD_URL}
+Full console log: ${BUILD_URL}console  (also attached to this email as build.log)
+
+Changes in this build:
+${CHANGES, showPaths=false}
+
+===== ALL error lines found in the log =====
+${BUILD_LOG_REGEX, regex="(?i)(error|failed|exception|npm ERR|exit code|no space left|denied|cannot|not found)", linesBefore=0, linesAfter=0, maxMatches=0, showTruncatedLines=false}
+
+===== Last 300 lines of the log =====
+${BUILD_LOG, maxLines=300}
+'''
+          )
+        } catch (err) {
+          echo "Failure email could not be sent: ${err}"
+        }
+      }
+    }
   }
 }

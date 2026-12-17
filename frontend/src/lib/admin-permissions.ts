@@ -33,6 +33,7 @@ const TAB_ROLES: Record<string, AdminRole[]> = {
   coupons: ['super_admin', 'finance'],
   intro: ['super_admin', 'finance'],
   'mail-plans': ['super_admin', 'finance'],
+  'mail-domains': ['super_admin', 'support'],
   ticker: ['super_admin'],
   audit: ['super_admin'],
   monitoring: ['super_admin'],

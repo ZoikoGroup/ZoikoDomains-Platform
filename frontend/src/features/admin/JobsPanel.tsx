@@ -28,6 +28,7 @@ const STEP_LABEL: Record<JobStep, string> = {
   'auto-park': 'Parked pages',
   'settle-payments': 'Settle card holds',
   'mail-billing': 'Email plan billing',
+  'own-domains': 'Own email domain checks',
   invoices: 'Issue invoices',
   'email-outbox': 'Retry failed emails',
 };

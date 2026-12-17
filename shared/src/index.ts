@@ -5405,7 +5405,8 @@ function finalizeChatbotResult(
 
 export type MailBillingInterval = 'MONTH' | 'YEAR';
 export type MailSubscriptionStatus = 'ACTIVE' | 'PAST_DUE' | 'SUSPENDED' | 'CANCELED';
-export type MailDomainStatus = 'PENDING_DNS' | 'ACTIVE' | 'SUSPENDED';
+/** PENDING_VERIFICATION: a domain registered elsewhere whose ownership is not yet verified. */
+export type MailDomainStatus = 'PENDING_VERIFICATION' | 'PENDING_DNS' | 'ACTIVE' | 'SUSPENDED';
 export type MailDnsMode = 'MANAGED' | 'EXTERNAL';
 export type MailboxStatus = 'ACTIVE' | 'SUSPENDED';
 
@@ -5466,6 +5467,60 @@ export interface MailDomainDto {
   status: MailDomainStatus;
   mailboxCount: number;
   createdAt: string;
+  /** Registered at another registrar: the customer edits its DNS there. */
+  registeredElsewhere?: boolean;
+  /**
+   * Ownership check for a domain registered elsewhere, while it is PENDING_VERIFICATION.
+   * `value` is null until our team has issued the code.
+   */
+  verification?: { host: string; value: string | null } | null;
+}
+
+/** A DNS record the customer adds at their own DNS provider. */
+export interface ExternalDnsRecordDto {
+  type: 'TXT';
+  /** Name relative to the domain, for providers that add the domain themselves. */
+  name: string;
+  /** Full name. */
+  fqdn: string;
+  /** null until it is ready (our team prepares the activation record). */
+  value: string | null;
+}
+
+/**
+ * Where an own domain is:
+ * OWNERSHIP (prove control) → ACTIVATION (mail service record, finished by our team) →
+ * DNS (add the mail records) → READY. CONFLICT: another account has it. CLOSED: cancelled/expired.
+ */
+export type ExternalDomainStage = 'OWNERSHIP' | 'ACTIVATION' | 'DNS' | 'READY' | 'CONFLICT' | 'CLOSED';
+export type ExternalDomainClaimStatus = 'PENDING' | 'VERIFIED' | 'CONFLICT' | 'CANCELED' | 'EXPIRED';
+
+/** A domain registered elsewhere that this account uses (or wants to use) for email. */
+export interface ExternalDomainDto {
+  claimId: string;
+  domainName: string;
+  status: ExternalDomainClaimStatus;
+  stage: ExternalDomainStage;
+  ownershipRecord: ExternalDnsRecordDto;
+  /** The ownership record is live (null: not checked yet). */
+  ownershipFound: boolean | null;
+  /** After verification: still in place at the last daily check. */
+  ownershipOk: boolean | null;
+  lastCheckedAt: string | null;
+  verifiedAt: string | null;
+  mailDomainId: string | null;
+  mailStatus: MailDomainStatus | null;
+  mailboxCount: number;
+  activationRecord: ExternalDnsRecordDto | null;
+  activationFound: boolean | null;
+  closedReason: string | null;
+  createdAt: string;
+}
+
+/** Admin view of an own domain, with the customer who asked for it. */
+export interface AdminExternalDomainDto extends ExternalDomainDto {
+  tenantId: string;
+  customer: { customerId: string; name: string; email: string } | null;
 }
 
 export interface MailboxDto {
@@ -5555,6 +5610,29 @@ const emailAddressSchema = z.string().trim().toLowerCase().email('Enter a valid 
 
 export const EnableMailDomainSchema = z.object({
   domainName: z.string().trim().toLowerCase().min(3).max(253),
+});
+
+/** A domain name we can put email on: letters, digits, hyphens, at least one dot. */
+const MAIL_DOMAIN_NAME_RE = /^(?=.{3,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})$/;
+
+export const RequestExternalMailDomainSchema = z.object({
+  domainName: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .transform((v) => v.replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/[/.]+$/, ''))
+    .refine((v) => MAIL_DOMAIN_NAME_RE.test(v), 'Enter a domain name like example.com'),
+});
+export type RequestExternalMailDomainInput = z.infer<typeof RequestExternalMailDomainSchema>;
+
+/** The code shown in the Openprovider control panel when the domain is added there. */
+export const SetMailVerificationCodeSchema = z.object({
+  code: z
+    .string()
+    .trim()
+    .min(4, 'Paste the full code from the Openprovider panel')
+    .max(255)
+    .regex(/^[A-Za-z0-9._=:+\/-]+$/, 'The code has unexpected characters: paste only the code, without quotes or spaces'),
 });
 
 export const CreateMailboxSchema = z.object({

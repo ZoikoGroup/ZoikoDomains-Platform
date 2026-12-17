@@ -1,9 +1,10 @@
 'use client';
 
+import { BackButton } from '@/components/ui/PageBackButton';
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { ArrowLeft, Check, CheckCircle2, Lock, ShieldCheck } from 'lucide-react';
+import { Check, CheckCircle2, Lock, ShieldCheck } from 'lucide-react';
 import {
   findTldPolicy,
   formatDisplayMoneyMinor,
@@ -393,13 +394,7 @@ function MultiCheckoutInner() {
         >
           {loadError ?? 'Checkout quotes unavailable'}
         </div>
-        <Link
-          href="/cart"
-          className="inline-flex items-center gap-1.5 text-[13px] font-medium text-[#4d7c0f] hover:underline"
-        >
-          <ArrowLeft className="h-4 w-4" strokeWidth={1.75} />
-          Back to View Cart
-        </Link>
+        <BackButton href="/cart" label="Back to your cart" text="Back to cart" />
       </div>
     );
   }
@@ -498,14 +493,8 @@ function MultiCheckoutInner() {
     <div className="mx-auto max-w-[1040px] space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-3 border-b border-[#e5e5e5] pb-4">
         <div>
-          <Link
-            href="/cart"
-            className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[#525252] hover:text-[#171717]"
-          >
-            <ArrowLeft className="h-3.5 w-3.5" strokeWidth={1.75} />
-            Back to Your Cart
-          </Link>
-          <h1 className="mt-1.5 text-[28px] font-semibold tracking-[-0.02em] text-[#171717]">
+          <h1 className="flex items-center gap-2 text-[28px] font-semibold tracking-[-0.02em] text-[#171717]">
+            <BackButton href="/cart" label="Back to your cart" />
             Checkout
           </h1>
           <p className="mt-0.5 text-[13.5px] text-[#525252]">

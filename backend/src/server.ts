@@ -21,6 +21,7 @@ import { OpenSrsMailHost } from './mail/opensrs-host.js';
 import { OpenproviderMailHost } from './mail/openprovider-mail-host.js';
 import type { MailHostAdapter } from './mail/host.js';
 import { MailDnsLinker } from './mail/mail-dns.js';
+import { ExternalMailDomains } from './mail/external-domains.js';
 import { MailService } from './mail/mail-service.js';
 import { MailBillingService } from './mail/mail-billing.js';
 import { PostgresMailStore } from './mail/store-postgres.js';
@@ -106,7 +107,14 @@ async function main(): Promise<void> {
 
   const authService = new AuthService(
     store,
-    { exposeDevPreviewOtp: isLocalDevelopment },
+    {
+      exposeDevPreviewOtp: isLocalDevelopment,
+      // Temporary: lets the first admins sign up. Set ADMIN_SIGNUP_DOMAINS="" to turn it off.
+      adminSignupDomains: (process.env.ADMIN_SIGNUP_DOMAINS ?? 'zoikodomains.com')
+        .split(',')
+        .map((d) => d.trim().toLowerCase())
+        .filter(Boolean),
+    },
     emailService,
   );
   const pricingService = new PricingService(store);
@@ -184,7 +192,9 @@ async function main(): Promise<void> {
       ownerHandle: e.OPENPROVIDER_MAIL_OWNER_HANDLE || e.OPENPROVIDER_DEFAULT_HANDLE || '',
       mailHost: mailHostOpts.mailHost,
       mxHost: e.OPENPROVIDER_MAIL_MX_HOST || 'mail.op-email.eu',
-      spf: e.OPENPROVIDER_MAIL_SPF || 'v=spf1 include:spf.op-email.eu ~all',
+      // Openprovider's documented record: "mx" covers their mail servers once MX points to them.
+      // (spf.op-email.eu has no SPF record, so including it made SPF fail.)
+      spf: e.OPENPROVIDER_MAIL_SPF && !/spf\.op-email\.eu/i.test(e.OPENPROVIDER_MAIL_SPF) ? e.OPENPROVIDER_MAIL_SPF : 'v=spf1 mx a -all',
     });
   } else if (config.NODE_ENV !== 'production' && process.env.GREENMAIL_API_URL) {
     // Local only: mirror mailboxes/passwords to the GreenMail test server so webmail sign-in works.
@@ -203,6 +213,7 @@ async function main(): Promise<void> {
     remove: (actor, domainId, recordId) => domainDnsService.deleteDnsRecord(actor, domainId, recordId),
   });
   const mailService = new MailService(mailStore, store, mailHost, mailDns);
+  const externalMailDomains = new ExternalMailDomains(mailStore, store, mailService);
   // One-click webmail ("Open webmail"): mailbox passwords saved encrypted under MAILBOX_VAULT_KEY.
   const vaultKey = process.env.MAILBOX_VAULT_KEY ?? '';
   const mailboxVault = vaultKey.length >= 32 ? new MailboxVault(mailStore, vaultKey) : undefined;
@@ -249,6 +260,7 @@ async function main(): Promise<void> {
     monitoringService,
     mailService,
     mailBilling,
+    externalMailDomains,
     // Webmail reads/sends through the reseller's mail servers (local: GreenMail test server).
     webmail: {
       connector: webmailConnector,
@@ -306,6 +318,7 @@ async function main(): Promise<void> {
     jobs.forwarding = forwardingService;
     jobs.invoices = invoiceService;
     jobs.mailBilling = mailBilling;
+    jobs.externalMailDomains = externalMailDomains;
     scheduler = new LifecycleJobScheduler(
       jobs,
       config.JOBS_INTERVAL_SECONDS * 1000,

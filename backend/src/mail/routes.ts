@@ -5,6 +5,8 @@ import {
   CreateMailForwardSchema,
   ApplyMailDnsSchema,
   EnableMailDomainSchema,
+  RequestExternalMailDomainSchema,
+  SetMailVerificationCodeSchema,
   SetMailboxPasswordSchema,
   UpdateMailboxSchema,
   UpsertMailPlanSchema,
@@ -16,16 +18,21 @@ import {
 import { z } from 'zod';
 import type { MailBillingService } from './mail-billing.js';
 import type { MailActor, MailService } from './mail-service.js';
+import type { ExternalMailDomains } from './external-domains.js';
 
 const idSchema = z.string().uuid('Invalid identifier');
 
 export interface MailRouteDeps {
   mail: MailService;
+  /** "Own domains": email on domains registered elsewhere. */
+  externalDomains?: ExternalMailDomains;
   /** Recurring billing; routes are only registered when payments are available. */
   billing?: MailBillingService;
   requireSession(req: FastifyRequest): Promise<AuthUser>;
   requireStepUp(req: FastifyRequest, user: AuthUser): void;
   requireAdmin(req: FastifyRequest): Promise<AuthUser>;
+  /** Admin allowed to manage customers' domains (support work: ownership checks). Defaults to requireAdmin. */
+  requireDomainAdmin?(req: FastifyRequest): Promise<AuthUser>;
   /** Write an admin audit entry (who changed what). */
   audit(admin: AuthUser, action: string, target: string, detail: Record<string, unknown>): Promise<void>;
 }
@@ -33,6 +40,7 @@ export interface MailRouteDeps {
 /** Customer-facing Zoiko Mail API under /v1/mail. Every route is tenant-scoped by the session. */
 export function registerMailRoutes(app: FastifyInstance, deps: MailRouteDeps): void {
   const { mail, billing, requireSession, requireStepUp, requireAdmin, audit } = deps;
+  const requireDomainAdmin = deps.requireDomainAdmin ?? requireAdmin;
 
   if (billing) {
     app.get('/v1/mail/billing', async (req) => {
@@ -119,6 +127,71 @@ export function registerMailRoutes(app: FastifyInstance, deps: MailRouteDeps): v
     const user = await requireSession(req);
     return { overview: await mail.overview(user.tenantId) };
   });
+
+  // Own domains: registered at another registrar. Separate from domains registered with us.
+  const own = deps.externalDomains;
+  if (own) {
+    app.get('/v1/mail/own-domains', async (req) => {
+      const user = await requireSession(req);
+      return { domains: await own.list(user.tenantId) };
+    });
+
+    app.post('/v1/mail/own-domains', async (req, reply) => {
+      const user = await requireSession(req);
+      const body = RequestExternalMailDomainSchema.parse(req.body);
+      return reply.status(201).send({ domain: await own.request(actorOf(user), body.domainName) });
+    });
+
+    app.get<{ Params: { id: string } }>('/v1/mail/own-domains/:id', async (req) => {
+      const user = await requireSession(req);
+      return { domain: await own.get(user.tenantId, idSchema.parse(req.params.id)) };
+    });
+
+    app.post<{ Params: { id: string } }>('/v1/mail/own-domains/:id/check', async (req) => {
+      const user = await requireSession(req);
+      return { domain: await own.check(actorOf(user), idSchema.parse(req.params.id)) };
+    });
+
+    app.delete<{ Params: { id: string } }>('/v1/mail/own-domains/:id', async (req, reply) => {
+      const user = await requireSession(req);
+      requireStepUp(req, user);
+      await own.remove(actorOf(user), idSchema.parse(req.params.id));
+      return reply.status(204).send();
+    });
+
+    // Admin: activation in the Openprovider panel (no API), then mailboxes are turned on.
+    app.get('/v1/admin/mail/own-domains', async (req) => {
+      await requireDomainAdmin(req);
+      return { domains: await own.adminList() };
+    });
+
+    app.put<{ Params: { id: string } }>('/v1/admin/mail/own-domains/:id/activation-code', async (req) => {
+      const admin = await requireDomainAdmin(req);
+      const id = idSchema.parse(req.params.id);
+      const { code } = SetMailVerificationCodeSchema.parse(req.body);
+      const domain = await own.adminSetActivationCode(actorOf(admin), id, code);
+      await audit(admin, 'OWN_DOMAIN_ACTIVATION_CODE_SET', domain.domainName, { claimId: id, customerId: domain.customer?.customerId ?? null });
+      return { domain };
+    });
+
+    app.post<{ Params: { id: string } }>('/v1/admin/mail/own-domains/:id/activate', async (req) => {
+      const admin = await requireDomainAdmin(req);
+      const id = idSchema.parse(req.params.id);
+      const domain = await own.adminActivate({ ...actorOf(admin), email: admin.email }, id);
+      await audit(admin, 'OWN_DOMAIN_ACTIVATED', domain.domainName, { claimId: id, customerId: domain.customer?.customerId ?? null });
+      return { domain };
+    });
+
+    app.post<{ Params: { id: string } }>('/v1/admin/mail/own-domains/:id/close', async (req) => {
+      const admin = await requireDomainAdmin(req);
+      const id = idSchema.parse(req.params.id);
+      const { reason } = z.object({ reason: z.string().trim().max(300).default('') }).parse(req.body ?? {});
+      const before = await own.adminGet(id);
+      await own.adminClose(actorOf(admin), id, reason);
+      await audit(admin, 'OWN_DOMAIN_CLOSED', before.domainName, { claimId: id, customerId: before.customer?.customerId ?? null, reason });
+      return { closed: true };
+    });
+  }
 
   // Domains
   app.post('/v1/mail/domains', async (req, reply) => {

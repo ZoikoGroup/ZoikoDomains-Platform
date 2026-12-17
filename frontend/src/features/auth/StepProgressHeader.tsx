@@ -1,8 +1,8 @@
 'use client';
 
+import { BackButton } from '@/components/ui/PageBackButton';
 import React from 'react';
 import Link from 'next/link';
-import { ArrowLeft } from 'lucide-react';
 
 interface StepProgressHeaderProps {
   label: string;
@@ -26,22 +26,9 @@ export function StepProgressHeader({
       <div className="mb-1.5 flex items-center justify-between text-[12px] leading-[16px]">
         <div className="flex items-center gap-2">
           {onBack ? (
-            <button
-              type="button"
-              onClick={onBack}
-              className="inline-flex items-center gap-1 font-medium text-[#525252] transition-colors duration-150 hover:text-[#171717] cursor-pointer"
-            >
-              <ArrowLeft className="h-3.5 w-3.5" strokeWidth={1.5} />
-              <span>Back</span>
-            </button>
+            <BackButton onClick={onBack} label="Back" text="Back" />
           ) : backLinkHref ? (
-            <Link
-              href={backLinkHref}
-              className="inline-flex items-center gap-1 font-medium text-[#525252] transition-colors duration-150 hover:text-[#171717]"
-            >
-              <ArrowLeft className="h-3.5 w-3.5" strokeWidth={1.5} />
-              <span>{backLinkLabel}</span>
-            </Link>
+            <BackButton href={backLinkHref} label={backLinkLabel} text={backLinkLabel} />
           ) : (
             <span className="font-medium text-[#171717]">{label}</span>
           )}

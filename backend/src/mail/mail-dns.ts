@@ -123,9 +123,15 @@ function spfMechanisms(spf: string): string[] {
 }
 
 /** Add the mechanisms of `wanted` to `existing`, keeping the existing policy (~all / -all). */
+/**
+ * Includes we used to publish that point at names with no SPF record. An include with no
+ * record makes the whole SPF check fail (RFC 7208 permerror), so they are dropped on update.
+ */
+const BROKEN_SPF_INCLUDES = /^[~?+-]?include:(?:spf\.op-email\.eu|_spf\.zoikodomains\.com)\.?$/i;
+
 export function mergeSpf(existing: string, wanted: string): string {
   // "redirect=" is ignored once an "all" is present, so turn it into an include that keeps working.
-  let tokens = unquote(existing).split(/\s+/).filter(Boolean);
+  let tokens = unquote(existing).split(/\s+/).filter((t) => t && !BROKEN_SPF_INCLUDES.test(t));
   const redirect = tokens.find((t) => /^redirect=/i.test(t));
   if (redirect) tokens = [...tokens.filter((t) => t !== redirect), `include:${redirect.slice('redirect='.length)}`];
   const allIdx = tokens.findIndex((t) => /^[~?+-]?all$/i.test(t));
@@ -143,6 +149,7 @@ export function unmergeSpf(existing: string, wanted: string): string | null {
 }
 
 function spfCovers(existing: string, wanted: string): boolean {
+  if (spfMechanisms(existing).some((m) => BROKEN_SPF_INCLUDES.test(m))) return false; // needs cleaning
   const have = new Set(spfMechanisms(existing).map((m) => m.toLowerCase()));
   return spfMechanisms(wanted).every((m) => have.has(m.toLowerCase()));
 }

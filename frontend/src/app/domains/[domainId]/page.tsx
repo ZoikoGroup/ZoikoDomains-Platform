@@ -1,15 +1,16 @@
 'use client';
 
+import { BackButton } from '@/components/ui/PageBackButton';
 import React, { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import type { DomainContactDto } from '@zoiko/shared';
-import { ArrowLeft, ExternalLink, Lock, Shield, ShieldCheck, Unlock } from 'lucide-react';
+import { ShieldCheck } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
 import { Loader } from '@/components/ui/Loader';
 import { Input } from '@/components/ui/Input';
+import { DomainShell } from '@/features/domain/DomainShell';
 import { PortalShell, usePortal } from '@/features/portal/PortalShell';
-import { DomainAddonsPanel } from '@/features/addons/DomainAddonsPanel';
 import { DomainEmailCard } from '@/features/email/DomainEmailCard';
 import { MoveDnsToZoikoModal } from '@/features/dns/MoveDnsToZoiko';
 import { createQuote, updateDomainSettings } from '@/lib/domain-api';
@@ -223,10 +224,7 @@ function DomainDetailContent() {
         <div className="rounded-[10px] border border-[#fecaca] bg-[#fef2f2] px-4 py-3 text-[13.5px] text-[#b91c1c]">
           {loadError ?? 'Domain not found'}
         </div>
-        <Link href="/domains" className="inline-flex items-center gap-1.5 text-[13.5px] font-medium text-[#0a7c78]">
-          <ArrowLeft className="h-4 w-4" />
-          Back to My Domains
-        </Link>
+        <BackButton href="/domains" label="Back to My Domains" text="My Domains" />
       </div>
     );
   }
@@ -240,51 +238,6 @@ function DomainDetailContent() {
 
   return (
     <div className="space-y-5">
-      <div>
-        <Link
-          href="/domains"
-          className="inline-flex items-center gap-1.5 text-[13px] font-medium text-[#525252] hover:text-[#171717]"
-        >
-          <ArrowLeft className="h-3.5 w-3.5" />
-          My Domains
-        </Link>
-
-        <div className="mt-2 flex flex-wrap items-center gap-2.5">
-          <h1 className="text-[24px] font-semibold tracking-[-0.02em] text-[#171717]">
-            {domain.nameULabel}
-          </h1>
-          <a
-            href={`https://${domain.nameALabel}`}
-            target="_blank"
-            rel="noreferrer"
-            aria-label={`Open ${domain.nameULabel}`}
-            className="text-[#737373] hover:text-[#171717]"
-          >
-            <ExternalLink className="h-4 w-4" />
-          </a>
-        </div>
-
-        <div className="mt-2 flex items-center gap-2">
-          <span
-            className={`rounded-full px-2.5 py-0.5 text-[12px] font-medium ${
-              domain.lifecycleState === 'DELETED'
-                ? 'bg-[#fef2f2] text-[#b91c1c]'
-                : 'bg-[#ecfccb] text-[#4d7c0f]'
-            }`}
-          >
-            {domain.lifecycleState}
-          </span>
-          <span
-            title={domain.registrarLock ? 'Domain Locked' : 'Domain Unlocked'}
-            className={`inline-flex h-6 w-6 items-center justify-center rounded-full ${
-              domain.registrarLock ? 'bg-[#ecfccb] text-[#4d7c0f]' : 'bg-[#fef3c7] text-[#b45309]'
-            }`}
-          >
-            {domain.registrarLock ? <Lock className="h-3.5 w-3.5" /> : <Unlock className="h-3.5 w-3.5" />}
-          </span>
-        </div>
-      </div>
-
       <div className="grid gap-6 lg:grid-cols-[340px_1fr]">
         {/* Left column: Expiration ring + Auto-renewal + Lifecycle */}
         <div className="space-y-4">
@@ -328,21 +281,6 @@ function DomainDetailContent() {
               />
             </div>
 
-            <div className="border-t border-[#eeeeee] pt-4 space-y-2.5">
-              <Link
-                href={`/dns-security?domainId=${domain.domainId}`}
-                className="flex w-full items-center justify-center gap-2 rounded-[8px] bg-[#D8EC36] px-4 py-2.5 text-[13.5px] font-semibold text-[#181a15] hover:bg-[#cbe028]"
-              >
-                <Shield className="h-4 w-4" />
-                Manage DNS &amp; Security
-              </Link>
-              <Link
-                href={`/dns-security?domainId=${domain.domainId}&tab=logs`}
-                className="flex w-full items-center justify-center rounded-[8px] border border-[#e5e5e5] bg-white px-4 py-2 text-[13px] font-medium text-[#171717] hover:bg-[#f4f4f5]"
-              >
-                View Activity Logs ({bundle.activityLogs.length})
-              </Link>
-            </div>
           </div>
 
           <div className="rounded-[12px] border border-[#e5e5e5] bg-white p-5 space-y-2.5 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
@@ -399,7 +337,7 @@ function DomainDetailContent() {
             <div className="flex items-center justify-between">
               <h2 className="text-[15.5px] font-semibold text-[#171717]">DNS / Nameservers</h2>
               <Link
-                href={`/dns-security?domainId=${domain.domainId}&tab=nameservers`}
+                href={`/domains/${domain.domainId}/nameservers`}
                 className="text-[13.5px] font-medium text-[#4d7c0f] hover:underline"
               >
                 Edit
@@ -560,7 +498,7 @@ function DomainDetailContent() {
                   {domain.dnssecEnabled ? 'Enabled' : 'Not enabled'}
                 </span>
                 <Link
-                  href={`/dns-security?domainId=${domain.domainId}&tab=dnssec`}
+                  href={`/domains/${domain.domainId}/dnssec`}
                   className="text-[13.5px] font-medium text-[#4d7c0f] hover:underline"
                 >
                   Configure
@@ -651,21 +589,17 @@ function DomainDetailContent() {
         </div>
       </div>
 
-      {bundle && (
-        <DomainAddonsPanel
-          domainName={domain.nameALabel}
-          addons={bundle.addons ?? []}
-          displayCurrency={user.defaultCurrency ?? 'USD'}
-        />
-      )}
     </div>
   );
 }
 
 export default function DomainDetailPage() {
+  const { domainId } = useParams<{ domainId: string }>();
   return (
     <PortalShell>
-      <DomainDetailContent />
+      <DomainShell domainId={domainId} active="overview">
+        <DomainDetailContent />
+      </DomainShell>
     </PortalShell>
   );
 }

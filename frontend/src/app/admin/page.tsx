@@ -21,6 +21,8 @@ import { Input } from '@/components/ui/Input';
 import { PortalShell, usePortal } from '@/features/portal/PortalShell';
 import { adminCanOpenTab } from '@/lib/admin-permissions';
 
+const OwnDomainsPanel = dynamic(() => import('@/features/admin/OwnDomainsPanel').then((m) => m.OwnDomainsPanel), { ssr: false });
+
 const AddonCommissionSection = dynamic(() => import('@/features/admin/AddonCommissionSection').then((m) => m.AddonCommissionSection), { ssr: false });
 const IntroOffersPanel = dynamic(() => import('@/features/admin/IntroOffersPanel').then((m) => m.IntroOffersPanel), { ssr: false });
 const MailPlansPanel = dynamic(() => import('@/features/admin/MailPlansPanel').then((m) => m.MailPlansPanel), { ssr: false });
@@ -59,7 +61,7 @@ import {
 } from '@/lib/admin-api';
 import type { ManagedDomainDto } from '@/lib/domain-api';
 
-type AdminTab = 'pricing' | 'coupons' | 'intro' | 'mail-plans' | 'tickets' | 'abuse' | 'ticker' | 'reports' | 'overview' | 'orders' | 'fraud' | 'jobs' | 'registrar' | 'icann' | 'reconciliation' | 'directory' | 'customer-lookup' | 'audit' | 'monitoring' | 'transfers' | 'admins';
+type AdminTab = 'pricing' | 'coupons' | 'intro' | 'mail-plans' | 'mail-domains' | 'tickets' | 'abuse' | 'ticker' | 'reports' | 'overview' | 'orders' | 'fraud' | 'jobs' | 'registrar' | 'icann' | 'reconciliation' | 'directory' | 'customer-lookup' | 'audit' | 'monitoring' | 'transfers' | 'admins';
 
 function previewRetailMinor(
   wholesaleMinor: number,
@@ -518,6 +520,7 @@ function AdminConsoleContent() {
     { id: 'coupons', label: 'Coupons' },
     { id: 'intro', label: 'Intro Offers' },
     { id: 'mail-plans', label: 'Email Plans' },
+    { id: 'mail-domains', label: 'Own Email Domains' },
     { id: 'tickets', label: 'Support Tickets' },
     { id: 'abuse', label: 'Abuse Reports' },
     { id: 'ticker', label: 'Site Ticker' },
@@ -1600,6 +1603,7 @@ function AdminConsoleContent() {
 
       {tab === 'intro' && <IntroOffersPanel onNotice={setNotice} onError={setError} />}
       {tab === 'mail-plans' && <MailPlansPanel onNotice={setNotice} onError={setError} />}
+      {tab === 'mail-domains' && <OwnDomainsPanel onNotice={setNotice} onError={setError} />}
       {tab === 'tickets' && <SupportTicketsPanel onNotice={setNotice} onError={setError} refreshTrigger={refreshNonce} />}
       {tab === 'abuse' && <AbuseReportsPanel onNotice={setNotice} onError={setError} refreshTrigger={refreshNonce} />}
       {tab === 'transfers' && <TransfersPanel onNotice={setNotice} onError={setError} refreshTrigger={refreshNonce} />}
