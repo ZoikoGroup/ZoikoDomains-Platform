@@ -1,19 +1,10 @@
 'use client';
 
+import { BackButton } from '@/components/ui/PageBackButton';
 import React, { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
-import {
-  ArrowLeft,
-  CheckCircle2,
-  Clock,
-  Download,
-  ExternalLink,
-  FileText,
-  Globe,
-  ShieldCheck,
-  XCircle,
-} from 'lucide-react';
+import { CheckCircle2, Clock, Download, ExternalLink, FileText, Globe, ShieldCheck, XCircle } from 'lucide-react';
 import { formatMoneyMinor, type OrderDto } from '@zoiko/shared';
 import { Button } from '@/components/ui/Button';
 import { Loader } from '@/components/ui/Loader';
@@ -610,13 +601,7 @@ function OrderDetailContent() {
 
       {/* Top Breadcrumb & Actions */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <Link
-          href="/billing/orders"
-          className="inline-flex items-center gap-1.5 text-[13px] font-medium text-[#525252] hover:text-[#171717]"
-        >
-          <ArrowLeft className="h-3.5 w-3.5" strokeWidth={1.75} />
-          Back to Billing &amp; orders
-        </Link>
+        <BackButton href="/billing/orders" label="Back to billing and orders" text="Billing & orders" />
 
         <div className="flex flex-wrap items-center gap-2.5">
           {operation?.nextAction === 'RECONCILE' && (

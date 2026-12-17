@@ -25,7 +25,7 @@ import { ProblemError } from '../services/errors.js';
 import { usesZoikoDns } from '../domain/nameservers.js';
 import type { Store } from '../store/types.js';
 import { MailHostError, type MailHostAdapter } from './host.js';
-import { MailDnsConflictError, type MailDnsLinker } from './mail-dns.js';
+import { MailDnsConflictError, systemResolver, type MailDnsLinker, type MailDnsResolver } from './mail-dns.js';
 import {
   MailUniqueViolation,
   type MailboxRecord,
@@ -60,6 +60,8 @@ export class MailService {
     private readonly store: Store,
     private readonly host: MailHostAdapter,
     private readonly dns?: MailDnsLinker,
+    /** Public DNS, for the ownership TXT record of domains registered elsewhere. */
+    private readonly resolver: MailDnsResolver = systemResolver,
   ) {}
 
   get mailHost(): string {
@@ -281,11 +283,11 @@ export class MailService {
 
   /** "Find existing mailboxes" for a domain that already has email in this account. */
   async importForDomain(actor: MailActor, mailDomainId: string): Promise<{ imported: string[] }> {
-    return this.importExistingMailboxes(actor, await this.requireDomain(actor.tenantId, mailDomainId));
+    return this.importExistingMailboxes(actor, await this.requireVerifiedDomain(actor.tenantId, mailDomainId));
   }
 
   async dnsRecords(tenantId: string, mailDomainId: string): Promise<MailDnsRecordDto[]> {
-    const d = await this.requireDomain(tenantId, mailDomainId);
+    const d = await this.requireVerifiedDomain(tenantId, mailDomainId);
     return this.host.dnsRecords(d.domainName, d.providerRef ?? '');
   }
 
@@ -315,7 +317,7 @@ export class MailService {
 
   /** Write the email DNS records into the domain's Zoiko DNS zone. */
   async applyDns(actor: MailActor, mailDomainId: string, opts: { replaceMx: boolean }): Promise<MailDnsApplyResult> {
-    let d = await this.syncDnsMode(await this.requireDomain(actor.tenantId, mailDomainId));
+    let d = await this.syncDnsMode(await this.requireVerifiedDomain(actor.tenantId, mailDomainId));
     const dto = async () => domainDto((await this.requireDomain(actor.tenantId, mailDomainId)), await this.mail.listMailboxes(actor.tenantId));
     if (!this.dns || !d.domainId) return { domain: await dto(), dns: 'NOT_CONFIGURED', otherMx: [] };
     if (d.dnsMode === 'EXTERNAL') return { domain: await dto(), dns: 'EXTERNAL', otherMx: [] };
@@ -334,7 +336,7 @@ export class MailService {
 
   /** Zone + public DNS status. Zoiko-DNS domains get missing records (e.g. a late DKIM key) filled in. */
   async checkDns(actor: MailActor, mailDomainId: string): Promise<MailDnsCheckDto & { dnsMode: MailDomainDto['dnsMode'] }> {
-    let d = await this.syncDnsMode(await this.requireDomain(actor.tenantId, mailDomainId));
+    let d = await this.syncDnsMode(await this.requireVerifiedDomain(actor.tenantId, mailDomainId));
     if (!this.dns) throw new ProblemError(503, 'MAIL_DNS_UNAVAILABLE', 'DNS checks are not available');
     const desired = await this.desiredDns(d);
     const zoneId = d.dnsMode === 'MANAGED' ? d.domainId : null;
@@ -374,6 +376,109 @@ export class MailService {
     await this.event(actor, 'DOMAIN_REMOVED', d.domainName, {});
   }
 
+  // ---------------------------------------------------- domains registered elsewhere
+  //
+  // Ownership is proved first with the account's own Zoiko TXT record (ExternalMailDomains). After
+  // that, the provider (Openprovider) still wants its own TXT check, which has no API: our team
+  // adds the domain in the Openprovider control panel, saves the code here, and presses Verify
+  // there. Until then the domain stays PENDING_VERIFICATION and nothing can be ordered or billed.
+
+  /** Email record for a domain whose ownership this account has proved. Taken anywhere: MAIL_DOMAIN_TAKEN. */
+  async createExternalMailDomain(actor: MailActor, domainName: string): Promise<MailDomainRecord> {
+    const existing = await this.mail.findMailDomainByName(domainName);
+    if (existing) {
+      if (existing.tenantId === actor.tenantId) return existing;
+      throw new ProblemError(409, 'MAIL_DOMAIN_TAKEN', 'Email for this domain is already set up in another account.');
+    }
+    try {
+      const created = await this.mail.createMailDomain({
+        tenantId: actor.tenantId,
+        domainId: null,
+        domainName,
+        dnsMode: 'EXTERNAL',
+        status: 'PENDING_VERIFICATION',
+        providerRef: null,
+      });
+      await this.event(actor, 'EXTERNAL_DOMAIN_ADDED', domainName, {});
+      return created;
+    } catch (err) {
+      if (err instanceof MailUniqueViolation) {
+        throw new ProblemError(409, 'MAIL_DOMAIN_TAKEN', 'Email for this domain is already set up in another account.');
+      }
+      throw err;
+    }
+  }
+
+  /** Any account's mail domain (admin and background jobs). */
+  async findMailDomain(mailDomainId: string): Promise<MailDomainRecord | null> {
+    return (await this.mail.listAllMailDomains()).find((x) => x.mailDomainId === mailDomainId) ?? null;
+  }
+
+  async mailboxCount(tenantId: string, mailDomainId: string): Promise<number> {
+    return (await this.mail.listMailboxes(tenantId)).filter((m) => m.mailDomainId === mailDomainId).length;
+  }
+
+  /** Is the provider's ownership TXT record (with the saved code) live? null: no code saved yet. */
+  async providerTxtFound(d: MailDomainRecord): Promise<boolean | null> {
+    if (!d.verificationCode) return null;
+    try {
+      const txt = await this.resolver.resolveTxt(verificationHost(d.domainName), d.domainName);
+      const want = d.verificationCode.trim();
+      return txt.some((parts) => parts.join('').trim().replace(/^"|"$/g, '') === want);
+    } catch {
+      return false; // not published yet (or not visible): never treat a lookup error as found
+    }
+  }
+
+  private async requirePendingExternal(mailDomainId: string): Promise<MailDomainRecord> {
+    const d = await this.findMailDomain(mailDomainId);
+    if (!d || d.domainId !== null) throw new ProblemError(404, 'MAIL_DOMAIN_NOT_FOUND', 'Email domain not found');
+    if (d.status !== 'PENDING_VERIFICATION') {
+      throw new ProblemError(409, 'MAIL_DOMAIN_ALREADY_VERIFIED', `${d.domainName} is already activated.`);
+    }
+    return d;
+  }
+
+  /** Admin: save the code the Openprovider panel showed when the domain was added there. */
+  async adminSetVerificationCode(admin: MailActor, mailDomainId: string, code: string): Promise<MailDomainRecord> {
+    const d = await this.requirePendingExternal(mailDomainId);
+    const updated = await this.mail.updateMailDomain(d.tenantId, d.mailDomainId, { verificationCode: code });
+    await this.event({ ...admin, tenantId: d.tenantId }, 'EXTERNAL_DOMAIN_CODE_SET', d.domainName, {});
+    return updated ?? d;
+  }
+
+  /**
+   * Admin: the domain was verified in the Openprovider panel. Requires the provider's TXT record
+   * to be live (the panel's check needs it too), then links the domain at the provider.
+   */
+  async adminMarkVerified(admin: MailActor & { email: string }, mailDomainId: string): Promise<MailDomainRecord> {
+    const d = await this.requirePendingExternal(mailDomainId);
+    if (!d.verificationCode) {
+      throw new ProblemError(409, 'MAIL_VERIFICATION_CODE_MISSING', 'Save the code from the Openprovider panel first.');
+    }
+    if (!(await this.providerTxtFound(d))) {
+      throw new ProblemError(
+        409,
+        'MAIL_VERIFICATION_TXT_MISSING',
+        `The TXT record ${verificationHost(d.domainName)} with this code is not visible in public DNS yet. Ask the customer to add it, wait a few minutes, then try again.`,
+      );
+    }
+    const { providerRef } = await this.callHost(() => this.host.enableDomain(d.domainName));
+    await this.mail.updateMailDomain(d.tenantId, d.mailDomainId, {
+      status: 'PENDING_DNS',
+      providerRef,
+      verifiedAt: new Date().toISOString(),
+      verifiedBy: admin.email,
+    });
+    const actor = { ...admin, tenantId: d.tenantId };
+    await this.event(actor, 'EXTERNAL_DOMAIN_VERIFIED', d.domainName, {});
+    const fresh = await this.requireDomain(d.tenantId, d.mailDomainId);
+    await this.importExistingMailboxes(actor, fresh).catch((err: unknown) => {
+      console.warn(`[mail] importing existing mailboxes for ${d.domainName} failed: ${String(err)}`);
+    });
+    return fresh;
+  }
+
   // ---------------------------------------------------------------- mailboxes
 
   async listMailboxes(tenantId: string): Promise<MailboxDto[]> {
@@ -391,7 +496,7 @@ export class MailService {
   }
 
   async createMailbox(actor: MailActor, input: CreateMailboxInput): Promise<MailboxDto> {
-    const d = await this.requireDomain(actor.tenantId, input.mailDomainId);
+    const d = await this.requireVerifiedDomain(actor.tenantId, input.mailDomainId);
     if (d.status === 'SUSPENDED') throw new ProblemError(409, 'MAIL_DOMAIN_SUSPENDED', 'Email on this domain is suspended.');
     const { plan } = await this.requireSeat(actor.tenantId);
     const address = `${input.localPart}@${d.domainName}`;
@@ -676,7 +781,7 @@ export class MailService {
     if (this.host.supportsForwarding === false) {
       throw new ProblemError(422, 'MAIL_FORWARDING_UNAVAILABLE', 'Forwarding to outside addresses is not available. Add an alias to a mailbox instead.');
     }
-    const d = await this.requireDomain(actor.tenantId, input.mailDomainId);
+    const d = await this.requireVerifiedDomain(actor.tenantId, input.mailDomainId);
     const source = `${input.localPart}@${d.domainName}`;
     const targets = [...new Set(input.targets)];
     if (targets.includes(source)) {
@@ -714,6 +819,19 @@ export class MailService {
   private async requireDomain(tenantId: string, mailDomainId: string): Promise<MailDomainRecord> {
     const d = await this.mail.getMailDomain(tenantId, mailDomainId);
     if (!d) throw new ProblemError(404, 'MAIL_DOMAIN_NOT_FOUND', 'Email domain not found');
+    return d;
+  }
+
+  /** A domain the provider knows about: not one still waiting for its ownership check. */
+  private async requireVerifiedDomain(tenantId: string, mailDomainId: string): Promise<MailDomainRecord> {
+    const d = await this.requireDomain(tenantId, mailDomainId);
+    if (d.status === 'PENDING_VERIFICATION') {
+      throw new ProblemError(
+        409,
+        'MAIL_DOMAIN_NOT_VERIFIED',
+        `We have not verified that you own ${d.domainName} yet. Add the TXT record shown for it; mailboxes can be created once it is verified.`,
+      );
+    }
     return d;
   }
 
@@ -852,7 +970,15 @@ function domainDto(d: MailDomainRecord, boxes: MailboxRecord[]): MailDomainDto {
     status: d.status,
     mailboxCount: boxes.filter((m) => m.mailDomainId === d.mailDomainId).length,
     createdAt: d.createdAt,
+    registeredElsewhere: d.domainId === null,
+    verification:
+      d.status === 'PENDING_VERIFICATION' ? { host: verificationHost(d.domainName), value: d.verificationCode ?? null } : null,
   };
+}
+
+/** Where the owner publishes the provider's ownership code. */
+export function verificationHost(domainName: string): string {
+  return `_openprovider-domain-verification.${domainName}`;
 }
 
 function mailboxDto(m: MailboxRecord, plan: MailPlanRecord | null, aliases: Array<{ aliasId: string; address: string }>): MailboxDto {

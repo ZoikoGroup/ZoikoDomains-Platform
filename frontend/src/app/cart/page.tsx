@@ -1,19 +1,11 @@
 'use client';
 
+import { BackButton } from '@/components/ui/PageBackButton';
 import { Select } from '@/components/ui/ListSelect';
 import React, { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import {
-  AlertCircle,
-  ArrowLeft,
-  ArrowRight,
-  Lock,
-  ShieldCheck,
-  ShoppingCart,
-  Tag,
-  Trash2,
-} from 'lucide-react';
+import { AlertCircle, ArrowRight, Lock, ShieldCheck, ShoppingCart, Tag, Trash2 } from 'lucide-react';
 import {
   findTldPolicy,
   formatDisplayMoneyMinor,
@@ -189,14 +181,8 @@ function CartContent() {
     <div className="mx-auto max-w-[1040px] space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-3 border-b border-[#e5e5e5] pb-4">
         <div>
-          <Link
-            href="/domains/search"
-            className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[#525252] hover:text-[#171717]"
-          >
-            <ArrowLeft className="h-3.5 w-3.5" strokeWidth={1.75} />
-            Continue selecting domains
-          </Link>
-          <h1 className="mt-1.5 text-[28px] font-semibold tracking-[-0.02em] text-[#171717]">
+          <h1 className="flex items-center gap-2 text-[28px] font-semibold tracking-[-0.02em] text-[#171717]">
+            <BackButton href="/domains/search" label="Continue selecting domains" />
             Your Cart
           </h1>
           <p className="mt-0.5 text-[13.5px] text-[#525252]">

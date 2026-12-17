@@ -1,9 +1,10 @@
 'use client';
 
+import { BackButton } from '@/components/ui/PageBackButton';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
-import { ArrowLeft, Check, ShieldCheck } from 'lucide-react';
+import { Check, ShieldCheck } from 'lucide-react';
 import {
   formatDisplayMoneyMinor,
   formatMoneyMinor,
@@ -233,13 +234,7 @@ function CheckoutContent() {
         >
           {loadError ?? 'Quote unavailable'}
         </div>
-        <Link
-          href="/domains/search"
-          className="inline-flex items-center gap-1.5 text-[13px] font-medium text-[#4d7c0f] hover:underline"
-        >
-          <ArrowLeft className="h-4 w-4" strokeWidth={1.75} />
-          Back to domain search
-        </Link>
+        <BackButton href="/domains/search" label="Back to domain search" text="Back to domain search" />
       </div>
     );
   }
@@ -255,14 +250,8 @@ function CheckoutContent() {
       <PurchaseStepper currentStep={3} />
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#e5e5e5] pb-4">
         <div>
-          <Link
-            href="/domains/search"
-            className="inline-flex items-center gap-1 text-[12.5px] font-medium text-[#525252] hover:text-[#171717]"
-          >
-            <ArrowLeft className="h-3.5 w-3.5" strokeWidth={1.75} />
-            Back to domain search
-          </Link>
-          <h1 className="mt-1.5 text-[22px] font-semibold tracking-[-0.015em] text-[#171717]">
+          <h1 className="flex items-center gap-2 text-[22px] font-semibold tracking-[-0.015em] text-[#171717]">
+            <BackButton href="/domains/search" label="Back to domain search" />
             Review &amp; checkout
           </h1>
           <p className="mt-0.5 text-[13px] text-[#525252]">

@@ -319,7 +319,7 @@ function ConnectionsContent() {
                     </div>
                   </div>
                   <Link
-                    href={`/dns-security?domainId=${d.domainId}`}
+                    href={`/domains/${d.domainId}/dns`}
                     className="inline-flex items-center gap-1 rounded-[8px] border border-[#e5e5e5] bg-white px-3 py-1.5 text-[12px] font-medium text-[#171717] hover:border-[#65a30d] hover:text-[#4d7c0f]"
                   >
                     <span>Configure DNS</span>

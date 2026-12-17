@@ -90,6 +90,8 @@ export class LifecycleJobs {
   invoices?: InvoiceService;
   /** Set after construction: Zoiko Mail renewals and the failed-payment sequence. */
   mailBilling?: MailBillingService;
+  /** Set after construction: ownership checks for email on domains registered elsewhere. */
+  externalMailDomains?: { runChecks(): Promise<unknown> };
 
   async runOnce(): Promise<JobRunSummary> {
     const summary: JobRunSummary = {
@@ -131,6 +133,9 @@ export class LifecycleJobs {
       const r = await this.mailBilling.runBilling();
       summary.mailRenewed = r.renewed;
       summary.mailRenewalsFailed = r.failed;
+    });
+    await step('own-domains', async () => {
+      await this.externalMailDomains?.runChecks();
     });
     await step('invoices', async () => {
       if (this.invoices) summary.invoicesIssued = await this.invoices.issueDue();

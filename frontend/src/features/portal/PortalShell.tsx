@@ -628,11 +628,9 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
           icon: <Shield className="h-[17px] w-[17px]" strokeWidth={1.75} />,
           matchPrefix: true,
           children: [
-            { href: '/dns-security', label: 'DNS Management' },
-            { href: '/dns-security?tab=templates', label: 'One-click Setup' },
-            { href: '/dns-security?tab=nameservers', label: 'Nameservers' },
-            { href: '/dns-security?tab=security', label: 'Domain Security' },
-            { href: '/dns-security?tab=history', label: 'Change History' },
+            { href: '/dns-security', label: 'DNS Records' },
+            { href: '/dns-security?section=nameservers', label: 'Nameservers' },
+            { href: '/dns-security?section=dnssec', label: 'DNSSEC' },
           ],
         },
         {
@@ -655,9 +653,8 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
           matchPrefix: true,
           children: [
             { href: '/email', label: 'Overview' },
-            { href: '/email?tab=users', label: 'Email Users' },
-            { href: '/email?tab=forwards', label: 'Forwards' },
-            { href: '/email?tab=domains', label: 'Domains & DNS' },
+            { href: '/email?tab=domains', label: 'Email Domains' },
+            { href: '/email?tab=users', label: 'All Mailboxes' },
             { href: '/email?tab=billing', label: 'Plan & Billing' },
             // Locally /webmail; in production mail.zoikodomains.com.
             { href: process.env.NEXT_PUBLIC_WEBMAIL_URL || 'https://mail.zoikodomains.com', label: 'Open Webmail' },
@@ -855,9 +852,31 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
     );
   }
 
+  // A domain's pages live under /domains/<id>/..., but each tab belongs to a different area of
+  // the menu: DNS pages light up "DNS & Security", the Email tab "Email", the rest "Domains".
+  const domainTab = /^\/domains\/(?!search(?:\/|$))[^/]+(?:\/([^/]+))?/.exec(pathname)?.[1] ?? null;
+  const domainId = /^\/domains\/(?!search(?:\/|$))([^/]+)/.exec(pathname)?.[1] ?? null;
+  const onDomainPage = domainId !== null;
+  const DNS_TABS = ['dns', 'nameservers', 'dnssec', 'history'];
+  const domainArea = !onDomainPage
+    ? null
+    : domainTab && DNS_TABS.includes(domainTab)
+      ? '/dns-security'
+      : domainTab === 'email'
+        ? '/email'
+        : '/domains';
+  /** Menu sub-item that matches the open domain tab (e.g. "Nameservers"). */
+  const DOMAIN_CHILD: Record<string, string> = {
+    '/dns-security': 'dns',
+    '/dns-security?section=nameservers': 'nameservers',
+    '/dns-security?section=dnssec': 'dnssec',
+    '/email?tab=domains': 'email',
+  };
+
   function isNavActive(href: string, matchPrefix = false) {
     const [cleanHref, query = ''] = href.split('#')[0]!.split('?');
     const base = cleanHref ?? href;
+    if (domainArea) return base === domainArea;
     if (base === '/admin' && query) {
       return (
         pathname === '/admin' &&
@@ -983,13 +1002,20 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
                                 {item.children!.map((child) => {
                                   const [childBasePath, childQuery = ''] = child.href.split('#')[0]!.split('?');
                                   const childBase = childBasePath ?? child.href;
-                                  const childActive = childQuery
-                                    ? pathname === childBase && currentSearch === `?${childQuery}`
-                                    : pathname === childBase && !currentSearch && !child.href.includes('#');
+                                  const childActive = domainArea
+                                    ? DOMAIN_CHILD[child.href] !== undefined && DOMAIN_CHILD[child.href] === domainTab
+                                    : childQuery
+                                      ? pathname === childBase && currentSearch === `?${childQuery}`
+                                      : pathname === childBase && !currentSearch && !child.href.includes('#');
                                   return (
                                     <Link
                                       key={child.href}
-                                      href={child.href}
+                                      href={
+                                        // Inside a domain, DNS menu items open that domain's page directly.
+                                        domainId && child.href.startsWith('/dns-security') && DOMAIN_CHILD[child.href]
+                                          ? `/domains/${domainId}${DOMAIN_CHILD[child.href] === 'dns' ? '/dns' : `/${DOMAIN_CHILD[child.href]}`}`
+                                          : child.href
+                                      }
                                       onClick={() => {
                                         setMobileMenuOpen(false);
                                         setCurrentSearch(childQuery ? `?${childQuery}` : '');

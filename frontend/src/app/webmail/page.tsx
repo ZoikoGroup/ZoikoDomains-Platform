@@ -2,44 +2,7 @@
 
 import { Select } from '@/components/ui/ListSelect';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  Archive,
-  Ban,
-  ShieldCheck,
-  ArrowLeft,
-  Check,
-  ChevronDown,
-  ChevronLeft,
-  ChevronRight,
-  ChevronUp,
-  Eye,
-  EyeOff,
-  File as FileIcon,
-  FileText,
-  Folder,
-  FolderPlus,
-  Forward,
-  Inbox,
-  Keyboard,
-  ListFilter,
-  Loader2,
-  Mail,
-  MailOpen,
-  MoreVertical,
-  PanelRight,
-  Paperclip,
-  PenSquare,
-  RefreshCw,
-  Reply,
-  ReplyAll,
-  Send,
-  Settings,
-  ShieldAlert,
-  Star,
-  Trash2,
-  X,
-  CalendarDays,
-} from 'lucide-react';
+import { Archive, Ban, ShieldCheck, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Eye, EyeOff, File as FileIcon, FileText, Folder, FolderPlus, Forward, Inbox, Keyboard, ListFilter, Loader2, Mail, MailOpen, MoreVertical, PanelRight, Paperclip, PenSquare, RefreshCw, Reply, ReplyAll, Send, Settings, ShieldAlert, Star, Trash2, X, CalendarDays } from 'lucide-react';
 import { BrandMark } from '@/components/ui/BrandMark';
 import { loadSignature, saveSignature, useWebmailPrefs, WEBMAIL_THEME_CSS, type Signature } from '@/features/webmail/prefs';
 import { SignatureEditor } from '@/features/webmail/ComposeParts';
@@ -1004,7 +967,7 @@ function Mailbox({
         <div className="mx-auto w-full max-w-[880px] px-5 py-4">
           <div className="flex flex-wrap items-center gap-2 border-b border-[var(--wm-line)] pb-3">
             <button type="button" onClick={closeReader} className={`${btn} ${prefs.readingPane ? 'lg:hidden' : ''}`}>
-              <ArrowLeft className="h-4 w-4" /> Back
+              <ChevronLeft className="h-4 w-4" /> Back
             </button>
             <button type="button" onClick={() => reply(false)} className={btn}>
               <Reply className="h-4 w-4" /> Reply

@@ -600,6 +600,43 @@ export async function saveMailPlanAdmin(
 }
 
 // ---------------------------------------------------------------------------
+// Zoiko Mail: own domains (registered at other registrars)
+// ---------------------------------------------------------------------------
+
+type AdminOwnDomain = import('@zoiko/shared').AdminExternalDomainDto;
+
+export async function fetchOwnDomainsAdmin(): Promise<AdminOwnDomain[]> {
+  const data = await adminFetch<{ domains: AdminOwnDomain[] }>('/admin/mail/own-domains', {}, 'Unable to load own domains');
+  return data.domains;
+}
+
+export async function setOwnDomainActivationCodeAdmin(id: string, code: string): Promise<AdminOwnDomain> {
+  const data = await adminFetch<{ domain: AdminOwnDomain }>(
+    `/admin/mail/own-domains/${encodeURIComponent(id)}/activation-code`,
+    { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code }) },
+    'Unable to save the code',
+  );
+  return data.domain;
+}
+
+export async function activateOwnDomainAdmin(id: string): Promise<AdminOwnDomain> {
+  const data = await adminFetch<{ domain: AdminOwnDomain }>(
+    `/admin/mail/own-domains/${encodeURIComponent(id)}/activate`,
+    { method: 'POST' },
+    'Unable to activate email for this domain',
+  );
+  return data.domain;
+}
+
+export async function closeOwnDomainAdmin(id: string, reason: string): Promise<void> {
+  await adminFetch<{ closed: boolean }>(
+    `/admin/mail/own-domains/${encodeURIComponent(id)}/close`,
+    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reason }) },
+    'Unable to close this request',
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Customer Support Tickets
 // ---------------------------------------------------------------------------
 

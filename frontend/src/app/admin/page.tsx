@@ -21,6 +21,7 @@ import { PortalShell, usePortal } from '@/features/portal/PortalShell';
 import { AddonCommissionSection } from '@/features/admin/AddonCommissionSection';
 import { IntroOffersPanel } from '@/features/admin/IntroOffersPanel';
 import { MailPlansPanel } from '@/features/admin/MailPlansPanel';
+import { OwnDomainsPanel } from '@/features/admin/OwnDomainsPanel';
 import { AbuseReportsPanel } from '@/features/admin/AbuseReportsPanel';
 import { MonitoringPanel } from '@/features/admin/MonitoringPanel';
 import { AdminRolesPanel } from '@/features/admin/AdminRolesPanel';
@@ -53,7 +54,7 @@ import {
 } from '@/lib/admin-api';
 import type { ManagedDomainDto } from '@/lib/domain-api';
 
-type AdminTab = 'pricing' | 'coupons' | 'intro' | 'mail-plans' | 'tickets' | 'abuse' | 'ticker' | 'reports' | 'overview' | 'orders' | 'reconciliation' | 'directory' | 'customer-lookup' | 'audit' | 'monitoring' | 'transfers' | 'admins';
+type AdminTab = 'pricing' | 'coupons' | 'intro' | 'mail-plans' | 'mail-domains' | 'tickets' | 'abuse' | 'ticker' | 'reports' | 'overview' | 'orders' | 'reconciliation' | 'directory' | 'customer-lookup' | 'audit' | 'monitoring' | 'transfers' | 'admins';
 
 function previewRetailMinor(
   wholesaleMinor: number,
@@ -450,6 +451,7 @@ function AdminConsoleContent() {
     { id: 'coupons', label: 'Coupons' },
     { id: 'intro', label: 'Intro Offers' },
     { id: 'mail-plans', label: 'Email Plans' },
+    { id: 'mail-domains', label: 'Own Email Domains' },
     { id: 'tickets', label: 'Support Tickets' },
     { id: 'abuse', label: 'Abuse Reports' },
     { id: 'ticker', label: 'Site Ticker' },
@@ -1475,6 +1477,7 @@ function AdminConsoleContent() {
 
       {tab === 'intro' && <IntroOffersPanel onNotice={setNotice} onError={setError} />}
       {tab === 'mail-plans' && <MailPlansPanel onNotice={setNotice} onError={setError} />}
+      {tab === 'mail-domains' && <OwnDomainsPanel onNotice={setNotice} onError={setError} />}
       {tab === 'tickets' && <SupportTicketsPanel onNotice={setNotice} onError={setError} refreshTrigger={refreshNonce} />}
       {tab === 'abuse' && <AbuseReportsPanel onNotice={setNotice} onError={setError} refreshTrigger={refreshNonce} />}
       {tab === 'transfers' && <TransfersPanel onNotice={setNotice} onError={setError} refreshTrigger={refreshNonce} />}

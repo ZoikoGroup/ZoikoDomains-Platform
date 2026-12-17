@@ -7,30 +7,31 @@ import type { MailBillingDto, MailboxDto, MailOverviewDto } from '@zoiko/shared'
 import { Plus } from 'lucide-react';
 import { Loader } from '@/components/ui/Loader';
 import {
-  AddDomainSection,
   BillingBanner,
   DomainExpiryBanner,
   BillingSection,
-  DomainsSection,
-  ForwardsSection,
   OverviewSection,
   UsersSection,
   type Feedback,
 } from '@/features/email/EmailSections';
+import { EmailDomainsSection } from '@/features/email/OwnDomains';
 import { useStepUp } from '@/features/email/useStepUp';
 import { PortalShell, usePortal } from '@/features/portal/PortalShell';
 import { mailApi } from '@/lib/mail-api';
 
-type Tab = 'overview' | 'users' | 'forwards' | 'domains' | 'billing';
+type Tab = 'overview' | 'domains' | 'users' | 'billing';
 const TABS: Array<{ id: Tab; label: string }> = [
   { id: 'overview', label: 'Overview' },
-  { id: 'users', label: 'Email users' },
-  { id: 'forwards', label: 'Forwards' },
-  { id: 'domains', label: 'Domains & DNS' },
+  { id: 'domains', label: 'Domains' },
+  { id: 'users', label: 'All mailboxes' },
   { id: 'billing', label: 'Plan & billing' },
 ];
 
+/** Old links: forwards and DNS now live on each domain's page. */
+const OLD_TABS: Record<string, Tab> = { forwards: 'domains', 'own-domains': 'domains' };
+
 function parseTab(v: string | null): Tab {
+  if (v && OLD_TABS[v]) return OLD_TABS[v];
   return TABS.some((t) => t.id === v) ? (v as Tab) : 'overview';
 }
 
@@ -43,7 +44,6 @@ function EmailContent() {
   const [overview, setOverview] = useState<MailOverviewDto | null>(null);
   const [mailboxes, setMailboxes] = useState<MailboxDto[]>([]);
   const [billing, setBilling] = useState<MailBillingDto | null>(null);
-  const [addingDomain, setAddingDomain] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const fb: Feedback = useMemo(
@@ -84,11 +84,7 @@ function EmailContent() {
         </div>
         <button
           type="button"
-          onClick={() => {
-            go('overview');
-            setAddingDomain(true);
-            window.scrollTo({ top: 0, behavior: 'smooth' });
-          }}
+          onClick={() => router.push('/email?tab=domains&add=1', { scroll: false })}
           className="inline-flex h-10 items-center gap-1.5 rounded-[8px] bg-[#D8EC36] px-4 text-[14px] font-semibold text-[#181a15] hover:bg-[#cbe028] cursor-pointer"
         >
           <Plus className="h-4 w-4" strokeWidth={2.25} /> Add email to a domain
@@ -96,7 +92,7 @@ function EmailContent() {
       </div>
 
       <nav className="flex flex-wrap gap-1 border-b border-[#e5e5e5]" aria-label="Email sections">
-        {TABS.filter((t) => t.id !== 'forwards' || overview?.forwardingAvailable !== false).map((t) => (
+        {TABS.map((t) => (
           <button
             key={t.id}
             type="button"
@@ -121,30 +117,11 @@ function EmailContent() {
         <>
           {tab === 'overview' && (
             <>
-              {addingDomain && (
-                <AddDomainSection
-                  existing={overview.domains.map((d) => d.domainName)}
-                  onDone={() => {
-                    setAddingDomain(false);
-                    void reload();
-                  }}
-                  fb={fb}
-                />
-              )}
-              <OverviewSection overview={overview} onAddDomain={() => setAddingDomain((v) => !v)} fb={fb} />
+              <OverviewSection overview={overview} onAddDomain={() => router.push('/email?tab=domains&add=1', { scroll: false })} fb={fb} />
             </>
           )}
           {tab === 'users' && <UsersSection overview={overview} mailboxes={mailboxes} reload={reload} ensureStepUp={ensure} fb={fb} />}
-          {tab === 'forwards' &&
-            (overview.forwardingAvailable === false ? (
-              <p className="rounded-[10px] bg-[#f5f5f5] px-4 py-3 text-[13px] text-[#525252]">
-                Forwarding to outside addresses is not available on your email plan. To receive mail for another
-                address, add it as an alias to a mailbox under Email users.
-              </p>
-            ) : (
-              <ForwardsSection overview={overview} fb={fb} />
-            ))}
-          {tab === 'domains' && <DomainsSection overview={overview} reload={reload} ensureStepUp={ensure} fb={fb} />}
+          {tab === 'domains' && <EmailDomainsSection overview={overview} reload={reload} fb={fb} />}
           {tab === 'billing' && <BillingSection billing={billing} reload={reload} ensureStepUp={ensure} fb={fb} />}
         </>
       )}
