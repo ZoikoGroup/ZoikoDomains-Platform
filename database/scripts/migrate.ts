@@ -31,6 +31,8 @@ const RENAMED: Record<string, string> = {
   '060_admin_customer_notes.sql': '061_admin_customer_notes.sql',
   '061_user_suspension.sql': '062_user_suspension.sql',
   '062_admin_roles.sql': '063_admin_roles.sql',
+  // Renumbered after the admin migrations took 061-063.
+  '061_normalize_postcodes.sql': '064_normalize_postcodes.sql',
 };
 
 /** Fail fast if two migration files share a numeric prefix (ambiguous ordering). */
