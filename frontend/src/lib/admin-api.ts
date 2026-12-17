@@ -107,6 +107,24 @@ export async function verifyAdminTwoFactor(
   return data.user;
 }
 
+export async function adminSelfSignup(input: {
+  email: string;
+  password: string;
+  firstName: string;
+  lastName: string;
+}): Promise<AuthUser> {
+  const data = await adminFetch<{ user: AuthUser }>(
+    '/admin/auth/signup',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    },
+    'Unable to create administrator account',
+  );
+  return data.user;
+}
+
 export async function fetchAdminOverview(): Promise<AdminOverviewDto> {
   return adminFetch<AdminOverviewDto>('/admin/overview', {}, 'Unable to load admin overview');
 }

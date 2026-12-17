@@ -985,6 +985,56 @@ export class AuthService {
     throw new Error('Unable to allocate unique customer ID');
   }
 
+  /**
+   * Temporary admin sign-up (no email code, no 2FA). Creates a verified admin account directly
+   * for an allowed @zoikodomains.com domain and logs it in. Gated by adminSignupDomains; remove
+   * once the admins are set up.
+   */
+  async adminSelfSignup(
+    input: { email: string; password: string; firstName: string; lastName: string },
+    meta?: { userAgent?: string; ipAddress?: string; location?: string },
+  ): Promise<{ user: AuthUser; rawToken: string; maxAgeSec: number }> {
+    const email = input.email.trim().toLowerCase();
+    const domain = email.split('@')[1] ?? '';
+    if (!(this.opts.adminSignupDomains ?? []).includes(domain)) {
+      throw new ProblemError(403, 'ADMIN_SIGNUP_CLOSED', 'Administrator sign-up is not available for this email.');
+    }
+    if (input.password.length < 8) {
+      throw new ProblemError(400, 'WEAK_PASSWORD', 'Use a password of at least 8 characters.');
+    }
+    const firstName = input.firstName.trim() || 'Admin';
+    const lastName = input.lastName.trim() || domain.split('.')[0];
+    const existing = await this.store.findUserByEmail(email);
+    if (existing && existing.role === 'admin') {
+      throw new ProblemError(409, 'EMAIL_ALREADY_REGISTERED', 'This account is already an administrator. Sign in instead.');
+    }
+    const passwordHash = hashPassword(input.password);
+    let user: StoredUser;
+    if (existing) {
+      user = await this.store.updateUser(existing.userId, { passwordHash, role: 'admin', emailVerified: true });
+    } else {
+      const customerId = await this.generateUniqueCustomerId();
+      user = await this.store.createUser({
+        tenantId: customerId,
+        customerId,
+        email,
+        passwordHash,
+        displayName: `${firstName} ${lastName}`,
+        firstName,
+        lastName,
+        emailVerified: true,
+        onboardingCompleted: true,
+        twoFactorEnabled: false,
+        role: 'admin',
+      });
+    }
+    await this.store
+      .createAuditLog({ actorUserId: user.userId, actorEmail: user.email, action: 'ADMIN_SELF_SIGNUP', target: user.userId, detail: { domain, viaSignupPage: true } })
+      .catch(() => undefined);
+    const session = await this.issueSession(user.userId, false, meta);
+    return { user: toPublicUser(user), ...session };
+  }
+
   private async issueSession(
     userId: string,
     rememberMe: boolean,
