@@ -38,6 +38,7 @@ import {
   LayoutGrid,
   Link2,
   Mail,
+  Inbox,
   LogOut,
   Megaphone,
   Menu,
@@ -517,6 +518,16 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
               href: '/admin?tab=transfers',
               label: 'Transfers',
               icon: <ArrowLeftRight className="h-[17px] w-[17px]" strokeWidth={1.75} />,
+            },
+            {
+              href: '/admin?tab=mail-domains',
+              label: 'Own Email Domains',
+              icon: <Mail className="h-[17px] w-[17px]" strokeWidth={1.75} />,
+            },
+            {
+              href: '/admin?tab=mail-plans',
+              label: 'Email Plans',
+              icon: <Inbox className="h-[17px] w-[17px]" strokeWidth={1.75} />,
             },
             {
               href: '/admin?tab=directory',
