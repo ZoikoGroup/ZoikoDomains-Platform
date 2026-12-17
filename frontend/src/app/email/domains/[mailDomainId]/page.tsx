@@ -4,7 +4,7 @@ import { BackButton } from '@/components/ui/PageBackButton';
 import React, { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
-import { ExternalLink, Trash2 } from 'lucide-react';
+import { Copy, ExternalLink, Trash2 } from 'lucide-react';
 import type { ExternalDomainDto, MailboxDto, MailOverviewDto } from '@zoiko/shared';
 import { Loader } from '@/components/ui/Loader';
 import {
@@ -159,22 +159,32 @@ function EmailDomainContent() {
       {tab === 'dns' &&
         (elsewhere ? (
           <div className={card}>
-            <h2 className="text-[15px] font-semibold text-[#171717]">DNS records</h2>
-            <p className="mt-1.5 text-[13px] leading-[1.6] text-[#525252]">
-              {d.domainName} is registered elsewhere, so its records are added at your DNS provider.{' '}
-              {claim ? 'The setup page lists each record with its live status.' : 'Start the setup to get the ownership record and the email records to add.'}
-            </p>
-            {claim && (
-              <Link
-                href={`/email/own-domains/${claim.claimId}`}
-                className="mt-3 inline-flex h-9 items-center rounded-[8px] bg-[#171717] px-4 text-[13px] font-semibold text-white hover:bg-[#262626]"
-              >
-                Open setup &amp; DNS records
-              </Link>
-            )}
-            {!claim && (
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className="text-[15px] font-semibold text-[#171717]">DNS records</h2>
+                <p className="mt-1.5 text-[13px] leading-[1.6] text-[#525252]">
+                  {d.domainName} is registered elsewhere, so add these records at your DNS provider. If the domain already has MX records for
+                  another email service, replace them.
+                </p>
+              </div>
+              {claim && (
+                <Link
+                  href={`/email/own-domains/${claim.claimId}`}
+                  className="inline-flex h-9 shrink-0 items-center rounded-[8px] border border-[#e5e5e5] bg-white px-3.5 text-[13px] font-medium text-[#171717] hover:bg-[#f4f4f5]"
+                >
+                  Open guided setup
+                </Link>
+              )}
+            </div>
+            {!claim ? (
               <div className="mt-4">
                 <StartSetupButton domainName={d.domainName} fb={fb} />
+              </div>
+            ) : notReady ? (
+              <p className="mt-3 text-[13px] text-[#737373]">The records appear here once email is activated.</p>
+            ) : (
+              <div className="mt-4">
+                <ElsewhereDnsRecords mailDomainId={d.mailDomainId} fb={fb} />
               </div>
             )}
           </div>
@@ -214,6 +224,103 @@ function EmailDomainContent() {
         </button>
       </div>
       {dialog}
+    </div>
+  );
+}
+
+type DnsCheck = Awaited<ReturnType<typeof mailApi.checkDns>>;
+
+function CopyText({ value, fb }: { value: string; fb: Feedback }) {
+  return (
+    <button
+      type="button"
+      onClick={async () => {
+        try {
+          await navigator.clipboard.writeText(value);
+          fb.ok('Copied');
+        } catch {
+          fb.fail(null, 'Unable to copy');
+        }
+      }}
+      className="group inline-flex max-w-full items-center gap-1 text-left align-middle"
+      title="Copy"
+    >
+      <span className="truncate font-mono text-[12.5px] text-[#171717]">{value}</span>
+      <Copy className="h-3.5 w-3.5 shrink-0 text-[#a3a3a3] group-hover:text-[#171717]" />
+    </button>
+  );
+}
+
+/** The live email-record table for a domain registered elsewhere, shown inline on the DNS tab. */
+function ElsewhereDnsRecords({ mailDomainId, fb }: { mailDomainId: string; fb: Feedback }) {
+  const [dns, setDns] = useState<DnsCheck | 'error' | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const check = useCallback(async () => {
+    setBusy(true);
+    setDns(await mailApi.checkDns(mailDomainId).catch(() => 'error' as const));
+    setBusy(false);
+  }, [mailDomainId]);
+
+  useEffect(() => {
+    void check();
+  }, [check]);
+
+  if (dns === null) return <p className="text-[12.5px] text-[#737373]">Checking records…</p>;
+  if (dns === 'error') return <p className="text-[12.5px] text-[#737373]">Unable to check records right now.</p>;
+
+  return (
+    <div className="space-y-3">
+      {dns.issues && dns.issues.length > 0 && (
+        <ul className="list-disc space-y-1 rounded-[8px] bg-[#fef2f2] py-2 pl-7 pr-3 text-[12.5px] text-[#b91c1c]">
+          {dns.issues.map((i) => (
+            <li key={i}>{i}</li>
+          ))}
+        </ul>
+      )}
+      <div className="overflow-x-auto rounded-[10px] border border-[#e5e5e5]">
+        <table className="w-full text-left text-[12.5px]">
+          <thead className="bg-[#fafafa] text-[11.5px] uppercase tracking-wide text-[#737373]">
+            <tr>
+              <th className="px-3 py-2">Type</th>
+              <th className="px-3 py-2">Name</th>
+              <th className="px-3 py-2">Value</th>
+              <th className="px-3 py-2">Status</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-[#f4f4f5]">
+            {dns.records.map(({ record: r, live }) => (
+              <tr key={`${r.type}-${r.name}-${r.value}`}>
+                <td className="px-3 py-2 font-mono">{r.type}</td>
+                <td className="px-3 py-2">
+                  <CopyText value={r.name} fb={fb} />
+                </td>
+                <td className="px-3 py-2">
+                  {r.priority !== undefined && <span className="mr-1 font-mono text-[#737373]">{r.priority}</span>}
+                  <CopyText value={r.value} fb={fb} />
+                </td>
+                <td className="px-3 py-2">
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                      live === 'OK' ? 'bg-[#ecfccb] text-[#3f6212]' : 'bg-[#fef3c7] text-[#92400e]'
+                    }`}
+                  >
+                    {live === 'OK' ? 'Live' : live === 'MISSING' ? 'Missing' : live === 'UNKNOWN' ? '…' : 'Different value'}
+                  </span>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <button
+        type="button"
+        onClick={() => void check()}
+        disabled={busy}
+        className="inline-flex h-9 items-center rounded-[8px] border border-[#e5e5e5] bg-white px-3.5 text-[13px] font-medium text-[#171717] hover:bg-[#f4f4f5] disabled:opacity-60"
+      >
+        {busy ? 'Checking…' : 'Check now'}
+      </button>
     </div>
   );
 }
