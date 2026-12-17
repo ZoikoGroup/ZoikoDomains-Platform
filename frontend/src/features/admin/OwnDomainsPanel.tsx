@@ -184,7 +184,11 @@ export function OwnDomainsPanel({ onNotice, onError }: { onNotice: (m: string) =
                           </div>
                         )}
 
-                        {g.id !== 'closed' && (
+                        {g.id === 'live' ? (
+                          <p className="text-[12px] text-[#15803d]">
+                            ✓ Email activated{r.verifiedAt ? ` · ${when(r.verifiedAt)}` : ''}. Remove it from the domain&apos;s page if needed.
+                          </p>
+                        ) : g.id !== 'closed' ? (
                           <button
                             type="button"
                             className="text-[12px] font-medium text-[#dc2626] hover:underline disabled:opacity-50"
@@ -197,7 +201,7 @@ export function OwnDomainsPanel({ onNotice, onError }: { onNotice: (m: string) =
                           >
                             Close request
                           </button>
-                        )}
+                        ) : null}
                       </div>
                     );
                   })}
