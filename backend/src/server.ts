@@ -212,7 +212,7 @@ async function main(): Promise<void> {
     remove: (actor, domainId, recordId) => domainDnsService.deleteDnsRecord(actor, domainId, recordId),
   });
   const mailService = new MailService(mailStore, store, mailHost, mailDns);
-  const externalMailDomains = new ExternalMailDomains(mailStore, store, mailService);
+  const externalMailDomains = new ExternalMailDomains(mailStore, store, mailService, undefined, undefined, emailService);
   // One-click webmail ("Open webmail"): mailbox passwords saved encrypted under MAILBOX_VAULT_KEY.
   const vaultKey = process.env.MAILBOX_VAULT_KEY ?? '';
   const mailboxVault = vaultKey.length >= 32 ? new MailboxVault(mailStore, vaultKey) : undefined;

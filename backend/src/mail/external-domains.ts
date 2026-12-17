@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import type { AdminExternalDomainDto, ExternalDomainDto, ExternalDomainStage } from '@zoiko/shared';
 import { ProblemError } from '../services/errors.js';
+import type { EmailService } from '../services/email-service.js';
 import type { Store } from '../store/types.js';
 import { systemResolver, type MailDnsResolver } from './mail-dns.js';
 import { verificationHost, type MailActor, type MailService } from './mail-service.js';
@@ -31,6 +32,8 @@ export class ExternalMailDomains {
     private readonly mailService: MailService,
     private readonly resolver: MailDnsResolver = systemResolver,
     private readonly now: () => Date = () => new Date(),
+    /** Optional: notify the customer by email when their domain is activated. */
+    private readonly email?: Pick<EmailService, 'sendMailPlanNoticeEmail'>,
   ) {}
 
   // ---------------------------------------------------------------- customer
@@ -147,7 +150,26 @@ export class ExternalMailDomains {
       throw new ProblemError(409, 'OWNERSHIP_LOST', 'The ownership record has been removed. Ask the customer to put it back first.');
     }
     await this.mailService.adminMarkVerified(admin, claim.mailDomainId);
+    await this.notifyActivated(claim).catch((err) =>
+      console.warn(`[mail] activation email for ${claim.domainName} failed: ${err instanceof Error ? err.message : String(err)}`),
+    );
     return this.adminGet(claimId);
+  }
+
+  /** Tell the customer their domain's email is now switched on (best-effort; never blocks activation). */
+  private async notifyActivated(claim: MailDomainClaimRecord): Promise<void> {
+    if (!this.email || !claim.requestedBy) return;
+    const user = await this.store.findUserById(claim.requestedBy).catch(() => null);
+    if (!user?.email) return;
+    await this.email.sendMailPlanNoticeEmail({
+      userId: claim.requestedBy,
+      to: user.email,
+      name: user.displayName,
+      heading: `Email is now active for ${claim.domainName}`,
+      summary:
+        `Email has been switched on for ${claim.domainName}. You can now create mailboxes from Email → your domain. ` +
+        `If any DNS records are still shown as pending, add them at your DNS provider so mail can send and receive.`,
+    });
   }
 
   /** Admin: close a request (wrong owner, abuse...). Refused while mailboxes exist. */

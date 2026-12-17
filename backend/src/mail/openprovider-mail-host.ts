@@ -118,6 +118,9 @@ export class OpenproviderMailHost implements MailHostAdapter {
   readonly name = 'openprovider';
   readonly mailHost: string;
   readonly supportsForwarding = false;
+  // Deleting a mailbox at Openprovider cancels its subscription outright: no refund, no empty seat
+  // left behind. So a delete must drop the seat immediately and we never hold a paid empty slot.
+  readonly reusableSeats = false;
   private readonly fetchImpl: typeof fetch;
   private readonly sleep: (ms: number) => Promise<void>;
   private token: { value: string; expiresAt: number } | null = null;

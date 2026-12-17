@@ -198,6 +198,19 @@ export function seatsAfterRelease(sub: { seats: number; pendingSeats: number | n
   return next === sub.seats ? null : next;
 }
 
+/**
+ * Immediate seat drop (Openprovider-style delete): lower the purchased `seats` now, never below the
+ * mailboxes still kept, and clamp `pendingSeats` so the renewal count never exceeds the new `seats`.
+ */
+export function seatsAfterImmediateRelease(
+  sub: { seats: number; pendingSeats: number | null },
+  keptMailboxes: number,
+): { seats: number; pendingSeats: number | null } {
+  const seats = Math.max(keptMailboxes, sub.seats - 1);
+  const rawPending = sub.pendingSeats == null ? seats : Math.min(sub.pendingSeats, seats);
+  return { seats, pendingSeats: rawPending === seats ? null : rawPending };
+}
+
 export interface MailStore {
   listPlans(activeOnly: boolean): Promise<MailPlanRecord[]>;
   getPlan(code: string): Promise<MailPlanRecord | null>;
@@ -255,11 +268,19 @@ export interface MailStore {
    */
   setMailboxCancelAtRenewal(tenantId: string, mailboxId: string, cancel: boolean): Promise<MailboxCancelResult>;
   /**
-   * Atomically delete a mailbox row and, when `releaseSeat`, drop one seat from the next renewal
-   * (never below the mailboxes still kept). A mailbox already cancelled at renewal gave up its seat
-   * earlier, so its seat is never dropped twice.
+   * Atomically delete a mailbox row and adjust seats:
+   *  - 'NONE'      keep the paid seat (reusable-seat hosts: the slot stays, ready for a replacement);
+   *  - 'RENEWAL'   drop one seat from the next renewal only (`pending_seats`), nothing changes now;
+   *  - 'IMMEDIATE' drop one purchased seat right now (`seats`), matching a provider that deletes the
+   *                mailbox outright with no empty seat left (Openprovider).
+   * Never goes below the mailboxes still kept. A mailbox already cancelled at renewal gave up its
+   * seat earlier, so its seat is never dropped twice.
    */
-  deleteMailboxAndSeat(tenantId: string, mailboxId: string, releaseSeat: boolean): Promise<{ deleted: boolean; seatReleased: boolean }>;
+  deleteMailboxAndSeat(
+    tenantId: string,
+    mailboxId: string,
+    release: 'NONE' | 'RENEWAL' | 'IMMEDIATE',
+  ): Promise<{ deleted: boolean; seatReleased: boolean }>;
 
   createAlias(input: New<MailAliasRecord, 'aliasId' | 'createdAt'>): Promise<MailAliasRecord>;
   listAliases(tenantId: string): Promise<MailAliasRecord[]>;
@@ -503,14 +524,21 @@ export class MemoryMailStore implements MailStore {
     s.pendingSeats = next === s.seats ? null : Math.max(0, next);
     return { ok: true, changed: true, mailbox: clone(m), renewalSeats: s.pendingSeats ?? s.seats };
   }
-  async deleteMailboxAndSeat(tenantId: string, id: string, releaseSeat: boolean) {
+  async deleteMailboxAndSeat(tenantId: string, id: string, release: 'NONE' | 'RENEWAL' | 'IMMEDIATE') {
     const m = this.mailboxes.find((x) => x.tenantId === tenantId && x.mailboxId === id);
     if (!m) return { deleted: false, seatReleased: false };
     const s = this.subscriptions.find((x) => x.tenantId === tenantId && x.status !== 'CANCELED');
+    const wasCancelled = m.cancelAtRenewal;
     await this.deleteMailbox(tenantId, id);
-    if (!releaseSeat || m.cancelAtRenewal || !s) return { deleted: true, seatReleased: false };
+    if (release === 'NONE' || wasCancelled || !s) return { deleted: true, seatReleased: false };
     const kept = this.mailboxes.filter((x) => x.tenantId === tenantId && !x.cancelAtRenewal).length;
-    s.pendingSeats = seatsAfterRelease(s, kept);
+    if (release === 'IMMEDIATE') {
+      const next = seatsAfterImmediateRelease(s, kept);
+      s.seats = next.seats;
+      s.pendingSeats = next.pendingSeats;
+    } else {
+      s.pendingSeats = seatsAfterRelease(s, kept);
+    }
     return { deleted: true, seatReleased: true };
   }
 

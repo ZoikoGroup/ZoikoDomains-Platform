@@ -30,6 +30,12 @@ export interface MailHostAdapter {
   readonly mailHost: string;
   /** false when the provider cannot forward to outside addresses (default true). */
   readonly supportsForwarding?: boolean;
+  /**
+   * false when deleting a mailbox at the provider removes it outright, leaving no reusable empty
+   * paid seat (Openprovider/Mailcow). Then a delete releases the seat immediately and we never
+   * pre-buy or re-buy an empty subscription. Default true (a deleted seat can be kept and reused).
+   */
+  readonly reusableSeats?: boolean;
 
   /** Turn on email for a domain at the provider. Idempotent: returns the existing ref if already on. */
   enableDomain(domainName: string): Promise<{ providerRef: string }>;

@@ -5105,6 +5105,11 @@ export interface MailOverviewDto {
   mailHost: string;
   /** false when the email provider cannot forward to outside addresses. */
   forwardingAvailable: boolean;
+  /**
+   * false when the provider deletes a mailbox outright with no reusable empty seat (Openprovider):
+   * deleting one reduces the seat count immediately instead of holding a paid empty slot.
+   */
+  reusableSeats: boolean;
   /** Mail domains registered with us that expire within 14 days or have expired (email stops with them). */
   domainWarnings?: { domainName: string; expiresAt: string; expired: boolean }[];
 }

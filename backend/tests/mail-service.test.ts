@@ -152,6 +152,43 @@ describe('mailboxes and seats', () => {
     expect(await mail.listMailboxes(A.tenantId)).toEqual([]);
   });
 
+  it('keeps the paid seat on a reusable-seat host (KEEP_SLOT) so the count stays', async () => {
+    // FakeMailHost leaves reusableSeats undefined -> reusable. Deleting with KEEP_SLOT frees the
+    // mailbox but keeps the purchased seat, so seatsPurchased does not drop.
+    const { mail, box } = await withMailbox();
+    expect((await mail.overview(A.tenantId)).reusableSeats).toBe(true);
+    await mail.deleteMailbox(A, box.mailboxId, 'KEEP_SLOT');
+    const ov = await mail.overview(A.tenantId);
+    expect(ov).toMatchObject({ seatsUsed: 0, seatsPurchased: 2 });
+  });
+
+  it('drops a purchased seat immediately when the host has no reusable empty seat (Openprovider)', async () => {
+    const store = new MemoryStore();
+    const mailStore = new MemoryMailStore();
+    // A host that deletes outright: no empty seat survives a delete.
+    const host = new (class extends FakeMailHost {
+      readonly reusableSeats = false;
+    })();
+    const mail = new MailService(mailStore, store, host);
+    const domainId = randomUUID();
+    store.domains.set(domainId, {
+      domainId, tenantId: A.tenantId, nameALabel: 'acme.com', nameULabel: 'acme.com', lifecycleState: 'ACTIVE',
+      expiresAt: YEAR, sponsorId: null, accountId: null, epoch: null, autoRenew: true, registrarLock: true,
+      dnssecEnabled: false, privacyEnabled: false,
+    });
+    const domain = await mail.enableDomain(A, 'acme.com');
+    await mail.grantSeats(A, { planCode: 'business', seats: 2, interval: 'MONTH', periodEnd: YEAR });
+    const box = await mail.createMailbox(A, { mailDomainId: domain.mailDomainId, localPart: 'ada', displayName: 'Ada', password: PASSWORD });
+
+    expect((await mail.overview(A.tenantId)).reusableSeats).toBe(false);
+    // Even with KEEP_SLOT requested by the UI, the seat count drops now: 2 -> 1.
+    await mail.deleteMailbox(A, box.mailboxId, 'KEEP_SLOT');
+    const ov = await mail.overview(A.tenantId);
+    expect(ov).toMatchObject({ seatsUsed: 0, seatsPurchased: 1 });
+    // No empty replacement seat was bought back at the provider.
+    expect(host.mailboxes.size).toBe(0);
+  });
+
   it('never exposes another workspace’s mailboxes', async () => {
     const { mail, box } = await withMailbox();
     expect(await mail.listMailboxes(B.tenantId)).toEqual([]);
