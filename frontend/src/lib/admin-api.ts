@@ -107,24 +107,6 @@ export async function verifyAdminTwoFactor(
   return data.user;
 }
 
-export async function adminSelfSignup(input: {
-  email: string;
-  password: string;
-  firstName: string;
-  lastName: string;
-}): Promise<AuthUser> {
-  const data = await adminFetch<{ user: AuthUser }>(
-    '/admin/auth/signup',
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(input),
-    },
-    'Unable to create administrator account',
-  );
-  return data.user;
-}
-
 export async function fetchAdminOverview(): Promise<AdminOverviewDto> {
   return adminFetch<AdminOverviewDto>('/admin/overview', {}, 'Unable to load admin overview');
 }
@@ -1033,5 +1015,28 @@ export function restoreIcannDomain(domainId: string, reason: string): Promise<{ 
     `/admin/icann/domains/${encodeURIComponent(domainId)}/restore`,
     { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reason }) },
     'Unable to restore domain',
+  );
+}
+
+export async function createAdminAccount(input: {
+  email: string;
+  password: string;
+  firstName: string;
+  lastName: string;
+  adminRole: AdminAccountRow['adminRole'];
+}): Promise<AdminAccountRow> {
+  const data = await adminFetch<{ admin: AdminAccountRow }>(
+    '/admin/admins',
+    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) },
+    'Unable to create the administrator',
+  );
+  return data.admin;
+}
+
+export async function revokeAdminAccount(userId: string): Promise<void> {
+  await adminFetch(
+    `/admin/admins/${encodeURIComponent(userId)}`,
+    { method: 'DELETE' },
+    'Unable to revoke the administrator',
   );
 }

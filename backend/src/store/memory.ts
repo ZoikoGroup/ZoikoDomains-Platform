@@ -1055,6 +1055,15 @@ export class MemoryStore implements Store {
     return { ...user };
   }
 
+  async revokeAdmin(userId: string): Promise<StoredUser> {
+    const user = this.users.get(userId);
+    if (!user || user.role !== 'admin') throw new Error(`Unknown administrator ${userId}`);
+    user.role = 'customer';
+    user.adminRole = undefined;
+    user.updatedAt = new Date().toISOString();
+    return { ...user };
+  }
+
   async setUserSuspension(userId: string, suspension: { reason: string; by: string } | null): Promise<StoredUser> {
     const user = this.users.get(userId);
     if (!user) throw new Error(`Unknown user ${userId}`);

@@ -330,7 +330,6 @@ export function buildApp(
       path === '/v1/auth/login/verify-2fa' ||
       path === '/v1/admin/auth/login' ||
       path === '/v1/admin/auth/login/verify-2fa' ||
-      path === '/v1/admin/auth/signup' ||
       path === '/v1/auth/signup' ||
       path.startsWith('/v1/auth/signup/') ||
       path.startsWith('/v1/auth/step-up/') ||
@@ -2451,25 +2450,6 @@ export function buildApp(
     return { user: result.user };
   });
 
-  // Temporary: create the first admin accounts without an email code. Turn off via ADMIN_SIGNUP_DOMAINS="".
-  app.post('/v1/admin/auth/signup', async (req, reply) => {
-    const parsed = z
-      .object({
-        email: z.string().email(),
-        password: z.string().min(8).max(200),
-        firstName: z.string().trim().max(80).optional().default(''),
-        lastName: z.string().trim().max(80).optional().default(''),
-      })
-      .parse(req.body);
-    const result = await authService.adminSelfSignup(parsed, {
-      userAgent: req.headers['user-agent'],
-      ipAddress: req.ip,
-      location: extractRequestLocation(req),
-    });
-    setSessionCookie(reply, result.rawToken, result.maxAgeSec, isProd);
-    return reply.status(201).send({ user: result.user });
-  });
-
   app.post('/v1/admin/auth/login/verify-2fa', async (req, reply) => {
     const parsed = VerifyTwoFactorLoginSchema.parse(req.body);
     const { user, rawToken, maxAgeSec } = await authService.verifyTwoFactorLogin(
@@ -4239,6 +4219,65 @@ export function buildApp(
         createdAt: u.createdAt,
       })),
     };
+  });
+
+  app.post('/v1/admin/admins', async (req, reply) => {
+    const admin = await requireAdmin(req, 'admins.manage');
+    if (!adminStore) throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
+    const body = z
+      .object({
+        email: z.string().email(),
+        password: z.string().min(8).max(200),
+        firstName: z.string().trim().max(80).optional().default(''),
+        lastName: z.string().trim().max(80).optional().default(''),
+        adminRole: z.enum(ADMIN_ROLES as [AdminRole, ...AdminRole[]]),
+      })
+      .parse(req.body);
+    const created = await authService.createAdminAccount(body);
+    await adminStore.createAuditLog({
+      actorUserId: admin.userId,
+      actorEmail: admin.email,
+      action: 'ADMIN_CREATED',
+      target: created.email,
+      detail: { userId: created.userId, adminRole: body.adminRole },
+    });
+    return reply.status(201).send({
+      admin: {
+        userId: created.userId,
+        email: created.email,
+        displayName: created.displayName,
+        adminRole: effectiveAdminRole(created) as AdminRole,
+        createdAt: created.createdAt,
+      },
+    });
+  });
+
+  app.delete<{ Params: { userId: string } }>('/v1/admin/admins/:userId', async (req, reply) => {
+    const admin = await requireAdmin(req, 'admins.manage');
+    if (!adminStore) throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
+    const userId = uuidParamSchema.parse(req.params.userId);
+    if (userId === admin.userId) {
+      throw new ProblemError(403, 'CANNOT_REVOKE_SELF', 'You cannot revoke your own admin access. Ask another super admin.');
+    }
+    const target = await adminStore.findUserById(userId);
+    if (!target || target.role !== 'admin') throw new ProblemError(404, 'ADMIN_NOT_FOUND', 'Administrator not found');
+    // Never leave the console with no super admin who can manage admins.
+    if (effectiveAdminRole(target) === 'super_admin') {
+      const admins = await adminStore.listAdminUsers();
+      const superAdmins = admins.filter((u) => effectiveAdminRole(u) === 'super_admin');
+      if (superAdmins.length <= 1) {
+        throw new ProblemError(409, 'LAST_SUPER_ADMIN', 'This is the last super admin. Make another account a super admin first.');
+      }
+    }
+    await authService.revokeAdminAccount(userId);
+    await adminStore.createAuditLog({
+      actorUserId: admin.userId,
+      actorEmail: admin.email,
+      action: 'ADMIN_REVOKED',
+      target: target.email,
+      detail: { userId, from: effectiveAdminRole(target) },
+    });
+    return reply.status(204).send();
   });
 
   app.patch<{ Params: { userId: string } }>('/v1/admin/admins/:userId/role', async (req) => {

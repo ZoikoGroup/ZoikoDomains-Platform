@@ -47,12 +47,7 @@ const STEP_UP_SECRET = process.env.STEP_UP_SECRET || randomBytes(32).toString('h
 export class AuthService {
   constructor(
     private readonly store: Store,
-    /**
-     * adminSignupDomains (temporary, for setting up the first admins): a verified account whose email
-     * is on one of these domains becomes an admin the first time it signs in at /admin/signin.
-     * Empty or unset turns it off.
-     */
-    private readonly opts: { exposeDevPreviewOtp: boolean; adminSignupDomains?: string[] },
+    private readonly opts: { exposeDevPreviewOtp: boolean },
     private readonly emailService?: EmailService,
   ) {}
 
@@ -382,22 +377,6 @@ export class AuthService {
     // Always run the hash, even for unknown emails, so response time does not reveal accounts.
     if (!verifyPassword(parsed.password, user?.passwordHash ?? DUMMY_PASSWORD_HASH) || !user) {
       throw new ProblemError(401, 'INVALID_CREDENTIALS', 'Invalid administrator email or password');
-    }
-    // Temporary admin sign-up: a correct password on an allowed company domain is enough.
-    // No email code and no 2FA are required, so the first admins can be set up quickly.
-    // Turn this off (ADMIN_SIGNUP_DOMAINS="") as soon as the admin accounts exist.
-    const domain = email.split('@')[1] ?? '';
-    if (user.role !== 'admin' && (this.opts.adminSignupDomains ?? []).includes(domain)) {
-      user = await this.store.updateUser(user.userId, { role: 'admin', emailVerified: true });
-      await this.store
-        .createAuditLog({
-          actorUserId: user.userId,
-          actorEmail: user.email,
-          action: 'ADMIN_SELF_SIGNUP',
-          target: user.userId,
-          detail: { domain },
-        })
-        .catch(() => undefined);
     }
     if (user.role !== 'admin') {
       throw new ProblemError(403, 'ADMIN_REQUIRED', 'Only administrator accounts can sign in here');
@@ -986,31 +965,34 @@ export class AuthService {
   }
 
   /**
-   * Temporary admin sign-up (no email code, no 2FA). Creates a verified admin account directly
-   * for an allowed @zoikodomains.com domain and logs it in. Gated by adminSignupDomains; remove
-   * once the admins are set up.
+   * Create (or promote) an administrator account. Only an existing admin with the `admins.manage`
+   * permission may call this; the route enforces that. The new account is verified and given the
+   * requested admin role. It does NOT start a session — the new admin signs in themselves.
    */
-  async adminSelfSignup(
-    input: { email: string; password: string; firstName: string; lastName: string },
-    meta?: { userAgent?: string; ipAddress?: string; location?: string },
-  ): Promise<{ user: AuthUser; rawToken: string; maxAgeSec: number }> {
+  async createAdminAccount(input: {
+    email: string;
+    password: string;
+    firstName: string;
+    lastName: string;
+    adminRole: 'super_admin' | 'support' | 'finance';
+  }): Promise<StoredUser> {
     const email = input.email.trim().toLowerCase();
-    const domain = email.split('@')[1] ?? '';
-    if (!(this.opts.adminSignupDomains ?? []).includes(domain)) {
-      throw new ProblemError(403, 'ADMIN_SIGNUP_CLOSED', 'Administrator sign-up is not available for this email.');
+    if (!email.includes('@')) {
+      throw new ProblemError(400, 'INVALID_EMAIL', 'Enter a valid email address.');
     }
     if (input.password.length < 8) {
       throw new ProblemError(400, 'WEAK_PASSWORD', 'Use a password of at least 8 characters.');
     }
     const firstName = input.firstName.trim() || 'Admin';
-    const lastName = input.lastName.trim() || domain.split('.')[0];
+    const lastName = input.lastName.trim() || (email.split('@')[1] ?? '').split('.')[0] || 'User';
     const existing = await this.store.findUserByEmail(email);
     if (existing && existing.role === 'admin') {
-      throw new ProblemError(409, 'EMAIL_ALREADY_REGISTERED', 'This account is already an administrator. Sign in instead.');
+      throw new ProblemError(409, 'ALREADY_ADMIN', 'This account is already an administrator.');
     }
     const passwordHash = hashPassword(input.password);
     let user: StoredUser;
     if (existing) {
+      // Promote an existing customer account; keep their details, set a fresh password + admin role.
       user = await this.store.updateUser(existing.userId, { passwordHash, role: 'admin', emailVerified: true });
     } else {
       const customerId = await this.generateUniqueCustomerId();
@@ -1028,11 +1010,20 @@ export class AuthService {
         role: 'admin',
       });
     }
-    await this.store
-      .createAuditLog({ actorUserId: user.userId, actorEmail: user.email, action: 'ADMIN_SELF_SIGNUP', target: user.userId, detail: { domain, viaSignupPage: true } })
-      .catch(() => undefined);
-    const session = await this.issueSession(user.userId, false, meta);
-    return { user: toPublicUser(user), ...session };
+    // A brand-new admin defaults to super_admin (effectiveAdminRole treats null as super_admin), so
+    // always set the requested role explicitly.
+    user = await this.store.setAdminRole(user.userId, input.adminRole);
+    return user;
+  }
+
+  /**
+   * Revoke an administrator: turn the account back into a normal customer, clear its admin role,
+   * and sign it out everywhere so the removed access takes effect immediately.
+   */
+  async revokeAdminAccount(userId: string): Promise<StoredUser> {
+    const user = await this.store.revokeAdmin(userId);
+    await this.store.revokeAllUserSessions(userId).catch(() => undefined);
+    return user;
   }
 
   private async issueSession(

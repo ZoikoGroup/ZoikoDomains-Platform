@@ -107,14 +107,7 @@ async function main(): Promise<void> {
 
   const authService = new AuthService(
     store,
-    {
-      exposeDevPreviewOtp: isLocalDevelopment,
-      // Temporary: lets the first admins sign up. Set ADMIN_SIGNUP_DOMAINS="" to turn it off.
-      adminSignupDomains: (process.env.ADMIN_SIGNUP_DOMAINS ?? 'zoikodomains.com')
-        .split(',')
-        .map((d) => d.trim().toLowerCase())
-        .filter(Boolean),
-    },
+    { exposeDevPreviewOtp: isLocalDevelopment },
     emailService,
   );
   const pricingService = new PricingService(store);

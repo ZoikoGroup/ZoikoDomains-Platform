@@ -706,6 +706,8 @@ export interface Store {
   /** All administrator accounts (newest first). */
   listAdminUsers(): Promise<StoredUser[]>;
   setAdminRole(userId: string, adminRole: 'super_admin' | 'support' | 'finance'): Promise<StoredUser>;
+  /** Turn an admin back into a normal customer: role -> 'customer' and admin_role cleared. */
+  revokeAdmin(userId: string): Promise<StoredUser>;
   /** Suspends (reason + admin) or reactivates (null) an account. Suspension also ends every session. */
   setUserSuspension(userId: string, suspension: { reason: string; by: string } | null): Promise<StoredUser>;
   createOtpChallenge(input: {
