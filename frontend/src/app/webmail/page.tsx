@@ -2,7 +2,7 @@
 
 import { Select } from '@/components/ui/ListSelect';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Archive, Ban, ShieldCheck, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Eye, EyeOff, File as FileIcon, FileText, Folder, FolderPlus, Forward, Inbox, Keyboard, ListFilter, Loader2, Mail, MailOpen, MoreVertical, PanelRight, Paperclip, PenSquare, RefreshCw, Reply, ReplyAll, Send, Settings, ShieldAlert, Star, Trash2, X, CalendarDays } from 'lucide-react';
+import { Archive, Ban, ShieldCheck, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Eye, EyeOff, File as FileIcon, FileText, Folder, FolderPlus, Forward, Inbox, ListFilter, Loader2, Mail, MailOpen, MoreVertical, PanelRight, Paperclip, PenSquare, RefreshCw, Reply, ReplyAll, Send, Settings, ShieldAlert, Star, Trash2, X, CalendarDays } from 'lucide-react';
 import { BrandMark } from '@/components/ui/BrandMark';
 import { loadSignature, saveSignature, useWebmailPrefs, WEBMAIL_THEME_CSS, type Signature } from '@/features/webmail/prefs';
 import { SignatureEditor } from '@/features/webmail/ComposeParts';
@@ -1128,9 +1128,6 @@ function Mailbox({
           }}
         />
         <div className="flex items-center gap-1">
-          <button type="button" aria-label="Keyboard shortcuts" title="Keyboard shortcuts" onClick={() => setShortcutsOpen(true)} className={`${iconBtn} hidden sm:block`}>
-            <Keyboard className="h-[18px] w-[18px]" />
-          </button>
           <button
             type="button"
             aria-label={prefs.readingPane ? 'Hide reading pane' : 'Show reading pane'}
