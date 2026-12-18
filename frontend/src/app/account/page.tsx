@@ -714,7 +714,7 @@ function AccountContent() {
   }
 
   return (
-    <div className="mx-auto w-full max-w-[1100px] space-y-5 px-6 py-8">
+    <div className="mx-auto w-full max-w-[1100px] space-y-5 px-0 py-5 sm:px-6 sm:py-8">
       {/* Page Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>

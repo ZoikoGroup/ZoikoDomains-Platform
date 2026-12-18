@@ -1377,7 +1377,7 @@ export function DomainsSection({
               )}
             </div>
 
-            <div className="mt-3 overflow-x-auto">
+            <div className="mt-3 hidden overflow-x-auto md:block">
               <table className="w-full text-left text-[12.5px]">
                 <thead className="text-[11.5px] uppercase tracking-wide text-[#737373]">
                   <tr>
@@ -1415,6 +1415,34 @@ export function DomainsSection({
                   )}
                 </tbody>
               </table>
+            </div>
+            {/* Mobile cards */}
+            <div className="mt-3 space-y-2.5 md:hidden">
+              {c === 'error' ? (
+                <p className="text-[12.5px] text-[#737373]">Unable to check DNS right now.</p>
+              ) : !c ? (
+                <p className="text-[12.5px] text-[#737373]">Checking DNS…</p>
+              ) : (
+                c.records.map(({ record: r, zone, live }) => (
+                  <div key={`${r.type}-${r.name}-${r.value}`} className="rounded-[8px] border border-[#eeeeee] bg-white p-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="rounded-[5px] bg-[#f4f4f5] px-1.5 py-0.5 text-[11.5px] font-semibold text-[#171717]">{r.type}</span>
+                        <span className="font-mono text-[12px] text-[#525252]">{r.name}</span>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1">
+                        {!external && pill(zone)}
+                        {pill(live)}
+                      </div>
+                    </div>
+                    <p className="mt-1.5 break-all font-mono text-[12px] text-[#171717]">
+                      {r.priority !== undefined ? `${r.priority} ` : ''}
+                      {r.value}
+                    </p>
+                    <p className="mt-1 text-[11.5px] text-[#737373]">{r.purpose}</p>
+                  </div>
+                ))
+              )}
             </div>
           </div>
         );
@@ -1619,7 +1647,7 @@ export function BillingSection({
         {billing.charges.length === 0 ? (
           <p className="mt-3 text-[13px] text-[#737373]">No payments yet.</p>
         ) : (
-          <div className="mt-3 overflow-x-auto">
+          <><div className="mt-3 hidden overflow-x-auto md:block">
             <table className="w-full text-left text-[13px]">
               <thead className="border-b border-[#f4f4f5] text-[11.5px] uppercase tracking-wide text-[#737373]">
                 <tr>
@@ -1659,6 +1687,35 @@ export function BillingSection({
               </tbody>
             </table>
           </div>
+          {/* Mobile cards */}
+          <div className="mt-3 space-y-2.5 md:hidden">
+            {billing.charges.map((c) => (
+              <div key={c.chargeId} className="rounded-[8px] border border-[#eeeeee] bg-white p-3">
+                <div className="flex items-start justify-between gap-2">
+                  <span className="text-[13px] font-medium text-[#171717]">
+                    {c.kind === 'SEATS_ADD'
+                      ? `${plural(c.seatsCharged, 'mailbox')} added (prorated)`
+                      : `${plural(c.seats, 'mailbox')}, ${c.interval === 'MONTH' ? 'monthly' : 'yearly'}`}
+                    {c.kind === 'RENEWAL' ? ' · renewal' : ''}
+                  </span>
+                  <span className="shrink-0 font-medium tabular-nums text-[13px] text-[#171717]">{money(c.totalMinor, c.currency)}</span>
+                </div>
+                {c.failureReason ? <p className="mt-1 text-[12px] text-[#b91c1c]">{c.failureReason}</p> : null}
+                <div className="mt-2 flex items-center justify-between gap-2 text-[12px] text-[#737373]">
+                  <span className="flex items-center gap-2">
+                    <StatusPill status={c.status} />
+                    {day(c.paidAt ?? c.createdAt)}
+                  </span>
+                  {c.status === 'PAID' ? (
+                    <a href={mailApi.invoiceUrl(c.chargeId)} className="font-medium text-[#4d7c0f] hover:underline">
+                      {c.invoiceNumber ?? 'Download'}
+                    </a>
+                  ) : null}
+                </div>
+              </div>
+            ))}
+          </div>
+          </>
         )}
       </div>
     </div>

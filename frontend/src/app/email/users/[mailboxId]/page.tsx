@@ -79,7 +79,7 @@ function MailboxPageContent() {
   const domainHref = box ? `/email/domains/${encodeURIComponent(box.mailDomainId)}` : '/email?tab=domains';
 
   return (
-    <div className="mx-auto w-full max-w-[1000px] space-y-5 px-6 py-8">
+    <div className="mx-auto w-full max-w-[1000px] space-y-5 px-0 py-5 sm:px-6 sm:py-8">
       <nav className="flex items-center gap-1 text-[13px] text-[#737373]" aria-label="Breadcrumb">
         <Link href="/email" className="hover:text-[#171717] hover:underline">
           Email

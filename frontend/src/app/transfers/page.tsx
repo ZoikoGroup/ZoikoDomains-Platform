@@ -184,7 +184,7 @@ function TransfersContent() {
   );
 
   return (
-    <div className="mx-auto w-full max-w-[1100px] space-y-5 px-6 py-8">
+    <div className="mx-auto w-full max-w-[1100px] space-y-5 px-0 py-5 sm:px-6 sm:py-8">
       <div>
         <h1 className="flex items-center gap-2 text-[26px] font-semibold tracking-[-0.02em] text-[#171717]"><PageBackButton />
           Transfers
@@ -478,7 +478,8 @@ function TransfersContent() {
                 No domain transfer requests submitted yet.
               </p>
             ) : (
-              <div className="mt-4 overflow-x-auto">
+              <>
+              <div className="mt-4 hidden overflow-x-auto md:block">
                 <table className="w-full border-collapse text-left text-[13px]">
                   <thead>
                     <tr className="border-b border-[#eeeeee] text-[11px] font-semibold uppercase tracking-[0.06em] text-[#6b7280]">
@@ -516,6 +517,34 @@ function TransfersContent() {
                   </tbody>
                 </table>
               </div>
+              {/* Mobile cards */}
+              <div className="mt-4 space-y-2.5 md:hidden">
+                {transferOps.map((op) => (
+                  <div key={op.id} className="rounded-[12px] border border-[#eeeeee] bg-white p-3.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="min-w-0 break-all font-[family-name:var(--font-mono)] text-[13.5px] font-medium text-[#171717]">
+                        {op.domainName}
+                      </span>
+                      <span
+                        className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11.5px] font-medium ${
+                          op.state === 'CONFIRMED'
+                            ? 'bg-[#ecfccb] text-[#4d7c0f]'
+                            : op.state === 'REJECTED'
+                              ? 'bg-[#fef3f2] text-[#dc2626]'
+                              : 'bg-[#fef3e2] text-[#9a5b13]'
+                        }`}
+                      >
+                        {transferStateLabel(op.state)}
+                      </span>
+                    </div>
+                    <p className="mt-2 text-[12.5px] text-[#525252]">{transferStateDetail(op)}</p>
+                    <p className="mt-1 font-[family-name:var(--font-mono)] text-[12px] text-[#737373]">
+                      {new Date(op.createdAt).toLocaleDateString()}
+                    </p>
+                  </div>
+                ))}
+              </div>
+              </>
             )}
           </section>
 

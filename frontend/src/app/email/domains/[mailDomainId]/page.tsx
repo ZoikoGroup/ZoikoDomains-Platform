@@ -69,7 +69,7 @@ function EmailDomainContent() {
   if (!overview) return <Loader />;
   if (!d) {
     return (
-      <div className="mx-auto w-full max-w-[1100px] px-6 py-8">
+      <div className="mx-auto w-full max-w-[1100px] px-0 py-5 sm:px-6 sm:py-8">
         <p className={`${card} text-[13px] text-[#737373]`}>
           This domain has no email in your account.{' '}
           <Link href="/email?tab=domains" className="font-medium text-[#4d7c0f] hover:underline">
@@ -84,7 +84,7 @@ function EmailDomainContent() {
   const notReady = d.status === 'PENDING_VERIFICATION';
 
   return (
-    <div className="mx-auto w-full max-w-[1100px] space-y-5 px-6 py-8">
+    <div className="mx-auto w-full max-w-[1100px] space-y-5 px-0 py-5 sm:px-6 sm:py-8">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="flex items-center gap-2 font-mono text-[24px] font-semibold tracking-[-0.01em] text-[#171717]">

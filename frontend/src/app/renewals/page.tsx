@@ -191,7 +191,7 @@ function RenewalsContent() {
   );
 
   return (
-    <div className="mx-auto w-full max-w-[1100px] space-y-5 px-6 py-8">
+    <div className="mx-auto w-full max-w-[1100px] space-y-5 px-0 py-5 sm:px-6 sm:py-8">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="flex items-center gap-2 text-[26px] font-semibold tracking-[-0.02em] text-[#171717]"><PageBackButton />
@@ -503,7 +503,8 @@ function RenewalsContent() {
                 </Link>
               </div>
             ) : (
-              <div className="mt-4 overflow-x-auto">
+              <>
+              <div className="mt-4 hidden overflow-x-auto md:block">
                 <table className="w-full border-collapse text-left text-[13px]">
                   <thead>
                     <tr className="border-b border-[#eeeeee] text-[11px] font-semibold uppercase tracking-[0.06em] text-[#6b7280]">
@@ -544,6 +545,38 @@ function RenewalsContent() {
                   </tbody>
                 </table>
               </div>
+              {/* Mobile cards */}
+              <div className="mt-4 space-y-2.5 md:hidden">
+                {domains.map((d) => (
+                  <div key={d.domainId} className="rounded-[12px] border border-[#eeeeee] bg-white p-3.5">
+                    <Link href={`/domains/${d.domainId}`} className="block break-all font-[family-name:var(--font-mono)] text-[13.5px] font-medium text-[#171717]">
+                      {d.nameULabel}
+                    </Link>
+                    <div className="mt-2.5 flex flex-wrap gap-x-5 gap-y-1.5 text-[12.5px]">
+                      <span className="text-[#737373]">
+                        Expires{' '}
+                        <span className="font-[family-name:var(--font-mono)] text-[#525252]">
+                          {d.expiresAt ? new Date(d.expiresAt).toLocaleDateString() : '—'}
+                        </span>
+                      </span>
+                      <span className="text-[#737373]">
+                        Auto-renew <span className="text-[#525252]">{d.autoRenew ? 'Enabled' : 'Manual'}</span>
+                      </span>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="primary"
+                      loading={renewingDomainId === d.domainId}
+                      loadingText="Quoting"
+                      onClick={() => void handleRenewDomain(d)}
+                      className="mt-3 h-9 w-full text-[12.5px]"
+                    >
+                      Renew 1 year
+                    </Button>
+                  </div>
+                ))}
+              </div>
+              </>
             )}
           </section>
 

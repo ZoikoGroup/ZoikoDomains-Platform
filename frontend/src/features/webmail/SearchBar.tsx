@@ -117,13 +117,13 @@ export const SearchBar = forwardRef<
   return (
     <div className="relative mx-auto w-full max-w-[620px]">
       <form onSubmit={quick} className="relative">
-        <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--wm-faint)]" />
+        <Search className="pointer-events-none absolute left-4 top-1/2 h-[18px] w-[18px] -translate-y-1/2 text-[var(--wm-muted)]" />
         <input
           ref={ref}
           value={text}
           onChange={(e) => setText(e.target.value)}
           placeholder={`Search in ${address}`}
-          className="h-10 w-full rounded-[10px] border border-[var(--wm-line)] bg-[var(--wm-hover)] pl-9 pr-16 text-[13.5px] text-[var(--wm-text)] outline-none placeholder:text-[var(--wm-faint)] focus:border-[var(--wm-muted)] focus:bg-[var(--wm-panel)]"
+          className="h-11 w-full rounded-full border border-transparent bg-[var(--wm-hover)] pl-11 pr-16 text-[13.5px] text-[var(--wm-text)] outline-none placeholder:text-[var(--wm-faint)] focus:border-[var(--wm-muted)] focus:bg-[var(--wm-panel)] focus:shadow-sm"
         />
         {active && (
           <button

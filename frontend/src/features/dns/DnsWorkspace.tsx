@@ -224,7 +224,7 @@ export function DnsWorkspace({ domainId, sections }: { domainId: string; section
                 {verifyNote && (
                   <p className="mt-4 rounded-[8px] bg-[#fffbeb] px-3 py-2 text-[12.5px] text-[#92400e]">{verifyNote}</p>
                 )}
-                <div className="mt-4 overflow-x-auto">
+                <div className="mt-4 hidden overflow-x-auto md:block">
                   <table className="w-full min-w-[680px] text-left text-[13.5px]">
                     <thead>
                       <tr className="border-b border-[#e5e5e5] text-[12px] uppercase text-[#737373]">
@@ -288,6 +288,58 @@ export function DnsWorkspace({ domainId, sections }: { domainId: string; section
                       )}
                     </tbody>
                   </table>
+                </div>
+
+                {/* Mobile: each record as a card so Value, TTL, Priority and the actions stay reachable. */}
+                <div className="mt-4 space-y-2.5 md:hidden">
+                  {bundle.records.length === 0 ? (
+                    <p className="py-6 text-center text-[13px] text-[#737373]">
+                      No DNS records yet. Add one below or click Reset DNS Records.
+                    </p>
+                  ) : (
+                    bundle.records.map((r: DnsRecordDto) => (
+                      <div key={r.recordId} className="rounded-[10px] border border-[#e5e5e5] bg-white p-3.5">
+                        <div className="flex items-center gap-2">
+                          <span className="rounded-[6px] bg-[#f4f4f5] px-2 py-0.5 text-[12px] font-semibold text-[#171717]">{r.type}</span>
+                          <span className="font-[family-name:var(--font-mono)] text-[13px] text-[#525252]">{r.name}</span>
+                        </div>
+                        <p className="mt-2 break-all font-[family-name:var(--font-mono)] text-[12.5px] text-[#171717]">{r.value}</p>
+                        <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[12px] text-[#737373]">
+                          <span>TTL {r.ttl}s</span>
+                          <span>Priority {r.priority ?? '—'}</span>
+                        </div>
+                        {verify[r.recordId] && (
+                          <div className="mt-2 flex items-start gap-2 text-[12.5px]">
+                            <span className={`shrink-0 rounded-full px-2 py-0.5 font-medium ${VERIFY_LABEL[verify[r.recordId]!.status].cls}`}>
+                              {VERIFY_LABEL[verify[r.recordId]!.status].text}
+                            </span>
+                            <span className="text-[#525252]">{verify[r.recordId]!.reason}</span>
+                          </div>
+                        )}
+                        <div className="mt-3 flex gap-2">
+                          <Button
+                            variant="secondary"
+                            className="flex-1"
+                            loading={busy === `verify-${r.recordId}`}
+                            loadingText="Checking"
+                            onClick={() => void runVerify(domain.domainId, r.recordId)}
+                          >
+                            Verify
+                          </Button>
+                          <Button
+                            variant="secondary"
+                            className="flex-1"
+                            loading={busy === `del-${r.recordId}`}
+                            onClick={() =>
+                              void runAction(`del-${r.recordId}`, () => deleteDnsRecord(domain.domainId, r.recordId), `Deleted ${r.type} record.`)
+                            }
+                          >
+                            Delete
+                          </Button>
+                        </div>
+                      </div>
+                    ))
+                  )}
                 </div>
               </div>
 
@@ -672,7 +724,7 @@ export function DnsWorkspace({ domainId, sections }: { domainId: string; section
                   <option value="LIFECYCLE">Delete / Restore</option>
                 </Select>
               </div>
-              <div className="overflow-x-auto">
+              <div className="hidden overflow-x-auto md:block">
                 <table className="w-full min-w-[680px] text-left text-[13.5px]">
                   <thead>
                     <tr className="border-b border-[#e5e5e5] text-[12px] uppercase text-[#737373]">
@@ -701,6 +753,26 @@ export function DnsWorkspace({ domainId, sections }: { domainId: string; section
                     )}
                   </tbody>
                 </table>
+              </div>
+              {/* Mobile cards */}
+              <div className="space-y-2.5 md:hidden">
+                {filteredLogs.length === 0 ? (
+                  <p className="py-6 text-center text-[13px] text-[#737373]">No activity recorded yet.</p>
+                ) : (
+                  filteredLogs.map((log) => (
+                    <div key={log.logId} className="rounded-[10px] border border-[#e5e5e5] bg-white p-3.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1 rounded-full bg-[#ecfccb] px-2 py-0.5 text-[11.5px] font-medium text-[#4d7c0f]">
+                          <ShieldCheck className="h-3 w-3" />
+                          {log.category}
+                        </span>
+                        <span className="text-[11.5px] text-[#737373]">{new Date(log.createdAt).toLocaleString()}</span>
+                      </div>
+                      <p className="mt-2 text-[13px] font-medium text-[#171717]">{log.summary}</p>
+                      <p className="mt-1 break-all text-[12px] text-[#737373]">{log.actorEmail}</p>
+                    </div>
+                  ))
+                )}
               </div>
             </div>
           )}
