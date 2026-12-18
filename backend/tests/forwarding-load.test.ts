@@ -34,7 +34,8 @@ async function harness() {
   const forwarding = new ForwardingService(store, dns, { forwardingIpv4: IP, appUrl: 'https://app.zoiko.test', publishedSite: makePublishedSiteProvider(store, render) });
   const pages = new StarterPageService(store, forwarding);
   const app = buildApp(domains, new AuthService(store, { exposeDevPreviewOtp: true }), { domainDnsService: dns, store, registrar, forwardingService: forwarding, starterPageService: pages });
-  const web = buildForwardingApp(forwarding);
+  // Raise the per-IP rate limit in this load harness so single-IP socket bursts test caching, not throttling.
+  const web = buildForwardingApp(forwarding, { rateLimit: { max: 100_000, windowMs: 60_000 } });
   const owner = async (email: string) => {
     // The first customer signs up through the app; the rest are created directly, because signing up
     // is rate-limited per address, which is not what these tests measure.

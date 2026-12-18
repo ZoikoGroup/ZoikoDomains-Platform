@@ -253,6 +253,20 @@ export class DomainDnsService {
     return this.registrar.accountId !== 'fake-a';
   }
 
+  /**
+   * Block customer-driven nameserver/DNS changes while a domain is under an admin hold
+   * (UDRP_LOCK legal dispute, or CLIENT_HOLD/SERVER_HOLD). Admin paths do not call this.
+   */
+  private assertNotOnHold(domain: DomainRecord): void {
+    if (domain.holdType) {
+      throw new ProblemError(
+        409,
+        'DOMAIN_ON_HOLD',
+        `${domain.nameULabel} is on hold (${domain.holdType.replace('_', ' ')}) and cannot be changed. Contact support.`,
+      );
+    }
+  }
+
   private toWhiteLabelError(err: unknown, fallback: string): ProblemError {
     const raw = err instanceof Error ? err.message : fallback;
     const clean = raw
@@ -517,6 +531,7 @@ export class DomainDnsService {
     },
   ): Promise<DomainRecord> {
     const current = await this.requireDomain(actor.tenantId, domainId);
+    if (patch.registrarLock === false) this.assertNotOnHold(current);
     if (
       patch.registrarLock === false &&
       current.transferLockUntil &&
@@ -626,6 +641,7 @@ export class DomainDnsService {
     input: UpdateNameserversInput,
   ): Promise<DomainRecord> {
     const domain = await this.requireDomain(actor.tenantId, domainId);
+    this.assertNotOnHold(domain);
     const useDefault = input.mode === 'ZOIKO_DEFAULT';
     // Default = nameservers that really serve the zone; stored as [] so customers see "Zoiko DNS".
     const nextNs = useDefault
@@ -703,6 +719,8 @@ export class DomainDnsService {
     input: UpdateDomainContactsInput,
   ): Promise<DomainRecord> {
     const domain = await this.requireDomain(actor.tenantId, domainId);
+    // Changing the registrant/owner contact on a domain under legal hold must be blocked.
+    this.assertNotOnHold(domain);
     const contacts: DomainContactsDto = input.applyToAllRoles
       ? {
           registrant: input.registrant,
@@ -804,6 +822,7 @@ export class DomainDnsService {
     input: UpdateDnssecInput,
   ): Promise<DomainRecord> {
     const domain = await this.requireDomain(actor.tenantId, domainId);
+    this.assertNotOnHold(domain);
     const dsRecords = input.dsRecords ?? domain.dnssecDsRecords ?? [];
 
     await this.syncDomainUpstreamSafely(domain.nameALabel, {
@@ -839,6 +858,7 @@ export class DomainDnsService {
     isSubdomainFlow = false,
   ): Promise<DnsRecordDto> {
     const domain = await this.requireDomain(actor.tenantId, domainId);
+    this.assertNotOnHold(domain);
     await this.pullLiveZone(actor.tenantId, domainId); // never overwrite changes made at the DNS provider
     const name = this.relativeName(input.name, domain.nameALabel);
     const problem = dnsRecordProblem(input.type, name, input.value);
@@ -888,6 +908,7 @@ export class DomainDnsService {
     patch: UpdateDnsRecordInput,
   ): Promise<DnsRecordDto> {
     const domain = await this.requireDomain(actor.tenantId, domainId);
+    this.assertNotOnHold(domain);
     await this.pullLiveZone(actor.tenantId, domainId); // never overwrite changes made at the DNS provider
     const before = await this.store.listDnsRecords(actor.tenantId, domainId);
     const existing = before.find((r) => r.recordId === recordId);
@@ -937,6 +958,7 @@ export class DomainDnsService {
 
   async deleteDnsRecord(actor: AuthUser, domainId: string, recordId: string): Promise<void> {
     const domain = await this.requireDomain(actor.tenantId, domainId);
+    this.assertNotOnHold(domain);
     const synced = await this.pullLiveZone(actor.tenantId, domainId); // never overwrite changes made at the DNS provider
     const before = await this.store.listDnsRecords(actor.tenantId, domainId);
     const existing = before.find((r) => r.recordId === recordId);
@@ -1081,6 +1103,7 @@ export class DomainDnsService {
     input: CreateChildNameserverInput,
   ): Promise<ChildNameserverDto> {
     const domain = await this.requireDomain(actor.tenantId, domainId);
+    this.assertNotOnHold(domain);
     const hostname = `${input.prefix}.${domain.nameALabel}`;
 
     if (this.registrar.upsertChildNameserver) {
@@ -1116,6 +1139,7 @@ export class DomainDnsService {
 
   async deleteChildNameserver(actor: AuthUser, domainId: string, childNsId: string): Promise<void> {
     const domain = await this.requireDomain(actor.tenantId, domainId);
+    this.assertNotOnHold(domain);
     const target = (await this.store.listChildNameservers(actor.tenantId, domainId)).find((c) => c.childNsId === childNsId);
     if (!target) throw new ProblemError(404, 'CHILD_NS_NOT_FOUND', 'Child nameserver not found');
     const stillUsed = (domain.nameservers ?? []).some((n) => n.toLowerCase() === target.hostname.toLowerCase());
@@ -1151,7 +1175,7 @@ export class DomainDnsService {
     domainId: string,
     input: CreateRedirectInput,
   ): Promise<DomainRedirectDto> {
-    await this.requireDomain(actor.tenantId, domainId);
+    this.assertNotOnHold(await this.requireDomain(actor.tenantId, domainId));
     const redirect = await this.store.upsertRedirect({
       tenantId: actor.tenantId,
       domainId,
@@ -1181,7 +1205,7 @@ export class DomainDnsService {
   }
 
   async deleteRedirect(actor: AuthUser, domainId: string, redirectId: string): Promise<void> {
-    await this.requireDomain(actor.tenantId, domainId);
+    this.assertNotOnHold(await this.requireDomain(actor.tenantId, domainId));
     const existing = (await this.store.listRedirects(actor.tenantId, domainId)).find(
       (r) => r.redirectId === redirectId,
     );
@@ -1207,6 +1231,9 @@ export class DomainDnsService {
 
   async getAuthCode(actor: AuthUser, domainId: string): Promise<string> {
     const domain = await this.requireDomain(actor.tenantId, domainId);
+    // A domain under an admin hold (UDRP legal dispute, CLIENT/SERVER hold) must not be
+    // transferable out: refuse to hand back the EPP/auth code that starts a transfer away.
+    this.assertNotOnHold(domain);
     if (domain.transferLockUntil && new Date(domain.transferLockUntil).getTime() > Date.now()) {
       // No code while the 60-day lock runs: stops "receive the domain, then move it out and dispute the charge".
       throw new ProblemError(
@@ -1260,6 +1287,9 @@ export class DomainDnsService {
    */
   async deleteDomain(actor: AuthUser, domainId: string): Promise<DomainRecord> {
     const domain = await this.requireDomain(actor.tenantId, domainId);
+    // An admin hold freezes the domain: CLIENT_HOLD/SERVER_HOLD do not set registrarLock, so
+    // guard on holdType directly or a held domain could be pushed to deletion/redemption.
+    this.assertNotOnHold(domain);
     if (domain.registrarLock) {
       throw new ProblemError(409, 'DOMAIN_LOCKED', 'Disable Domain Lock before deleting this domain');
     }
@@ -1301,6 +1331,8 @@ export class DomainDnsService {
 
   async restoreDomain(actor: AuthUser, domainId: string): Promise<DomainRecord> {
     const domain = await this.requireDomain(actor.tenantId, domainId);
+    // A domain under an admin hold should not be customer-restored into an ACTIVE state.
+    this.assertNotOnHold(domain);
     let expiresAt = domain.expiresAt;
     if (this.registrar.restoreDomain) {
       try {

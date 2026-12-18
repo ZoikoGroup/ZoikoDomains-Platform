@@ -1319,7 +1319,7 @@ export function SupportChatbot() {
       {!open && (
         <div className="flex items-center gap-2.5">
           {showTeaser && (
-            <div className="flex items-center gap-2 rounded-full border border-[#e5e5e5] bg-white py-2 pl-3.5 pr-2 text-[13px] font-medium text-[#171717] shadow-[0_8px_24px_rgba(24,26,21,0.12)] dark:border-[#2c3324] dark:bg-[#191d14] dark:text-[#eef2e6] dark:shadow-[0_8px_24px_rgba(0,0,0,0.45)]">
+            <div className="hidden items-center gap-2 rounded-full border border-[#e5e5e5] bg-white py-2 pl-3.5 pr-2 text-[13px] font-medium text-[#171717] shadow-[0_8px_24px_rgba(24,26,21,0.12)] sm:flex dark:border-[#2c3324] dark:bg-[#191d14] dark:text-[#eef2e6] dark:shadow-[0_8px_24px_rgba(0,0,0,0.45)]">
               <button
                 type="button"
                 onClick={() => setOpen(true)}

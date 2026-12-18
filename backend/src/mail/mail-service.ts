@@ -499,44 +499,49 @@ export class MailService {
   async createMailbox(actor: MailActor, input: CreateMailboxInput): Promise<MailboxDto> {
     const d = await this.requireVerifiedDomain(actor.tenantId, input.mailDomainId);
     if (d.status === 'SUSPENDED') throw new ProblemError(409, 'MAIL_DOMAIN_SUSPENDED', 'Email on this domain is suspended.');
-    const { plan } = await this.requireSeat(actor.tenantId);
     const address = `${input.localPart}@${d.domainName}`;
-    await this.requireFreeAddress(address);
     if (input.recoveryEmail && input.recoveryEmail === address) {
       throw new ProblemError(422, 'RECOVERY_SAME_AS_MAILBOX', 'Use a different email address for recovery.');
     }
 
-    const { providerRef } = await this.callHost(() =>
-      this.host.createMailbox({
-        domainRef: d.providerRef ?? '',
-        address,
-        displayName: input.displayName,
-        password: input.password,
-        storageGb: plan.storageGb,
-      }),
-    );
-    let box: MailboxRecord;
-    try {
-      box = await this.mail.createMailbox({
-        tenantId: actor.tenantId,
-        mailDomainId: d.mailDomainId,
-        localPart: input.localPart,
-        address,
-        displayName: input.displayName,
-        status: 'ACTIVE',
-        extraStorageGb: 0,
-        usedMb: 0,
-        suspendedByBilling: false,
-        providerRef,
-        recoveryEmail: null,
-      });
-    } catch (err) {
-      // Lost a race for the address: undo at the provider so we don't pay for an orphan.
-      await this.host.deleteMailbox(providerRef).catch(() => undefined);
-      await this.replaceProviderSeat(actor.tenantId);
-      if (err instanceof MailUniqueViolation) throw addressTaken(address);
-      throw err;
-    }
+    // Hold a per-tenant seat lock across the whole seat-check → provider-create → DB-insert
+    // sequence, so concurrent creates cannot each pass `used < seats` and overshoot paid seats.
+    const { box, plan } = await this.mail.withSeatLock(actor.tenantId, async () => {
+      const { plan } = await this.requireSeat(actor.tenantId);
+      await this.requireFreeAddress(address);
+      const { providerRef } = await this.callHost(() =>
+        this.host.createMailbox({
+          domainRef: d.providerRef ?? '',
+          address,
+          displayName: input.displayName,
+          password: input.password,
+          storageGb: plan.storageGb,
+        }),
+      );
+      try {
+        const created = await this.mail.createMailbox({
+          tenantId: actor.tenantId,
+          mailDomainId: d.mailDomainId,
+          localPart: input.localPart,
+          address,
+          displayName: input.displayName,
+          status: 'ACTIVE',
+          extraStorageGb: 0,
+          usedMb: 0,
+          suspendedByBilling: false,
+          providerRef,
+          recoveryEmail: null,
+        });
+        return { box: created, plan };
+      } catch (err) {
+        // Lost a race for the address: undo at the provider so we don't pay for an orphan.
+        await this.host.deleteMailbox(providerRef).catch(() => undefined);
+        await this.replaceProviderSeat(actor.tenantId);
+        if (err instanceof MailUniqueViolation) throw addressTaken(address);
+        throw err;
+      }
+    });
+
     await this.remember(address, input.password);
     await this.event(actor, 'MAILBOX_CREATED', address, {});
     // A recovery email given at creation is saved once its code is entered.
@@ -755,6 +760,7 @@ export class MailService {
   async addAlias(actor: MailActor, mailboxId: string, localPart: string): Promise<MailboxDto> {
     const box = await this.requireMailbox(actor.tenantId, mailboxId);
     const d = await this.requireDomain(actor.tenantId, box.mailDomainId);
+    this.assertDomainNotSuspended(d);
     const address = `${localPart}@${d.domainName}`;
     await this.requireFreeAddress(address);
     const { providerRef } = await this.callHost(() => this.host.addAlias(box.providerRef ?? '', address));
@@ -788,10 +794,21 @@ export class MailService {
       throw new ProblemError(422, 'MAIL_FORWARDING_UNAVAILABLE', 'Forwarding to outside addresses is not available. Add an alias to a mailbox instead.');
     }
     const d = await this.requireVerifiedDomain(actor.tenantId, input.mailDomainId);
+    this.assertDomainNotSuspended(d);
     const source = `${input.localPart}@${d.domainName}`;
     const targets = [...new Set(input.targets)];
     if (targets.includes(source)) {
       throw new ProblemError(422, 'MAIL_FORWARD_LOOP', 'An address cannot forward to itself.');
+    }
+    // Reject a two-hop loop: a target that already forwards back to this source (A→B while B→A).
+    const existingForwards = await this.mail.listForwards(actor.tenantId);
+    const loopTarget = targets.find((t) =>
+      existingForwards.some(
+        (f) => f.sourceAddress.toLowerCase() === t.toLowerCase() && f.targets.some((ft) => ft.toLowerCase() === source.toLowerCase()),
+      ),
+    );
+    if (loopTarget) {
+      throw new ProblemError(422, 'MAIL_FORWARD_LOOP', `${loopTarget} already forwards back to ${source}, which would create a mail loop.`);
     }
     await this.requireFreeAddress(source);
     const { providerRef } = await this.callHost(() => this.host.addForward(d.providerRef ?? '', source, targets));
@@ -839,6 +856,13 @@ export class MailService {
       );
     }
     return d;
+  }
+
+  /** New email resources (mailboxes, aliases, forwards) cannot be created on a suspended domain. */
+  private assertDomainNotSuspended(d: MailDomainRecord): void {
+    if (d.status === 'SUSPENDED') {
+      throw new ProblemError(409, 'MAIL_DOMAIN_SUSPENDED', 'Email on this domain is suspended.');
+    }
   }
 
   private async requireMailbox(tenantId: string, mailboxId: string): Promise<MailboxRecord> {

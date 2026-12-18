@@ -32,7 +32,7 @@ export interface SignupPayload {
 
 export interface TwoFactorOptions {
   twoFactorEnabled: boolean;
-  twoFactorMethod?: 'authenticator' | 'email' | 'sms';
+  twoFactorMethod?: 'authenticator' | 'email';
 }
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL

@@ -537,7 +537,7 @@ function AdminConsoleContent() {
     { id: 'directory', label: 'Customers & Domains' },
     { id: 'audit', label: 'Audit Log' },
     { id: 'monitoring', label: 'Monitoring & Alerts' },
-    { id: 'admins', label: 'Admin Roles' },
+    { id: 'admins', label: 'Administrators' },
   ];
   const tabs = allTabs.filter((t) => adminCanOpenTab(user, t.id));
 

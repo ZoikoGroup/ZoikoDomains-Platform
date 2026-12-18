@@ -81,7 +81,7 @@ function OrdersContent() {
   );
 
   return (
-    <div className="mx-auto w-full max-w-[1100px] space-y-5 px-6 py-8">
+    <div className="mx-auto w-full max-w-[1100px] space-y-5 px-0 py-5 sm:px-6 sm:py-8">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="flex items-center gap-2 text-[26px] font-semibold tracking-[-0.02em] text-[#171717]"><PageBackButton />
@@ -153,7 +153,7 @@ function OrdersContent() {
               </Link>
             </div>
           ) : (
-            <div className="overflow-x-auto">
+            <><div className="hidden overflow-x-auto md:block">
               <table className="w-full border-collapse text-left text-[13px]">
                 <thead>
                   <tr className="border-b border-[#eeeeee] text-[11px] font-semibold uppercase tracking-[0.06em] text-[#6b7280]">
@@ -243,6 +243,55 @@ function OrdersContent() {
                 </tbody>
               </table>
             </div>
+            {/* Mobile cards */}
+            <div className="space-y-2.5 md:hidden">
+              {orders.map((order) => {
+                const paid =
+                  order.paymentState === 'CAPTURED'
+                    ? { label: 'Paid', cls: 'bg-[#ecfccb] text-[#4d7c0f]' }
+                    : order.paymentState === 'VOIDED'
+                      ? { label: 'Not charged', cls: 'bg-[#fef3f2] text-[#dc2626]' }
+                      : order.paymentState === 'FAILED'
+                        ? { label: 'Declined', cls: 'bg-[#fef3f2] text-[#dc2626]' }
+                        : order.paymentState === 'REFUNDED'
+                          ? { label: 'Refunded', cls: 'bg-[#fef3e2] text-[#9a5b13]' }
+                          : order.fraudHold
+                            ? { label: 'Under review', cls: 'bg-[#fef3e2] text-[#9a5b13]' }
+                            : { label: 'Processing', cls: 'bg-[#fef3e2] text-[#9a5b13]' };
+                const fulfil =
+                  order.fulfillmentState === 'CONFIRMED'
+                    ? { label: 'Active', cls: 'bg-[#ecfccb] text-[#4d7c0f]' }
+                    : order.fulfillmentState === 'FAILED'
+                      ? { label: 'Unavailable', cls: 'bg-[#fef3f2] text-[#dc2626]' }
+                      : { label: 'Pending', cls: 'bg-[#fef3e2] text-[#9a5b13]' };
+                return (
+                  <Link
+                    key={order.orderId}
+                    href={`/billing/orders/${order.orderId}`}
+                    className="block rounded-[12px] border border-[#eeeeee] bg-white p-3.5 active:bg-[#fafafa]"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="min-w-0 break-all font-[family-name:var(--font-mono)] text-[13.5px] font-medium text-[#171717]">
+                        {order.domainName}
+                      </span>
+                      <span className="shrink-0 font-[family-name:var(--font-mono)] tabular-nums text-[13px] font-semibold text-[#171717]">
+                        {formatDisplayMoneyMinor(order.totalMinor, order.currency, displayCurrency)}
+                      </span>
+                    </div>
+                    <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                      <span className={`inline-flex rounded-full px-2.5 py-0.5 text-[11.5px] font-medium ${paid.cls}`}>{paid.label}</span>
+                      <span className={`inline-flex rounded-full px-2.5 py-0.5 text-[11.5px] font-medium ${fulfil.cls}`}>{fulfil.label}</span>
+                    </div>
+                    <div className="mt-2.5 flex flex-wrap gap-x-4 gap-y-1 text-[12px] text-[#737373]">
+                      <span>{order.years} {order.years === 1 ? 'yr' : 'yrs'}</span>
+                      <span className="font-[family-name:var(--font-mono)]">{new Date(order.updatedAt || order.createdAt).toLocaleDateString()}</span>
+                      <span className="font-[family-name:var(--font-mono)]">{formatOrderReference(order.orderId, order.acceptedAt || order.createdAt)}</span>
+                    </div>
+                  </Link>
+                );
+              })}
+            </div>
+            </>
           )}
         </section>
       )}
@@ -388,7 +437,7 @@ function OrdersContent() {
               </p>
             </div>
           ) : (
-            <div className="overflow-x-auto">
+            <><div className="hidden overflow-x-auto md:block">
               <table className="w-full border-collapse text-left text-[13px]">
                 <thead>
                   <tr className="border-b border-[#eeeeee] text-[11px] font-semibold uppercase tracking-[0.06em] text-[#6b7280]">
@@ -449,6 +498,43 @@ function OrdersContent() {
                 </tbody>
               </table>
             </div>
+            {/* Mobile cards */}
+            <div className="space-y-2.5 md:hidden">
+              {releasedOrders.map((order) => (
+                <Link
+                  key={order.orderId}
+                  href={`/billing/orders/${order.orderId}`}
+                  className="block rounded-[12px] border border-[#eeeeee] bg-white p-3.5 active:bg-[#fafafa]"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <span className="min-w-0 break-all font-[family-name:var(--font-mono)] text-[13.5px] font-medium text-[#171717]">
+                      {order.domainName}
+                    </span>
+                    <span className="shrink-0 font-[family-name:var(--font-mono)] tabular-nums text-[13px] font-semibold text-[#171717]">
+                      {formatDisplayMoneyMinor(order.totalMinor, order.currency, displayCurrency)}
+                    </span>
+                  </div>
+                  <div className="mt-2.5">
+                    <span
+                      className={`inline-flex rounded-full px-2.5 py-0.5 text-[11.5px] font-medium ${
+                        order.paymentState === 'REFUNDED' ? 'bg-[#ecfdf5] text-[#047857]' : 'bg-[#fef3f2] text-[#dc2626]'
+                      }`}
+                    >
+                      {order.paymentState === 'REFUNDED'
+                        ? 'Refund processed'
+                        : order.paymentState === 'VOIDED'
+                          ? 'Hold released (Not charged)'
+                          : 'Declined'}
+                    </span>
+                  </div>
+                  <div className="mt-2.5 flex flex-wrap gap-x-4 gap-y-1 text-[12px] text-[#737373]">
+                    <span className="font-[family-name:var(--font-mono)]">{new Date(order.updatedAt || order.createdAt).toLocaleDateString()}</span>
+                    <span className="font-[family-name:var(--font-mono)]">{formatOrderReference(order.orderId, order.acceptedAt || order.createdAt)}</span>
+                  </div>
+                </Link>
+              ))}
+            </div>
+            </>
           )}
         </section>
       )}

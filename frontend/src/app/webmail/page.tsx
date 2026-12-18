@@ -2,7 +2,7 @@
 
 import { Select } from '@/components/ui/ListSelect';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Archive, Ban, ShieldCheck, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Eye, EyeOff, File as FileIcon, FileText, Folder, FolderPlus, Forward, Inbox, Keyboard, ListFilter, Loader2, Mail, MailOpen, MoreVertical, PanelRight, Paperclip, PenSquare, RefreshCw, Reply, ReplyAll, Send, Settings, ShieldAlert, Star, Trash2, X, CalendarDays } from 'lucide-react';
+import { Archive, Ban, ShieldCheck, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Eye, EyeOff, File as FileIcon, FileText, Folder, FolderPlus, Forward, Inbox, ListFilter, Loader2, Mail, MailOpen, Menu, MoreVertical, PanelRight, Paperclip, PenSquare, RefreshCw, Reply, ReplyAll, Send, Settings, ShieldAlert, Star, Trash2, X, CalendarDays } from 'lucide-react';
 import { BrandMark } from '@/components/ui/BrandMark';
 import { loadSignature, saveSignature, useWebmailPrefs, WEBMAIL_THEME_CSS, type Signature } from '@/features/webmail/prefs';
 import { SignatureEditor } from '@/features/webmail/ComposeParts';
@@ -12,6 +12,8 @@ import { AccountList, SwitchingOverlay } from '@/features/webmail/Accounts';
 import { Loader } from '@/components/ui/Loader';
 import { ComposeWindow, EMPTY_DRAFT, type Draft } from '@/features/webmail/ComposeWindow';
 import { ShortcutsDialog } from '@/features/webmail/Shortcuts';
+import { SwipeRow } from '@/features/webmail/SwipeRow';
+import { useBackClose } from '@/lib/useBackClose';
 import {
   webmail,
   WebmailApiError,
@@ -402,6 +404,7 @@ function Mailbox({
   const searchRef = useRef<HTMLInputElement>(null);
   const [accounts, setAccounts] = useState<WmAccount[]>([]);
   const [accountMenu, setAccountMenu] = useState(false);
+  const [navOpen, setNavOpen] = useState(false);
   const [signature, setSignature] = useState<Signature>(() => loadSignature(session.address));
 
   useEffect(() => {
@@ -546,6 +549,39 @@ function Mailbox({
     setMessage(null);
   }
 
+  /** Swipe the top-bar avatar sideways to move to the next / previous signed-in account (Gmail-style). */
+  const avatarSwipe = useRef<{ x: number; y: number } | null>(null);
+  function cycleAccount(dir: 1 | -1) {
+    if (accounts.length < 2) return;
+    const i = accounts.findIndex((a) => a.active);
+    const next = accounts[(i + dir + accounts.length) % accounts.length];
+    if (next && !next.active) onSwitch(next.address);
+  }
+  const avatarTouch = {
+    onTouchStart: (e: React.TouchEvent) => {
+      const t = e.touches[0]!;
+      avatarSwipe.current = { x: t.clientX, y: t.clientY };
+    },
+    onTouchEnd: (e: React.TouchEvent) => {
+      const s = avatarSwipe.current;
+      avatarSwipe.current = null;
+      if (!s) return;
+      const t = e.changedTouches[0]!;
+      const dx = t.clientX - s.x;
+      if (Math.abs(dx) > 48 && Math.abs(dx) > Math.abs(t.clientY - s.y)) {
+        e.preventDefault();
+        cycleAccount(dx < 0 ? 1 : -1);
+      }
+    },
+  };
+
+  // Hardware / browser Back closes whatever overlay is open, newest first (mobile app behaviour).
+  useBackClose(navOpen, () => setNavOpen(false), 'wm-nav');
+  useBackClose(settingsOpen, () => setSettingsOpen(false), 'wm-settings');
+  useBackClose(shortcutsOpen, () => setShortcutsOpen(false), 'wm-shortcuts');
+  useBackClose(!!compose, () => setCompose(null), 'wm-compose');
+  useBackClose(!!selected, closeReader, 'wm-reader');
+
   async function act(fn: () => Promise<unknown>, done: string, close = true) {
     try {
       await fn();
@@ -608,6 +644,7 @@ function Mailbox({
   }
 
   function go(v: View) {
+    setNavOpen(false);
     setShowCalendar(false);
     setView(v);
     setSearch(null);
@@ -653,6 +690,7 @@ function Mailbox({
       setSettingsOpen(false);
       setFilterOpen(false);
       setAccountMenu(false);
+      setNavOpen(false);
       return;
     }
     if (compose || settingsOpen || shortcutsOpen || showCalendar) return;
@@ -901,7 +939,12 @@ function Mailbox({
           const people = [...new Set(r.items.map((x) => (isSentView ? x.to.map((a) => a.name || a.address).join(', ') : who(x.from))))];
           const active = i === selectedRowIndex;
           return (
-            <li key={r.key} className={`group flex items-start gap-3 border-b border-[var(--wm-line2)] px-4 py-3 ${active ? 'bg-[var(--wm-sel)]' : 'hover:bg-[var(--wm-hover)]'}`}>
+            <li key={r.key} className="border-b border-[var(--wm-line2)]">
+              <SwipeRow
+                onArchive={archiveFolder && !r.items.every((i) => i.folder === archiveFolder.path) ? () => void doArchive(r.items) : undefined}
+                onDelete={() => void doDelete(r.items)}
+              >
+              <div className={`group flex items-start gap-3 px-4 py-3 ${active ? 'bg-[var(--wm-sel)]' : 'hover:bg-[var(--wm-hover)]'}`}>
               <input
                 type="checkbox"
                 aria-label="Select message"
@@ -941,6 +984,8 @@ function Mailbox({
               >
                 <Star className={`h-4 w-4 ${flagged ? 'fill-[#f59e0b]' : ''}`} />
               </button>
+              </div>
+              </SwipeRow>
             </li>
           );
         })}
@@ -1111,9 +1156,14 @@ function Mailbox({
 
       {/* Top bar */}
       <header className="flex h-16 shrink-0 items-center gap-4 border-b border-[var(--wm-line)] bg-[var(--wm-panel)] px-4">
-        <div className="flex w-[228px] shrink-0 items-center gap-2">
-          <BrandMark size="sm" tone={prefs.theme === 'dark' ? 'dark' : 'light'} />
-          <span className="hidden rounded-full bg-[var(--wm-chip)] px-2 py-0.5 text-[11px] font-semibold text-[var(--wm-ink)] sm:inline">Mail</span>
+        <div className="flex shrink-0 items-center gap-2 md:w-[228px]">
+          <button type="button" aria-label="Menu" onClick={() => setNavOpen(true)} className={`${iconBtn} md:hidden`}>
+            <Menu className="h-5 w-5" />
+          </button>
+          <span className="hidden items-center gap-2 md:flex">
+            <BrandMark size="sm" tone={prefs.theme === 'dark' ? 'dark' : 'light'} />
+            <span className="rounded-full bg-[var(--wm-chip)] px-2 py-0.5 text-[11px] font-semibold text-[var(--wm-ink)]">Mail</span>
+          </span>
         </div>
         <SearchBar
           ref={searchRef}
@@ -1128,9 +1178,6 @@ function Mailbox({
           }}
         />
         <div className="flex items-center gap-1">
-          <button type="button" aria-label="Keyboard shortcuts" title="Keyboard shortcuts" onClick={() => setShortcutsOpen(true)} className={`${iconBtn} hidden sm:block`}>
-            <Keyboard className="h-[18px] w-[18px]" />
-          </button>
           <button
             type="button"
             aria-label={prefs.readingPane ? 'Hide reading pane' : 'Show reading pane'}
@@ -1143,15 +1190,26 @@ function Mailbox({
           <button type="button" aria-label="Settings" title="Settings" onClick={() => setSettingsOpen(true)} className={iconBtn}>
             <Settings className="h-[18px] w-[18px]" />
           </button>
-          <button type="button" aria-label="Account" onClick={() => setSettingsOpen(true)} className="ml-1 rounded-full">
+          <button
+            type="button"
+            aria-label="Account"
+            onClick={() => setSettingsOpen(true)}
+            {...avatarTouch}
+            className="ml-1 touch-pan-y rounded-full"
+          >
             <Avatar label={session.displayName || session.address} size={32} />
           </button>
         </div>
       </header>
 
       <div className="flex min-h-0 flex-1">
-        {/* Sidebar */}
-        <nav className="hidden w-[244px] shrink-0 flex-col border-r border-[var(--wm-line)] bg-[var(--wm-panel)] md:flex">
+        {/* Sidebar — static on desktop, slide-in drawer on mobile */}
+        {navOpen && <div className="fixed inset-0 z-[55] bg-black/40 md:hidden" onClick={() => setNavOpen(false)} />}
+        <nav
+          className={`${
+            navOpen ? 'fixed inset-y-0 left-0 z-[60] flex w-[280px] shadow-2xl' : 'hidden'
+          } shrink-0 flex-col border-r border-[var(--wm-line)] bg-[var(--wm-panel)] md:static md:z-auto md:flex md:w-[244px] md:shadow-none`}
+        >
           <div className="relative flex items-center gap-1 border-b border-[var(--wm-line2)] px-2 py-2">
             <button
               type="button"
@@ -1198,7 +1256,10 @@ function Mailbox({
           <div className="min-h-0 flex-1 overflow-y-auto p-3">
             <button
               type="button"
-              onClick={() => setCompose(EMPTY_DRAFT)}
+              onClick={() => {
+                setNavOpen(false);
+                setCompose(EMPTY_DRAFT);
+              }}
               className="mb-3 inline-flex h-10 w-full items-center justify-center gap-2 rounded-[10px] bg-[var(--wm-accent)] text-[14px] font-semibold text-[#171717] hover:bg-[var(--wm-accent-hover)]"
             >
               <PenSquare className="h-4 w-4" /> Compose
@@ -1210,7 +1271,7 @@ function Mailbox({
             </button>
             {sent && folderButton(sent)}
             {drafts && folderButton(drafts)}
-            <button type="button" onClick={() => setShowCalendar(true)} className={navItem(showCalendar)}>
+            <button type="button" onClick={() => { setNavOpen(false); setShowCalendar(true); }} className={navItem(showCalendar)}>
               <CalendarDays className="h-4 w-4" strokeWidth={1.75} />
               <span className="flex-1">Calendar</span>
             </button>

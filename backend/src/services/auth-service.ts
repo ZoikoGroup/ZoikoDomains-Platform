@@ -47,12 +47,7 @@ const STEP_UP_SECRET = process.env.STEP_UP_SECRET || randomBytes(32).toString('h
 export class AuthService {
   constructor(
     private readonly store: Store,
-    /**
-     * adminSignupDomains (temporary, for setting up the first admins): a verified account whose email
-     * is on one of these domains becomes an admin the first time it signs in at /admin/signin.
-     * Empty or unset turns it off.
-     */
-    private readonly opts: { exposeDevPreviewOtp: boolean; adminSignupDomains?: string[] },
+    private readonly opts: { exposeDevPreviewOtp: boolean },
     private readonly emailService?: EmailService,
   ) {}
 
@@ -197,7 +192,7 @@ export class AuthService {
 
   async completeTwoFactorSetup(
     userId: string,
-    input: { twoFactorEnabled: boolean; twoFactorMethod?: 'authenticator' | 'email' | 'sms' },
+    input: { twoFactorEnabled: boolean; twoFactorMethod?: 'authenticator' | 'email' },
   ): Promise<AuthUser> {
     const current = await this.store.findUserById(userId);
     if (!current) throw new ProblemError(404, 'USER_NOT_FOUND', 'User not found');
@@ -205,8 +200,7 @@ export class AuthService {
       // Turning off an authenticator must go through /2fa/totp/disable, which checks a current code.
       throw new ProblemError(409, 'TOTP_DISABLE_REQUIRES_CODE', 'Enter a code from your authenticator app to turn off two-factor authentication');
     }
-    const normalizedMethod =
-      input.twoFactorMethod === 'sms' ? 'email' : (input.twoFactorMethod ?? 'authenticator');
+    const normalizedMethod = input.twoFactorMethod ?? 'authenticator';
     const updated = await this.store.updateUser(userId, {
       onboardingCompleted: true,
       twoFactorEnabled: input.twoFactorEnabled,
@@ -312,7 +306,7 @@ export class AuthService {
       throw new ProblemError(403, 'EMAIL_NOT_VERIFIED', 'Verify your email address before signing in');
     }
 
-    const usesEmail2Fa = user.twoFactorEnabled && (user.twoFactorMethod === 'email' || user.twoFactorMethod === 'sms');
+    const usesEmail2Fa = user.twoFactorEnabled && user.twoFactorMethod === 'email';
     if (user.twoFactorEnabled && (user.totpSecret || usesEmail2Fa)) {
       const challengeToken = randomBytes(32).toString('hex');
       await this.store.createTwoFactorChallenge({
@@ -372,7 +366,7 @@ export class AuthService {
     },
     meta?: { userAgent?: string; ipAddress?: string; location?: string },
   ): Promise<
-    | { requiresTwoFactor: true; challengeToken: string }
+    | { requiresTwoFactor: true; challengeToken: string; devPreviewCode?: string }
     | { requiresTwoFactor?: false; user: AuthUser; rawToken: string; maxAgeSec: number }
   > {
     const parsed = LoginRequestSchema.parse(input);
@@ -383,78 +377,44 @@ export class AuthService {
     if (!verifyPassword(parsed.password, user?.passwordHash ?? DUMMY_PASSWORD_HASH) || !user) {
       throw new ProblemError(401, 'INVALID_CREDENTIALS', 'Invalid administrator email or password');
     }
-    // Temporary admin sign-up: a correct password on an allowed company domain is enough.
-    // No email code and no 2FA are required, so the first admins can be set up quickly.
-    // Turn this off (ADMIN_SIGNUP_DOMAINS="") as soon as the admin accounts exist.
-    const domain = email.split('@')[1] ?? '';
-    if (user.role !== 'admin' && (this.opts.adminSignupDomains ?? []).includes(domain)) {
-      user = await this.store.updateUser(user.userId, { role: 'admin', emailVerified: true });
-      await this.store
-        .createAuditLog({
-          actorUserId: user.userId,
-          actorEmail: user.email,
-          action: 'ADMIN_SELF_SIGNUP',
-          target: user.userId,
-          detail: { domain },
-        })
-        .catch(() => undefined);
-    }
     if (user.role !== 'admin') {
       throw new ProblemError(403, 'ADMIN_REQUIRED', 'Only administrator accounts can sign in here');
     }
     if (!user.emailVerified) {
       throw new ProblemError(403, 'EMAIL_NOT_VERIFIED', 'Verify your email address before signing in');
     }
-    const usesEmail2Fa = user.twoFactorEnabled && (user.twoFactorMethod === 'email' || user.twoFactorMethod === 'sms');
-    if (user.twoFactorEnabled && (user.totpSecret || usesEmail2Fa)) {
-      const challengeToken = randomBytes(32).toString('hex');
-      await this.store.createTwoFactorChallenge({
-        userId: user.userId,
-        tokenHash: hashToken(challengeToken),
-        rememberMe: Boolean(parsed.rememberMe),
-        expiresAt: new Date(Date.now() + TWO_FACTOR_CHALLENGE_TTL_MS).toISOString(),
-      });
-      if (usesEmail2Fa) {
-        const otpCode = generateOtp();
-        await this.store.createOtpChallenge({
-          email: user.email,
-          purpose: 'step_up',
-          codeHash: hashOtp(otpCode),
-          expiresAt: new Date(Date.now() + OTP_TTL_MS).toISOString(),
-        });
-        await this.emailService?.sendOtpEmail({
-          userId: user.userId,
-          to: user.email,
-          name: user.displayName,
-          code: otpCode,
-          purpose: 'step_up',
-        });
-      }
-      return { requiresTwoFactor: true, challengeToken };
-    }
-
-    const deviceName = parseDeviceName(meta?.userAgent);
-    const location = await resolveLocationAsync(meta?.ipAddress, meta?.location);
-    const session = await this.issueSession(user.userId, parsed.rememberMe, { ...meta, location });
-    await this.store.createNotification({
-      tenantId: user.tenantId,
-      category: 'security',
-      title: 'New administrator sign-in',
-      detail: `Signed in from ${deviceName} (${location}).`,
-      targetRoute: '/account?tab=security',
-      actionRequired: false,
+    // Admin accounts MUST always clear a second factor; a password alone is never enough.
+    // Use the authenticator app if the admin has enrolled one, otherwise force a one-time
+    // email code. This makes a leaked/phished admin password insufficient on its own, while
+    // not locking out admins who never enrolled TOTP.
+    const hasTotp = Boolean(user.totpSecret);
+    const challengeToken = randomBytes(32).toString('hex');
+    await this.store.createTwoFactorChallenge({
+      userId: user.userId,
+      tokenHash: hashToken(challengeToken),
+      rememberMe: Boolean(parsed.rememberMe),
+      expiresAt: new Date(Date.now() + TWO_FACTOR_CHALLENGE_TTL_MS).toISOString(),
     });
-    void this.emailService
-      ?.sendAdminLoginAlertEmail({
+    let devPreviewCode: string | undefined;
+    if (!hasTotp) {
+      const otpCode = generateOtp();
+      await this.store.createOtpChallenge({
+        email: user.email,
+        purpose: 'step_up',
+        codeHash: hashOtp(otpCode),
+        expiresAt: new Date(Date.now() + OTP_TTL_MS).toISOString(),
+      });
+      await this.emailService?.sendOtpEmail({
         userId: user.userId,
         to: user.email,
         name: user.displayName,
-        deviceName,
-        location,
-        timestamp: new Date().toISOString(),
-      })
-      .catch(() => undefined);
-    return { user: toPublicUser(user), ...session };
+        code: otpCode,
+        purpose: 'step_up',
+      });
+      if (this.opts.exposeDevPreviewOtp) devPreviewCode = otpCode;
+    }
+    // Admins always complete a second factor; the session is issued by verifyTwoFactorLogin.
+    return { requiresTwoFactor: true, challengeToken, ...(devPreviewCode ? { devPreviewCode } : {}) };
   }
 
   async verifyTwoFactorLogin(
@@ -481,8 +441,10 @@ export class AuthService {
     }
 
     const user = await this.store.findUserById(challenge.userId);
-    const usesEmail2Fa =
-      user?.twoFactorMethod === 'email' || user?.twoFactorMethod === 'sms';
+    // Admins are always challenged (see loginAdmin): without an enrolled authenticator they
+    // verify via the one-time email code, even if they never configured an email-2FA method.
+    const forceEmailForAdmin = input.scope === 'admin' && Boolean(user) && !user!.totpSecret;
+    const usesEmail2Fa = forceEmailForAdmin || user?.twoFactorMethod === 'email';
     if (!user || (!user.totpSecret && !usesEmail2Fa)) {
       throw new ProblemError(401, 'TWO_FACTOR_CHALLENGE_INVALID', 'Your verification session is invalid');
     }
@@ -986,31 +948,34 @@ export class AuthService {
   }
 
   /**
-   * Temporary admin sign-up (no email code, no 2FA). Creates a verified admin account directly
-   * for an allowed @zoikodomains.com domain and logs it in. Gated by adminSignupDomains; remove
-   * once the admins are set up.
+   * Create (or promote) an administrator account. Only an existing admin with the `admins.manage`
+   * permission may call this; the route enforces that. The new account is verified and given the
+   * requested admin role. It does NOT start a session — the new admin signs in themselves.
    */
-  async adminSelfSignup(
-    input: { email: string; password: string; firstName: string; lastName: string },
-    meta?: { userAgent?: string; ipAddress?: string; location?: string },
-  ): Promise<{ user: AuthUser; rawToken: string; maxAgeSec: number }> {
+  async createAdminAccount(input: {
+    email: string;
+    password: string;
+    firstName: string;
+    lastName: string;
+    adminRole: 'super_admin' | 'support' | 'finance';
+  }): Promise<StoredUser> {
     const email = input.email.trim().toLowerCase();
-    const domain = email.split('@')[1] ?? '';
-    if (!(this.opts.adminSignupDomains ?? []).includes(domain)) {
-      throw new ProblemError(403, 'ADMIN_SIGNUP_CLOSED', 'Administrator sign-up is not available for this email.');
+    if (!email.includes('@')) {
+      throw new ProblemError(400, 'INVALID_EMAIL', 'Enter a valid email address.');
     }
     if (input.password.length < 8) {
       throw new ProblemError(400, 'WEAK_PASSWORD', 'Use a password of at least 8 characters.');
     }
     const firstName = input.firstName.trim() || 'Admin';
-    const lastName = input.lastName.trim() || domain.split('.')[0];
+    const lastName = input.lastName.trim() || (email.split('@')[1] ?? '').split('.')[0] || 'User';
     const existing = await this.store.findUserByEmail(email);
     if (existing && existing.role === 'admin') {
-      throw new ProblemError(409, 'EMAIL_ALREADY_REGISTERED', 'This account is already an administrator. Sign in instead.');
+      throw new ProblemError(409, 'ALREADY_ADMIN', 'This account is already an administrator.');
     }
     const passwordHash = hashPassword(input.password);
     let user: StoredUser;
     if (existing) {
+      // Promote an existing customer account; keep their details, set a fresh password + admin role.
       user = await this.store.updateUser(existing.userId, { passwordHash, role: 'admin', emailVerified: true });
     } else {
       const customerId = await this.generateUniqueCustomerId();
@@ -1028,11 +993,20 @@ export class AuthService {
         role: 'admin',
       });
     }
-    await this.store
-      .createAuditLog({ actorUserId: user.userId, actorEmail: user.email, action: 'ADMIN_SELF_SIGNUP', target: user.userId, detail: { domain, viaSignupPage: true } })
-      .catch(() => undefined);
-    const session = await this.issueSession(user.userId, false, meta);
-    return { user: toPublicUser(user), ...session };
+    // A brand-new admin defaults to super_admin (effectiveAdminRole treats null as super_admin), so
+    // always set the requested role explicitly.
+    user = await this.store.setAdminRole(user.userId, input.adminRole);
+    return user;
+  }
+
+  /**
+   * Revoke an administrator: turn the account back into a normal customer, clear its admin role,
+   * and sign it out everywhere so the removed access takes effect immediately.
+   */
+  async revokeAdminAccount(userId: string): Promise<StoredUser> {
+    const user = await this.store.revokeAdmin(userId);
+    await this.store.revokeAllUserSessions(userId).catch(() => undefined);
+    return user;
   }
 
   private async issueSession(

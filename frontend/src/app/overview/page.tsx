@@ -238,7 +238,7 @@ function OverviewContent() {
   }, [notifications, orders]);
 
   return (
-    <div className="mx-auto w-full max-w-[1100px] space-y-5 px-6 py-8">
+    <div className="mx-auto w-full max-w-[1100px] space-y-5 px-0 py-5 sm:px-6 sm:py-8">
       {/* Breadcrumb + Header + Action Banner */}
       <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-center">
         <div>
@@ -500,7 +500,7 @@ function OverviewContent() {
               </Link>
             </div>
           ) : (
-            <div className="overflow-x-auto">
+            <><div className="hidden overflow-x-auto md:block">
               <table className="w-full text-left text-[13px]">
                 <thead>
                   <tr className="border-b border-[#f4f4f5] text-[11.5px] font-medium text-[#737373]">
@@ -579,6 +579,74 @@ function OverviewContent() {
                 </tbody>
               </table>
             </div>
+            {/* Mobile cards */}
+            <div className="space-y-2.5 p-4 md:hidden">
+              {domains.slice(0, 5).map((d) => {
+                const expiring = isExpiringWithin30Days(d.expiresAt);
+                const isActive = d.lifecycleState.toUpperCase() === 'ACTIVE';
+                return (
+                  <div key={d.domainId} className="rounded-[10px] border border-[#eeeeee] bg-white p-3.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <Link
+                        href={`/domains/${d.domainId}`}
+                        className="min-w-0 break-all text-[13.5px] font-medium text-[#171717] hover:text-[#4d7c0f] hover:underline"
+                      >
+                        {d.nameULabel || d.nameALabel}
+                      </Link>
+                      {expiring ? (
+                        <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#fef3e2] px-2.5 py-0.5 text-[11.5px] font-medium text-[#9a5b13]">
+                          <Clock className="h-3 w-3" strokeWidth={2} />
+                          Expiring Soon
+                        </span>
+                      ) : isActive ? (
+                        <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[#ecfccb] px-2.5 py-0.5 text-[11.5px] font-medium text-[#4d7c0f]">
+                          <span className="h-1.5 w-1.5 rounded-full bg-[#65a30d]" />
+                          Active
+                        </span>
+                      ) : (
+                        <span className="inline-flex shrink-0 items-center rounded-full bg-[#f4f4f5] px-2.5 py-0.5 text-[11.5px] font-medium text-[#525252]">
+                          {d.lifecycleState}
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-2.5 flex items-center justify-between gap-2">
+                      <span className="text-[12px] text-[#737373]">
+                        Expires{' '}
+                        <span className="font-[family-name:var(--font-mono)] text-[#525252]">{formatShortDate(d.expiresAt)}</span>
+                      </span>
+                      <span className="flex items-center gap-2 text-[12px] text-[#737373]">
+                        Auto-renew
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={d.autoRenew}
+                          aria-label={`Toggle auto-renew for ${d.nameULabel || d.nameALabel}`}
+                          disabled={togglingId === d.domainId}
+                          onClick={() => void handleToggleAutoRenew(d)}
+                          className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors duration-150 cursor-pointer disabled:opacity-60 ${
+                            d.autoRenew ? 'bg-[#65a30d]' : 'bg-[#d4d4d8]'
+                          }`}
+                        >
+                          <span
+                            className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform duration-150 ${
+                              d.autoRenew ? 'translate-x-[18px]' : 'translate-x-[3px]'
+                            }`}
+                          />
+                        </button>
+                      </span>
+                    </div>
+                    <Link
+                      href={`/domains/${d.domainId}`}
+                      className="mt-3 flex items-center justify-center gap-1 rounded-[8px] border border-[#e5e5e5] bg-white py-2 text-[12.5px] font-medium text-[#171717] hover:border-[#65a30d] hover:text-[#4d7c0f]"
+                    >
+                      Manage
+                      <ChevronRight className="h-3.5 w-3.5" strokeWidth={2} />
+                    </Link>
+                  </div>
+                );
+              })}
+            </div>
+            </>
           )}
         </section>
 
