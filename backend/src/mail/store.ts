@@ -212,6 +212,12 @@ export function seatsAfterImmediateRelease(
 }
 
 export interface MailStore {
+  /**
+   * Run `fn` while holding a per-tenant lock, so concurrent seat-consuming operations
+   * (mailbox creation) for the same tenant are serialized and cannot exceed paid seats.
+   */
+  withSeatLock<T>(tenantId: string, fn: () => Promise<T>): Promise<T>;
+
   listPlans(activeOnly: boolean): Promise<MailPlanRecord[]>;
   getPlan(code: string): Promise<MailPlanRecord | null>;
   /** Create or update a plan by code (admin). */
@@ -330,6 +336,19 @@ const now = () => new Date().toISOString();
 const clone = <T>(v: T): T => structuredClone(v);
 
 export class MemoryMailStore implements MailStore {
+  private seatLocks = new Map<string, Promise<unknown>>();
+
+  async withSeatLock<T>(tenantId: string, fn: () => Promise<T>): Promise<T> {
+    // Serialize per tenant by chaining onto the previous holder's promise.
+    const prev = this.seatLocks.get(tenantId) ?? Promise.resolve();
+    const run = prev.then(fn, fn);
+    this.seatLocks.set(
+      tenantId,
+      run.catch(() => undefined),
+    );
+    return run;
+  }
+
   plans = new Map<string, MailPlanRecord>([
     [
       'business',

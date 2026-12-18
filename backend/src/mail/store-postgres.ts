@@ -20,6 +20,8 @@ import {
 } from './store.js';
 
 type Row = Record<string, unknown>;
+/** Advisory-lock namespace (classid) for per-tenant mail seat locks; keeps them from colliding with other advisory locks. */
+const MAIL_SEAT_LOCK_CLASS = 0x7a4d; // "zM"
 const iso = (v: unknown) => new Date(v as string).toISOString();
 const str = (v: unknown) => (v === null || v === undefined ? null : String(v));
 
@@ -144,6 +146,24 @@ const mapForward = (r: Row): MailForwardRecord => ({
 
 export class PostgresMailStore implements MailStore {
   constructor(private readonly pool: pg.Pool) {}
+
+  async withSeatLock<T>(tenantId: string, fn: () => Promise<T>): Promise<T> {
+    // Cluster-wide per-tenant lock via a session-level Postgres advisory lock held on a
+    // dedicated connection. Concurrent mailbox creates for the same tenant (even across
+    // app instances) serialize here, so the seat check cannot be raced. The two-int form
+    // (classid, objid) namespaces the lock so it can't collide with other advisory locks.
+    const client = await this.pool.connect();
+    try {
+      await client.query(`SELECT pg_advisory_lock($1, hashtext($2))`, [MAIL_SEAT_LOCK_CLASS, tenantId]);
+      try {
+        return await fn();
+      } finally {
+        await client.query(`SELECT pg_advisory_unlock($1, hashtext($2))`, [MAIL_SEAT_LOCK_CLASS, tenantId]);
+      }
+    } finally {
+      client.release();
+    }
+  }
 
   async listPlans(activeOnly: boolean) {
     const r = await this.pool.query(
