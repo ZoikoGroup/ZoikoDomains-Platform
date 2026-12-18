@@ -31,6 +31,7 @@ import { introRequiredYears, maxDiscountMinor, minimumChargeMinor } from './doma
 import { resolveVisitorGeo } from './services/geo.js';
 import { DnsTemplateService } from './services/dns-template-service.js';
 import type { ForwardingService } from './services/forwarding-service.js';
+import type { StarterPageService } from './services/starter-page-service.js';
 import type { MonitoringService } from './services/monitoring-service.js';
 import { buildChatbotReply } from './services/chatbot-service.js';
 import { enhanceChatbotReplyWithLlm } from './services/chatbot-llm.js';
@@ -256,6 +257,8 @@ export function buildApp(
     store?: Store;
     registrar?: RegistrarAdapter;
     forwardingService?: ForwardingService;
+    /** Starter websites: admin list and suspend. */
+    starterPageService?: StarterPageService;
     /** Browser origins allowed to call the API with cookies (the web app). Others get no CORS and cannot change data. */
     allowedOrigins?: string[];
     /** Local development: resolve the visitor country from this machine's own connection. */
@@ -1240,6 +1243,8 @@ export function buildApp(
     let orders: Awaited<ReturnType<DomainService['listOrders']>> | undefined;
     let introOffers: Parameters<typeof buildChatbotReply>[0]['introOffers'];
     let authenticated = false;
+    let customerIdForChat: string | undefined;
+    let userEmailForChat: string | undefined;
     let tenantIdForChat: string | undefined;
     let userIdForChat: string | undefined;
     const token = readCookie(req, SESSION_COOKIE);
@@ -1252,6 +1257,8 @@ export function buildApp(
         const user = await authService.getSessionUser(token);
         if (user) {
           authenticated = true;
+          customerIdForChat = user.customerId;
+          userEmailForChat = user.email;
           tenantIdForChat = user.tenantId;
           userIdForChat = user.userId;
           [domains, orders, introOffers] = await Promise.all([
@@ -1386,6 +1393,8 @@ export function buildApp(
       message: body.message,
       currentPath: body.currentPath,
       authenticated,
+      customerId: customerIdForChat,
+      userEmail: userEmailForChat,
       language: body.language,
       domains,
       orders,
@@ -3397,6 +3406,7 @@ export function buildApp(
       throw new ProblemError(422, 'BLOCKLIST_VALUE_INVALID', `Enter ${hint}`);
     }
     const entry = await adminStore.addBlocklistEntry({ kind: body.kind, value, reason: body.reason, createdBy: admin.email });
+    forwarding?.clearCache(); // hosted sites are checked against the blocklist
     await adminStore.createAuditLog({ actorUserId: admin.userId, actorEmail: admin.email, action: 'BLOCKLIST_ADDED', target: `${body.kind}:${value}`, detail: { reason: body.reason } });
     return { entry };
   });
@@ -3406,6 +3416,7 @@ export function buildApp(
     if (!adminStore) throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
     const removed = await adminStore.removeBlocklistEntry(uuidParamSchema.parse(req.params.id));
     if (!removed) throw new ProblemError(404, 'ENTRY_NOT_FOUND', 'Blocklist entry not found');
+    forwarding?.clearCache();
     await adminStore.createAuditLog({ actorUserId: admin.userId, actorEmail: admin.email, action: 'BLOCKLIST_REMOVED', target: `${removed.kind}:${removed.value}`, detail: {} });
     return { ok: true };
   });
@@ -3538,6 +3549,7 @@ export function buildApp(
       ...(body.holdType === 'UDRP_LOCK' ? { registrarLock: true } : {}),
     });
     if (!updated) throw new ProblemError(404, 'DOMAIN_NOT_FOUND', 'Domain not found');
+    forwarding?.invalidateHost(domain.nameALabel); // a hold takes effect on the web at once
 
     await adminStore.createDomainActivityLog({
       tenantId: domain.tenantId,
@@ -4178,6 +4190,7 @@ export function buildApp(
     if (action === 'suspend') updated = await adminStore.setUserSuspension(userId, { reason, by: admin.email });
     else if (action === 'reactivate') updated = await adminStore.setUserSuspension(userId, null);
     else await adminStore.revokeAllUserSessions(userId);
+    if (action !== 'sign-out-everywhere') forwarding?.clearCache(); // the owner's sites are shown or hidden at once
     if (action !== 'sign-out-everywhere') {
       void emailService
         ?.sendAccountStatusEmail({
@@ -4320,6 +4333,46 @@ export function buildApp(
     }
     return { logs: await adminStore.listAuditLogs(100) };
   });
+
+  // ---------------------------------------------------------------- websites (abuse takedown)
+
+  app.get('/v1/admin/sites', async (req) => {
+    await requireAdmin(req, 'abuse.manage');
+    if (!adminStore) throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
+    const q = z
+      .object({
+        status: z.enum(['LIVE', 'DRAFT', 'SUSPENDED']).optional(),
+        q: z.string().trim().max(100).optional(),
+        limit: z.coerce.number().int().min(1).max(200).default(100),
+      })
+      .parse(req.query ?? {});
+    const rows = await adminStore.listStarterPagesForAdmin({ status: q.status, search: q.q, limit: q.limit });
+    const owners = new Map<string, string | null>();
+    for (const tenantId of new Set(rows.map((r) => r.tenantId))) {
+      owners.set(tenantId, (await adminStore.findOwnerEmailByTenant(tenantId))?.email ?? null);
+    }
+    return { sites: rows.map((r) => ({ ...r, ownerEmail: owners.get(r.tenantId) ?? null })) };
+  });
+
+  async function setSiteSuspension(req: FastifyRequest, params: { id: string }, suspend: boolean) {
+    const admin = await requireAdmin(req, 'abuse.manage');
+    if (!opts.starterPageService || !adminStore) throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Websites are not configured');
+    const domainId = uuidParamSchema.parse(params.id);
+    const body = z.object({ reason: z.string().trim().min(3, 'Give a short reason (3+ characters)').max(500) }).parse(req.body ?? {});
+    const done = suspend
+      ? await opts.starterPageService.suspend(admin.email, domainId, body.reason)
+      : await opts.starterPageService.restore(admin.email, domainId);
+    await adminStore.createAuditLog({
+      actorUserId: admin.userId,
+      actorEmail: admin.email,
+      action: suspend ? 'SITE_SUSPENDED' : 'SITE_RESTORED',
+      target: domainId,
+      detail: { domainName: done.domain.nameULabel, tenantId: done.domain.tenantId, reason: body.reason, wasLive: Boolean(done.page.published) },
+    });
+    return { ok: true, domainId, suspended: suspend };
+  }
+  app.post<{ Params: { id: string } }>('/v1/admin/sites/:id/suspend', (req) => setSiteSuspension(req, req.params, true));
+  app.post<{ Params: { id: string } }>('/v1/admin/sites/:id/restore', (req) => setSiteSuspension(req, req.params, false));
 
   /** Admin abuse queue: open and law-enforcement reports first. */
   app.get('/v1/admin/abuse-reports', async (req) => {

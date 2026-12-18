@@ -42,7 +42,7 @@ export default function AbusePage() {
           <h1 className="mt-1.5 text-[28px] font-semibold tracking-[-0.02em] text-[#171717]">Report domain abuse</h1>
           <p className="mt-1.5 max-w-[680px] text-[14px] text-[#525252]">
             Use this form to report phishing, malware, spam, fraud, botnets, infringement or other illegal activity
-            involving a domain. You do not need an account. Every report is reviewed by our abuse team, and you get a
+            involving a domain or a website hosted on one. Include the full web address of the page. You do not need an account. Every report is reviewed by our abuse team, and you get a
             reference number by email.
           </p>
           <div className="mt-6">
@@ -60,6 +60,9 @@ export default function AbusePage() {
             <li>
               Where abuse is confirmed on a domain registered with us, we may contact the registrant and suspend, lock
               or delete the domain, as set out in our <Link href="/terms" className="underline">Terms of Service</Link>.
+            </li>
+            <li>
+              Websites built with Zoiko can be taken offline immediately while we investigate.
             </li>
             <li>
               If the domain is not registered with us, we will tell you which registrar or host to contact where we can.

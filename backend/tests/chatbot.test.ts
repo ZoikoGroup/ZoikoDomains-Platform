@@ -662,4 +662,40 @@ describe('Support Chatbot (/v1/support/chat)', () => {
     expect(ask('what is udrp').reply).toMatch(/dispute/i);
     expect(ask('Explore DNSSEC setup').action).toMatchObject({ href: '/dns-security?tab=dnssec' });
   });
+
+  it('recognizes Customer ID and never pretends a bare number created a support ticket', () => {
+    const idReply = buildChatbotReply({
+      message: '13363933',
+      authenticated: true,
+      customerId: '13363933',
+    });
+    expect(idReply.reply).toContain('13363933');
+    expect(idReply.reply).toMatch(/Customer ID/i);
+    expect(idReply.reply).not.toMatch(/ticket.*created/i);
+    expect(idReply.action).toMatchObject({ href: '/account?tab=security' });
+
+    const otherNum = buildChatbotReply({
+      message: '99887766',
+      authenticated: true,
+      customerId: '13363933',
+    });
+    expect(otherNum.reply).not.toMatch(/ticket.*created/i);
+    expect(otherNum.action).toMatchObject({ href: '/support?tab=requests' });
+  });
+
+  it('handles ticket status, webmail login, OTP, dark mode, and account identity accurately', () => {
+    const ask = (message: string) =>
+      buildChatbotReply({
+        message,
+        authenticated: true,
+        customerId: '13363933',
+        userEmail: 'sathvika@zoikogroup.com',
+      });
+    expect(ask('my tickets').action).toMatchObject({ href: '/support?tab=requests' });
+    expect(ask('check ticket status').action).toMatchObject({ href: '/support?tab=requests' });
+    expect(ask('webmail login').action).toMatchObject({ href: '/email' });
+    expect(ask('otp').action).toMatchObject({ href: '/account?tab=security' });
+    expect(ask('dark mode').reply).toMatch(/Moon\/Sun/i);
+    expect(ask('what is my email').reply).toContain('sathvika@zoikogroup.com');
+  });
 });

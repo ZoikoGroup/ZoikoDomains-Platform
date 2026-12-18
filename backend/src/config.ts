@@ -81,6 +81,12 @@ const schema = z.object({
   MONITORING_INTERVAL_SECONDS: z.coerce.number().int().min(15).default(60),
   ALERT_WEBHOOK_URL: z.preprocess((v) => (v === '' ? undefined : v), z.string().url().optional()),
   ALERT_EMAIL: z.preprocess((v) => (v === '' ? undefined : v), z.string().email().optional()),
+  // Website builder: AI text drafting limits
+  WEBSITE_AI_DAILY_LIMIT: z.coerce.number().int().min(0).max(1000).default(10),
+  WEBSITE_AI_MONTHLY_CAP_USD: z.coerce.number().min(0).max(100_000).default(25),
+  // Estimated price per million tokens, used to count spend against the cap. Set these to your provider's real prices.
+  WEBSITE_AI_PRICE_IN_PER_MTOK_USD: z.coerce.number().min(0).max(1000).default(0.15),
+  WEBSITE_AI_PRICE_OUT_PER_MTOK_USD: z.coerce.number().min(0).max(1000).default(0.6),
 });
 
 const parsed = schema.safeParse(process.env);

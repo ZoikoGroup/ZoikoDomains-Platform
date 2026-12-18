@@ -845,6 +845,7 @@ export type JobStep =
   | 'expiry-sync'
   | 'registrant-verification'
   | 'auto-park'
+  | 'website-cleanup'
   | 'settle-payments'
   | 'mail-billing'
   | 'own-domains'
@@ -1033,5 +1034,39 @@ export function restoreIcannDomain(domainId: string, reason: string): Promise<{ 
     `/admin/icann/domains/${encodeURIComponent(domainId)}/restore`,
     { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reason }) },
     'Unable to restore domain',
+  );
+}
+
+export type AdminSiteStatus = 'LIVE' | 'DRAFT' | 'SUSPENDED';
+
+export interface AdminSite {
+  domainId: string;
+  tenantId: string;
+  domainName: string;
+  status: AdminSiteStatus;
+  siteTitle: string;
+  headline: string;
+  publishedAt: string | null;
+  suspendedAt: string | null;
+  suspendedBy: string | null;
+  suspendedReason: string | null;
+  updatedAt: string;
+  ownerEmail: string | null;
+}
+
+export async function fetchAdminSites(opts: { status?: AdminSiteStatus; q?: string } = {}): Promise<AdminSite[]> {
+  const params = new URLSearchParams();
+  if (opts.status) params.set('status', opts.status);
+  if (opts.q?.trim()) params.set('q', opts.q.trim());
+  const qs = params.toString();
+  const data = await adminFetch<{ sites: AdminSite[] }>(`/admin/sites${qs ? `?${qs}` : ''}`, {}, 'Unable to load websites');
+  return data.sites;
+}
+
+export async function setAdminSiteSuspended(domainId: string, suspend: boolean, reason: string): Promise<void> {
+  await adminFetch(
+    `/admin/sites/${encodeURIComponent(domainId)}/${suspend ? 'suspend' : 'restore'}`,
+    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reason }) },
+    suspend ? 'Unable to suspend the website' : 'Unable to restore the website',
   );
 }

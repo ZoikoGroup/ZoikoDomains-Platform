@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useId } from 'react';
-import { getPhoneDigitBounds } from '@zoiko/shared';
+import { getPhoneDigitBounds, validateLocalPhoneDigits } from '@zoiko/shared';
 import { CountryPicker } from './CountryPicker';
 import { COUNTRIES, type CountryOption } from './countries';
 
@@ -68,15 +68,11 @@ export function formatPhoneValue(v: PhoneValue): string {
   return number ? `${v.dialCode} ${number}` : '';
 }
 
-/** Error message when the number is not a valid length for the chosen country, otherwise null. Empty is allowed. */
+/** Error message when the number is not valid for the chosen country, otherwise null. Empty is allowed. */
 export function phoneValueError(v: PhoneValue): string | null {
   const digits = v.number.replace(/\D/g, '');
   if (!digits) return null;
-  const { min, max } = getPhoneDigitBounds(v.dialCountryCode, v.dialCode);
-  if (digits.length < min || digits.length > max) {
-    return min === max ? `Enter a valid ${min}-digit phone number` : `Enter a valid phone number (${min}–${max} digits)`;
-  }
-  return null;
+  return validateLocalPhoneDigits(digits, v.dialCountryCode, v.dialCode);
 }
 
 /** Country code picker plus phone number; the number length follows the chosen country. */
@@ -86,7 +82,7 @@ export function PhoneField({
   value,
   onChange,
   error,
-  placeholder = '555 010 0199',
+  placeholder,
 }: {
   label: string;
   name: string;
@@ -97,6 +93,8 @@ export function PhoneField({
 }) {
   const id = useId();
   const bounds = getPhoneDigitBounds(value.dialCountryCode, value.dialCode);
+  const isIndia = value.dialCountryCode.toUpperCase() === 'IN' || value.dialCode === '+91';
+  const effectivePlaceholder = placeholder ?? (isIndia ? '98765 43210' : '555 010 0199');
 
   function pickCountry(c: CountryOption) {
     onChange({
@@ -122,7 +120,7 @@ export function PhoneField({
           autoComplete="tel-national"
           inputMode="numeric"
           maxLength={bounds.max + 4}
-          placeholder={placeholder}
+          placeholder={effectivePlaceholder}
           value={value.number}
           onChange={(e) =>
             onChange({ ...value, number: trimPhoneToBounds(e.target.value, value.dialCountryCode, value.dialCode) })

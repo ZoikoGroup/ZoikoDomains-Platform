@@ -49,7 +49,7 @@ export default function TermsPage() {
               Terms of Service
             </h1>
             <p className="mt-1 text-[13px] text-[#737373]">
-              Effective Date: December 1, 2026 · Last updated: December 9, 2026 · Operated by Zoiko Tech Inc. (d/b/a Zoiko Domains)
+              Effective Date: December 1, 2026 · Last updated: December 18, 2026 · Operated by Zoiko Tech Inc. (d/b/a Zoiko Domains)
             </p>
           </div>
 
@@ -165,6 +165,28 @@ export default function TermsPage() {
                 . We acknowledge every report, investigate it, and review reports from law enforcement and consumer
                 protection agencies within 24 hours. Where abuse is confirmed we may contact you and suspend, lock,
                 redirect or delete the domain, without refund.
+              </p>
+              <p className="mt-2">
+                <strong>Websites built with Zoiko.</strong> If you create and publish a website on your domain using the
+                Zoiko website builder, you are responsible for everything it says and shows. You must not use it to
+                impersonate a person or company, to offer another company&apos;s login, account, refund or support
+                services, to ask visitors for passwords, card numbers or security codes, to spread malware, to sell or
+                promote illegal goods or services, or to infringe anyone&apos;s rights. We check the content you enter
+                before it is saved and again before it is published, and we may refuse content that breaks these rules.
+                Where we receive a credible report, or believe these rules have been broken, we may take a website
+                offline at once and without notice, stop it being published again until we have reviewed it, and keep a
+                record of it. This does not entitle you to a refund. If your domain expires, your website goes offline
+                straight away; if you renew the domain, the website comes back on its own. We keep the website of an
+                expired domain for 90 days and then delete it, and we delete it at once if the domain is transferred
+                away or released. To report a website, use our{' '}
+                <Link href="/abuse" className="font-medium text-[#4d7c0f] hover:underline">
+                  abuse report form
+                </Link>{' '}
+                or email{' '}
+                <a href="mailto:abuse@zoikodomains.com" className="font-medium text-[#4d7c0f] hover:underline">
+                  abuse@zoikodomains.com
+                </a>{' '}
+                with the web address of the page.
               </p>
             </section>
 

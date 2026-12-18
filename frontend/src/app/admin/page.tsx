@@ -32,6 +32,7 @@ const AdminRolesPanel = dynamic(() => import('@/features/admin/AdminRolesPanel')
 const CustomerLookupPanel = dynamic(() => import('@/features/admin/CustomerLookupPanel').then((m) => m.CustomerLookupPanel), { ssr: false });
 const SupportTicketsPanel = dynamic(() => import('@/features/admin/SupportTicketsPanel').then((m) => m.SupportTicketsPanel), { ssr: false });
 const TransfersPanel = dynamic(() => import('@/features/admin/TransfersPanel').then((m) => m.TransfersPanel), { ssr: false });
+const SitesPanel = dynamic(() => import('@/features/admin/SitesPanel').then((m) => m.SitesPanel), { ssr: false });
 const FraudRiskPanel = dynamic(() => import('@/features/admin/FraudRiskPanel').then((m) => m.FraudRiskPanel), { ssr: false });
 const JobsPanel = dynamic(() => import('@/features/admin/JobsPanel').then((m) => m.JobsPanel), { ssr: false });
 const RegistrarPanel = dynamic(() => import('@/features/admin/RegistrarPanel').then((m) => m.RegistrarPanel), { ssr: false });
@@ -61,7 +62,7 @@ import {
 } from '@/lib/admin-api';
 import type { ManagedDomainDto } from '@/lib/domain-api';
 
-type AdminTab = 'pricing' | 'coupons' | 'intro' | 'mail-plans' | 'mail-domains' | 'tickets' | 'abuse' | 'ticker' | 'reports' | 'overview' | 'orders' | 'fraud' | 'jobs' | 'registrar' | 'icann' | 'reconciliation' | 'directory' | 'customer-lookup' | 'audit' | 'monitoring' | 'transfers' | 'admins';
+type AdminTab = 'sites' | 'pricing' | 'coupons' | 'intro' | 'mail-plans' | 'mail-domains' | 'tickets' | 'abuse' | 'ticker' | 'reports' | 'overview' | 'orders' | 'fraud' | 'jobs' | 'registrar' | 'icann' | 'reconciliation' | 'directory' | 'customer-lookup' | 'audit' | 'monitoring' | 'transfers' | 'admins';
 
 function previewRetailMinor(
   wholesaleMinor: number,
@@ -523,6 +524,7 @@ function AdminConsoleContent() {
     { id: 'mail-domains', label: 'Own Email Domains' },
     { id: 'tickets', label: 'Support Tickets' },
     { id: 'abuse', label: 'Abuse Reports' },
+    { id: 'sites', label: 'Websites' },
     { id: 'ticker', label: 'Site Ticker' },
     { id: 'reports', label: 'Reports' },
     { id: 'orders', label: 'Orders & Payments' },
@@ -1605,6 +1607,7 @@ function AdminConsoleContent() {
       {tab === 'mail-plans' && <MailPlansPanel onNotice={setNotice} onError={setError} />}
       {tab === 'mail-domains' && <OwnDomainsPanel onNotice={setNotice} onError={setError} />}
       {tab === 'tickets' && <SupportTicketsPanel onNotice={setNotice} onError={setError} refreshTrigger={refreshNonce} />}
+      {tab === 'sites' && <SitesPanel onError={setError} onNotice={setNotice} refreshTrigger={refreshNonce} />}
       {tab === 'abuse' && <AbuseReportsPanel onNotice={setNotice} onError={setError} refreshTrigger={refreshNonce} />}
       {tab === 'transfers' && <TransfersPanel onNotice={setNotice} onError={setError} refreshTrigger={refreshNonce} />}
       {tab === 'monitoring' && <MonitoringPanel onNotice={setNotice} onError={setError} refreshTrigger={refreshNonce} />}

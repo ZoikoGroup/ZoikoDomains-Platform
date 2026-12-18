@@ -26,6 +26,7 @@ import type {
   DomainContactsDto,
   DomainHoldType,
   DomainRedirectDto,
+  StarterPageContent,
   EmailDeliveryHistoryItemDto,
   EmailPreferencesDto,
   NotificationDto,
@@ -393,6 +394,46 @@ export interface AutoRenewAttempt {
   attemptedAt: string;
 }
 
+/** A domain's starter website: the owner's draft and the version visitors see. */
+export interface StarterPageRecord {
+  domainId: string;
+  tenantId: string;
+  draft: StarterPageContent;
+  /** Null until first published, and again after unpublishing. */
+  published: StarterPageContent | null;
+  publishedAt: string | null;
+  /** Set by an admin after an abuse report: the page is not served and cannot be published. */
+  suspendedAt: string | null;
+  suspendedBy: string | null;
+  suspendedReason: string | null;
+  draftUpdatedAt: string;
+  updatedAt: string;
+}
+
+/** A website whose domain is not active, for clean-up. */
+export interface StarterPageLifecycleRow {
+  domainId: string;
+  tenantId: string;
+  nameALabel: string;
+  lifecycleState: string;
+  expiresAt: string | null;
+}
+
+/** One row of the admin website list. */
+export interface AdminStarterPageRow {
+  domainId: string;
+  tenantId: string;
+  domainName: string;
+  status: 'LIVE' | 'DRAFT' | 'SUSPENDED';
+  siteTitle: string;
+  headline: string;
+  publishedAt: string | null;
+  suspendedAt: string | null;
+  suspendedBy: string | null;
+  suspendedReason: string | null;
+  updatedAt: string;
+}
+
 /** One background lifecycle pass (scheduled, or run by an admin). */
 export interface JobRunRecord {
   runId: string;
@@ -537,6 +578,35 @@ export interface Store {
   /** null = never decided. */
   getParking(tenantId: string, domainId: string): Promise<boolean | null>;
   setParking(tenantId: string, domainId: string, enabled: boolean): Promise<void>;
+
+  // Starter website: edits go to `draft`; visitors only ever see `published`.
+  getStarterPage(tenantId: string, domainId: string): Promise<StarterPageRecord | null>;
+  /** Create or replace the draft. Null when the tenant does not own the domain. Never touches `published`. */
+  saveStarterDraft(tenantId: string, domainId: string, content: StarterPageContent): Promise<StarterPageRecord | null>;
+  /** Copy the draft to `published` in one statement. Null when there is no page. */
+  publishStarterPage(tenantId: string, domainId: string): Promise<StarterPageRecord | null>;
+  /** Take the page offline but keep the draft. Null when there is no page. */
+  unpublishStarterPage(tenantId: string, domainId: string): Promise<StarterPageRecord | null>;
+  /** Replace the draft with the live version. Null when nothing is published. */
+  revertStarterDraft(tenantId: string, domainId: string): Promise<StarterPageRecord | null>;
+  deleteStarterPage(tenantId: string, domainId: string): Promise<boolean>;
+  /** Admin: any tenant's page by domain. */
+  getStarterPageByDomain(domainId: string): Promise<StarterPageRecord | null>;
+  /** Admin: suspend (with who and why) or restore (null). Null when there is no page. */
+  setStarterPageSuspension(domainId: string, suspension: { by: string; reason: string } | null): Promise<StarterPageRecord | null>;
+  /** Websites on domains that are not active (expired, transferred away, released). */
+  listStarterPagesOnInactiveDomains(): Promise<StarterPageLifecycleRow[]>;
+  /** Count one AI drafting request for today, unless the customer is already at `dailyLimit`. */
+  reserveWebsiteAiGeneration(tenantId: string, day: string, dailyLimit: number): Promise<{ ok: boolean; used: number }>;
+  /** Give a reserved request back (the AI could not be used), never below zero. */
+  releaseWebsiteAiGeneration(tenantId: string, day: string): Promise<void>;
+  /** Add the estimated cost (millionths of a US dollar) of a request that reached the AI provider. */
+  addWebsiteAiCost(tenantId: string, day: string, costMicros: number): Promise<void>;
+  getWebsiteAiUsed(tenantId: string, day: string): Promise<number>;
+  /** Estimated spend over a whole month ('YYYY-MM'), all customers. */
+  websiteAiMonthSpendMicros(month: string): Promise<number>;
+  /** Admin: every customer's websites, newest change first. */
+  listStarterPagesForAdmin(q: { status?: AdminStarterPageRow['status']; search?: string; limit: number }): Promise<AdminStarterPageRow[]>;
   /** Active or not, any tenant: used by the public forwarding server. */
   findDomainByName(aLabel: string): Promise<DomainRecord | null>;
   createBulkJob(input: NewBulkJobInput): Promise<BulkJobDto>;
