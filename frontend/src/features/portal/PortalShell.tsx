@@ -1,5 +1,6 @@
 'use client';
 import { timeAgo } from '@/lib/time-ago';
+import { useBackClose } from '@/lib/useBackClose';
 import { UserAvatar } from '@/components/ui/UserAvatar';
 
 import React, {
@@ -174,6 +175,9 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [openHeaderMenu, setOpenHeaderMenu] = useState<HeaderMenu>(null);
+  // Hardware / browser Back closes the mobile drawer or an open header menu instead of leaving the page.
+  useBackClose(mobileMenuOpen, () => setMobileMenuOpen(false), 'portal-drawer');
+  useBackClose(openHeaderMenu !== null, () => setOpenHeaderMenu(null), 'portal-menu');
   const [globalSearch, setGlobalSearch] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
   const [customerHits, setCustomerHits] = useState<Array<{ userId: string; name: string; email: string; customerId?: string }>>([]);

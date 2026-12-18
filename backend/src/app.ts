@@ -2444,7 +2444,11 @@ export function buildApp(
       location: extractRequestLocation(req),
     });
     if ('requiresTwoFactor' in result && result.requiresTwoFactor) {
-      return { requiresTwoFactor: true, challengeToken: result.challengeToken };
+      return {
+        requiresTwoFactor: true,
+        challengeToken: result.challengeToken,
+        ...(result.devPreviewCode ? { devPreviewCode: result.devPreviewCode } : {}),
+      };
     }
     setSessionCookie(reply, result.rawToken, result.maxAgeSec, isProd);
     return { user: result.user };

@@ -821,7 +821,7 @@ export class DomainService {
         ? null
         : ((await this.store.listDomains(input.tenantId)).find((d) => d.nameALabel === quote.domainName) ?? null);
     if (isStandaloneCoupon && appliedCouponCodes.length > 0) {
-      await Promise.all(appliedCouponCodes.map((c) => this.store.incrementCouponRedemption(c)));
+      await this.redeemCoupons(input.tenantId, appliedCouponCodes);
     }
     await this.addonService?.recordOrderAddons(order, quote.addons, knownDomain?.domainId ?? null);
 
@@ -1178,6 +1178,25 @@ export class DomainService {
     return (domainConfirmed ? domainSubtotal : 0) + delivered;
   }
 
+  /**
+   * Record coupon redemptions, honoring the atomic DB cap. `incrementCouponRedemption` only
+   * increments while `redemption_count < max_redemptions`, so the stored count can never exceed
+   * the limit. When it returns false the coupon was already at its cap as this order claimed the
+   * discount (a concurrency window): we log it so over-redemption is visible rather than silent.
+   */
+  private async redeemCoupons(tenantId: string, codes: string[]): Promise<void> {
+    const results = await Promise.all(
+      codes.map(async (code) => ({ code, counted: await this.store.incrementCouponRedemption(code) })),
+    );
+    for (const { code, counted } of results) {
+      if (!counted) {
+        console.warn(
+          `[coupons] redemption over cap: "${code}" was already at max_redemptions when tenant ${tenantId} claimed its discount`,
+        );
+      }
+    }
+  }
+
   async checkoutBatch(input: BatchCheckoutInput): Promise<{
     orders: OrderDto[];
     operations: Operation[];
@@ -1301,7 +1320,7 @@ export class DomainService {
       // The whole basket waits for one decision; the card is only authorized until then.
       await this.createFraudReviewFor(orders, holdReasons, input.paymentIntentId, currency, input.userId, input.clientIp);
       if (appliedCouponCodes.length > 0) {
-        await Promise.all(appliedCouponCodes.map((c) => this.store.incrementCouponRedemption(c)));
+        await this.redeemCoupons(input.tenantId, appliedCouponCodes);
       }
       return { orders, operations };
     }
@@ -1321,7 +1340,7 @@ export class DomainService {
     }
 
     if (appliedCouponCodes.length > 0) {
-      await Promise.all(appliedCouponCodes.map((c) => this.store.incrementCouponRedemption(c)));
+      await this.redeemCoupons(input.tenantId, appliedCouponCodes);
     }
 
     return { orders, operations };
@@ -1847,6 +1866,13 @@ export class DomainService {
   ): Promise<DomainRecord> {
     if (patch.registrarLock === false) {
       const current = await this.store.getDomain(tenantId, domainId);
+      if (current?.holdType) {
+        throw new ProblemError(
+          409,
+          'DOMAIN_ON_HOLD',
+          `${current.nameULabel} is on hold (${current.holdType.replace('_', ' ')}) and cannot be unlocked. Contact support.`,
+        );
+      }
       if (
         current?.transferLockUntil &&
         new Date(current.transferLockUntil).getTime() > Date.now()

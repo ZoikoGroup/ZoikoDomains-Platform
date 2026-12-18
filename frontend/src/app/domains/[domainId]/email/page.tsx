@@ -135,7 +135,7 @@ function DomainEmail({ domainId }: { domainId: string }) {
                 ))}
               </ul>
             )}
-            <div className="mt-3 overflow-x-auto rounded-[10px] border border-[#e5e5e5]">
+            <div className="mt-3 hidden overflow-x-auto rounded-[10px] border border-[#e5e5e5] md:block">
               <table className="w-full text-left text-[12.5px]">
                 <thead className="bg-[#fafafa] text-[11.5px] uppercase tracking-wide text-[#737373]">
                   <tr>
@@ -169,6 +169,31 @@ function DomainEmail({ domainId }: { domainId: string }) {
                   ))}
                 </tbody>
               </table>
+            </div>
+            {/* Mobile cards */}
+            <div className="mt-3 space-y-2.5 md:hidden">
+              {dns.records.map(({ record: r, live }) => (
+                <div key={`${r.type}-${r.name}-${r.value}`} className="rounded-[10px] border border-[#e5e5e5] bg-white p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="rounded-[5px] bg-[#f4f4f5] px-1.5 py-0.5 text-[11.5px] font-semibold text-[#171717]">{r.type}</span>
+                      <span className="font-mono text-[12px] text-[#525252]">{r.name}</span>
+                    </div>
+                    <span
+                      className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                        live === 'OK' ? 'bg-[#ecfccb] text-[#3f6212]' : 'bg-[#fef3c7] text-[#92400e]'
+                      }`}
+                    >
+                      {live === 'OK' ? 'Live' : live === 'MISSING' ? 'Missing' : live === 'UNKNOWN' ? '…' : 'Different'}
+                    </span>
+                  </div>
+                  <p className="mt-1.5 break-all font-mono text-[12px] text-[#171717]">
+                    {r.priority !== undefined ? `${r.priority} ` : ''}
+                    {r.value}
+                  </p>
+                  <p className="mt-1 text-[11.5px] text-[#737373]">{r.purpose}</p>
+                </div>
+              ))}
             </div>
           </>
         )}

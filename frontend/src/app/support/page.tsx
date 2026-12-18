@@ -152,7 +152,7 @@ function SupportContent() {
   }
 
   return (
-    <div className="mx-auto w-full max-w-[1100px] space-y-5 px-6 py-8">
+    <div className="mx-auto w-full max-w-[1100px] space-y-5 px-0 py-5 sm:px-6 sm:py-8">
       {!selectedRequest && (
       <div>
         <h1 className="flex items-center gap-2 text-[26px] font-semibold tracking-[-0.02em] text-[#171717]"><PageBackButton />Help &amp; Support</h1>

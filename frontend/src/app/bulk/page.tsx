@@ -105,7 +105,8 @@ function ItemsTable({
   onToggle?: (seq: number) => void;
 }) {
   return (
-    <div className="mt-3 max-h-[480px] overflow-auto">
+    <>
+    <div className="mt-3 hidden max-h-[480px] overflow-auto md:block">
       <table className="w-full min-w-[560px] text-left text-[13px]">
         <thead className="sticky top-0 bg-white">
           <tr className="border-b border-[#e5e5e5] text-[11.5px] uppercase tracking-wide text-[#737373]">
@@ -146,6 +147,35 @@ function ItemsTable({
         </tbody>
       </table>
     </div>
+    {/* Mobile cards */}
+    <div className="mt-3 max-h-[480px] space-y-2 overflow-auto md:hidden">
+      {items.map((i) => (
+        <div key={i.seq} className="flex items-start gap-2.5 rounded-[10px] border border-[#eeeeee] bg-white p-3">
+          {selectable && selectable(i) && (
+            <input
+              type="checkbox"
+              aria-label={`Select ${i.subject}`}
+              checked={selected?.has(i.seq) ?? false}
+              onChange={() => onToggle?.(i.seq)}
+              className="mt-0.5 shrink-0"
+            />
+          )}
+          <div className="min-w-0 flex-1">
+            <div className="flex items-start justify-between gap-2">
+              <span className="min-w-0 break-all font-[family-name:var(--font-mono)] text-[13px] text-[#171717]">{i.subject}</span>
+              <span className="shrink-0 tabular-nums text-[13px] text-[#171717]">
+                {i.amountMinor !== null ? formatDisplayMoneyMinor(i.amountMinor, i.currency ?? 'USD', currency) : '—'}
+              </span>
+            </div>
+            <div className="mt-1.5 flex flex-wrap items-center gap-2">
+              <Badge status={i.status} />
+              <span className="text-[12px] text-[#525252]">{i.detail}</span>
+            </div>
+          </div>
+        </div>
+      ))}
+    </div>
+    </>
   );
 }
 
@@ -406,7 +436,7 @@ function BulkContent() {
 
   // ---------------------------------------------------------------- render
   return (
-    <div className="mx-auto w-full max-w-[1100px] space-y-5 px-6 py-8">
+    <div className="mx-auto w-full max-w-[1100px] space-y-5 px-0 py-5 sm:px-6 sm:py-8">
       <div>
         <h1 className="flex items-center gap-2 text-[26px] font-semibold tracking-[-0.02em] text-[#171717]"><PageBackButton />Bulk tools</h1>
         <p className="mt-1 text-[14px] text-[#525252]">
@@ -724,7 +754,7 @@ function BulkContent() {
             ) : jobs.length === 0 ? (
               <p className="mt-3 text-[13px] text-[#737373]">No bulk runs yet.</p>
             ) : (
-              <div className="mt-3 overflow-x-auto">
+              <><div className="mt-3 hidden overflow-x-auto md:block">
                 <table className="w-full min-w-[640px] text-left text-[13px]">
                   <thead>
                     <tr className="border-b border-[#e5e5e5] text-[11.5px] uppercase tracking-wide text-[#737373]">
@@ -761,6 +791,30 @@ function BulkContent() {
                   </tbody>
                 </table>
               </div>
+              {/* Mobile cards */}
+              <div className="mt-3 space-y-2.5 md:hidden">
+                {jobs.map((j) => (
+                  <div key={j.jobId} className={`rounded-[10px] border border-[#eeeeee] bg-white p-3.5 ${openJob?.jobId === j.jobId ? 'ring-1 ring-[#65a30d]' : ''}`}>
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="min-w-0 text-[13px] font-medium text-[#171717]">{j.summary}</span>
+                      <button
+                        type="button"
+                        className="shrink-0 text-[12.5px] font-medium text-[#4d7c0f] hover:underline"
+                        onClick={() => void openDetails(j.jobId)}
+                      >
+                        View
+                      </button>
+                    </div>
+                    <div className="mt-2 flex flex-wrap items-center gap-2 text-[12px] text-[#737373]">
+                      <Badge status={j.status} />
+                      <span>{j.succeeded}/{j.total}</span>
+                      <span>{j.kind.charAt(0) + j.kind.slice(1).toLowerCase()}</span>
+                      <span>{new Date(j.createdAt).toLocaleString()}</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+              </>
             )}
           </div>
           {openJob && (

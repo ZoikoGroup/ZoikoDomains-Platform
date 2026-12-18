@@ -367,7 +367,7 @@ export class AuthService {
     },
     meta?: { userAgent?: string; ipAddress?: string; location?: string },
   ): Promise<
-    | { requiresTwoFactor: true; challengeToken: string }
+    | { requiresTwoFactor: true; challengeToken: string; devPreviewCode?: string }
     | { requiresTwoFactor?: false; user: AuthUser; rawToken: string; maxAgeSec: number }
   > {
     const parsed = LoginRequestSchema.parse(input);
@@ -384,56 +384,38 @@ export class AuthService {
     if (!user.emailVerified) {
       throw new ProblemError(403, 'EMAIL_NOT_VERIFIED', 'Verify your email address before signing in');
     }
-    const usesEmail2Fa = user.twoFactorEnabled && (user.twoFactorMethod === 'email' || user.twoFactorMethod === 'sms');
-    if (user.twoFactorEnabled && (user.totpSecret || usesEmail2Fa)) {
-      const challengeToken = randomBytes(32).toString('hex');
-      await this.store.createTwoFactorChallenge({
-        userId: user.userId,
-        tokenHash: hashToken(challengeToken),
-        rememberMe: Boolean(parsed.rememberMe),
-        expiresAt: new Date(Date.now() + TWO_FACTOR_CHALLENGE_TTL_MS).toISOString(),
-      });
-      if (usesEmail2Fa) {
-        const otpCode = generateOtp();
-        await this.store.createOtpChallenge({
-          email: user.email,
-          purpose: 'step_up',
-          codeHash: hashOtp(otpCode),
-          expiresAt: new Date(Date.now() + OTP_TTL_MS).toISOString(),
-        });
-        await this.emailService?.sendOtpEmail({
-          userId: user.userId,
-          to: user.email,
-          name: user.displayName,
-          code: otpCode,
-          purpose: 'step_up',
-        });
-      }
-      return { requiresTwoFactor: true, challengeToken };
-    }
-
-    const deviceName = parseDeviceName(meta?.userAgent);
-    const location = await resolveLocationAsync(meta?.ipAddress, meta?.location);
-    const session = await this.issueSession(user.userId, parsed.rememberMe, { ...meta, location });
-    await this.store.createNotification({
-      tenantId: user.tenantId,
-      category: 'security',
-      title: 'New administrator sign-in',
-      detail: `Signed in from ${deviceName} (${location}).`,
-      targetRoute: '/account?tab=security',
-      actionRequired: false,
+    // Admin accounts MUST always clear a second factor; a password alone is never enough.
+    // Use the authenticator app if the admin has enrolled one, otherwise force a one-time
+    // email code. This makes a leaked/phished admin password insufficient on its own, while
+    // not locking out admins who never enrolled TOTP.
+    const hasTotp = Boolean(user.totpSecret);
+    const challengeToken = randomBytes(32).toString('hex');
+    await this.store.createTwoFactorChallenge({
+      userId: user.userId,
+      tokenHash: hashToken(challengeToken),
+      rememberMe: Boolean(parsed.rememberMe),
+      expiresAt: new Date(Date.now() + TWO_FACTOR_CHALLENGE_TTL_MS).toISOString(),
     });
-    void this.emailService
-      ?.sendAdminLoginAlertEmail({
+    let devPreviewCode: string | undefined;
+    if (!hasTotp) {
+      const otpCode = generateOtp();
+      await this.store.createOtpChallenge({
+        email: user.email,
+        purpose: 'step_up',
+        codeHash: hashOtp(otpCode),
+        expiresAt: new Date(Date.now() + OTP_TTL_MS).toISOString(),
+      });
+      await this.emailService?.sendOtpEmail({
         userId: user.userId,
         to: user.email,
         name: user.displayName,
-        deviceName,
-        location,
-        timestamp: new Date().toISOString(),
-      })
-      .catch(() => undefined);
-    return { user: toPublicUser(user), ...session };
+        code: otpCode,
+        purpose: 'step_up',
+      });
+      if (this.opts.exposeDevPreviewOtp) devPreviewCode = otpCode;
+    }
+    // Admins always complete a second factor; the session is issued by verifyTwoFactorLogin.
+    return { requiresTwoFactor: true, challengeToken, ...(devPreviewCode ? { devPreviewCode } : {}) };
   }
 
   async verifyTwoFactorLogin(
@@ -460,8 +442,11 @@ export class AuthService {
     }
 
     const user = await this.store.findUserById(challenge.userId);
+    // Admins are always challenged (see loginAdmin): without an enrolled authenticator they
+    // verify via the one-time email code, even if they never configured an email-2FA method.
+    const forceEmailForAdmin = input.scope === 'admin' && Boolean(user) && !user!.totpSecret;
     const usesEmail2Fa =
-      user?.twoFactorMethod === 'email' || user?.twoFactorMethod === 'sms';
+      forceEmailForAdmin || user?.twoFactorMethod === 'email' || user?.twoFactorMethod === 'sms';
     if (!user || (!user.totpSecret && !usesEmail2Fa)) {
       throw new ProblemError(401, 'TWO_FACTOR_CHALLENGE_INVALID', 'Your verification session is invalid');
     }

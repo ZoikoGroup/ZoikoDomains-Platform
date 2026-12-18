@@ -168,7 +168,7 @@ function OwnDomainContent() {
   if (d === undefined) return <Loader />;
   if (d === null) {
     return (
-      <div className="mx-auto w-full max-w-[900px] px-6 py-8">
+      <div className="mx-auto w-full max-w-[900px] px-0 py-5 sm:px-6 sm:py-8">
         <p className={`${card} text-[13px] text-[#737373]`}>
           Domain not found.{' '}
           <Link href="/email?tab=domains" className="font-medium text-[#4d7c0f] hover:underline">
@@ -184,7 +184,7 @@ function OwnDomainContent() {
   const state = (i: number): 'done' | 'current' | 'upcoming' => (at < 0 ? 'upcoming' : i < at ? 'done' : i === at ? 'current' : 'upcoming');
 
   return (
-    <div className="mx-auto w-full max-w-[900px] space-y-4 px-6 py-8">
+    <div className="mx-auto w-full max-w-[900px] space-y-4 px-0 py-5 sm:px-6 sm:py-8">
       <div className={card}>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>

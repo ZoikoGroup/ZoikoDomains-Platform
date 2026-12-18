@@ -252,7 +252,7 @@ function DomainsListContent() {
   ];
 
   return (
-    <div className="mx-auto w-full max-w-[1100px] space-y-5 px-6 py-8">
+    <div className="mx-auto w-full max-w-[1100px] space-y-5 px-0 py-5 sm:px-6 sm:py-8">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-[26px] font-semibold tracking-[-0.02em] text-[#171717]">My domains</h1>
@@ -361,7 +361,7 @@ function DomainsListContent() {
                 : `${shown.length} of ${domains.length} domains`}
             </p>
 
-            <div className="mt-2 overflow-x-auto">
+            <div className="mt-2 hidden overflow-x-auto md:block">
               <table className="w-full border-collapse text-left text-[13px]">
                 <thead>
                   <tr className="border-b border-[#eeeeee] text-[11px] font-semibold uppercase tracking-[0.06em] text-[#6b7280]">
@@ -428,6 +428,60 @@ function DomainsListContent() {
                   )}
                 </tbody>
               </table>
+            </div>
+
+            {/* Mobile: stacked cards (the 7-column table is unusable on a phone). */}
+            <div className="mt-3 space-y-2.5 md:hidden">
+              {shown.length === 0 ? (
+                <p className="py-10 text-center text-[13px] text-[#737373]">No domains match these filters.</p>
+              ) : (
+                shown.map((d) => {
+                  const bucket = expiryBucket(d, now);
+                  const soon = bucket === 'expired' || bucket === '30';
+                  return (
+                    <Link
+                      key={d.domainId}
+                      href={`/domains/${d.domainId}`}
+                      className="block rounded-[12px] border border-[#eeeeee] bg-white p-3.5 active:bg-[#fafafa]"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <span className="min-w-0 break-all font-[family-name:var(--font-mono)] text-[13.5px] font-medium text-[#171717]">
+                          {d.nameULabel}
+                        </span>
+                        <span className="shrink-0 rounded-full bg-[#D8EC36] px-2.5 py-0.5 text-[11px] font-semibold text-[#181a15]">
+                          {d.lifecycleState}
+                        </span>
+                      </div>
+                      <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2 text-[12.5px]">
+                        <div>
+                          <dt className="text-[11px] uppercase tracking-[0.04em] text-[#9ca3af]">Expires</dt>
+                          <dd className={`font-[family-name:var(--font-mono)] ${soon ? 'font-semibold text-[#b45309]' : 'text-[#525252]'}`}>
+                            {d.expiresAt ? new Date(d.expiresAt).toLocaleDateString() : '—'}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt className="text-[11px] uppercase tracking-[0.04em] text-[#9ca3af]">Auto-renew</dt>
+                          <dd className="text-[#525252]">{d.autoRenew ? 'On' : 'Off'}</dd>
+                        </div>
+                        <div>
+                          <dt className="text-[11px] uppercase tracking-[0.04em] text-[#9ca3af]">Privacy</dt>
+                          <dd className="text-[#525252]">{d.privacyEnabled ? 'On' : 'Off'}</dd>
+                        </div>
+                        <div>
+                          <dt className="text-[11px] uppercase tracking-[0.04em] text-[#9ca3af]">Lock / DNSSEC</dt>
+                          <dd className="text-[#525252]">
+                            {d.registrarLock ? 'Locked' : 'Unlocked'} · {d.dnssecEnabled ? 'DNSSEC' : 'No DNSSEC'}
+                          </dd>
+                        </div>
+                      </dl>
+                      <span className="mt-3 flex items-center justify-center gap-1 rounded-[8px] bg-[#D8EC36] py-2 text-[12.5px] font-semibold text-[#181a15]">
+                        Manage
+                        <ArrowRight className="h-3.5 w-3.5" strokeWidth={2} />
+                      </span>
+                    </Link>
+                  );
+                })
+              )}
             </div>
           </>
         )}

@@ -43,7 +43,7 @@ export function AuthCard({ maxWidthClass = 'max-w-[460px]', children }: AuthCard
               href={tab.href}
               role="tab"
               aria-selected={active}
-              className={`relative flex items-center justify-center whitespace-nowrap border-b-[3px] px-2 pt-[14px] pb-[11px] text-center text-[15px] transition-colors sm:text-[16px] ${
+              className={`relative flex items-center justify-center whitespace-nowrap border-b-[3px] px-1 pt-[14px] pb-[11px] text-center text-[13px] transition-colors sm:px-2 sm:text-[16px] ${
                 active
                   ? 'border-[#14336e] font-semibold text-[#14336e]'
                   : 'border-transparent font-medium text-[#333c4b] hover:text-[#14336e]'

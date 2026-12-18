@@ -25,9 +25,11 @@ describe('admin management: create from the panel', () => {
     expect(saved?.emailVerified).toBe(true);
     expect(saved?.adminRole).toBe('support');
 
-    // The new admin can sign in with the password they were given (no OTP, no 2FA set).
+    // The new admin authenticates with the password they were given, but admin login now
+    // ALWAYS requires a second factor (TOTP if enrolled, otherwise a one-time email code) —
+    // a password alone is never enough for an admin session.
     const res = await auth.loginAdmin({ email: 'ops@zoikodomains.com', password: 'Str0ng!Passw0rd#' });
-    expect('user' in res && res.user.role).toBe('admin');
+    expect('requiresTwoFactor' in res && res.requiresTwoFactor).toBe(true);
   });
 
   it('defaults a new admin to the chosen role, not super_admin', async () => {

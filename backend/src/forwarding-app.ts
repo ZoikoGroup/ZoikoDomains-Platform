@@ -55,10 +55,45 @@ const notServedHtml = `<!doctype html><html lang="en"><head><meta charset="utf-8
  * Public server for forwarded and parked domains. Every request is decided by its Host header.
  * Runs on its own port; put Caddy (deploy/Caddyfile.forwarding) in front for HTTPS.
  */
-export function buildForwardingApp(forwarding: ForwardingService, opts: { logger?: boolean } = {}): FastifyInstance {
+export function buildForwardingApp(
+  forwarding: ForwardingService,
+  opts: { logger?: boolean; rateLimit?: { max: number; windowMs: number } } = {},
+): FastifyInstance {
   // No proxy trust: Caddy passes the visitor's Host header unchanged, and X-Forwarded-* from
   // the internet must never decide which domain's redirect is served (cache poisoning).
   const app = Fastify({ logger: opts.logger ?? false });
+
+  // Lightweight per-visitor rate limit. This public app fans a cache-miss out to several DB
+  // lookups, so a flood of unique Host headers can both load the DB and evict the lookup cache.
+  // Defence-in-depth only — pair with Caddy `rate_limit` at the edge for a hard guarantee.
+  const rl = opts.rateLimit ?? { max: 300, windowMs: 60_000 };
+  const rlBuckets = new Map<string, { count: number; resetAt: number }>();
+  // Keyed on the visitor IP recorded by the front proxy — used ONLY for rate limiting, never for
+  // domain resolution — so limits are per-visitor instead of collapsing onto the single proxy IP.
+  const rlKey = (req: { headers: Record<string, unknown>; ip: string }): string => {
+    const xff = String(req.headers['x-forwarded-for'] ?? '').split(',')[0]?.trim();
+    const xri = String(req.headers['x-real-ip'] ?? '').trim();
+    return xff || xri || req.ip || 'unknown';
+  };
+  app.addHook('onRequest', async (req, reply) => {
+    if (req.url === '/_zoiko/health') return;
+    const now = Date.now();
+    if (rlBuckets.size > 20_000) for (const [k, v] of rlBuckets) if (v.resetAt <= now) rlBuckets.delete(k);
+    const key = rlKey(req);
+    let b = rlBuckets.get(key);
+    if (!b || b.resetAt <= now) {
+      b = { count: 0, resetAt: now + rl.windowMs };
+      rlBuckets.set(key, b);
+    }
+    b.count += 1;
+    if (b.count > rl.max) {
+      return reply
+        .status(429)
+        .header('Retry-After', String(Math.max(1, Math.ceil((b.resetAt - now) / 1000))))
+        .type('text/plain')
+        .send('Too many requests');
+    }
+  });
 
   app.get('/_zoiko/health', async () => ({ ok: true }));
 

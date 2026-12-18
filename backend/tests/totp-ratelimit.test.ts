@@ -233,13 +233,24 @@ describe('TOTP 2FA and Auth Rate Limiting', () => {
       twoFactorMethod: 'authenticator',
     });
 
+    // No authenticator enrolled yet, so admin login must fall back to a forced one-time email
+    // code — a password alone can never open an admin session. Complete that to bootstrap.
     const initialAdminLogin = await app.inject({
       method: 'POST',
       url: '/v1/admin/auth/login',
       payload: { email: 'admin@zoikodomains.com', password: 'AdminPass123!' },
     });
     expect(initialAdminLogin.statusCode).toBe(200);
-    const adminCookie = extractSessionCookie(initialAdminLogin.headers);
+    const bootstrap = initialAdminLogin.json<{ requiresTwoFactor: boolean; challengeToken: string; devPreviewCode: string }>();
+    expect(bootstrap.requiresTwoFactor).toBe(true);
+    expect(initialAdminLogin.headers['set-cookie']).toBeUndefined();
+    const initialVerify = await app.inject({
+      method: 'POST',
+      url: '/v1/admin/auth/login/verify-2fa',
+      payload: { challengeToken: bootstrap.challengeToken, code: bootstrap.devPreviewCode },
+    });
+    expect(initialVerify.statusCode).toBe(200);
+    const adminCookie = extractSessionCookie(initialVerify.headers);
 
     const setupRes = await app.inject({
       method: 'POST',
