@@ -198,7 +198,7 @@ export interface CreateUserInput {
   emailVerified?: boolean;
   onboardingCompleted?: boolean;
   twoFactorEnabled?: boolean;
-  twoFactorMethod?: 'authenticator' | 'email' | 'sms';
+  twoFactorMethod?: 'authenticator' | 'email';
   role?: 'customer' | 'admin';
 }
 
@@ -224,7 +224,7 @@ export interface UpdateUserPatch {
   emailVerified?: boolean;
   onboardingCompleted?: boolean;
   twoFactorEnabled?: boolean;
-  twoFactorMethod?: 'authenticator' | 'email' | 'sms' | null;
+  twoFactorMethod?: 'authenticator' | 'email' | null;
   role?: 'customer' | 'admin';
   stripeCustomerId?: string | null;
   registrarContactHandle?: string | null;
