@@ -3418,7 +3418,11 @@ function mapUser(row: Record<string, unknown>): StoredUser {
     emailVerified: Boolean(row.email_verified),
     onboardingCompleted: Boolean(row.onboarding_completed),
     twoFactorEnabled: Boolean(row.two_factor_enabled),
-    twoFactorMethod: (row.two_factor_method as 'authenticator' | 'email' | 'sms' | null) ?? undefined,
+    // 'sms' is no longer offered; map any legacy row to email-based 2FA.
+    twoFactorMethod:
+      row.two_factor_method === 'sms'
+        ? 'email'
+        : ((row.two_factor_method as 'authenticator' | 'email' | null) ?? undefined),
     totpSecret: openSecret((row.totp_secret as string | null) ?? null),
     role: ((row.role as string | undefined) === 'admin' ? 'admin' : 'customer'),
     stripeCustomerId: (row.stripe_customer_id as string | null) ?? null,

@@ -156,7 +156,7 @@ function AccountContent() {
 
   // Security: 2FA & Password state
   const [twoFactorMethod, setTwoFactorMethod] = useState<'authenticator' | 'email'>(
-    user.twoFactorMethod === 'email' || user.twoFactorMethod === 'sms' ? 'email' : 'authenticator',
+    user.twoFactorMethod === 'email' ? 'email' : 'authenticator',
   );
   const [twoFactorSaving, setTwoFactorSaving] = useState(false);
   const [totpSetup, setTotpSetup] = useState<{
@@ -207,7 +207,7 @@ function AccountContent() {
 
   useEffect(() => {
     setTwoFactorMethod(
-      user.twoFactorMethod === 'email' || user.twoFactorMethod === 'sms' ? 'email' : 'authenticator',
+      user.twoFactorMethod === 'email' ? 'email' : 'authenticator',
     );
   }, [user.twoFactorMethod]);
 

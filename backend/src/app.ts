@@ -155,7 +155,7 @@ const verifyOtpBody = z.object({
 
 const completeTwoFactorBody = z.object({
   twoFactorEnabled: z.boolean(),
-  twoFactorMethod: z.enum(['authenticator', 'email', 'sms']).optional(),
+  twoFactorMethod: z.enum(['authenticator', 'email']).optional(),
 });
 
 const confirmResetBody = z.object({
