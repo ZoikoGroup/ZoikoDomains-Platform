@@ -1429,6 +1429,15 @@ export class PostgresStore implements Store {
     return mapUser(r.rows[0]);
   }
 
+  async revokeAdmin(userId: string): Promise<StoredUser> {
+    const r = await this.pool.query(
+      `UPDATE users SET role = 'customer', admin_role = NULL, updated_at = now() WHERE user_id = $1 AND role = 'admin' RETURNING ${USER_COLUMNS}`,
+      [userId],
+    );
+    if (!r.rows[0]) throw new Error(`Unknown administrator ${userId}`);
+    return mapUser(r.rows[0]);
+  }
+
   async setUserSuspension(userId: string, suspension: { reason: string; by: string } | null): Promise<StoredUser> {
     const r = suspension
       ? await this.pool.query(
