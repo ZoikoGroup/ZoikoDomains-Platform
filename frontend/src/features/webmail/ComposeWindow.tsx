@@ -352,13 +352,13 @@ export function ComposeWindow({
   const frame =
     mode === 'max'
       ? 'fixed inset-0 z-50 flex items-center justify-center bg-[var(--wm-overlay)] p-4 sm:p-8'
-      : 'pointer-events-none fixed bottom-0 right-0 z-50 flex justify-end sm:right-6';
+      : 'pointer-events-none fixed inset-x-0 bottom-0 z-50 flex justify-end sm:inset-x-auto sm:right-6';
   const box =
     mode === 'max'
       ? 'h-full w-full max-w-[1100px] rounded-[12px]'
       : mode === 'min'
         ? 'w-[320px] rounded-t-[12px]'
-        : 'h-[100dvh] w-screen sm:h-[min(640px,calc(100vh-80px))] sm:w-[580px] sm:rounded-t-[12px]';
+        : 'h-[100dvh] w-full sm:h-[min(640px,calc(100vh-80px))] sm:w-[580px] sm:rounded-t-[12px]';
 
   return (
     <div className={frame}>
