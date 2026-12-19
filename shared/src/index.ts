@@ -2584,6 +2584,11 @@ export function isSafeStarterLink(value: string): boolean {
   }
 }
 
+/** A small inline image data URL (PNG, JPEG, or WebP) safe to embed without server file storage. */
+export function isSafeStarterMediaDataUrl(value: string): boolean {
+  return value.length <= 160_000 && /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(value);
+}
+
 export interface StarterPageCategoryInfo {
   id: StarterPageCategory;
   label: string;
@@ -2621,10 +2626,56 @@ export const STARTER_PAGE_EXPIRED_KEEP_DAYS = 90;
 export const STARTER_PAGE_EXPIRY_NOTICE =
   `If your domain expires, your website goes offline straight away. If you renew it, the website comes back on its own. We keep the website of an expired domain for ${STARTER_PAGE_EXPIRED_KEEP_DAYS} days and then delete it. If the domain is transferred away or released, the website is deleted.`;
 
+export const STARTER_WIDGET_KINDS = ['card', 'container', 'heading', 'text', 'image', 'image_card', 'bullets', 'points'] as const;
+export type StarterWidgetKind = (typeof STARTER_WIDGET_KINDS)[number];
+
+export const STARTER_FONT_FAMILIES = [
+  'sans', 'inter', 'poppins', 'montserrat', 'lato', 'opensans', 'raleway', 'geometric', 'humanist', 'grotesk', 'rounded',
+  'serif', 'playfair', 'merriweather', 'lora', 'editorial', 'times', 'baskerville', 'slab',
+  'mono', 'firacode', 'typewriter', 'display', 'casual',
+] as const;
+export type StarterFontFamily = (typeof STARTER_FONT_FAMILIES)[number];
+
+export const StarterBlockStyleSchema = z.object({
+  fontSizePx: z.number().int().min(12).max(72).optional(),
+  fontFamily: z.enum(STARTER_FONT_FAMILIES).optional(),
+  bold: z.boolean().optional(),
+  italic: z.boolean().optional(),
+  underline: z.boolean().optional(),
+  align: z.enum(['left', 'center', 'right']).optional(),
+  paddingPx: z.number().int().min(0).max(64).optional(),
+  paddingTopPx: z.number().int().min(0).max(120).optional(),
+  paddingRightPx: z.number().int().min(0).max(120).optional(),
+  paddingBottomPx: z.number().int().min(0).max(120).optional(),
+  paddingLeftPx: z.number().int().min(0).max(120).optional(),
+  marginTopPx: z.number().int().min(0).max(120).optional(),
+  marginRightPx: z.number().int().min(0).max(120).optional(),
+  marginBottomPx: z.number().int().min(0).max(120).optional(),
+  marginLeftPx: z.number().int().min(0).max(120).optional(),
+  color: z.string().trim().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+  bgColor: z.string().trim().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+  imageWidthPct: z.number().int().min(20).max(100).optional(),
+  imageWidthPx: z.number().int().min(40).max(960).optional(),
+  imageHeightPx: z.number().int().min(40).max(800).optional(),
+  boxWidthPx: z.number().int().min(120).max(960).optional(),
+  boxHeightPx: z.number().int().min(80).max(800).optional(),
+  imageFit: z.enum(['cover', 'contain']).optional(),
+  borderRadiusPx: z.number().int().min(0).max(500).optional(),
+  shadow: z.boolean().optional(),
+});
+export type StarterBlockStyle = z.output<typeof StarterBlockStyleSchema>;
+
 export const StarterPageSectionSchema = z.object({
+  kind: z.enum(STARTER_WIDGET_KINDS).optional(),
   title: z.string().trim().min(1).max(60),
   body: z.string().trim().max(400),
   icon: z.string().trim().max(30).default('star'),
+  imageDataUrl: z
+    .preprocess(
+      (v) => (v === '' ? null : v),
+      z.string().trim().max(160_000).refine(isSafeStarterMediaDataUrl, 'Use a PNG, JPEG, or WebP image under 120 KB').nullable(),
+    )
+    .optional(),
 });
 
 export const StarterPageContentSchema = z.object({
@@ -2643,7 +2694,14 @@ export const StarterPageContentSchema = z.object({
     .default(null),
   themePreset: z.string().trim().max(30).default('teal'),
   accentColor: z.string().trim().regex(/^#[0-9a-fA-F]{6}$/, 'Use a colour like #0a7c78').default('#0a7c78'),
-  sections: z.array(StarterPageSectionSchema).max(6).default([]),
+  mediaDataUrl: z
+    .preprocess(
+      (v) => (v === '' ? null : v),
+      z.string().trim().max(160_000).refine(isSafeStarterMediaDataUrl, 'Use a PNG, JPEG, or WebP image under 120 KB').nullable(),
+    )
+    .optional(),
+  sections: z.array(StarterPageSectionSchema).max(12).default([]),
+  styles: z.record(z.string(), StarterBlockStyleSchema).optional(),
 });
 export type StarterPageContent = z.output<typeof StarterPageContentSchema>;
 

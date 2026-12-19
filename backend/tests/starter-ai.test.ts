@@ -175,7 +175,7 @@ describe('checking the reply', () => {
     ['a link in text', { description: 'Visit https://evil.example/login for our bread and pastries.' }],
     ['a web address in text', { description: 'Order at www.evil.example for our bread and pastries today.' }],
     ['only two sections', { sections: good.sections.slice(0, 2) }],
-    ['five sections', { sections: [...good.sections, ...good.sections.slice(0, 2)] }],
+    ['thirteen sections', { sections: Array.from({ length: 13 }, (_, i) => good.sections[i % good.sections.length]!) }],
     ['an icon we cannot draw', { sections: [{ ...good.sections[0]!, icon: 'skull' }, good.sections[1]!, good.sections[2]!] }],
     ['a section title too long', { sections: [{ ...good.sections[0]!, title: 'x'.repeat(41) }, good.sections[1]!, good.sections[2]!] }],
     ['a missing field', { headline: undefined }],

@@ -32,6 +32,9 @@ import { resolveVisitorGeo } from './services/geo.js';
 import { DnsTemplateService } from './services/dns-template-service.js';
 import type { ForwardingService } from './services/forwarding-service.js';
 import type { StarterPageService } from './services/starter-page-service.js';
+import { GenerateInputSchema, StarterPageGenerator } from './services/starter-page-generator.js';
+import { renderStarterPageHtml } from './services/starter-page-renderer.js';
+import { createWebsiteAiProvider } from './services/website-ai-provider.js';
 import type { MonitoringService } from './services/monitoring-service.js';
 import { buildChatbotReply } from './services/chatbot-service.js';
 import { enhanceChatbotReplyWithLlm } from './services/chatbot-llm.js';
@@ -92,6 +95,10 @@ import {
   formatMoneyMinor,
   normalizeTaxId,
   validateTaxId,
+  StarterPageContentSchema,
+  STARTER_PAGE_CATEGORY_INFO,
+  STARTER_PAGE_EXPIRY_NOTICE,
+  STARTER_PAGE_LAUNCH_CATEGORIES,
 } from '@zoiko/shared';
 import { matchBlocklist, normalizeBlocklistValue } from './domain/fraud.js';
 import type { BlocklistKind } from './store/types.js';
@@ -257,8 +264,9 @@ export function buildApp(
     store?: Store;
     registrar?: RegistrarAdapter;
     forwardingService?: ForwardingService;
-    /** Starter websites: admin list and suspend. */
+    /** Starter websites: customer builder + admin list and suspend. */
     starterPageService?: StarterPageService;
+    starterPageGenerator?: StarterPageGenerator;
     /** Browser origins allowed to call the API with cookies (the web app). Others get no CORS and cannot change data. */
     allowedOrigins?: string[];
     /** Local development: resolve the visitor country from this machine's own connection. */
@@ -2333,6 +2341,114 @@ export function buildApp(
     const domainId = uuidParamSchema.parse(req.params.id);
     const body = SetParkingSchema.parse(req.body);
     return { forwarding: await forwarding.setParking(user, domainId, body.enabled, body.replaceExisting) };
+  });
+
+  const requireStarterPages = (): StarterPageService => {
+    if (!opts.starterPageService) throw new ProblemError(503, 'STARTER_PAGES_UNAVAILABLE', 'Website builder is not configured');
+    return opts.starterPageService;
+  };
+  let fallbackGenerator: StarterPageGenerator | null = null;
+  const requireStarterGenerator = (): StarterPageGenerator => {
+    if (opts.starterPageGenerator) return opts.starterPageGenerator;
+    const pages = requireStarterPages();
+    if (!opts.store) throw new ProblemError(503, 'STARTER_PAGES_UNAVAILABLE', 'Website builder store is not configured');
+    if (!fallbackGenerator) {
+      fallbackGenerator = new StarterPageGenerator(opts.store, pages, createWebsiteAiProvider(), {
+        dailyLimit: 10,
+        monthlyCapUsd: 25,
+        priceInPerMtokUsd: 0.15,
+        priceOutPerMtokUsd: 0.6,
+      });
+    }
+    return fallbackGenerator;
+  };
+  const renderStarterPreview = async (
+    req: FastifyRequest,
+    tenantId: string,
+    domainId: string,
+    page: Awaited<ReturnType<StarterPageService['get']>>,
+  ): Promise<{ previewHtml: string | null; publishedHtml: string | null }> => {
+    if (!page || !opts.store) return { previewHtml: null, publishedHtml: null };
+    const domain = await opts.store.getDomain(tenantId, domainId);
+    if (!domain) return { previewHtml: null, publishedHtml: null };
+    const renderOpts = { reportUrl: `${resolveFrontendOrigin(req)}/abuse` };
+    return {
+      previewHtml: renderStarterPageHtml(page.draft, domain.nameULabel, renderOpts),
+      publishedHtml: page.published ? renderStarterPageHtml(page.published, domain.nameULabel, renderOpts) : null,
+    };
+  };
+
+  app.get<{ Params: { id: string } }>('/v1/domains/:id/starter-page', async (req) => {
+    const user = await requireSession(req);
+    const pages = requireStarterPages();
+    const domainId = uuidParamSchema.parse(req.params.id);
+    const page = await pages.get(user.tenantId, domainId);
+    const { previewHtml, publishedHtml } = await renderStarterPreview(req, user.tenantId, domainId, page);
+    const connection = forwarding ? await forwarding.siteConnection(user.tenantId, domainId) : null;
+    return {
+      page,
+      previewHtml,
+      publishedHtml,
+      connection,
+      expiryNotice: STARTER_PAGE_EXPIRY_NOTICE,
+      categories: STARTER_PAGE_LAUNCH_CATEGORIES.map((id) => STARTER_PAGE_CATEGORY_INFO[id]),
+    };
+  });
+
+  app.post<{ Params: { id: string } }>('/v1/domains/:id/starter-page/generate', async (req) => {
+    const user = await requireSession(req);
+    const generator = requireStarterGenerator();
+    const domainId = uuidParamSchema.parse(req.params.id);
+    const body = GenerateInputSchema.parse(req.body ?? {});
+    const result = await generator.generate(user, domainId, body);
+    const { previewHtml, publishedHtml } = await renderStarterPreview(req, user.tenantId, domainId, result.page);
+    return { ...result, previewHtml, publishedHtml };
+  });
+
+  app.put<{ Params: { id: string } }>('/v1/domains/:id/starter-page', async (req) => {
+    const user = await requireSession(req);
+    const pages = requireStarterPages();
+    const domainId = uuidParamSchema.parse(req.params.id);
+    const body = StarterPageContentSchema.parse(req.body ?? {});
+    const page = await pages.saveDraft(user, domainId, body);
+    const { previewHtml, publishedHtml } = await renderStarterPreview(req, user.tenantId, domainId, page);
+    return { page, previewHtml, publishedHtml };
+  });
+
+  app.post<{ Params: { id: string } }>('/v1/domains/:id/starter-page/publish', async (req) => {
+    const user = await requireSession(req);
+    const pages = requireStarterPages();
+    const domainId = uuidParamSchema.parse(req.params.id);
+    const body = z.object({ replaceExisting: z.boolean().optional() }).parse(req.body ?? {});
+    const result = await pages.publish(user, domainId, body);
+    const { previewHtml, publishedHtml } = await renderStarterPreview(req, user.tenantId, domainId, result.page);
+    return { ...result, previewHtml, publishedHtml };
+  });
+
+  app.post<{ Params: { id: string } }>('/v1/domains/:id/starter-page/unpublish', async (req) => {
+    const user = await requireSession(req);
+    const pages = requireStarterPages();
+    const domainId = uuidParamSchema.parse(req.params.id);
+    const page = await pages.unpublish(user, domainId);
+    const { previewHtml, publishedHtml } = await renderStarterPreview(req, user.tenantId, domainId, page);
+    return { page, previewHtml, publishedHtml };
+  });
+
+  app.post<{ Params: { id: string } }>('/v1/domains/:id/starter-page/discard', async (req) => {
+    const user = await requireSession(req);
+    const pages = requireStarterPages();
+    const domainId = uuidParamSchema.parse(req.params.id);
+    const page = await pages.discardChanges(user, domainId);
+    const { previewHtml, publishedHtml } = await renderStarterPreview(req, user.tenantId, domainId, page);
+    return { page, previewHtml, publishedHtml };
+  });
+
+  app.delete<{ Params: { id: string } }>('/v1/domains/:id/starter-page', async (req) => {
+    const user = await requireSession(req);
+    const pages = requireStarterPages();
+    const domainId = uuidParamSchema.parse(req.params.id);
+    const deleted = await pages.remove(user, domainId);
+    return { deleted };
   });
 
   app.get<{ Params: { id: string } }>('/v1/domains/:id/addons', async (req) => {

@@ -130,7 +130,7 @@ describe('draft and published copies', () => {
       content('X', { accentColor: 'url(javascript:1)' }),
       content('X', { category: 'casino' }),
       content('X', { contactEmail: 'not-an-email' }),
-      content('X', { sections: Array.from({ length: 7 }, (_, i) => ({ title: `T${i}`, body: 'b' })) }),
+      content('X', { sections: Array.from({ length: 13 }, (_, i) => ({ title: `T${i}`, body: 'b' })) }),
       content('x'.repeat(121)),
     ];
     for (const payload of bad) {

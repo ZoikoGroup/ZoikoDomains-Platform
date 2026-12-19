@@ -1,7 +1,9 @@
 import { buildForwardingApp } from './forwarding-app.js';
 import { ForwardingService } from './services/forwarding-service.js';
 import { renderStarterPageHtml } from './services/starter-page-renderer.js';
+import { StarterPageGenerator } from './services/starter-page-generator.js';
 import { makePublishedSiteProvider, StarterPageService } from './services/starter-page-service.js';
+import { createWebsiteAiProvider } from './services/website-ai-provider.js';
 import { buildApp } from './app.js';
 import { config, isLocalDevelopment } from './config.js';
 import { pool } from './db/pool.js';
@@ -124,6 +126,12 @@ async function main(): Promise<void> {
     ),
   });
   const starterPageService = new StarterPageService(store, forwardingService);
+  const starterPageGenerator = new StarterPageGenerator(store, starterPageService, createWebsiteAiProvider(), {
+    dailyLimit: config.WEBSITE_AI_DAILY_LIMIT,
+    monthlyCapUsd: config.WEBSITE_AI_MONTHLY_CAP_USD,
+    priceInPerMtokUsd: config.WEBSITE_AI_PRICE_IN_PER_MTOK_USD,
+    priceOutPerMtokUsd: config.WEBSITE_AI_PRICE_OUT_PER_MTOK_USD,
+  });
   const addonService = new AddonService(store, domainDnsService);
   const domainService = new DomainService(
     store,
@@ -291,6 +299,7 @@ async function main(): Promise<void> {
     registrar,
     forwardingService,
     starterPageService,
+    starterPageGenerator,
     allowedOrigins: allowedOrigins(),
   });
   await app.listen({ port: config.PORT, host: config.HOST });

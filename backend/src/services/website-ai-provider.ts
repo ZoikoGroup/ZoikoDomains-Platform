@@ -43,7 +43,7 @@ async function callGroq(req: AiTextRequest, apiKey: string): Promise<AiTextResul
       body: JSON.stringify({
         model,
         temperature: 0.5,
-        max_tokens: 900,
+        max_tokens: 1800,
         ...(model.startsWith('openai/gpt-oss') ? { reasoning_effort: 'low' } : {}),
         response_format: { type: 'json_object' },
         messages: [
@@ -76,7 +76,7 @@ async function callGemini(req: AiTextRequest, apiKey: string): Promise<AiTextRes
         body: JSON.stringify({
           systemInstruction: { parts: [{ text: req.system }] },
           contents: [{ role: 'user', parts: [{ text: req.user }] }],
-          generationConfig: { temperature: 0.5, maxOutputTokens: 900, responseMimeType: 'application/json' },
+          generationConfig: { temperature: 0.5, maxOutputTokens: 1800, responseMimeType: 'application/json' },
         }),
       },
     );

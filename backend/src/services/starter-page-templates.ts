@@ -1,7 +1,13 @@
 import type { StarterPageCategory, StarterPageContent } from '@zoiko/shared';
 
 /** Icons the page renderer can draw. The AI reply may only use these. */
-export const STARTER_ICONS = ['star', 'heart', 'clock', 'map', 'mail', 'phone', 'book', 'camera', 'cart', 'leaf', 'shield', 'users', 'spark'] as const;
+export const STARTER_ICONS = [
+  'star', 'heart', 'clock', 'map', 'mail', 'phone', 'book', 'camera', 'cart', 'leaf', 'shield', 'users', 'spark',
+  'code', 'briefcase', 'award', 'globe', 'rocket', 'layers', 'zap', 'compass', 'palette', 'check', 'laptop', 'graduation', 'message', 'trending',
+  'video', 'music', 'mic', 'coffee', 'home', 'building', 'calendar', 'tag', 'gift', 'trophy', 'target', 'sun', 'cloud', 'lock', 'smile', 'share',
+  'bell', 'bookmark', 'flame', 'key', 'moon', 'pen', 'pin', 'play', 'search', 'settings', 'sliders', 'smartphone', 'truck', 'umbrella', 'wallet', 'wrench',
+  'activity', 'anchor', 'aperture', 'archive', 'battery', 'box', 'car', 'clipboard', 'cpu', 'creditCard', 'crown', 'database', 'dollar', 'download', 'droplet', 'eye', 'feather', 'film', 'flag', 'folder', 'gem', 'headphones', 'hourglass', 'inbox', 'link', 'mapPin', 'medal', 'monitor', 'navigation', 'package', 'paperclip', 'percent', 'pieChart', 'plane', 'printer', 'radio', 'rss', 'scissors', 'send', 'server', 'shoppingBag',
+] as const;
 
 const ACCENT_NAMES: Record<string, string> = {
   teal: '#0a7c78', green: '#15803d', lime: '#65a30d', blue: '#1d4ed8', navy: '#1e3a8a', purple: '#7e22ce',
