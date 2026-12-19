@@ -1,5 +1,9 @@
 import { buildForwardingApp } from './forwarding-app.js';
 import { ForwardingService } from './services/forwarding-service.js';
+import { renderStarterPageHtml } from './services/starter-page-renderer.js';
+import { StarterPageGenerator } from './services/starter-page-generator.js';
+import { makePublishedSiteProvider, StarterPageService } from './services/starter-page-service.js';
+import { createWebsiteAiProvider } from './services/website-ai-provider.js';
 import { buildApp } from './app.js';
 import { config, isLocalDevelopment } from './config.js';
 import { pool } from './db/pool.js';
@@ -117,6 +121,16 @@ async function main(): Promise<void> {
   const forwardingService = new ForwardingService(store, domainDnsService, {
     forwardingIpv4: config.FORWARDING_IPV4,
     appUrl: config.APP_PUBLIC_URL,
+    publishedSite: makePublishedSiteProvider(store, (content, domainName) =>
+      renderStarterPageHtml(content, domainName, { reportUrl: `${config.APP_PUBLIC_URL.replace(/\/$/, '')}/abuse` }),
+    ),
+  });
+  const starterPageService = new StarterPageService(store, forwardingService);
+  const starterPageGenerator = new StarterPageGenerator(store, starterPageService, createWebsiteAiProvider(), {
+    dailyLimit: config.WEBSITE_AI_DAILY_LIMIT,
+    monthlyCapUsd: config.WEBSITE_AI_MONTHLY_CAP_USD,
+    priceInPerMtokUsd: config.WEBSITE_AI_PRICE_IN_PER_MTOK_USD,
+    priceOutPerMtokUsd: config.WEBSITE_AI_PRICE_OUT_PER_MTOK_USD,
   });
   const addonService = new AddonService(store, domainDnsService);
   const domainService = new DomainService(
@@ -284,6 +298,8 @@ async function main(): Promise<void> {
     store,
     registrar,
     forwardingService,
+    starterPageService,
+    starterPageGenerator,
     allowedOrigins: allowedOrigins(),
   });
   await app.listen({ port: config.PORT, host: config.HOST });
@@ -309,6 +325,7 @@ async function main(): Promise<void> {
       { info: (m) => app.log.info(m), warn: (m) => app.log.warn(m), error: (m) => app.log.error(m) },
     );
     jobs.forwarding = forwardingService;
+    jobs.starterPages = starterPageService;
     jobs.invoices = invoiceService;
     jobs.mailBilling = mailBilling;
     jobs.externalMailDomains = externalMailDomains;

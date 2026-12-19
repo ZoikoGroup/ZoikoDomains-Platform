@@ -51,6 +51,12 @@ const notServedHtml = `<!doctype html><html lang="en"><head><meta charset="utf-8
 <h1 style="color:#171717;font-size:20px">This address is not configured</h1>
 <p>No forwarding rule or parked page exists for this host.</p></body></html>`;
 
+const unavailableHtml = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="robots" content="noindex">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>Website unavailable</title></head>
+<body style="font-family:system-ui,sans-serif;padding:40px;color:#525252">
+<h1 style="color:#171717;font-size:20px">This website is not available</h1>
+<p>If you own this domain, please contact Zoiko Domains support.</p></body></html>`;
+
 /**
  * Public server for forwarded and parked domains. Every request is decided by its Host header.
  * Runs on its own port; put Caddy (deploy/Caddyfile.forwarding) in front for HTTPS.
@@ -121,6 +127,43 @@ export function buildForwardingApp(
         .header('Cache-Control', decision.status === 301 ? 'public, max-age=3600' : 'no-store')
         .header('X-Robots-Tag', 'noindex')
         .send();
+    }
+    if (decision.kind === 'unavailable') {
+      // Same wording for every reason (hold, suspension, account or blocklist), and never cached.
+      return reply
+        .status(403)
+        .type('text/html; charset=utf-8')
+        .header('Cache-Control', 'no-store')
+        .header('X-Robots-Tag', 'noindex')
+        .header('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'")
+        .send(unavailableHtml);
+    }
+    // Caddy tells us which scheme the visitor used. It is trusted only for this, never to pick the host.
+    const scheme = String(req.headers['x-forwarded-proto'] ?? '').split(',')[0]!.trim().toLowerCase();
+    if (decision.kind === 'site' && scheme === 'http') {
+      // A published website is only shown over HTTPS (its certificate is issued on the first visit).
+      const bareHost = host.trim().toLowerCase().replace(/:\d+$/, '').replace(/\.$/, '');
+      return reply
+        .status(308)
+        .header('Location', `https://${bareHost}${req.url}`)
+        .header('Cache-Control', 'public, max-age=3600')
+        .send();
+    }
+    if (decision.kind === 'site') {
+      // A customer's published website: indexable, short browser cache so edits show quickly,
+      // and the same strict policy as the parked page (no scripts; inline styles and data images only).
+      // Browsers then keep using HTTPS for 180 days. Not applied to subdomains, which may be used for other things.
+      if (scheme === 'https') reply.header('Strict-Transport-Security', 'max-age=15552000');
+      return reply
+        .status(200)
+        .type('text/html; charset=utf-8')
+        .header('Cache-Control', 'public, max-age=60')
+        .header(
+          'Content-Security-Policy',
+          "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'",
+        )
+        .header('X-Content-Type-Options', 'nosniff')
+        .send(decision.html);
     }
     return reply
       .status(200)

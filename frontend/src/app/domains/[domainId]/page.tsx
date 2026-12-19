@@ -390,6 +390,18 @@ function DomainDetailContent() {
             notify={notify}
           />
 
+          <div className="border-t border-[#eeeeee] pt-5 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-[15.5px] font-semibold text-[#171717]">Starter Website</h2>
+              <p className="mt-0.5 text-[13px] text-[#525252]">
+                Build and publish a free single-page starter homepage for {domain.nameULabel}.
+              </p>
+            </div>
+            <Link href={`/domains/${domain.domainId}/builder`}>
+              <Button type="button">Open Website Builder</Button>
+            </Link>
+          </div>
+
           {/* Ownership + Privacy + DNSSEC */}
           <div className="border-t border-[#eeeeee] pt-5 space-y-3">
             <div className="flex items-center justify-between">

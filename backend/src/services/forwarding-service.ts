@@ -1,3 +1,4 @@
+import { promises as dnsPromises } from 'node:dns';
 import type {
   AuthUser,
   CreateRedirectInput,
@@ -5,7 +6,9 @@ import type {
   DomainRedirectDto,
   ForwardingHostDto,
   ForwardingStatusDto,
+  SiteConnectionDto,
 } from '@zoiko/shared';
+import { matchBlocklist } from '../domain/fraud.js';
 import type { DomainRecord, Store } from '../store/types.js';
 import type { DomainDnsService } from './domain-dns-service.js';
 import { ProblemError } from './errors.js';
@@ -18,10 +21,29 @@ const CACHE_MS = 30_000;
 
 export type ForwardingDecision =
   | { kind: 'redirect'; status: 301 | 302; location: string }
+  | { kind: 'site'; html: string }
   | { kind: 'parked'; domainName: string }
+  /** The domain is on hold, or its site is restricted: a neutral page, never the site. */
+  | { kind: 'unavailable' }
   | null;
 
-type HostRule = { kind: 'redirect-rule'; redirect: DomainRedirectDto } | { kind: 'parked'; domainName: string } | null;
+type HostRule =
+  | { kind: 'redirect-rule'; redirect: DomainRedirectDto }
+  | { kind: 'site'; html: string }
+  | { kind: 'parked'; domainName: string }
+  | { kind: 'unavailable' }
+  | null;
+
+/**
+ * Supplies the published website for an active domain (or null when it has none). The
+ * forwarding server serves it on the bare domain and `www`, after redirects and before the
+ * parked page, and Caddy's certificate check approves the host through the same lookup.
+ * `{ blocked: true }` means a site exists but must not be shown (suspended by an admin).
+ */
+export type PublishedSiteProvider = (domain: DomainRecord) => Promise<{ html: string } | { blocked: true } | null>;
+
+/** Holds that take the whole domain off the web (registry-style clientHold / serverHold). */
+const WEB_BLOCKING_HOLDS = new Set(['CLIENT_HOLD', 'SERVER_HOLD']);
 
 /** Nameservers are ours (registrar default / Zoiko), so records we save are live. */
 export function isManagedNameservers(ns: string[]): boolean {
@@ -37,12 +59,123 @@ const fqdnOf = (host: string, domain: string) => (host === '@' ? domain : `${hos
  */
 export class ForwardingService {
   private cache = new Map<string, { at: number; value: HostRule }>();
+  /** Lookups in progress, so a crowd arriving for one cold host shares a single database lookup. */
+  private inflight = new Map<string, Promise<HostRule>>();
 
   constructor(
     private readonly store: Store,
     private readonly dns: DomainDnsService,
-    private readonly opts: { forwardingIpv4?: string; appUrl: string },
+    private readonly opts: {
+      forwardingIpv4?: string;
+      appUrl: string;
+      publishedSite?: PublishedSiteProvider;
+      /** Public DNS lookup used to check a customer's own DNS (defaults to the system resolver). */
+      resolveA?: (host: string) => Promise<string[]>;
+    },
   ) {}
+
+  // ------------------------------------------------------------------ website connection
+
+  /**
+   * Called when a website is published: points `@` and `www` at our web servers using the same
+   * wiring as parking. On our DNS the records are added (existing website records there are only
+   * replaced with `replaceExisting`, otherwise a 409 lists them). On other DNS nothing changes;
+   * the result tells the owner which two records to add.
+   */
+  async connectSite(actor: AuthUser, domainId: string, replaceExisting: boolean): Promise<SiteConnectionDto> {
+    const domain = await this.requireDomain(actor.tenantId, domainId);
+    if (!replaceExisting) for (const h of PARKED_HOSTS) await this.ensureHostPointsHere(actor, domain, h, false, true);
+    for (const h of PARKED_HOSTS) await this.ensureHostPointsHere(actor, domain, h, replaceExisting);
+    this.invalidateHost(domain.nameALabel);
+    await this.store.createDomainActivityLog({
+      tenantId: actor.tenantId,
+      domainId,
+      actorUserId: actor.userId,
+      actorEmail: actor.email,
+      category: 'WEBSITE',
+      action: 'SITE_CONNECTED',
+      summary: `Website connected for ${domain.nameULabel}`,
+      detail: { replaceExisting, managedDns: this.isManagedDns(domain) },
+    });
+    return this.siteConnection(actor.tenantId, domainId);
+  }
+
+  /** Called after unpublishing: removes our records unless a redirect or the parked page still needs them. */
+  async disconnectSite(actor: AuthUser, domainId: string): Promise<void> {
+    const domain = await this.requireDomain(actor.tenantId, domainId);
+    this.invalidateHost(domain.nameALabel);
+    for (const h of PARKED_HOSTS) await this.releaseHostIfUnused(actor, domain, h);
+    await this.store.createDomainActivityLog({
+      tenantId: actor.tenantId,
+      domainId,
+      actorUserId: actor.userId,
+      actorEmail: actor.email,
+      category: 'WEBSITE',
+      action: 'SITE_DISCONNECTED',
+      summary: `Website disconnected for ${domain.nameULabel}`,
+      detail: {},
+    });
+  }
+
+  /** Current connection state for the owner's "Connect your domain" panel. */
+  async siteConnection(tenantId: string, domainId: string): Promise<SiteConnectionDto> {
+    const domain = await this.requireDomain(tenantId, domainId);
+    const ip = this.opts.forwardingIpv4 ?? null;
+    const managed = this.isManagedDns(domain);
+    const hosts = PARKED_HOSTS.map((h) => ({ host: h, fqdn: fqdnOf(h, domain.nameULabel), dnsReady: false }));
+    if (!ip) {
+      return {
+        state: 'UNAVAILABLE', managedDns: managed, forwardingIp: null, hosts, recordsToAdd: [],
+        message: 'Website hosting is being set up on our side. Your site is saved and will go live automatically.',
+      };
+    }
+    if (managed) {
+      const records = await this.store.listDnsRecords(tenantId, domainId);
+      for (const h of hosts) h.dnsReady = this.hostReady(records, h.host, domain.nameALabel);
+    } else {
+      // Their DNS is elsewhere: only a real lookup can tell whether the records were added.
+      for (const h of hosts) h.dnsReady = await this.pointsAtUs(fqdnOf(h.host, domain.nameALabel), ip);
+    }
+    const ready = hosts.every((h) => h.dnsReady);
+    const recordsToAdd = !ready && !managed ? PARKED_HOSTS.map((h) => ({ type: 'A' as const, name: h, value: ip, ttl: 3600 })) : [];
+    const message = ready
+      ? 'Your domain points at your website.'
+      : managed
+        ? 'Waiting for DNS: the records were saved and are spreading. This can take up to an hour.'
+        : `Waiting for DNS: at your DNS provider, add an A record for @ and one for www, both pointing to ${ip}. This can take up to an hour after you save them.`;
+    return { state: ready ? 'CONNECTED' : 'WAITING_FOR_DNS', managedDns: managed, forwardingIp: ip, hosts, recordsToAdd, message };
+  }
+
+  private async pointsAtUs(fqdn: string, ip: string): Promise<boolean> {
+    const resolve = this.opts.resolveA ?? ((h: string) => dnsPromises.resolve4(h));
+    try {
+      const answers = await Promise.race([
+        resolve(fqdn),
+        new Promise<string[]>((_, reject) => setTimeout(() => reject(new Error('dns timeout')), 3000).unref()),
+      ]);
+      return answers.length > 0 && answers.every((a) => a === ip);
+    } catch {
+      return false; // not found / timed out: treat as not connected yet
+    }
+  }
+
+  /**
+   * Forget every cached answer. Used when something that is not tied to one domain changes
+   * (the fraud blocklist, an account suspension). Without it the change shows within 30 seconds anyway.
+   */
+  clearCache(): void {
+    this.cache.clear();
+    this.inflight.clear();
+  }
+
+  /** Drop cached answers for a domain's served hosts (call after publishing, unpublishing, suspending or a hold). */
+  invalidateHost(domainName: string): void {
+    const name = domainName.trim().toLowerCase();
+    this.cache.delete(name);
+    this.cache.delete(`www.${name}`);
+    this.inflight.delete(name);
+    this.inflight.delete(`www.${name}`);
+  }
 
   isConfigured(): boolean {
     return Boolean(this.opts.forwardingIpv4);
@@ -182,7 +315,7 @@ export class ForwardingService {
     if (host.split('.').length > 10) return null; // bounds the per-request lookups for random deep names
     const rule = await this.ruleFor(host);
     if (!rule) return null;
-    if (rule.kind === 'parked') return rule;
+    if (rule.kind === 'parked' || rule.kind === 'site' || rule.kind === 'unavailable') return rule;
     return { kind: 'redirect', status: rule.redirect.redirectType, location: buildLocation(rule.redirect, pathAndQuery) };
   }
 
@@ -194,12 +327,37 @@ export class ForwardingService {
   private async ruleFor(host: string): Promise<HostRule> {
     const hit = this.cache.get(host);
     if (hit && Date.now() - hit.at < CACHE_MS) return hit.value;
-    const value = await this.lookup(host);
+    let pending = this.inflight.get(host);
+    if (!pending) {
+      pending = this.lookup(host);
+      this.inflight.set(host, pending);
+      const mine = pending;
+      const done = () => { if (this.inflight.get(host) === mine) this.inflight.delete(host); };
+      mine.then(done, done);
+    }
+    const value = await pending;
     this.cache.delete(host); // re-insert so refreshed entries count as newest
     this.cache.set(host, { at: Date.now(), value });
     // Evict the oldest entries (Map keeps insertion order) instead of dropping the whole cache.
     while (this.cache.size > 5000) this.cache.delete(this.cache.keys().next().value!);
     return value;
+  }
+
+  /**
+   * A site we host is not shown while its owner's account is suspended, or while the domain name
+   * or the owner's email matches the fraud blocklist. Redirects and parked pages are unaffected.
+   */
+  private async siteRestricted(domain: DomainRecord): Promise<boolean> {
+    const owner = await this.store.findOwnerEmailByTenant(domain.tenantId);
+    if (owner) {
+      const user = await this.store.findUserById(owner.userId);
+      if (user?.suspendedAt) return true;
+    }
+    const hit = matchBlocklist(await this.store.listBlocklist(), {
+      email: owner?.email ?? null,
+      domains: [domain.nameALabel, domain.nameULabel],
+    });
+    return Boolean(hit);
   }
 
   private async lookup(host: string): Promise<HostRule> {
@@ -210,8 +368,17 @@ export class ForwardingService {
       const sub = i === 0 ? '@' : labels.slice(0, i).join('.');
       const domain = await this.store.findDomainByName(domainName);
       if (!domain || domain.lifecycleState !== 'ACTIVE') continue;
+      // A domain on clientHold / serverHold is off the web entirely: no site, redirect or parked page.
+      if (domain.holdType && WEB_BLOCKING_HOLDS.has(domain.holdType)) return { kind: 'unavailable' as const };
       const redirect = (await this.store.listRedirects(domain.tenantId, domain.domainId)).find((r) => r.sourceHost === sub);
       if (redirect) return { kind: 'redirect-rule' as const, redirect };
+      if (PARKED_HOSTS.includes(sub) && this.opts.publishedSite) {
+        const site = await this.opts.publishedSite(domain);
+        if (site) {
+          if ('blocked' in site || (await this.siteRestricted(domain))) return { kind: 'unavailable' as const };
+          return { kind: 'site' as const, html: site.html };
+        }
+      }
       if (PARKED_HOSTS.includes(sub) && (await this.store.getParking(domain.tenantId, domain.domainId))) {
         return { kind: 'parked' as const, domainName: domain.nameULabel };
       }
@@ -266,7 +433,8 @@ export class ForwardingService {
     if (!ip || !this.isManagedDns(domain)) return;
     const stillRedirected = (await this.store.listRedirects(actor.tenantId, domain.domainId)).some((r) => r.sourceHost === host);
     const parked = PARKED_HOSTS.includes(host) && Boolean(await this.store.getParking(domain.tenantId, domain.domainId));
-    if (stillRedirected || parked) return;
+    const hasSite = PARKED_HOSTS.includes(host) && Boolean(this.opts.publishedSite && (await this.opts.publishedSite(domain)));
+    if (stillRedirected || parked || hasSite) return;
     const ours = (await this.store.listDnsRecords(actor.tenantId, domain.domainId)).filter(
       (r) => r.name === host && r.type === 'A' && r.value === ip,
     );
