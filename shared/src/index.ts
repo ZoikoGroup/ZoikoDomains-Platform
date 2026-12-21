@@ -110,6 +110,25 @@ export function getPhoneDigitBounds(
   return { min: 6, max: e164Max };
 }
 
+/** Validates local phone digits for a country, including India (+91) 6–9 starting digit rule. */
+export function validateLocalPhoneDigits(
+  localDigits: string,
+  countryCode?: string,
+  dialCode?: string,
+): string | null {
+  const bounds = getPhoneDigitBounds(countryCode, dialCode);
+  if (localDigits.length < bounds.min || localDigits.length > bounds.max) {
+    return bounds.min === bounds.max
+      ? `Enter a valid ${bounds.min}-digit phone number`
+      : `Enter a valid phone number (${bounds.min}–${bounds.max} digits)`;
+  }
+  const isIndia = countryCode?.trim().toUpperCase() === 'IN' || (dialCode ?? '').trim() === '+91';
+  if (isIndia && !/^[6-9]/.test(localDigits)) {
+    return 'Indian mobile numbers must start with 6, 7, 8, or 9';
+  }
+  return null;
+}
+
 export interface PostalCodeSpec {
   /** Minimum character length (including any separator). */
   min: number;
@@ -716,16 +735,12 @@ export const SignupProfileSchema = z
       ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['stateRegion'], message: 'Select or enter state or region' });
     }
     const localDigits = val.phoneNumber.replace(/\D/g, '');
-    const bounds = getPhoneDigitBounds(val.phoneCountryCode ?? val.country, val.phoneDialCode);
-    if (localDigits.length < bounds.min || localDigits.length > bounds.max) {
-      const msg =
-        bounds.min === bounds.max
-          ? `Enter a valid ${bounds.min}-digit phone number`
-          : `Enter a valid phone number (${bounds.min}–${bounds.max} digits)`;
+    const phoneErr = validateLocalPhoneDigits(localDigits, val.phoneCountryCode ?? val.country, val.phoneDialCode);
+    if (phoneErr) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ['phoneNumber'],
-        message: msg,
+        message: phoneErr,
       });
     }
     if (val.accountType === 'business' && (!val.companyName || val.companyName.length < 2)) {
@@ -785,25 +800,34 @@ export const UpdateProfileSchema = z
       if (taxIdError) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['taxId'], message: taxIdError });
     }
     const localDigits = val.phoneNumber.replace(/\D/g, '');
-    const bounds = getPhoneDigitBounds(val.phoneCountryCode ?? val.country, val.phoneDialCode);
-    if (localDigits.length < bounds.min || localDigits.length > bounds.max) {
-      const msg =
-        bounds.min === bounds.max
-          ? `Enter a valid ${bounds.min}-digit phone number`
-          : `Enter a valid phone number (${bounds.min}–${bounds.max} digits)`;
+    const phoneErr = validateLocalPhoneDigits(localDigits, val.phoneCountryCode ?? val.country, val.phoneDialCode);
+    if (phoneErr) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ['phoneNumber'],
-        message: msg,
+        message: phoneErr,
       });
     }
-    const secondaryDigits = (val.secondaryPhone ?? '').replace(/\D/g, '').length;
-    if (secondaryDigits > 0 && (secondaryDigits < 7 || secondaryDigits > 15)) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ['secondaryPhone'],
-        message: 'Enter a valid secondary phone number (country code and number, up to 15 digits)',
-      });
+    const secondaryRaw = (val.secondaryPhone ?? '').trim();
+    const secondaryDigits = secondaryRaw.replace(/\D/g, '');
+    if (secondaryDigits.length > 0) {
+      if (secondaryDigits.length < 7 || secondaryDigits.length > 15) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['secondaryPhone'],
+          message: 'Enter a valid secondary phone number (country code and number, up to 15 digits)',
+        });
+      } else if (secondaryRaw.startsWith('+91')) {
+        const localIn = secondaryDigits.slice(2);
+        const inErr = validateLocalPhoneDigits(localIn, 'IN', '+91');
+        if (inErr) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['secondaryPhone'],
+            message: inErr,
+          });
+        }
+      }
     }
     if (val.accountType === 'business' && (!val.companyName || val.companyName.length < 2)) {
       ctx.addIssue({
@@ -1777,7 +1801,8 @@ export type DomainActivityCategory =
   | 'AUTO_RENEW'
   | 'AUTH_CODE'
   | 'TRANSFER'
-  | 'LIFECYCLE';
+  | 'LIFECYCLE'
+  | 'WEBSITE';
 
 export const TransferDomainSchema = z.object({
   domainName: z.string().trim().min(3, 'Enter a valid domain name').max(253),
@@ -2536,6 +2561,182 @@ export interface ForwardingStatusDto {
   hosts: ForwardingHostDto[];
   /** What the owner must do by hand (custom nameservers), if anything. */
   setupHint: string | null;
+}
+
+// ---------------------------------------------------------------------------
+// Starter website. Edits go to a draft; the live page changes only on Publish.
+// ---------------------------------------------------------------------------
+
+export const STARTER_PAGE_CATEGORIES = [
+  'business', 'blog', 'portfolio', 'store', 'agency', 'restaurant', 'healthcare', 'education', 'coming_soon',
+] as const;
+export type StarterPageCategory = (typeof STARTER_PAGE_CATEGORIES)[number];
+
+/** A link target a visitor can safely follow: web address, email link, or the page's contact section. */
+export function isSafeStarterLink(value: string): boolean {
+  if (value === '#contact') return true;
+  if (/^mailto:[^\s<>"']{3,200}$/i.test(value)) return true;
+  try {
+    const u = new URL(value);
+    return (u.protocol === 'https:' || u.protocol === 'http:') && Boolean(u.hostname);
+  } catch {
+    return false;
+  }
+}
+
+/** A small inline image data URL (PNG, JPEG, or WebP) safe to embed without server file storage. */
+export function isSafeStarterMediaDataUrl(value: string): boolean {
+  return value.length <= 160_000 && /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(value);
+}
+
+export interface StarterPageCategoryInfo {
+  id: StarterPageCategory;
+  label: string;
+  description: string;
+}
+
+/** Names and one-line explanations for the category picker. */
+export const STARTER_PAGE_CATEGORY_INFO: Record<StarterPageCategory, StarterPageCategoryInfo> = {
+  business: { id: 'business', label: 'Business', description: 'Explain what you do and let customers get in touch.' },
+  blog: { id: 'blog', label: 'Blog', description: 'Share articles, news and ideas.' },
+  portfolio: { id: 'portfolio', label: 'Portfolio', description: 'Show your work and how to hire you.' },
+  coming_soon: { id: 'coming_soon', label: 'Coming soon', description: 'A simple holding page while your site is being built.' },
+  // Not a shop: it has no cart, checkout or payments, so the name says so.
+  store: {
+    id: 'store',
+    label: 'Online Store (landing page)',
+    description: 'A landing page that points visitors to your shop. It does not include a cart or take payments.',
+  },
+  agency: { id: 'agency', label: 'Agency', description: 'Present your services and past clients.' },
+  restaurant: { id: 'restaurant', label: 'Restaurant / Cafe', description: 'Menu highlights, opening hours and where to find you.' },
+  healthcare: { id: 'healthcare', label: 'Healthcare / Clinic', description: 'Your services, hours and how to book.' },
+  education: { id: 'education', label: 'Education / Coaching', description: 'What you teach and how to start.' },
+};
+
+/**
+ * Categories customers can pick today. The rest are defined (and have template text) but switched
+ * off until publishing and editing have proven stable; add an id here to switch one on.
+ */
+export const STARTER_PAGE_LAUNCH_CATEGORIES: readonly StarterPageCategory[] = ['business', 'blog', 'portfolio', 'coming_soon'];
+
+/** How long a website is kept after its domain expires without being renewed. */
+export const STARTER_PAGE_EXPIRED_KEEP_DAYS = 90;
+
+/** Shown to customers when they publish, and repeated in the Terms. */
+export const STARTER_PAGE_EXPIRY_NOTICE =
+  `If your domain expires, your website goes offline straight away. If you renew it, the website comes back on its own. We keep the website of an expired domain for ${STARTER_PAGE_EXPIRED_KEEP_DAYS} days and then delete it. If the domain is transferred away or released, the website is deleted.`;
+
+export const STARTER_WIDGET_KINDS = ['card', 'container', 'heading', 'text', 'image', 'image_card', 'bullets', 'points'] as const;
+export type StarterWidgetKind = (typeof STARTER_WIDGET_KINDS)[number];
+
+export const STARTER_FONT_FAMILIES = [
+  'sans', 'inter', 'poppins', 'montserrat', 'lato', 'opensans', 'raleway', 'geometric', 'humanist', 'grotesk', 'rounded',
+  'serif', 'playfair', 'merriweather', 'lora', 'editorial', 'times', 'baskerville', 'slab',
+  'mono', 'firacode', 'typewriter', 'display', 'casual',
+] as const;
+export type StarterFontFamily = (typeof STARTER_FONT_FAMILIES)[number];
+
+export const StarterBlockStyleSchema = z.object({
+  fontSizePx: z.number().int().min(12).max(72).optional(),
+  fontFamily: z.enum(STARTER_FONT_FAMILIES).optional(),
+  bold: z.boolean().optional(),
+  italic: z.boolean().optional(),
+  underline: z.boolean().optional(),
+  align: z.enum(['left', 'center', 'right']).optional(),
+  paddingPx: z.number().int().min(0).max(64).optional(),
+  paddingTopPx: z.number().int().min(0).max(120).optional(),
+  paddingRightPx: z.number().int().min(0).max(120).optional(),
+  paddingBottomPx: z.number().int().min(0).max(120).optional(),
+  paddingLeftPx: z.number().int().min(0).max(120).optional(),
+  marginTopPx: z.number().int().min(0).max(120).optional(),
+  marginRightPx: z.number().int().min(0).max(120).optional(),
+  marginBottomPx: z.number().int().min(0).max(120).optional(),
+  marginLeftPx: z.number().int().min(0).max(120).optional(),
+  color: z.string().trim().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+  bgColor: z.string().trim().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+  imageWidthPct: z.number().int().min(20).max(100).optional(),
+  imageWidthPx: z.number().int().min(40).max(960).optional(),
+  imageHeightPx: z.number().int().min(40).max(800).optional(),
+  boxWidthPx: z.number().int().min(120).max(960).optional(),
+  boxHeightPx: z.number().int().min(80).max(800).optional(),
+  imageFit: z.enum(['cover', 'contain']).optional(),
+  borderRadiusPx: z.number().int().min(0).max(500).optional(),
+  shadow: z.boolean().optional(),
+});
+export type StarterBlockStyle = z.output<typeof StarterBlockStyleSchema>;
+
+export const StarterPageSectionSchema = z.object({
+  kind: z.enum(STARTER_WIDGET_KINDS).optional(),
+  title: z.string().trim().min(1).max(60),
+  body: z.string().trim().max(400),
+  icon: z.string().trim().max(30).default('star'),
+  imageDataUrl: z
+    .preprocess(
+      (v) => (v === '' ? null : v),
+      z.string().trim().max(160_000).refine(isSafeStarterMediaDataUrl, 'Use a PNG, JPEG, or WebP image under 120 KB').nullable(),
+    )
+    .optional(),
+});
+
+export const StarterPageContentSchema = z.object({
+  category: z.enum(STARTER_PAGE_CATEGORIES),
+  siteTitle: z.string().trim().min(1).max(80),
+  headline: z.string().trim().min(1).max(120),
+  tagline: z.string().trim().max(200).default(''),
+  description: z.string().trim().max(1000).default(''),
+  contactEmail: z.preprocess((v) => (v === '' ? null : v), z.string().trim().email().max(254).nullable()).default(null),
+  ctaLabel: z.string().trim().min(1).max(40),
+  ctaUrl: z
+    .preprocess(
+      (v) => (v === '' ? null : v),
+      z.string().trim().max(500).refine(isSafeStarterLink, 'Use a web address, an email link or #contact').nullable(),
+    )
+    .default(null),
+  themePreset: z.string().trim().max(30).default('teal'),
+  accentColor: z.string().trim().regex(/^#[0-9a-fA-F]{6}$/, 'Use a colour like #0a7c78').default('#0a7c78'),
+  mediaDataUrl: z
+    .preprocess(
+      (v) => (v === '' ? null : v),
+      z.string().trim().max(160_000).refine(isSafeStarterMediaDataUrl, 'Use a PNG, JPEG, or WebP image under 120 KB').nullable(),
+    )
+    .optional(),
+  sections: z.array(StarterPageSectionSchema).max(12).default([]),
+  styles: z.record(z.string(), StarterBlockStyleSchema).optional(),
+});
+export type StarterPageContent = z.output<typeof StarterPageContentSchema>;
+
+export interface StarterPageDto {
+  domainId: string;
+  /** PUBLISHED once a version has gone live (it may still have a newer draft). */
+  status: 'DRAFT' | 'PUBLISHED';
+  draft: StarterPageContent;
+  /** What visitors currently see, or null when nothing is live. */
+  published: StarterPageContent | null;
+  hasUnpublishedChanges: boolean;
+  publishedAt: string | null;
+  draftUpdatedAt: string;
+  /** Disabled by Zoiko after a report. The owner is not told why here; they contact support. */
+  suspended: boolean;
+}
+
+/** Where a domain stands in pointing its website traffic at our servers. */
+export type SiteConnectionState =
+  /** Both hosts point at us. */
+  | 'CONNECTED'
+  /** Not pointing at us yet (saved records still spreading, or the owner must add them). */
+  | 'WAITING_FOR_DNS'
+  /** Our web servers are not configured yet; nothing the owner can do. */
+  | 'UNAVAILABLE';
+
+export interface SiteConnectionDto {
+  state: SiteConnectionState;
+  /** DNS is hosted by us, so the records are added for the owner. */
+  managedDns: boolean;
+  forwardingIp: string | null;
+  hosts: Array<{ host: string; fqdn: string; dnsReady: boolean }>;
+  /** The records the owner adds at their own DNS provider (only when DNS is not ours and not yet ready). */
+  recordsToAdd: Array<{ type: 'A'; name: string; value: string; ttl: number }>;
+  message: string;
 }
 
 export const SetParkingSchema = z.object({
@@ -3383,6 +3584,12 @@ const CHATBOT_PROTECTED_WORDS = new Set<string>([
   'configure',
   'setting',
   'settings',
+  'dark',
+  'light',
+  'mode',
+  'theme',
+  'night',
+  'inbox',
   'more',
   'many',
   'much',
@@ -3694,6 +3901,8 @@ export function buildChatbotReply(input: {
   message: string;
   currentPath?: string;
   authenticated?: boolean;
+  customerId?: string | null;
+  userEmail?: string | null;
   language?: ChatbotLanguage | 'auto';
   domains?: ChatbotDomainSummary[];
   orders?: OrderDto[];
@@ -4119,6 +4328,95 @@ export function buildChatbotReply(input: {
         suggestions: hit.suggestions,
       });
     }
+  }
+
+  if ((input.customerId || input.userEmail) && /\b(who am i|my email|my account email|what is my email)\b/i.test(q)) {
+    const parts = [
+      input.userEmail ? `email ${input.userEmail}` : null,
+      input.customerId ? `Customer ID ${input.customerId}` : null,
+    ].filter(Boolean);
+    return makeChatbotResult({
+      reply: `You are signed in with ${parts.join(' and ')}. You can view or update your profile and security settings in Account Settings.`,
+      action: {
+        type: 'navigate',
+        label: 'Open Account Settings',
+        href: '/account',
+        autoRedirect: false,
+      },
+      suggestions: ['What is my customer ID?', 'Open Support'],
+    });
+  }
+
+  if (/\b(dark mode|light mode|theme|night mode)\b/i.test(q)) {
+    return makeChatbotResult({
+      reply: 'You can switch between Dark Mode and Light Mode anytime using the Moon/Sun icon in the top-right header bar.',
+      suggestions: ['Open Account Settings', 'How do I buy a domain?'],
+    });
+  }
+
+  if (/\b(webmail|mail\.zoikodomains\.com|check my email|email login|inbox)\b/i.test(q)) {
+    return makeChatbotResult({
+      reply: 'You can open Zoiko Webmail from the Email section in the sidebar or visit mail.zoikodomains.com to sign in with your mailbox email and password.',
+      action: {
+        type: 'navigate',
+        label: 'Open Email',
+        href: '/email',
+        autoRedirect: false,
+      },
+      suggestions: ['What is Zoiko Mail?', 'Open Account Security'],
+    });
+  }
+
+  if (/\b(my tickets|ticket status|support requests|check ticket|view ticket)\b/i.test(q)) {
+    return makeChatbotResult({
+      reply: 'You can view all of your submitted support tickets, replies, and full activity logs under My Support Requests in Help & Support.',
+      action: {
+        type: 'navigate',
+        label: 'View Support Requests',
+        href: '/support?tab=requests',
+        autoRedirect: false,
+      },
+      suggestions: ['Create a support ticket', 'What is my customer ID?'],
+    });
+  }
+
+  if (/^\s*otp\s*$/i.test(raw) || /\b(otp|one[- ]?time|verification code)\b/i.test(q)) {
+    return makeChatbotResult({
+      reply: 'Zoiko Domains uses 6-digit one-time verification codes (OTP) via your authenticator app or email for 2FA sign-in and sensitive actions. You can manage 2FA in Account Security.',
+      action: {
+        type: 'navigate',
+        label: 'Open Account Security',
+        href: '/account?tab=security',
+        autoRedirect: false,
+      },
+      suggestions: ['What is 2FA?', 'How do I enable 2FA?'],
+    });
+  }
+
+  if (input.customerId && (raw === input.customerId || /\b(my\s+customer\s*id|customer\s*id)\b/i.test(q))) {
+    return makeChatbotResult({
+      reply: `Your Zoiko Domains Customer ID is ${input.customerId}. Use this unique ID when contacting support or referencing your support tickets and orders.`,
+      action: {
+        type: 'navigate',
+        label: 'Open Account Security',
+        href: '/account?tab=security',
+        autoRedirect: false,
+      },
+      suggestions: ['Open Support', 'View my domains'],
+    });
+  }
+
+  if (/^#?[0-9][0-9-]{3,19}$/.test(raw)) {
+    return makeChatbotResult({
+      reply: `I can't look up or create a support ticket from "${raw}" directly in chat. You can view or submit support tickets in Help & Support, or check your Customer ID in Account Security.`,
+      action: {
+        type: 'navigate',
+        label: 'Open Help & Support',
+        href: '/support?tab=requests',
+        autoRedirect: false,
+      },
+      suggestions: ['What is my customer ID?', 'Create a support ticket'],
+    });
   }
 
   if (input.availabilityCheck && domainMention && !ownedDomain) {

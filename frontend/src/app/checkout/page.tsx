@@ -453,6 +453,12 @@ function MultiCheckoutInner() {
               Go to My domains
             </Link>
             <Link
+              href="/builder"
+              className="inline-flex h-10 items-center rounded-[8px] border border-[#0a7c78] bg-[#0a7c78]/10 px-5 text-[13.5px] font-semibold text-[#0a7c78] hover:bg-[#0a7c78]/15"
+            >
+              Create Your Website
+            </Link>
+            <Link
               href="/billing/orders"
               className="inline-flex h-10 items-center rounded-[8px] border border-[#e5e5e5] bg-white px-5 text-[13.5px] font-medium text-[#171717] hover:bg-[#f4f4f5]"
             >

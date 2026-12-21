@@ -1,0 +1,328 @@
+import {
+  isSafeStarterLink,
+  isSafeStarterMediaDataUrl,
+  type StarterBlockStyle,
+  type StarterPageContent,
+} from '@zoiko/shared';
+import { DEFAULT_ACCENT } from './starter-page-templates.js';
+
+/**
+ * Turns a saved starter page into the HTML visitors receive: one self-contained page with inline
+ * styles and inline icons, no scripts, no forms and no outside files. Every customer-supplied
+ * string is escaped, links and colours are checked again here, and the contact email is never
+ * written into the page as plain text (see `contactLink`).
+ */
+
+const esc = (s: string) =>
+  s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+
+/** Every character as a numeric entity: browsers read it normally, simple address harvesters do not. */
+const entities = (s: string) => [...s].map((c) => `&#${c.codePointAt(0)};`).join('');
+
+/** Small outline icons, drawn inline so the page needs no image files. */
+const ICONS: Record<string, string> = {
+  star: '<path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z"/>',
+  heart: '<path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  map: '<path d="M12 21s-6-5.7-6-11a6 6 0 0 1 12 0c0 5.3-6 11-6 11z"/><circle cx="12" cy="10" r="2"/>',
+  mail: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 7l9 6 9-6"/>',
+  phone: '<path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2z"/>',
+  book: '<path d="M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2z"/><path d="M4 19V5"/>',
+  camera: '<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>',
+  cart: '<path d="M3 4h2l2.4 11h10.2L20 8H7"/><circle cx="9" cy="19" r="1.5"/><circle cx="17" cy="19" r="1.5"/>',
+  leaf: '<path d="M5 19c0-8 5-14 15-14 0 10-6 15-14 15"/><path d="M5 19c3-5 6-8 10-10"/>',
+  shield: '<path d="M12 3l8 3v6c0 4.5-3.4 8-8 9-4.6-1-8-4.5-8-9V6z"/>',
+  users: '<circle cx="9" cy="9" r="3"/><path d="M3 20a6 6 0 0 1 12 0"/><circle cx="17" cy="10" r="2.5"/><path d="M16 14.5A5 5 0 0 1 21 20"/>',
+  spark: '<path d="M12 3v5M12 16v5M3 12h5M16 12h5M6 6l3 3M15 15l3 3M18 6l-3 3M9 15l-3 3"/>',
+  code: '<polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/>',
+  briefcase: '<rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 7V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2"/>',
+  award: '<circle cx="12" cy="8" r="6"/><path d="M15.477 12.89 17 22l-5-3-5 3 1.523-9.11"/>',
+  globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>',
+  rocket: '<path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z"/><path d="m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z"/>',
+  layers: '<polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/>',
+  zap: '<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>',
+  compass: '<circle cx="12" cy="12" r="9"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/>',
+  palette: '<circle cx="13.5" cy="6.5" r=".5"/><circle cx="17.5" cy="10.5" r=".5"/><circle cx="8.5" cy="7.5" r=".5"/><circle cx="6.5" cy="12.5" r=".5"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"/>',
+  check: '<circle cx="12" cy="12" r="9"/><path d="m9 12 2 2 4-4"/>',
+  laptop: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M2 20h20"/>',
+  graduation: '<path d="M22 10v6M2 10l10-5 10 5-10 5z"/><path d="M6 12v5c3 3 9 3 12 0v-5"/>',
+  message: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+  trending: '<polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/>',
+  video: '<rect x="2" y="6" width="14" height="12" rx="2"/><polygon points="23 7 16 12 23 17 23 7"/>',
+  music: '<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>',
+  mic: '<rect x="9" y="2" width="6" height="11" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><line x1="12" y1="19" x2="12" y2="22"/>',
+  coffee: '<path d="M17 8h1a4 4 0 0 1 0 8h-1"/><path d="M3 8h14v9a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4Z"/>',
+  home: '<path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/>',
+  building: '<rect x="4" y="2" width="16" height="20" rx="2"/><path d="M9 22v-4h6v4M8 6h.01M16 6h.01M8 10h.01M16 10h.01M8 14h.01M16 14h.01"/>',
+  calendar: '<rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/>',
+  tag: '<path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><circle cx="7" cy="7" r="1.5"/>',
+  gift: '<polyline points="20 12 20 22 4 22 4 12"/><rect x="2" y="7" width="20" height="5"/><line x1="12" y1="22" x2="12" y2="7"/><path d="M12 7H7.5a2.5 2.5 0 0 1 0-5C11 2 12 7 12 7z"/><path d="M12 7h4.5a2.5 2.5 0 0 0 0-5C13 2 12 7 12 7z"/>',
+  trophy: '<path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/>',
+  target: '<circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>',
+  cloud: '<path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/>',
+  lock: '<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+  smile: '<circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/>',
+  share: '<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/>',
+  bell: '<path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/>',
+  bookmark: '<path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/>',
+  flame: '<path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"/>',
+  key: '<circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/>',
+  moon: '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>',
+  pen: '<path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/>',
+  pin: '<path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/>',
+  play: '<polygon points="6 3 20 12 6 21 6 3"/>',
+  search: '<circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>',
+  settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>',
+  sliders: '<line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/>',
+  smartphone: '<rect x="5" y="2" width="14" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/>',
+  truck: '<rect x="1" y="3" width="15" height="13"/><polygon points="16 8 20 8 23 11 23 16 16 16 16 8"/><circle cx="5.5" cy="18.5" r="2.5"/><circle cx="18.5" cy="18.5" r="2.5"/>',
+  umbrella: '<path d="M23 12a11.05 11.05 0 0 0-22 0zm-5 7a3 3 0 0 1-6 0v-7"/>',
+  wallet: '<path d="M21 12V7H5a2 2 0 0 1 0-4h14v4"/><path d="M3 5v14a2 2 0 0 0 2 2h16v-5"/><path d="M18 12a2 2 0 0 0 0 4h4v-4Z"/>',
+  wrench: '<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>',
+  activity: '<polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>',
+  anchor: '<circle cx="12" cy="5" r="3"/><line x1="12" y1="22" x2="12" y2="8"/><path d="M5 12H2a10 10 0 0 0 20 0h-3"/>',
+  aperture: '<circle cx="12" cy="12" r="10"/><line x1="14.31" y1="8" x2="20.05" y2="17.94"/><line x1="9.69" y1="8" x2="21.17" y2="8"/><line x1="7.38" y1="12" x2="13.12" y2="2.06"/><line x1="9.69" y1="16" x2="3.95" y2="6.06"/><line x1="14.31" y1="16" x2="2.83" y2="16"/><line x1="16.62" y1="12" x2="10.88" y2="21.94"/>',
+  archive: '<polyline points="21 8 21 21 3 21 3 8"/><rect x="1" y="3" width="22" height="5"/><line x1="10" y1="12" x2="14" y2="12"/>',
+  battery: '<rect x="1" y="6" width="18" height="12" rx="2"/><line x1="23" y1="13" x2="23" y2="11"/>',
+  box: '<path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/>',
+  car: '<path d="M14 16H9m10 0h3v-3.15a1 1 0 0 0-.84-.99L16 11l-2.7-3.6a1 1 0 0 0-.8-.4H5.24a2 2 0 0 0-1.8 1.1l-.8 1.63A6 6 0 0 0 2 12.42V16h2"/><circle cx="6.5" cy="16.5" r="2.5"/><circle cx="16.5" cy="16.5" r="2.5"/>',
+  clipboard: '<path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1"/>',
+  cpu: '<rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/><line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/><line x1="20" y1="9" x2="23" y2="9"/><line x1="20" y1="14" x2="23" y2="14"/><line x1="1" y1="9" x2="4" y2="9"/><line x1="1" y1="14" x2="4" y2="14"/>',
+  creditCard: '<rect x="1" y="4" width="22" height="16" rx="2"/><line x1="1" y1="10" x2="23" y2="10"/>',
+  crown: '<path d="m2 4 3 12h14l3-12-6 7-4-7-4 7-6-7zm3 16h14"/>',
+  database: '<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/>',
+  dollar: '<line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/>',
+  download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>',
+  droplet: '<path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/>',
+  eye: '<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>',
+  feather: '<path d="M20.24 12.24a6 6 0 0 0-8.49-8.49L5 10.5V19h8.5z"/><line x1="16" y1="8" x2="2" y2="22"/><line x1="17.5" y1="15" x2="9" y2="15"/>',
+  film: '<rect x="2" y="2" width="20" height="20" rx="2.18"/><line x1="7" y1="2" x2="7" y2="22"/><line x1="17" y1="2" x2="17" y2="22"/><line x1="2" y1="12" x2="22" y2="12"/>',
+  flag: '<path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><line x1="4" y1="22" x2="4" y2="15"/>',
+  folder: '<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>',
+  gem: '<path d="M6 3h12l4 6-10 13L2 9Z"/><path d="M11 3 8 9l4 13 4-13-3-6"/><path d="M2 9h20"/>',
+  headphones: '<path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"/>',
+  hourglass: '<path d="M5 22h14"/><path d="M5 2h14"/><path d="M17 22v-4.172a2 2 0 0 0-.586-1.414L12 12l-4.414 4.414A2 2 0 0 0 7 17.828V22"/><path d="M7 2v4.172a2 2 0 0 0 .586 1.414L12 12l4.414-4.414A2 2 0 0 0 17 6.172V2"/>',
+  inbox: '<polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>',
+  link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
+  mapPin: '<path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/>',
+  medal: '<path d="M7.21 15 2.66 7.14a2 2 0 0 1 .13-2.2L4.4 2.8A2 2 0 0 1 6 2h12a2 2 0 0 1 1.6.8l1.6 2.14a2 2 0 0 1 .14 2.2L16.79 15"/><path d="M11 12 5.12 2.2"/><path d="m13 12 5.88-9.8"/><path d="M8 7h8"/><circle cx="12" cy="17" r="5"/>',
+  monitor: '<rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/>',
+  navigation: '<polygon points="3 11 22 2 13 21 11 13 3 11"/>',
+  package: '<line x1="16.5" y1="9.4" x2="7.5" y2="4.21"/><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/>',
+  paperclip: '<path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/>',
+  percent: '<line x1="19" y1="5" x2="5" y2="19"/><circle cx="6.5" cy="6.5" r="2.5"/><circle cx="17.5" cy="17.5" r="2.5"/>',
+  pieChart: '<path d="M21.21 15.89A10 10 0 1 1 8 2.83"/><path d="M22 12A10 10 0 0 0 12 2v10z"/>',
+  plane: '<path d="M17.8 19.2 16 11l3.5-3.5C21 6 21.5 4 21 3c-1-.5-3 0-4.5 1.5L13 8 4.8 6.2c-.5-.1-.9.1-1.1.5l-.3.5c-.2.5-.1 1 .3 1.3L9 12l-2 3H4l-1 1 3 2 2 3 1-1v-3l3-2 3.5 5.3c.3.4.8.5 1.3.3l.5-.2c.4-.3.6-.7.5-1.2z"/>',
+  printer: '<polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/>',
+  radio: '<circle cx="12" cy="12" r="2"/><path d="M16.24 7.76a6 6 0 0 1 0 8.49m-8.48-.01a6 6 0 0 1 0-8.49m11.31-2.82a10 10 0 0 1 0 14.14m-14.14 0a10 10 0 0 1 0-14.14"/>',
+  rss: '<path d="M4 11a9 9 0 0 1 9 9"/><path d="M4 4a16 16 0 0 1 16 16"/><circle cx="5" cy="19" r="1"/>',
+  scissors: '<circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" y1="4" x2="8.12" y2="15.88"/><line x1="14.47" y1="14.48" x2="20" y2="20"/><line x1="8.12" y1="8.12" x2="12" y2="12"/>',
+  send: '<line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/>',
+  server: '<rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/>',
+  shoppingBag: '<path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z"/><line x1="3" y1="6" x2="21" y2="6"/><path d="M16 10a4 4 0 0 1-8 0"/>',
+};
+const icon = (name: string) =>
+  `<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] ?? ICONS.star}</svg>`;
+
+/**
+ * The contact email as a working link, without the address ever appearing as plain text in the
+ * page source: the visible text is built by CSS from two separate attributes, and the link target
+ * is written as numeric entities. This deters the simple harvesters that search page source for
+ * `name@domain`; a determined one can still read it, and a contact form is the stronger fix.
+ */
+function contactLink(email: string): string {
+  const at = email.lastIndexOf('@');
+  if (at < 1) return '';
+  const user = email.slice(0, at);
+  const host = email.slice(at + 1);
+  return `<a class="mail" href="${entities(`mailto:${email}`)}" data-u="${esc(user)}" data-d="${esc(host)}" aria-label="Send us an email"></a>`;
+}
+
+const FONT_STACKS: Record<string, string> = {
+  sans: 'system-ui,-apple-system,Segoe UI,Roboto,sans-serif',
+  inter: '"Inter","Segoe UI",Roboto,Helvetica,Arial,sans-serif',
+  poppins: '"Poppins","Segoe UI",Roboto,sans-serif',
+  montserrat: '"Montserrat","Segoe UI",Arial,sans-serif',
+  lato: '"Lato","Segoe UI",Arial,sans-serif',
+  opensans: '"Open Sans","Segoe UI",Arial,sans-serif',
+  raleway: '"Raleway","Segoe UI",sans-serif',
+  geometric: '"Century Gothic","Avenir Next","Futura",sans-serif',
+  humanist: '"Gill Sans","Optima","Segoe UI",sans-serif',
+  grotesk: '"Helvetica Neue",Arial,sans-serif',
+  rounded: '"Trebuchet MS","Segoe UI",system-ui,sans-serif',
+  serif: 'Georgia,Cambria,"Times New Roman",Times,serif',
+  playfair: '"Playfair Display",Georgia,"Times New Roman",serif',
+  merriweather: '"Merriweather",Georgia,serif',
+  lora: '"Lora",Georgia,serif',
+  editorial: '"Palatino Linotype","Book Antiqua",Palatino,Georgia,serif',
+  times: '"Times New Roman",Times,serif',
+  baskerville: '"Baskerville","Garamond",Georgia,serif',
+  slab: '"Rockwell","Courier New",serif',
+  mono: 'ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace',
+  firacode: '"Fira Code",Consolas,monospace',
+  typewriter: '"Courier New",Courier,monospace',
+  display: '"Impact","Arial Black",sans-serif',
+  casual: '"Comic Sans MS","Segoe Print",cursive,sans-serif',
+};
+
+function styleAttr(st?: StarterBlockStyle): string {
+  if (!st) return '';
+  const parts: string[] = [];
+  if (typeof st.fontSizePx === 'number' && st.fontSizePx >= 12 && st.fontSizePx <= 72) parts.push(`font-size:${st.fontSizePx}px`);
+  if (st.fontFamily && FONT_STACKS[st.fontFamily]) parts.push(`font-family:${FONT_STACKS[st.fontFamily]}`);
+  if (st.bold === true) parts.push('font-weight:700');
+  if (st.bold === false) parts.push('font-weight:400');
+  if (st.italic) parts.push('font-style:italic');
+  if (st.underline) parts.push('text-decoration:underline');
+  if (st.align === 'left' || st.align === 'center' || st.align === 'right') parts.push(`text-align:${st.align}`);
+  if (typeof st.paddingPx === 'number' && st.paddingPx >= 0 && st.paddingPx <= 64) parts.push(`padding:${st.paddingPx}px`);
+  if (typeof st.paddingTopPx === 'number' && st.paddingTopPx >= 0 && st.paddingTopPx <= 120) parts.push(`padding-top:${st.paddingTopPx}px`);
+  if (typeof st.paddingRightPx === 'number' && st.paddingRightPx >= 0 && st.paddingRightPx <= 120) parts.push(`padding-right:${st.paddingRightPx}px`);
+  if (typeof st.paddingBottomPx === 'number' && st.paddingBottomPx >= 0 && st.paddingBottomPx <= 120) parts.push(`padding-bottom:${st.paddingBottomPx}px`);
+  if (typeof st.paddingLeftPx === 'number' && st.paddingLeftPx >= 0 && st.paddingLeftPx <= 120) parts.push(`padding-left:${st.paddingLeftPx}px`);
+  if (typeof st.marginTopPx === 'number' && st.marginTopPx >= 0 && st.marginTopPx <= 120) parts.push(`margin-top:${st.marginTopPx}px`);
+  if (typeof st.marginRightPx === 'number' && st.marginRightPx >= 0 && st.marginRightPx <= 120) parts.push(`margin-right:${st.marginRightPx}px`);
+  if (typeof st.marginBottomPx === 'number' && st.marginBottomPx >= 0 && st.marginBottomPx <= 120) parts.push(`margin-bottom:${st.marginBottomPx}px`);
+  if (typeof st.marginLeftPx === 'number' && st.marginLeftPx >= 0 && st.marginLeftPx <= 120) parts.push(`margin-left:${st.marginLeftPx}px`);
+  if (st.color && /^#[0-9a-fA-F]{6}$/.test(st.color)) parts.push(`color:${st.color}`);
+  if (st.bgColor && /^#[0-9a-fA-F]{6}$/.test(st.bgColor)) parts.push(`background-color:${st.bgColor}`);
+  if (typeof st.borderRadiusPx === 'number' && st.borderRadiusPx >= 0 && st.borderRadiusPx <= 500) parts.push(`border-radius:${st.borderRadiusPx}px`);
+  if (typeof st.boxWidthPx === 'number' && st.boxWidthPx >= 120 && st.boxWidthPx <= 960) parts.push(`width:${st.boxWidthPx}px;max-width:100%`);
+  if (typeof st.boxHeightPx === 'number' && st.boxHeightPx >= 80 && st.boxHeightPx <= 800) parts.push(`height:${st.boxHeightPx}px;overflow:auto`);
+  return parts.length ? ` style="${parts.join(';')}"` : '';
+}
+
+function imageStyleAttr(st?: StarterBlockStyle): string {
+  if (!st) return '';
+  const parts: string[] = [];
+  if (typeof st.imageWidthPx === 'number' && st.imageWidthPx >= 40 && st.imageWidthPx <= 960) parts.push(`width:${st.imageWidthPx}px;max-width:100%`);
+  else if (typeof st.imageWidthPct === 'number' && st.imageWidthPct >= 20 && st.imageWidthPct <= 100) parts.push(`width:${st.imageWidthPct}%`);
+  if (typeof st.imageHeightPx === 'number' && st.imageHeightPx >= 40 && st.imageHeightPx <= 800) parts.push(`max-height:${st.imageHeightPx}px;height:${st.imageHeightPx}px`);
+  if (st.imageFit === 'cover' || st.imageFit === 'contain') parts.push(`object-fit:${st.imageFit}`);
+  if (typeof st.borderRadiusPx === 'number' && st.borderRadiusPx >= 0 && st.borderRadiusPx <= 500) parts.push(`border-radius:${st.borderRadiusPx}px`);
+  if (st.shadow) parts.push('box-shadow:0 14px 30px rgba(0,0,0,0.14)');
+  if (st.align === 'center') parts.push('margin-left:auto;margin-right:auto');
+  if (st.align === 'right') parts.push('margin-left:auto;margin-right:0');
+  return parts.length ? ` style="${parts.join(';')}"` : '';
+}
+
+export function renderStarterPageHtml(
+  c: StarterPageContent,
+  domainName: string,
+  opts: { reportUrl?: string; year?: number } = {},
+): string {
+  const accent = /^#[0-9a-fA-F]{6}$/.test(c.accentColor) ? c.accentColor : DEFAULT_ACCENT;
+  const cta = c.ctaUrl && isSafeStarterLink(c.ctaUrl) ? c.ctaUrl : null;
+  const external = cta !== null && cta !== '#contact' && !cta.startsWith('mailto:');
+  const ctaHref = cta?.startsWith('mailto:') ? entities(cta) : cta ? esc(cta) : null;
+  const mediaSrc = c.mediaDataUrl && isSafeStarterMediaDataUrl(c.mediaDataUrl) ? c.mediaDataUrl : null;
+  const year = opts.year ?? new Date().getFullYear();
+  const reportUrl = opts.reportUrl && /^https?:\/\//i.test(opts.reportUrl) ? esc(opts.reportUrl) : null;
+  const title = `${c.siteTitle}${c.headline && c.headline !== c.siteTitle ? ` | ${c.headline}` : ''}`;
+  const summary = (c.tagline || c.description).slice(0, 160);
+
+  const renderSection = (s: StarterPageContent['sections'][number], idx: number): string => {
+    const kind = s.kind ?? 'card';
+    const st = styleAttr(c.styles?.[`card-${idx}`]);
+    const img = s.imageDataUrl && isSafeStarterMediaDataUrl(s.imageDataUrl) ? s.imageDataUrl : null;
+    const lines = s.body
+      .split(/\r?\n/)
+      .map((l) => l.replace(/^[•\-*]\s*/, '').trim())
+      .filter(Boolean);
+    if (kind === 'container') {
+      return `<section class="blk-full blk-container"${st}><h3>${esc(s.title)}</h3>${s.body ? `<p>${esc(s.body)}</p>` : ''}</section>`;
+    }
+    if (kind === 'heading') {
+      return `<div class="blk-full blk-head"${st}><h2>${esc(s.title)}</h2>${s.body ? `<p>${esc(s.body)}</p>` : ''}</div>`;
+    }
+    if (kind === 'text') {
+      return `<div class="blk-full blk-text"${st}><h3>${esc(s.title)}</h3><p>${esc(s.body)}</p></div>`;
+    }
+    if (kind === 'image') {
+      return `<figure class="blk-full blk-img"${st}>${img ? `<img src="${img}" alt="${esc(s.title)}"${imageStyleAttr(c.styles?.[`card-${idx}`])}>` : ''}<figcaption><strong>${esc(s.title)}</strong>${s.body ? `<span>${esc(s.body)}</span>` : ''}</figcaption></figure>`;
+    }
+    if (kind === 'image_card') {
+      return `<article class="card card-img"${st}>${img ? `<img class="card-pic" src="${img}" alt="${esc(s.title)}"${imageStyleAttr(c.styles?.[`card-${idx}`])}>` : icon(s.icon)}<h3>${esc(s.title)}</h3><p>${esc(s.body)}</p></article>`;
+    }
+    const lead = img
+      ? `<img class="card-ic-img" src="${img}" alt="${esc(s.title)}"${imageStyleAttr(c.styles?.[`card-${idx}`])}>`
+      : icon(s.icon);
+    if (kind === 'bullets') {
+      const items = (lines.length ? lines : [s.body]).filter(Boolean).map((l) => `<li>${esc(l)}</li>`).join('');
+      return `<article class="card"${st}>${lead}<h3>${esc(s.title)}</h3><ul class="wlist">${items}</ul></article>`;
+    }
+    if (kind === 'points') {
+      const items = (lines.length ? lines : [s.body]).filter(Boolean).map((l) => `<li><span class="pt-dot">&#10003;</span><span>${esc(l)}</span></li>`).join('');
+      return `<article class="card"${st}>${lead}<h3>${esc(s.title)}</h3><ul class="wpts">${items}</ul></article>`;
+    }
+    return `<article class="card"${st}>${lead}<h3>${esc(s.title)}</h3><p>${esc(s.body)}</p></article>`;
+  };
+  const sections = c.sections.map((s, idx) => renderSection(s, idx)).join('');
+
+  const contact = c.contactEmail
+    ? `<p>Email us at ${contactLink(c.contactEmail)}</p>`
+    : '<p class="muted">Contact details will be added soon.</p>';
+
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${esc(title)}</title>
+<meta name="description" content="${esc(summary)}">
+<style>
+:root{--a:${accent};--bg:#ffffff;--fg:#171717;--mut:#525252;--card:#f6f7f6;--line:#e5e5e5}
+@media (prefers-color-scheme:dark){:root{--bg:#121212;--fg:#f5f5f5;--mut:#b3b3b3;--card:#1c1c1c;--line:#2e2e2e}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.6 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+.wrap{max-width:960px;margin:0 auto;padding:0 24px}
+header{border-bottom:1px solid var(--line)}
+header .wrap{display:flex;align-items:center;min-height:64px;font-weight:700;font-size:18px}
+.hero{padding:72px 0 56px}
+.hero h1{font-size:clamp(30px,6vw,52px);line-height:1.1;margin:0 0 16px;letter-spacing:-.02em}
+.hero p.tag{font-size:20px;color:var(--mut);margin:0 0 28px;max-width:640px}
+.btn{display:inline-block;background:var(--a);color:#fff;text-decoration:none;font-weight:600;padding:13px 24px;border-radius:8px}
+.btn:focus-visible,.mail:focus-visible{outline:3px solid var(--a);outline-offset:3px}
+.hero-media{margin-top:28px}
+.hero-media img{display:block;width:100%;max-height:360px;object-fit:cover;border-radius:14px;border:1px solid var(--line)}
+.about{padding-top:8px;padding-bottom:40px;color:var(--mut);font-size:18px}
+.about p{max-width:720px;margin:0}
+.grid{display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));padding-bottom:56px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:22px}
+.card h3{margin:12px 0 6px;font-size:18px}.card p{margin:0;color:var(--mut)}
+.card-pic{display:block;width:100%;height:160px;object-fit:cover;border-radius:8px;margin-bottom:4px}
+.card-ic-img{display:block;width:40px;height:40px;border-radius:8px;object-fit:cover}
+.blk-full{grid-column:1 / -1}
+.blk-container{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:28px}.blk-container h3{margin:0 0 8px;font-size:20px}.blk-container p{margin:0;color:var(--mut);white-space:pre-line}
+.blk-head{padding:12px 0 4px}.blk-head h2{margin:0 0 6px;font-size:26px;letter-spacing:-.01em}.blk-head p{margin:0;color:var(--mut)}
+.blk-text{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:22px}.blk-text h3{margin:0 0 8px;font-size:18px}.blk-text p{margin:0;color:var(--mut);white-space:pre-line}
+.blk-img{margin:0}.blk-img img{display:block;width:100%;max-height:360px;object-fit:cover;border-radius:12px;border:1px solid var(--line)}.blk-img figcaption{margin-top:8px;display:flex;flex-direction:column;gap:2px;font-size:14px;color:var(--mut)}.blk-img figcaption strong{color:var(--fg)}
+.wlist{margin:8px 0 0;padding-left:18px;color:var(--mut)}.wlist li{margin:4px 0}
+.wpts{list-style:none;margin:8px 0 0;padding:0;color:var(--mut)}.wpts li{display:flex;gap:8px;align-items:flex-start;margin:5px 0}.pt-dot{color:var(--a);font-weight:700}
+.ic{width:28px;height:28px;color:var(--a)}
+#contact{border-top:1px solid var(--line);padding:40px 0}
+#contact h2{margin:0 0 8px}.muted{color:var(--mut)}
+.mail{color:var(--a);font-weight:600}
+.mail::before{content:attr(data-u) "\\40" attr(data-d)}
+footer{border-top:1px solid var(--line);padding:24px 0;color:var(--mut);font-size:14px}
+footer a{color:inherit}
+</style>
+</head>
+<body>
+<header><div class="wrap"${styleAttr(c.styles?.siteTitle)}>${esc(c.siteTitle)}</div></header>
+<main>
+<section class="hero"><div class="wrap">
+<h1${styleAttr(c.styles?.headline)}>${esc(c.headline)}</h1>
+${c.tagline ? `<p class="tag"${styleAttr(c.styles?.tagline)}>${esc(c.tagline)}</p>` : ''}
+${ctaHref ? `<div style="text-align:${c.styles?.cta?.align ?? 'left'}"><a class="btn" href="${ctaHref}"${external ? ' rel="noopener noreferrer nofollow"' : ''}${styleAttr(c.styles?.cta)}>${esc(c.ctaLabel)}</a></div>` : ''}
+${mediaSrc ? `<div class="hero-media"${styleAttr(c.styles?.media)}><img src="${mediaSrc}" alt="${esc(c.siteTitle)}"${imageStyleAttr(c.styles?.media)}></div>` : ''}
+</div></section>
+${c.description ? `<section class="wrap about"${styleAttr(c.styles?.description)}><p>${esc(c.description)}</p></section>` : ''}
+${sections ? `<section class="wrap grid">${sections}</section>` : ''}
+<section id="contact"><div class="wrap"${styleAttr(c.styles?.contact)}><h2>Get in touch</h2>${contact}</div></section>
+</main>
+<footer><div class="wrap">&copy; ${year} ${esc(c.siteTitle)} &middot; ${esc(domainName)} &middot; Built with Zoiko Domains${reportUrl ? ` &middot; <a href="${reportUrl}" rel="noopener noreferrer">Report this website</a>` : ''}</div></footer>
+</body>
+</html>`;
+}

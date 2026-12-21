@@ -23,6 +23,8 @@ https:// {
 }
 
 # Plain HTTP: serve directly too (redirect rules decide the destination scheme).
+# Caddy adds X-Forwarded-Proto to each proxied request; the forwarding server uses it to send
+# visitors of a published website from http:// to https:// (308) and to add HSTS on https.
 http:// {
 	reverse_proxy 127.0.0.1:3080
 }

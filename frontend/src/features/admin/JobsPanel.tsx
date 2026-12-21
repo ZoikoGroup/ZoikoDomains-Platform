@@ -26,6 +26,7 @@ const STEP_LABEL: Record<JobStep, string> = {
   'expiry-sync': 'Sync expiry dates',
   'registrant-verification': 'Verification reminders',
   'auto-park': 'Parked pages',
+  'website-cleanup': 'Website clean-up (expired domains)',
   'settle-payments': 'Settle card holds',
   'mail-billing': 'Email plan billing',
   'own-domains': 'Own email domain checks',
