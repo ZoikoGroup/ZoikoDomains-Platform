@@ -700,6 +700,7 @@ export async function requestInternalTransfer(
 ): Promise<InternalTransferDto> {
   return apiFetch(`/domains/${encodeURIComponent(domainId)}/internal-transfer`, {
     method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(input),
   });
 }
