@@ -13,7 +13,7 @@ import { DomainShell } from '@/features/domain/DomainShell';
 import { PortalShell, usePortal } from '@/features/portal/PortalShell';
 import { DomainEmailCard } from '@/features/email/DomainEmailCard';
 import { MoveDnsToZoikoModal } from '@/features/dns/MoveDnsToZoiko';
-import { createQuote, updateDomainSettings } from '@/lib/domain-api';
+import { createQuote, pushDomainToCustomer, updateDomainSettings } from '@/lib/domain-api';
 import {
   deleteManagedDomain,
   getDomainAuthCode,
@@ -152,6 +152,9 @@ function DomainDetailContent() {
   const [bundle, setBundle] = useState<DomainManagementBundleDto | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
+  const [pushTarget, setPushTarget] = useState('');
+  const [pushUpdateContacts, setPushUpdateContacts] = useState(true);
+  const [pushError, setPushError] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const [defaultNs, setDefaultNs] = useState<string[]>([]);
@@ -521,6 +524,70 @@ function DomainDetailContent() {
                 <strong>{new Date(domain.transferLockUntil).toDateString()}</strong> following a domain owner change.
               </div>
             )}
+
+            {/* Internal Push to another Zoiko Customer ID / Email */}
+            <div className="rounded-[10px] border border-[#e5e5e5] bg-[#fafafa] p-4 space-y-3">
+              <div>
+                <div className="text-[13.5px] font-semibold text-[#171717]">
+                  Push to Another Zoiko Account
+                </div>
+                <p className="mt-0.5 text-[12.5px] text-[#525252]">
+                  Transfer this domain instantly to another Zoiko Domains customer by Customer ID or email.
+                </p>
+              </div>
+              {pushError && (
+                <div className="rounded-[8px] border border-[#fecaca] bg-[#fef2f2] px-3 py-2 text-[12.5px] text-[#b91c1c]">
+                  {pushError}
+                </div>
+              )}
+              <div className="flex flex-col gap-2.5 sm:flex-row">
+                <Input
+                  label="Recipient Customer ID or email"
+                  value={pushTarget}
+                  onChange={(e) => setPushTarget(e.target.value)}
+                  placeholder="Recipient Customer ID (e.g. CUS-...) or email"
+                  className="flex-1"
+                />
+                <Button
+                  type="button"
+                  variant="secondary"
+                  loading={busy === 'push'}
+                  loadingText="Pushing..."
+                  onClick={async () => {
+                    if (!pushTarget.trim()) {
+                      setPushError('Enter a recipient Customer ID or email.');
+                      return;
+                    }
+                    setPushError(null);
+                    setBusy('push');
+                    try {
+                      await pushDomainToCustomer(domain.domainId, {
+                        targetIdentifier: pushTarget.trim(),
+                        updateRegistrantDetails: pushUpdateContacts,
+                      });
+                      router.push('/domains');
+                    } catch (err) {
+                      setPushError(err instanceof Error ? err.message : 'Unable to push domain.');
+                    } finally {
+                      setBusy(null);
+                    }
+                  }}
+                >
+                  Push Domain
+                </Button>
+              </div>
+              <label className="flex items-start gap-2 text-[12.5px] text-[#525252]">
+                <input
+                  type="checkbox"
+                  checked={pushUpdateContacts}
+                  onChange={(e) => setPushUpdateContacts(e.target.checked)}
+                  className="mt-0.5"
+                />
+                <span>
+                  Update registrant contact details to the new owner (ICANN: applies a 60-day transfer-out lock and requires email verification within 15 days).
+                </span>
+              </label>
+            </div>
 
             <div className="flex items-center justify-between">
               <span className="text-[14px] text-[#171717]">Domain lock</span>

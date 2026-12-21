@@ -571,6 +571,7 @@ export interface Store {
   confirmRegistration(c: ConfirmRegistration, expectedVersion: number): Promise<Operation>;
   confirmRenewal(c: ConfirmRenewal, expectedVersion: number): Promise<Operation>;
   listDomains(tenantId: string): Promise<DomainRecord[]>;
+  reassignDomainTenant(domainId: string, newTenantId: string, transferLockUntil?: string | null): Promise<DomainRecord | null>;
   getDomain(tenantId: string, domainId: string): Promise<DomainRecord | null>;
   updateDomainSettings(
     tenantId: string,

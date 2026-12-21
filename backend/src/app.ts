@@ -124,6 +124,7 @@ import { buildCustomerReportPdf, type CustomerReportData } from './services/cust
 import type { InvoiceService } from './services/invoice-service.js';
 import type { Store } from './store/types.js';
 import { refundWouldBeForDeliveredDomain, verifyTransfer } from './services/transfer-verify.js';
+import { buildEvidencePdf, buildZipArchive } from './services/evidence-pack.js';
 
 const SESSION_COOKIE = 'zoiko_session';
 const STEP_UP_COOKIE = 'zoiko_stepup';
@@ -2090,6 +2091,18 @@ export function buildApp(
   }
 
   // --- Authenticated Domains, Settings & Operations ---
+  app.post<{ Params: { id: string } }>('/v1/domains/:id/push', async (req) => {
+    const user = await requireSession(req);
+    const domainId = uuidParamSchema.parse(req.params.id);
+    const body = z
+      .object({
+        targetIdentifier: z.string().trim().min(2).max(200),
+        updateRegistrantDetails: z.boolean().optional(),
+      })
+      .parse(req.body);
+    return service.pushDomainToCustomer(user.userId, user.tenantId, domainId, body);
+  });
+
   app.post('/v1/domains/registrations', async (req, reply) => {
     const user = await requireSession(req);
     const key = requireIdempotencyKey(req);
@@ -2853,7 +2866,7 @@ export function buildApp(
     return { domainName: op.nameALabel, domainId: op.domainId ?? null, state: op.state };
   });
 
-  app.get<{ Params: { id: string } }>('/v1/admin/orders/:id/evidence', async (req, reply) => {
+  app.get<{ Params: { id: string }; Querystring: { format?: string } }>('/v1/admin/orders/:id/evidence', async (req, reply) => {
     const admin = await requireAdmin(req, 'billing.manage');
     if (!adminStore) throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
     const orderId = uuidParamSchema.parse(req.params.id);
@@ -2898,8 +2911,21 @@ export function buildApp(
       auditTrail: audit.filter((a) => a.target === order.orderId).reverse(),
       domainActivity: activity,
     };
+    const shortId = order.orderId.slice(0, 8);
+    if (req.query.format === 'zip') {
+      const pdfBuf = await buildEvidencePdf(pack);
+      const jsonBuf = Buffer.from(JSON.stringify(pack, null, 2), 'utf8');
+      const zipBuf = buildZipArchive([
+        { name: `evidence-${order.domainName}-${shortId}.pdf`, data: pdfBuf },
+        { name: `evidence-${order.domainName}-${shortId}.json`, data: jsonBuf },
+      ]);
+      return reply
+        .header('Content-Type', 'application/zip')
+        .header('Content-Disposition', `attachment; filename="evidence-${order.domainName}-${shortId}.zip"`)
+        .send(zipBuf);
+    }
     return reply
-      .header('Content-Disposition', `attachment; filename="evidence-${order.domainName}-${order.orderId.slice(0, 8)}.json"`)
+      .header('Content-Disposition', `attachment; filename="evidence-${order.domainName}-${shortId}.json"`)
       .send(pack);
   });
 

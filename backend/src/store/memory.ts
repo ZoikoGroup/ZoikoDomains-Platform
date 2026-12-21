@@ -509,6 +509,22 @@ export class MemoryStore implements Store {
       .map((d) => ({ ...d }));
   }
 
+  async reassignDomainTenant(
+    domainId: string,
+    newTenantId: string,
+    transferLockUntil?: string | null,
+  ): Promise<DomainRecord | null> {
+    const existing = this.domains.get(domainId);
+    if (!existing) return null;
+    const updated: DomainRecord = {
+      ...existing,
+      tenantId: newTenantId,
+      ...(transferLockUntil !== undefined ? { transferLockUntil } : {}),
+    };
+    this.domains.set(domainId, updated);
+    return { ...updated };
+  }
+
   async getDomain(tenantId: string, domainId: string): Promise<DomainRecord | null> {
     const d = this.domains.get(domainId);
     return d && d.tenantId === tenantId ? { ...d } : null;

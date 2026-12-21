@@ -721,6 +721,24 @@ export class PostgresStore implements Store {
     }
   }
 
+  async reassignDomainTenant(
+    domainId: string,
+    newTenantId: string,
+    transferLockUntil?: string | null,
+  ): Promise<DomainRecord | null> {
+    const res = await this.pool.query(
+      `UPDATE domains
+       SET tenant_id = $2,
+           transfer_lock_until = COALESCE($3::timestamptz, transfer_lock_until),
+           updated_at = NOW()
+       WHERE id = $1
+       RETURNING id`,
+      [domainId, newTenantId, transferLockUntil ?? null],
+    );
+    if (!res.rows[0]) return null;
+    return this.getDomain(newTenantId, domainId);
+  }
+
   async listDomains(tenantId: string): Promise<DomainRecord[]> {
     const r = await this.pool.query(
       `SELECT d.domain_id, d.tenant_id, d.name_alabel, d.name_ulabel, d.lifecycle_state, d.expires_at,

@@ -27,14 +27,14 @@ import {
   type ManagedDomainDto,
   type OperationDto,
 } from '@/lib/domain-api';
-import { checkTransfer, createQuote } from '@/lib/domain-api';
+import { checkTransfer, createQuote, pushDomainToCustomer } from '@/lib/domain-api';
 import { getDomainAuthCode } from '@/lib/domain-dns-api';
 import { transferRuleFor } from '@zoiko/shared';
 
-type TransferTab = 'inbound' | 'outbound' | 'status';
+type TransferTab = 'inbound' | 'outbound' | 'push' | 'status';
 
 function parseTransferTab(value: string | null): TransferTab {
-  if (value === 'outbound' || value === 'status') return value;
+  if (value === 'outbound' || value === 'push' || value === 'status') return value;
   return 'inbound';
 }
 
@@ -105,6 +105,13 @@ function TransfersContent() {
   useEffect(() => {
     void loadData();
   }, []);
+
+  const [pushDomainId, setPushDomainId] = useState('');
+  const [pushTarget, setPushTarget] = useState('');
+  const [pushUpdateContacts, setPushUpdateContacts] = useState(true);
+  const [pushing, setPushing] = useState(false);
+  const [pushError, setPushError] = useState<string | null>(null);
+  const [pushSuccess, setPushSuccess] = useState<string | null>(null);
 
   function selectTab(tab: TransferTab) {
     router.push(tab === 'inbound' ? '/transfers' : `/transfers?tab=${tab}`, { scroll: false });
@@ -200,6 +207,7 @@ function TransfersContent() {
           {[
             { id: 'inbound' as const, label: 'Transfer to Zoiko', icon: ArrowDownLeft },
             { id: 'outbound' as const, label: 'Transfer from Zoiko', icon: ArrowUpRight },
+            { id: 'push' as const, label: 'Push to Zoiko Account', icon: ArrowUpRight },
             { id: 'status' as const, label: 'Transfer Status', icon: ArrowLeftRight },
           ].map((tab) => {
             const isActive = activeTab === tab.id;
@@ -463,6 +471,107 @@ function TransfersContent() {
             )}
           </section>
         </div>
+      )}
+
+      {activeTab === 'push' && (
+        <section className="rounded-[12px] border border-[#e5e5e5] bg-white p-6 space-y-4 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+          <div className="border-b border-[#eeeeee] pb-3">
+            <h2 className="text-[16px] font-semibold text-[#171717]">Push Domain to Another Zoiko Account</h2>
+            <p className="mt-0.5 text-[12.5px] text-[#737373]">
+              Instantly transfer an active domain to another Zoiko Domains customer by Customer ID or email.
+            </p>
+          </div>
+
+          {pushError && (
+            <div className="rounded-[8px] border border-[#fecaca] bg-[#fef2f2] px-3.5 py-2.5 text-[13px] text-[#b91c1c]">
+              {pushError}
+            </div>
+          )}
+          {pushSuccess && (
+            <div className="rounded-[8px] border border-[#bbf7d0] bg-[#f0fdf4] px-3.5 py-2.5 text-[13px] text-[#15803d]">
+              {pushSuccess}
+            </div>
+          )}
+
+          {domains.filter((d) => d.lifecycleState === 'ACTIVE').length === 0 ? (
+            <p className="text-[13.5px] text-[#525252]">You have no active domains eligible to push.</p>
+          ) : (
+            <div className="space-y-4 max-w-[540px]">
+              <div>
+                <label className="block text-[13px] font-medium text-[#171717]">Select Domain</label>
+                <select
+                  value={pushDomainId}
+                  onChange={(e) => setPushDomainId(e.target.value)}
+                  className="mt-1.5 w-full rounded-[8px] border border-[#e5e5e5] bg-white px-3 py-2 text-[13.5px] text-[#171717] focus:border-[#181a15] focus:outline-none"
+                >
+                  <option value="">Choose an active domain...</option>
+                  {domains
+                    .filter((d) => d.lifecycleState === 'ACTIVE')
+                    .map((d) => (
+                      <option key={d.domainId} value={d.domainId}>
+                        {d.nameULabel}
+                      </option>
+                    ))}
+                </select>
+              </div>
+
+              <Input
+                label="Recipient Customer ID or email"
+                value={pushTarget}
+                onChange={(e) => setPushTarget(e.target.value)}
+                placeholder="e.g. CUS-... or user@example.com"
+              />
+
+              <label className="flex items-start gap-2 text-[12.5px] text-[#525252]">
+                <input
+                  type="checkbox"
+                  checked={pushUpdateContacts}
+                  onChange={(e) => setPushUpdateContacts(e.target.checked)}
+                  className="mt-0.5"
+                />
+                <span>
+                  Update registrant contact details to the new owner (ICANN: applies a 60-day transfer-out lock and requires email verification within 15 days).
+                </span>
+              </label>
+
+              <Button
+                type="button"
+                loading={pushing}
+                loadingText="Pushing domain..."
+                onClick={async () => {
+                  if (!pushDomainId) {
+                    setPushError('Please select a domain to push.');
+                    return;
+                  }
+                  if (!pushTarget.trim()) {
+                    setPushError('Enter a recipient Customer ID or email.');
+                    return;
+                  }
+                  setPushError(null);
+                  setPushSuccess(null);
+                  setPushing(true);
+                  try {
+                    const res = await pushDomainToCustomer(pushDomainId, {
+                      targetIdentifier: pushTarget.trim(),
+                      updateRegistrantDetails: pushUpdateContacts,
+                    });
+                    setPushSuccess(
+                      `Domain pushed to ${res.recipientEmail} (${res.recipientCustomerId}).`,
+                    );
+                    setPushDomainId('');
+                    setPushTarget('');
+                  } catch (err) {
+                    setPushError(err instanceof Error ? err.message : 'Unable to push domain.');
+                  } finally {
+                    setPushing(false);
+                  }
+                }}
+              >
+                Push Domain
+              </Button>
+            </div>
+          )}
+        </section>
       )}
 
       {activeTab === 'status' && (
