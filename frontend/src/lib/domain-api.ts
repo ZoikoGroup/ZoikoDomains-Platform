@@ -662,6 +662,7 @@ export async function deleteStarterPage(domainId: string): Promise<{ deleted: bo
   );
 }
 
+
 export async function pushDomainToCustomer(
   domainId: string,
   input: { targetIdentifier: string; updateRegistrantDetails?: boolean },
@@ -713,4 +714,5 @@ export async function acceptInternalTransfer(id: string): Promise<{ transfer: In
 
 export async function declineInternalTransfer(id: string): Promise<InternalTransferDto> {
   return apiFetch(`/internal-transfers/${encodeURIComponent(id)}/decline`, { method: 'POST' });
+
 }

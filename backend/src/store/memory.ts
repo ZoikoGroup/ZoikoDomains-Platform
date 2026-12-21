@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { InternalTransferRecord } from './types.js';
 import type {
+  StarterPageContent,
   AdminAuditLogDto,
   AdminReportRevenuePointDto,
   AdminReportsDto,
@@ -65,6 +66,9 @@ import {
   type AutoRenewAttempt,
   type AutoRenewAttemptRow,
   type JobRunRecord,
+  type StarterPageRecord,
+  type AdminStarterPageRow,
+  type StarterPageLifecycleRow,
   type RegistrarCallRecord,
   type RegistrarCallStats,
   type ChatbotHistoryMessage,
@@ -244,6 +248,144 @@ export class MemoryStore implements Store {
   async setParking(tenantId: string, domainId: string, enabled: boolean): Promise<void> {
     if (!(await this.getDomain(tenantId, domainId))) return;
     this.parking.set(domainId, enabled);
+  }
+
+  readonly starterPages = new Map<string, StarterPageRecord>();
+
+  async getStarterPage(tenantId: string, domainId: string): Promise<StarterPageRecord | null> {
+    if (!(await this.getDomain(tenantId, domainId))) return null;
+    const page = this.starterPages.get(domainId);
+    return page ? structuredClone(page) : null;
+  }
+
+  async saveStarterDraft(tenantId: string, domainId: string, content: StarterPageContent): Promise<StarterPageRecord | null> {
+    if (!(await this.getDomain(tenantId, domainId))) return null;
+    const now = new Date().toISOString();
+    const existing = this.starterPages.get(domainId);
+    const next: StarterPageRecord = {
+      domainId,
+      tenantId,
+      draft: structuredClone(content),
+      published: existing?.published ?? null,
+      publishedAt: existing?.publishedAt ?? null,
+      suspendedAt: existing?.suspendedAt ?? null,
+      suspendedBy: existing?.suspendedBy ?? null,
+      suspendedReason: existing?.suspendedReason ?? null,
+      draftUpdatedAt: now,
+      updatedAt: now,
+    };
+    this.starterPages.set(domainId, next);
+    return structuredClone(next);
+  }
+
+  async publishStarterPage(tenantId: string, domainId: string): Promise<StarterPageRecord | null> {
+    const page = await this.getStarterPage(tenantId, domainId);
+    if (!page) return null;
+    const now = new Date().toISOString();
+    const next = { ...page, published: structuredClone(page.draft), publishedAt: now, updatedAt: now };
+    this.starterPages.set(domainId, next);
+    return structuredClone(next);
+  }
+
+  async unpublishStarterPage(tenantId: string, domainId: string): Promise<StarterPageRecord | null> {
+    const page = await this.getStarterPage(tenantId, domainId);
+    if (!page) return null;
+    const next = { ...page, published: null, publishedAt: null, updatedAt: new Date().toISOString() };
+    this.starterPages.set(domainId, next);
+    return structuredClone(next);
+  }
+
+  async revertStarterDraft(tenantId: string, domainId: string): Promise<StarterPageRecord | null> {
+    const page = await this.getStarterPage(tenantId, domainId);
+    if (!page?.published) return null;
+    const now = new Date().toISOString();
+    const next = { ...page, draft: structuredClone(page.published), draftUpdatedAt: now, updatedAt: now };
+    this.starterPages.set(domainId, next);
+    return structuredClone(next);
+  }
+
+  async listStarterPagesOnInactiveDomains(): Promise<StarterPageLifecycleRow[]> {
+    const rows: StarterPageLifecycleRow[] = [];
+    for (const p of this.starterPages.values()) {
+      const d = this.domains.get(p.domainId);
+      if (d && d.lifecycleState !== 'ACTIVE') {
+        rows.push({ domainId: d.domainId, tenantId: d.tenantId, nameALabel: d.nameALabel, lifecycleState: d.lifecycleState, expiresAt: d.expiresAt ?? null });
+      }
+    }
+    return rows;
+  }
+
+  readonly websiteAiUsage = new Map<string, { generations: number; costMicros: number }>();
+
+  async reserveWebsiteAiGeneration(tenantId: string, day: string, dailyLimit: number): Promise<{ ok: boolean; used: number }> {
+    const key = `${tenantId}|${day}`;
+    const row = this.websiteAiUsage.get(key) ?? { generations: 0, costMicros: 0 };
+    if (dailyLimit <= 0 || row.generations >= dailyLimit) return { ok: false, used: row.generations };
+    row.generations += 1;
+    this.websiteAiUsage.set(key, row);
+    return { ok: true, used: row.generations };
+  }
+
+  async releaseWebsiteAiGeneration(tenantId: string, day: string): Promise<void> {
+    const row = this.websiteAiUsage.get(`${tenantId}|${day}`);
+    if (row && row.generations > 0) row.generations -= 1;
+  }
+
+  async addWebsiteAiCost(tenantId: string, day: string, costMicros: number): Promise<void> {
+    const key = `${tenantId}|${day}`;
+    const row = this.websiteAiUsage.get(key) ?? { generations: 0, costMicros: 0 };
+    row.costMicros += Math.max(0, Math.round(costMicros));
+    this.websiteAiUsage.set(key, row);
+  }
+
+  async getWebsiteAiUsed(tenantId: string, day: string): Promise<number> {
+    return this.websiteAiUsage.get(`${tenantId}|${day}`)?.generations ?? 0;
+  }
+
+  async websiteAiMonthSpendMicros(month: string): Promise<number> {
+    let total = 0;
+    for (const [key, row] of this.websiteAiUsage) if (key.split('|')[1]!.startsWith(month)) total += row.costMicros;
+    return total;
+  }
+
+  async getStarterPageByDomain(domainId: string): Promise<StarterPageRecord | null> {
+    const page = this.starterPages.get(domainId);
+    return page ? structuredClone(page) : null;
+  }
+
+  async setStarterPageSuspension(domainId: string, suspension: { by: string; reason: string } | null): Promise<StarterPageRecord | null> {
+    const page = this.starterPages.get(domainId);
+    if (!page) return null;
+    const now = new Date().toISOString();
+    const next: StarterPageRecord = suspension
+      ? { ...page, suspendedAt: now, suspendedBy: suspension.by, suspendedReason: suspension.reason, updatedAt: now }
+      : { ...page, suspendedAt: null, suspendedBy: null, suspendedReason: null, updatedAt: now };
+    this.starterPages.set(domainId, next);
+    return structuredClone(next);
+  }
+
+  async listStarterPagesForAdmin(q: { status?: AdminStarterPageRow['status']; search?: string; limit: number }): Promise<AdminStarterPageRow[]> {
+    const needle = q.search?.trim().toLowerCase();
+    const rows: AdminStarterPageRow[] = [];
+    for (const p of this.starterPages.values()) {
+      const domain = this.domains.get(p.domainId);
+      if (!domain) continue;
+      const status = p.suspendedAt ? 'SUSPENDED' : p.published ? 'LIVE' : 'DRAFT';
+      if (q.status && status !== q.status) continue;
+      if (needle && !domain.nameULabel.toLowerCase().includes(needle)) continue;
+      const shown = p.published ?? p.draft;
+      rows.push({
+        domainId: p.domainId, tenantId: p.tenantId, domainName: domain.nameULabel, status,
+        siteTitle: shown.siteTitle, headline: shown.headline, publishedAt: p.publishedAt,
+        suspendedAt: p.suspendedAt, suspendedBy: p.suspendedBy, suspendedReason: p.suspendedReason, updatedAt: p.updatedAt,
+      });
+    }
+    return rows.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, q.limit);
+  }
+
+  async deleteStarterPage(tenantId: string, domainId: string): Promise<boolean> {
+    if (!(await this.getDomain(tenantId, domainId))) return false;
+    return this.starterPages.delete(domainId);
   }
 
   async findDomainByName(aLabel: string): Promise<DomainRecord | null> {

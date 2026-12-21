@@ -49,7 +49,7 @@ export default function PrivacyPage() {
               Privacy Policy
             </h1>
             <p className="mt-1 text-[13px] text-[#737373]">
-              Effective Date: December 1, 2026 · Last updated: December 9, 2026 · Zoiko Tech Inc. (d/b/a Zoiko Domains)
+              Effective Date: December 1, 2026 · Last updated: December 18, 2026 · Zoiko Tech Inc. (d/b/a Zoiko Domains)
             </p>
           </div>
 
@@ -61,6 +61,14 @@ export default function PrivacyPage() {
                 your name, email address, phone numbers, postal address, organization name (for business accounts),
                 domain configuration records, and security metadata (such as active device sessions and two-factor
                 authentication settings).
+              </p>
+              <p className="mt-2">
+                <strong>Website builder.</strong> If you use the website builder, the category, site name, description
+                and any change requests you type are sent to an AI text service (currently Groq and Google Gemini) so it
+                can draft the wording of your page, and are saved with your website. We do not send your name, email
+                address, payment details or account information with them, so please do not type passwords, card
+                numbers or other personal or confidential information into these fields. The services handle the text
+                under their own terms. The number of drafts you can request each day is limited.
               </p>
             </section>
 

@@ -31,6 +31,10 @@ import { introRequiredYears, maxDiscountMinor, minimumChargeMinor } from './doma
 import { resolveVisitorGeo } from './services/geo.js';
 import { DnsTemplateService } from './services/dns-template-service.js';
 import type { ForwardingService } from './services/forwarding-service.js';
+import type { StarterPageService } from './services/starter-page-service.js';
+import { GenerateInputSchema, StarterPageGenerator } from './services/starter-page-generator.js';
+import { renderStarterPageHtml } from './services/starter-page-renderer.js';
+import { createWebsiteAiProvider } from './services/website-ai-provider.js';
 import type { MonitoringService } from './services/monitoring-service.js';
 import { buildChatbotReply } from './services/chatbot-service.js';
 import { enhanceChatbotReplyWithLlm } from './services/chatbot-llm.js';
@@ -91,6 +95,10 @@ import {
   formatMoneyMinor,
   normalizeTaxId,
   validateTaxId,
+  StarterPageContentSchema,
+  STARTER_PAGE_CATEGORY_INFO,
+  STARTER_PAGE_EXPIRY_NOTICE,
+  STARTER_PAGE_LAUNCH_CATEGORIES,
 } from '@zoiko/shared';
 import { matchBlocklist, normalizeBlocklistValue } from './domain/fraud.js';
 import type { BlocklistKind } from './store/types.js';
@@ -257,6 +265,9 @@ export function buildApp(
     store?: Store;
     registrar?: RegistrarAdapter;
     forwardingService?: ForwardingService;
+    /** Starter websites: customer builder + admin list and suspend. */
+    starterPageService?: StarterPageService;
+    starterPageGenerator?: StarterPageGenerator;
     /** Browser origins allowed to call the API with cookies (the web app). Others get no CORS and cannot change data. */
     allowedOrigins?: string[];
     /** Local development: resolve the visitor country from this machine's own connection. */
@@ -1240,6 +1251,8 @@ export function buildApp(
     let orders: Awaited<ReturnType<DomainService['listOrders']>> | undefined;
     let introOffers: Parameters<typeof buildChatbotReply>[0]['introOffers'];
     let authenticated = false;
+    let customerIdForChat: string | undefined;
+    let userEmailForChat: string | undefined;
     let tenantIdForChat: string | undefined;
     let userIdForChat: string | undefined;
     const token = readCookie(req, SESSION_COOKIE);
@@ -1252,6 +1265,8 @@ export function buildApp(
         const user = await authService.getSessionUser(token);
         if (user) {
           authenticated = true;
+          customerIdForChat = user.customerId;
+          userEmailForChat = user.email;
           tenantIdForChat = user.tenantId;
           userIdForChat = user.userId;
           [domains, orders, introOffers] = await Promise.all([
@@ -1386,6 +1401,8 @@ export function buildApp(
       message: body.message,
       currentPath: body.currentPath,
       authenticated,
+      customerId: customerIdForChat,
+      userEmail: userEmailForChat,
       language: body.language,
       domains,
       orders,
@@ -2367,6 +2384,114 @@ export function buildApp(
     const domainId = uuidParamSchema.parse(req.params.id);
     const body = SetParkingSchema.parse(req.body);
     return { forwarding: await forwarding.setParking(user, domainId, body.enabled, body.replaceExisting) };
+  });
+
+  const requireStarterPages = (): StarterPageService => {
+    if (!opts.starterPageService) throw new ProblemError(503, 'STARTER_PAGES_UNAVAILABLE', 'Website builder is not configured');
+    return opts.starterPageService;
+  };
+  let fallbackGenerator: StarterPageGenerator | null = null;
+  const requireStarterGenerator = (): StarterPageGenerator => {
+    if (opts.starterPageGenerator) return opts.starterPageGenerator;
+    const pages = requireStarterPages();
+    if (!opts.store) throw new ProblemError(503, 'STARTER_PAGES_UNAVAILABLE', 'Website builder store is not configured');
+    if (!fallbackGenerator) {
+      fallbackGenerator = new StarterPageGenerator(opts.store, pages, createWebsiteAiProvider(), {
+        dailyLimit: 10,
+        monthlyCapUsd: 25,
+        priceInPerMtokUsd: 0.15,
+        priceOutPerMtokUsd: 0.6,
+      });
+    }
+    return fallbackGenerator;
+  };
+  const renderStarterPreview = async (
+    req: FastifyRequest,
+    tenantId: string,
+    domainId: string,
+    page: Awaited<ReturnType<StarterPageService['get']>>,
+  ): Promise<{ previewHtml: string | null; publishedHtml: string | null }> => {
+    if (!page || !opts.store) return { previewHtml: null, publishedHtml: null };
+    const domain = await opts.store.getDomain(tenantId, domainId);
+    if (!domain) return { previewHtml: null, publishedHtml: null };
+    const renderOpts = { reportUrl: `${resolveFrontendOrigin(req)}/abuse` };
+    return {
+      previewHtml: renderStarterPageHtml(page.draft, domain.nameULabel, renderOpts),
+      publishedHtml: page.published ? renderStarterPageHtml(page.published, domain.nameULabel, renderOpts) : null,
+    };
+  };
+
+  app.get<{ Params: { id: string } }>('/v1/domains/:id/starter-page', async (req) => {
+    const user = await requireSession(req);
+    const pages = requireStarterPages();
+    const domainId = uuidParamSchema.parse(req.params.id);
+    const page = await pages.get(user.tenantId, domainId);
+    const { previewHtml, publishedHtml } = await renderStarterPreview(req, user.tenantId, domainId, page);
+    const connection = forwarding ? await forwarding.siteConnection(user.tenantId, domainId) : null;
+    return {
+      page,
+      previewHtml,
+      publishedHtml,
+      connection,
+      expiryNotice: STARTER_PAGE_EXPIRY_NOTICE,
+      categories: STARTER_PAGE_LAUNCH_CATEGORIES.map((id) => STARTER_PAGE_CATEGORY_INFO[id]),
+    };
+  });
+
+  app.post<{ Params: { id: string } }>('/v1/domains/:id/starter-page/generate', async (req) => {
+    const user = await requireSession(req);
+    const generator = requireStarterGenerator();
+    const domainId = uuidParamSchema.parse(req.params.id);
+    const body = GenerateInputSchema.parse(req.body ?? {});
+    const result = await generator.generate(user, domainId, body);
+    const { previewHtml, publishedHtml } = await renderStarterPreview(req, user.tenantId, domainId, result.page);
+    return { ...result, previewHtml, publishedHtml };
+  });
+
+  app.put<{ Params: { id: string } }>('/v1/domains/:id/starter-page', async (req) => {
+    const user = await requireSession(req);
+    const pages = requireStarterPages();
+    const domainId = uuidParamSchema.parse(req.params.id);
+    const body = StarterPageContentSchema.parse(req.body ?? {});
+    const page = await pages.saveDraft(user, domainId, body);
+    const { previewHtml, publishedHtml } = await renderStarterPreview(req, user.tenantId, domainId, page);
+    return { page, previewHtml, publishedHtml };
+  });
+
+  app.post<{ Params: { id: string } }>('/v1/domains/:id/starter-page/publish', async (req) => {
+    const user = await requireSession(req);
+    const pages = requireStarterPages();
+    const domainId = uuidParamSchema.parse(req.params.id);
+    const body = z.object({ replaceExisting: z.boolean().optional() }).parse(req.body ?? {});
+    const result = await pages.publish(user, domainId, body);
+    const { previewHtml, publishedHtml } = await renderStarterPreview(req, user.tenantId, domainId, result.page);
+    return { ...result, previewHtml, publishedHtml };
+  });
+
+  app.post<{ Params: { id: string } }>('/v1/domains/:id/starter-page/unpublish', async (req) => {
+    const user = await requireSession(req);
+    const pages = requireStarterPages();
+    const domainId = uuidParamSchema.parse(req.params.id);
+    const page = await pages.unpublish(user, domainId);
+    const { previewHtml, publishedHtml } = await renderStarterPreview(req, user.tenantId, domainId, page);
+    return { page, previewHtml, publishedHtml };
+  });
+
+  app.post<{ Params: { id: string } }>('/v1/domains/:id/starter-page/discard', async (req) => {
+    const user = await requireSession(req);
+    const pages = requireStarterPages();
+    const domainId = uuidParamSchema.parse(req.params.id);
+    const page = await pages.discardChanges(user, domainId);
+    const { previewHtml, publishedHtml } = await renderStarterPreview(req, user.tenantId, domainId, page);
+    return { page, previewHtml, publishedHtml };
+  });
+
+  app.delete<{ Params: { id: string } }>('/v1/domains/:id/starter-page', async (req) => {
+    const user = await requireSession(req);
+    const pages = requireStarterPages();
+    const domainId = uuidParamSchema.parse(req.params.id);
+    const deleted = await pages.remove(user, domainId);
+    return { deleted };
   });
 
   app.get<{ Params: { id: string } }>('/v1/domains/:id/addons', async (req) => {
@@ -3437,6 +3562,7 @@ export function buildApp(
       throw new ProblemError(422, 'BLOCKLIST_VALUE_INVALID', `Enter ${hint}`);
     }
     const entry = await adminStore.addBlocklistEntry({ kind: body.kind, value, reason: body.reason, createdBy: admin.email });
+    forwarding?.clearCache(); // hosted sites are checked against the blocklist
     await adminStore.createAuditLog({ actorUserId: admin.userId, actorEmail: admin.email, action: 'BLOCKLIST_ADDED', target: `${body.kind}:${value}`, detail: { reason: body.reason } });
     return { entry };
   });
@@ -3446,6 +3572,7 @@ export function buildApp(
     if (!adminStore) throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
     const removed = await adminStore.removeBlocklistEntry(uuidParamSchema.parse(req.params.id));
     if (!removed) throw new ProblemError(404, 'ENTRY_NOT_FOUND', 'Blocklist entry not found');
+    forwarding?.clearCache();
     await adminStore.createAuditLog({ actorUserId: admin.userId, actorEmail: admin.email, action: 'BLOCKLIST_REMOVED', target: `${removed.kind}:${removed.value}`, detail: {} });
     return { ok: true };
   });
@@ -3578,6 +3705,7 @@ export function buildApp(
       ...(body.holdType === 'UDRP_LOCK' ? { registrarLock: true } : {}),
     });
     if (!updated) throw new ProblemError(404, 'DOMAIN_NOT_FOUND', 'Domain not found');
+    forwarding?.invalidateHost(domain.nameALabel); // a hold takes effect on the web at once
 
     await adminStore.createDomainActivityLog({
       tenantId: domain.tenantId,
@@ -4218,6 +4346,7 @@ export function buildApp(
     if (action === 'suspend') updated = await adminStore.setUserSuspension(userId, { reason, by: admin.email });
     else if (action === 'reactivate') updated = await adminStore.setUserSuspension(userId, null);
     else await adminStore.revokeAllUserSessions(userId);
+    if (action !== 'sign-out-everywhere') forwarding?.clearCache(); // the owner's sites are shown or hidden at once
     if (action !== 'sign-out-everywhere') {
       void emailService
         ?.sendAccountStatusEmail({
@@ -4419,6 +4548,46 @@ export function buildApp(
     }
     return { logs: await adminStore.listAuditLogs(100) };
   });
+
+  // ---------------------------------------------------------------- websites (abuse takedown)
+
+  app.get('/v1/admin/sites', async (req) => {
+    await requireAdmin(req, 'abuse.manage');
+    if (!adminStore) throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Admin store is not configured');
+    const q = z
+      .object({
+        status: z.enum(['LIVE', 'DRAFT', 'SUSPENDED']).optional(),
+        q: z.string().trim().max(100).optional(),
+        limit: z.coerce.number().int().min(1).max(200).default(100),
+      })
+      .parse(req.query ?? {});
+    const rows = await adminStore.listStarterPagesForAdmin({ status: q.status, search: q.q, limit: q.limit });
+    const owners = new Map<string, string | null>();
+    for (const tenantId of new Set(rows.map((r) => r.tenantId))) {
+      owners.set(tenantId, (await adminStore.findOwnerEmailByTenant(tenantId))?.email ?? null);
+    }
+    return { sites: rows.map((r) => ({ ...r, ownerEmail: owners.get(r.tenantId) ?? null })) };
+  });
+
+  async function setSiteSuspension(req: FastifyRequest, params: { id: string }, suspend: boolean) {
+    const admin = await requireAdmin(req, 'abuse.manage');
+    if (!opts.starterPageService || !adminStore) throw new ProblemError(503, 'ADMIN_UNAVAILABLE', 'Websites are not configured');
+    const domainId = uuidParamSchema.parse(params.id);
+    const body = z.object({ reason: z.string().trim().min(3, 'Give a short reason (3+ characters)').max(500) }).parse(req.body ?? {});
+    const done = suspend
+      ? await opts.starterPageService.suspend(admin.email, domainId, body.reason)
+      : await opts.starterPageService.restore(admin.email, domainId);
+    await adminStore.createAuditLog({
+      actorUserId: admin.userId,
+      actorEmail: admin.email,
+      action: suspend ? 'SITE_SUSPENDED' : 'SITE_RESTORED',
+      target: domainId,
+      detail: { domainName: done.domain.nameULabel, tenantId: done.domain.tenantId, reason: body.reason, wasLive: Boolean(done.page.published) },
+    });
+    return { ok: true, domainId, suspended: suspend };
+  }
+  app.post<{ Params: { id: string } }>('/v1/admin/sites/:id/suspend', (req) => setSiteSuspension(req, req.params, true));
+  app.post<{ Params: { id: string } }>('/v1/admin/sites/:id/restore', (req) => setSiteSuspension(req, req.params, false));
 
   /** Admin abuse queue: open and law-enforcement reports first. */
   app.get('/v1/admin/abuse-reports', async (req) => {

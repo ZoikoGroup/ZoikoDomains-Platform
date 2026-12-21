@@ -27,6 +27,7 @@ const TAB_ROLES: Record<string, AdminRole[]> = {
   transfers: ['super_admin', 'support', 'finance'],
   tickets: ['super_admin', 'support'],
   abuse: ['super_admin', 'support'],
+  sites: ['super_admin', 'support'],
   reports: ['super_admin', 'finance'],
   reconciliation: ['super_admin', 'finance'],
   pricing: ['super_admin', 'finance'],

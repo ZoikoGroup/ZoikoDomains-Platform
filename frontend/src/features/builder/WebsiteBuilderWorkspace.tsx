@@ -1,0 +1,3075 @@
+'use client';
+
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import Link from 'next/link';
+import {
+  AlignCenter,
+  AlignLeft,
+  AlignRight,
+  ArrowUp,
+  Bold,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Crop,
+  ExternalLink,
+  FileText,
+  Globe,
+  GripVertical,
+  ImagePlus,
+  Italic,
+  Maximize2,
+  Monitor,
+  Palette,
+  Plus,
+  RotateCcw,
+  Send,
+  Smartphone,
+  Sparkles,
+  Trash2,
+  Underline,
+  X,
+} from 'lucide-react';
+import type {
+  SiteConnectionDto,
+  StarterBlockStyle,
+  StarterFontFamily,
+  StarterPageCategory,
+  StarterPageCategoryInfo,
+  StarterPageContent,
+  StarterPageDto,
+  StarterWidgetKind,
+} from '@zoiko/shared';
+import { Button } from '@/components/ui/Button';
+import { Input } from '@/components/ui/Input';
+import { Select } from '@/components/ui/ListSelect';
+import { Loader } from '@/components/ui/Loader';
+import { PageBackButton } from '@/components/ui/PageBackButton';
+import { usePortal } from '@/features/portal/PortalShell';
+import {
+  deleteStarterPage,
+  discardStarterPageChanges,
+  generateStarterPage,
+  getStarterPage,
+  listManagedDomains,
+  publishStarterPage,
+  saveStarterPageDraft,
+  unpublishStarterPage,
+  type ManagedDomainDto,
+} from '@/lib/domain-api';
+import { StarterPagePreview, type BuilderEditTarget } from './StarterPagePreview';
+
+const COLOR_PRESETS = [
+  { id: 'teal', label: 'Teal', hex: '#0a7c78' },
+  { id: 'black', label: 'Charcoal', hex: '#171717' },
+  { id: 'blue', label: 'Blue', hex: '#1d4ed8' },
+  { id: 'navy', label: 'Navy', hex: '#1e3a8a' },
+  { id: 'green', label: 'Green', hex: '#15803d' },
+  { id: 'purple', label: 'Purple', hex: '#7e22ce' },
+  { id: 'orange', label: 'Orange', hex: '#c2410c' },
+];
+
+const SECTION_ICONS = [
+  'star', 'heart', 'clock', 'map', 'mail', 'phone', 'book', 'camera', 'cart', 'leaf', 'shield', 'users', 'spark',
+  'code', 'briefcase', 'award', 'globe', 'rocket', 'layers', 'zap', 'compass', 'palette', 'check', 'laptop', 'graduation', 'message', 'trending',
+  'video', 'music', 'mic', 'coffee', 'home', 'building', 'calendar', 'tag', 'gift', 'trophy', 'target', 'sun', 'cloud', 'lock', 'smile', 'share',
+  'bell', 'bookmark', 'flame', 'key', 'moon', 'pen', 'pin', 'play', 'search', 'settings', 'sliders', 'smartphone', 'truck', 'umbrella', 'wallet', 'wrench',
+  'activity', 'anchor', 'aperture', 'archive', 'battery', 'box', 'car', 'clipboard', 'cpu', 'creditCard', 'crown', 'database', 'dollar', 'download', 'droplet', 'eye', 'feather', 'film', 'flag', 'folder', 'gem', 'headphones', 'hourglass', 'inbox', 'link', 'mapPin', 'medal', 'monitor', 'navigation', 'package', 'paperclip', 'percent', 'pieChart', 'plane', 'printer', 'radio', 'rss', 'scissors', 'send', 'server', 'shoppingBag',
+];
+
+const ELEMENTOR_WIDGETS: Array<{
+  kind: StarterWidgetKind;
+  label: string;
+  title: string;
+  body: string;
+  icon: string;
+}> = [
+  { kind: 'container', label: 'Container', title: 'Container Section', body: 'Group your content inside this full-width container box.', icon: 'box' },
+  { kind: 'heading', label: 'Heading', title: 'Section Heading', body: 'Optional subtitle or intro line', icon: 'layers' },
+  { kind: 'text', label: 'Text', title: 'Text Block', body: 'Write your paragraph or story here.', icon: 'book' },
+  { kind: 'image', label: 'Image', title: 'Image Caption', body: 'Describe this image', icon: 'camera' },
+  { kind: 'image_card', label: 'Image Card', title: 'Featured Card', body: 'Add a short description for this card.', icon: 'palette' },
+  { kind: 'bullets', label: 'Bullets', title: 'Key Highlights', body: 'First bullet point\nSecond bullet point\nThird bullet point', icon: 'check' },
+  { kind: 'points', label: 'Points', title: 'Why Choose Us', body: 'Fast turnaround\nClear communication\nReliable quality', icon: 'spark' },
+  { kind: 'card', label: 'Icon Card', title: 'Feature Card', body: 'Describe this feature or service.', icon: 'star' },
+];
+
+const SECTION_ICON_PATHS: Record<string, string> = {
+  star: '<path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z"/>',
+  heart: '<path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  map: '<path d="M12 21s-6-5.7-6-11a6 6 0 0 1 12 0c0 5.3-6 11-6 11z"/><circle cx="12" cy="10" r="2"/>',
+  mail: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 7l9 6 9-6"/>',
+  phone: '<path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2z"/>',
+  book: '<path d="M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2z"/><path d="M4 19V5"/>',
+  camera: '<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>',
+  cart: '<path d="M3 4h2l2.4 11h10.2L20 8H7"/><circle cx="9" cy="19" r="1.5"/><circle cx="17" cy="19" r="1.5"/>',
+  leaf: '<path d="M5 19c0-8 5-14 15-14 0 10-6 15-14 15"/><path d="M5 19c3-5 6-8 10-10"/>',
+  shield: '<path d="M12 3l8 3v6c0 4.5-3.4 8-8 9-4.6-1-8-4.5-8-9V6z"/>',
+  users: '<circle cx="9" cy="9" r="3"/><path d="M3 20a6 6 0 0 1 12 0"/><circle cx="17" cy="10" r="2.5"/><path d="M16 14.5A5 5 0 0 1 21 20"/>',
+  spark: '<path d="M12 3v5M12 16v5M3 12h5M16 12h5M6 6l3 3M15 15l3 3M18 6l-3 3M9 15l-3 3"/>',
+  code: '<polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/>',
+  briefcase: '<rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 7V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2"/>',
+  award: '<circle cx="12" cy="8" r="6"/><path d="M15.477 12.89 17 22l-5-3-5 3 1.523-9.11"/>',
+  globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>',
+  rocket: '<path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z"/><path d="m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z"/>',
+  layers: '<polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/>',
+  zap: '<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>',
+  compass: '<circle cx="12" cy="12" r="9"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/>',
+  palette: '<circle cx="13.5" cy="6.5" r=".5"/><circle cx="17.5" cy="10.5" r=".5"/><circle cx="8.5" cy="7.5" r=".5"/><circle cx="6.5" cy="12.5" r=".5"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"/>',
+  check: '<circle cx="12" cy="12" r="9"/><path d="m9 12 2 2 4-4"/>',
+  laptop: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M2 20h20"/>',
+  graduation: '<path d="M22 10v6M2 10l10-5 10 5-10 5z"/><path d="M6 12v5c3 3 9 3 12 0v-5"/>',
+  message: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+  trending: '<polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/>',
+  video: '<rect x="2" y="6" width="14" height="12" rx="2"/><polygon points="23 7 16 12 23 17 23 7"/>',
+  music: '<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>',
+  mic: '<rect x="9" y="2" width="6" height="11" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><line x1="12" y1="19" x2="12" y2="22"/>',
+  coffee: '<path d="M17 8h1a4 4 0 0 1 0 8h-1"/><path d="M3 8h14v9a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4Z"/>',
+  home: '<path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/>',
+  building: '<rect x="4" y="2" width="16" height="20" rx="2"/><path d="M9 22v-4h6v4M8 6h.01M16 6h.01M8 10h.01M16 10h.01M8 14h.01M16 14h.01"/>',
+  calendar: '<rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/>',
+  tag: '<path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><circle cx="7" cy="7" r="1.5"/>',
+  gift: '<polyline points="20 12 20 22 4 22 4 12"/><rect x="2" y="7" width="20" height="5"/><line x1="12" y1="22" x2="12" y2="7"/><path d="M12 7H7.5a2.5 2.5 0 0 1 0-5C11 2 12 7 12 7z"/><path d="M12 7h4.5a2.5 2.5 0 0 0 0-5C13 2 12 7 12 7z"/>',
+  trophy: '<path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/>',
+  target: '<circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>',
+  cloud: '<path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/>',
+  lock: '<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+  smile: '<circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/>',
+  share: '<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/>',
+  bell: '<path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/>',
+  bookmark: '<path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/>',
+  flame: '<path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"/>',
+  key: '<circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/>',
+  moon: '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>',
+  pen: '<path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/>',
+  pin: '<path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/>',
+  play: '<polygon points="6 3 20 12 6 21 6 3"/>',
+  search: '<circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>',
+  settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>',
+  sliders: '<line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/>',
+  smartphone: '<rect x="5" y="2" width="14" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/>',
+  truck: '<rect x="1" y="3" width="15" height="13"/><polygon points="16 8 20 8 23 11 23 16 16 16 16 8"/><circle cx="5.5" cy="18.5" r="2.5"/><circle cx="18.5" cy="18.5" r="2.5"/>',
+  umbrella: '<path d="M23 12a11.05 11.05 0 0 0-22 0zm-5 7a3 3 0 0 1-6 0v-7"/>',
+  wallet: '<path d="M21 12V7H5a2 2 0 0 1 0-4h14v4"/><path d="M3 5v14a2 2 0 0 0 2 2h16v-5"/><path d="M18 12a2 2 0 0 0 0 4h4v-4Z"/>',
+  wrench: '<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>',
+  activity: '<polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>',
+  anchor: '<circle cx="12" cy="5" r="3"/><line x1="12" y1="22" x2="12" y2="8"/><path d="M5 12H2a10 10 0 0 0 20 0h-3"/>',
+  aperture: '<circle cx="12" cy="12" r="10"/><line x1="14.31" y1="8" x2="20.05" y2="17.94"/><line x1="9.69" y1="8" x2="21.17" y2="8"/><line x1="7.38" y1="12" x2="13.12" y2="2.06"/><line x1="9.69" y1="16" x2="3.95" y2="6.06"/><line x1="14.31" y1="16" x2="2.83" y2="16"/><line x1="16.62" y1="12" x2="10.88" y2="21.94"/>',
+  archive: '<polyline points="21 8 21 21 3 21 3 8"/><rect x="1" y="3" width="22" height="5"/><line x1="10" y1="12" x2="14" y2="12"/>',
+  battery: '<rect x="1" y="6" width="18" height="12" rx="2"/><line x1="23" y1="13" x2="23" y2="11"/>',
+  box: '<path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/>',
+  car: '<path d="M14 16H9m10 0h3v-3.15a1 1 0 0 0-.84-.99L16 11l-2.7-3.6a1 1 0 0 0-.8-.4H5.24a2 2 0 0 0-1.8 1.1l-.8 1.63A6 6 0 0 0 2 12.42V16h2"/><circle cx="6.5" cy="16.5" r="2.5"/><circle cx="16.5" cy="16.5" r="2.5"/>',
+  clipboard: '<path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1"/>',
+  cpu: '<rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/><line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/><line x1="20" y1="9" x2="23" y2="9"/><line x1="20" y1="14" x2="23" y2="14"/><line x1="1" y1="9" x2="4" y2="9"/><line x1="1" y1="14" x2="4" y2="14"/>',
+  creditCard: '<rect x="1" y="4" width="22" height="16" rx="2"/><line x1="1" y1="10" x2="23" y2="10"/>',
+  crown: '<path d="m2 4 3 12h14l3-12-6 7-4-7-4 7-6-7zm3 16h14"/>',
+  database: '<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/>',
+  dollar: '<line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/>',
+  download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>',
+  droplet: '<path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/>',
+  eye: '<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>',
+  feather: '<path d="M20.24 12.24a6 6 0 0 0-8.49-8.49L5 10.5V19h8.5z"/><line x1="16" y1="8" x2="2" y2="22"/><line x1="17.5" y1="15" x2="9" y2="15"/>',
+  film: '<rect x="2" y="2" width="20" height="20" rx="2.18"/><line x1="7" y1="2" x2="7" y2="22"/><line x1="17" y1="2" x2="17" y2="22"/><line x1="2" y1="12" x2="22" y2="12"/>',
+  flag: '<path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><line x1="4" y1="22" x2="4" y2="15"/>',
+  folder: '<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>',
+  gem: '<path d="M6 3h12l4 6-10 13L2 9Z"/><path d="M11 3 8 9l4 13 4-13-3-6"/><path d="M2 9h20"/>',
+  headphones: '<path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"/>',
+  hourglass: '<path d="M5 22h14"/><path d="M5 2h14"/><path d="M17 22v-4.172a2 2 0 0 0-.586-1.414L12 12l-4.414 4.414A2 2 0 0 0 7 17.828V22"/><path d="M7 2v4.172a2 2 0 0 0 .586 1.414L12 12l4.414-4.414A2 2 0 0 0 17 6.172V2"/>',
+  inbox: '<polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>',
+  link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
+  mapPin: '<path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/>',
+  medal: '<path d="M7.21 15 2.66 7.14a2 2 0 0 1 .13-2.2L4.4 2.8A2 2 0 0 1 6 2h12a2 2 0 0 1 1.6.8l1.6 2.14a2 2 0 0 1 .14 2.2L16.79 15"/><path d="M11 12 5.12 2.2"/><path d="m13 12 5.88-9.8"/><path d="M8 7h8"/><circle cx="12" cy="17" r="5"/>',
+  monitor: '<rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/>',
+  navigation: '<polygon points="3 11 22 2 13 21 11 13 3 11"/>',
+  package: '<line x1="16.5" y1="9.4" x2="7.5" y2="4.21"/><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/>',
+  paperclip: '<path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/>',
+  percent: '<line x1="19" y1="5" x2="5" y2="19"/><circle cx="6.5" cy="6.5" r="2.5"/><circle cx="17.5" cy="17.5" r="2.5"/>',
+  pieChart: '<path d="M21.21 15.89A10 10 0 1 1 8 2.83"/><path d="M22 12A10 10 0 0 0 12 2v10z"/>',
+  plane: '<path d="M17.8 19.2 16 11l3.5-3.5C21 6 21.5 4 21 3c-1-.5-3 0-4.5 1.5L13 8 4.8 6.2c-.5-.1-.9.1-1.1.5l-.3.5c-.2.5-.1 1 .3 1.3L9 12l-2 3H4l-1 1 3 2 2 3 1-1v-3l3-2 3.5 5.3c.3.4.8.5 1.3.3l.5-.2c.4-.3.6-.7.5-1.2z"/>',
+  printer: '<polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/>',
+  radio: '<circle cx="12" cy="12" r="2"/><path d="M16.24 7.76a6 6 0 0 1 0 8.49m-8.48-.01a6 6 0 0 1 0-8.49m11.31-2.82a10 10 0 0 1 0 14.14m-14.14 0a10 10 0 0 1 0-14.14"/>',
+  rss: '<path d="M4 11a9 9 0 0 1 9 9"/><path d="M4 4a16 16 0 0 1 16 16"/><circle cx="5" cy="19" r="1"/>',
+  scissors: '<circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" y1="4" x2="8.12" y2="15.88"/><line x1="14.47" y1="14.48" x2="20" y2="20"/><line x1="8.12" y1="8.12" x2="12" y2="12"/>',
+  send: '<line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/>',
+  server: '<rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/>',
+  shoppingBag: '<path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z"/><line x1="3" y1="6" x2="21" y2="6"/><path d="M16 10a4 4 0 0 1-8 0"/>',
+};
+
+function SectionIconGlyph({ name }: { name: string }) {
+  const body = SECTION_ICON_PATHS[name] ?? SECTION_ICON_PATHS.star!;
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.8}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className="h-4 w-4"
+      aria-hidden="true"
+      dangerouslySetInnerHTML={{ __html: body }}
+    />
+  );
+}
+
+function SectionIconPicker({ value, onChange }: { value: string; onChange: (icon: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener('mousedown', onDown);
+    return () => document.removeEventListener('mousedown', onDown);
+  }, [open]);
+
+  return (
+    <div ref={ref} className="relative">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-label="Choose card icon"
+        title="Choose icon"
+        className="flex h-9 w-11 items-center justify-center rounded-lg border border-neutral-200 bg-white text-neutral-700 hover:bg-neutral-50 dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-200 dark:hover:bg-neutral-800"
+      >
+        <SectionIconGlyph name={value} />
+      </button>
+      {open && (
+        <div className="absolute right-0 top-10 z-30 grid max-h-60 w-[256px] grid-cols-7 gap-1 overflow-y-auto rounded-xl border border-neutral-200 bg-white p-2 shadow-xl dark:border-neutral-700 dark:bg-[#1a1a1a]">
+          {SECTION_ICONS.map((ic) => (
+            <button
+              key={ic}
+              type="button"
+              title={ic}
+              aria-label={ic}
+              onClick={() => {
+                onChange(ic);
+                setOpen(false);
+              }}
+              className={`flex h-8 w-8 items-center justify-center rounded-lg transition ${
+                value === ic
+                  ? 'bg-[#D8EC36] text-[#171717]'
+                  : 'text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800'
+              }`}
+            >
+              <SectionIconGlyph name={ic} />
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+interface ChatTurn {
+  role: 'user' | 'assistant';
+  text: string;
+}
+
+const QUICK_REFINEMENTS = [
+  'Make the headline shorter',
+  'Add contact details in get in touch',
+];
+
+const CATEGORY_PROMPT_EXAMPLES: Record<string, string[]> = {
+  business: [
+    'A modern consulting studio helping small businesses grow, using teal and charcoal.',
+    'A local artisan bakery with warm tones and a clean welcome section.',
+  ],
+  blog: [
+    'A personal technology and design journal with a calm minimal feel.',
+    'A travel and food stories blog with bold headlines and warm orange accents.',
+  ],
+  portfolio: [
+    'A freelance product designer showcase highlighting selected projects and contact info.',
+    'A photography portfolio with clean dark charcoal styling.',
+  ],
+  coming_soon: [
+    'A sleek coming soon page for a new SaaS launch with an email contact button.',
+    'A minimalist brand launch teaser in black and teal.',
+  ],
+};
+
+const chatStorageKey = (domainId: string) => `zoiko.builder.chat.${domainId}`;
+
+function loadStoredChat(domainId: string): ChatTurn[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(chatStorageKey(domainId));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (t): t is ChatTurn =>
+        Boolean(t) && (t.role === 'user' || t.role === 'assistant') && typeof t.text === 'string',
+    );
+  } catch {
+    return [];
+  }
+}
+
+async function extractDocxText(buffer: ArrayBuffer): Promise<string> {
+  const bytes = new Uint8Array(buffer);
+  const view = new DataView(buffer);
+  // Locate End of Central Directory (PK\x05\x06)
+  let eocd = -1;
+  for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 65558); i--) {
+    if (view.getUint32(i, true) === 0x06054b50) {
+      eocd = i;
+      break;
+    }
+  }
+  if (eocd < 0) return '';
+  let offset = view.getUint32(eocd + 16, true);
+  const total = view.getUint16(eocd + 10, true);
+  const dec = new TextDecoder();
+  for (let n = 0; n < total && offset + 46 <= bytes.length; n++) {
+    if (view.getUint32(offset, true) !== 0x02014b50) break;
+    const method = view.getUint16(offset + 10, true);
+    const compSize = view.getUint32(offset + 20, true);
+    const nameLen = view.getUint16(offset + 28, true);
+    const extraLen = view.getUint16(offset + 30, true);
+    const commentLen = view.getUint16(offset + 32, true);
+    const localOff = view.getUint32(offset + 42, true);
+    const name = dec.decode(bytes.subarray(offset + 46, offset + 46 + nameLen));
+    offset += 46 + nameLen + extraLen + commentLen;
+    if (name !== 'word/document.xml') continue;
+    const lNameLen = view.getUint16(localOff + 26, true);
+    const lExtraLen = view.getUint16(localOff + 28, true);
+    const dataStart = localOff + 30 + lNameLen + lExtraLen;
+    const slice = bytes.subarray(dataStart, dataStart + compSize);
+    let xml = '';
+    if (method === 0) {
+      xml = dec.decode(slice);
+    } else if (method === 8 && typeof DecompressionStream !== 'undefined') {
+      const ds = new DecompressionStream('deflate-raw');
+      const stream = new Blob([slice]).stream().pipeThrough(ds);
+      xml = await new Response(stream).text();
+    }
+    return xml
+      .replace(/<\/w:p>/g, '\n')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/&amp;/g, '&')
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;|&apos;/g, "'")
+      .replace(/[ \t]+/g, ' ')
+      .replace(/\n\s*\n+/g, '\n')
+      .trim();
+  }
+  return '';
+}
+
+async function extractDocumentText(file: File): Promise<string> {
+  const lower = file.name.toLowerCase();
+  if (lower.endsWith('.txt') || lower.endsWith('.md') || lower.endsWith('.csv') || lower.endsWith('.json')) {
+    return (await file.text()).replace(/\s+/g, ' ').trim();
+  }
+  if (lower.endsWith('.docx')) {
+    const text = await extractDocxText(await file.arrayBuffer());
+    if (!text) throw new Error('Could not read text from this Word document. Try saving as .txt or pasting the text.');
+    return text;
+  }
+  if (lower.endsWith('.pdf')) {
+    const raw = new TextDecoder('latin1').decode(await file.arrayBuffer());
+    const parts: string[] = [];
+    const regex = /\(([^()\\]{3,}(?:\\.[^()\\]*)*)\)\s*Tj/g;
+    let m: RegExpExecArray | null;
+    while ((m = regex.exec(raw)) !== null) {
+      const cleaned = m[1]!.replace(/\\([()\\])/g, '$1').replace(/[^\x20-\x7E]/g, ' ').trim();
+      if (cleaned) parts.push(cleaned);
+    }
+    const text = parts.join(' ').replace(/\s+/g, ' ').trim();
+    if (!text) throw new Error('Could not extract text from this PDF (it may be compressed or scanned). Try a .docx/.txt file or paste your text.');
+    return text;
+  }
+  throw new Error('Supported files: PNG, JPEG, WebP images, or .txt, .md, .docx, .pdf documents.');
+}
+
+async function compressImageToDataUrl(file: File): Promise<string> {
+  if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
+    throw new Error('Please upload a PNG, JPEG, or WebP image.');
+  }
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Could not read the selected image.'));
+      el.src = objectUrl;
+    });
+    const maxDim = 960;
+    const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+    const width = Math.max(1, Math.round(img.width * scale));
+    const height = Math.max(1, Math.round(img.height * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Browser canvas is unavailable.');
+    ctx.drawImage(img, 0, 0, width, height);
+    for (const quality of [0.82, 0.68, 0.52, 0.38]) {
+      const url = canvas.toDataURL('image/jpeg', quality);
+      if (url.length <= 155_000) return url;
+    }
+    throw new Error('Image is too large even after compression. Please pick a smaller image.');
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?: string }) {
+  const { notify } = usePortal();
+
+  const [domains, setDomains] = useState<ManagedDomainDto[]>([]);
+  const [selectedDomainId, setSelectedDomainId] = useState<string>(initialDomainId ?? '');
+  const [loadingDomains, setLoadingDomains] = useState(true);
+  const [loadingPage, setLoadingPage] = useState(false);
+
+  const [page, setPage] = useState<StarterPageDto | null>(null);
+  const [draft, setDraft] = useState<StarterPageContent | null>(null);
+  const [previewHtml, setPreviewHtml] = useState<string | null>(null);
+  const [publishedHtml, setPublishedHtml] = useState<string | null>(null);
+  const [previewMode, setPreviewMode] = useState<'draft' | 'published'>('draft');
+  const [fullPreviewOpen, setFullPreviewOpen] = useState(false);
+  const [connection, setConnection] = useState<SiteConnectionDto | null>(null);
+  const [expiryNotice, setExpiryNotice] = useState<string>('');
+  const [categories, setCategories] = useState<StarterPageCategoryInfo[]>([]);
+
+  // Onboarding steps when no page exists yet (or when user clicks Guided Setup): 'category' -> 'prompt'
+  const [onboardingStep, setOnboardingStep] = useState<'category' | 'prompt'>('category');
+  const [forceOnboarding, setForceOnboarding] = useState(false);
+  const [showColorMenu, setShowColorMenu] = useState(false);
+  const colorMenuRef = useRef<HTMLDivElement | null>(null);
+  const onboardingFileRef = useRef<HTMLInputElement | null>(null);
+  const editorFileRef = useRef<HTMLInputElement | null>(null);
+  const chatEndRef = useRef<HTMLDivElement | null>(null);
+
+  const [leftTab, setLeftTab] = useState<'chat' | 'edit'>('chat');
+  const [selectedTarget, setSelectedTarget] = useState<BuilderEditTarget | null>(null);
+  const [measuredSize, setMeasuredSize] = useState<{ width: number; height: number } | null>(null);
+  const [fontSizeInput, setFontSizeInput] = useState('');
+  const [imgWidthInput, setImgWidthInput] = useState('');
+  const [imgHeightInput, setImgHeightInput] = useState('');
+  const [boxWidthInput, setBoxWidthInput] = useState('');
+  const [boxHeightInput, setBoxHeightInput] = useState('');
+  const [radiusInput, setRadiusInput] = useState('');
+  const [cropModalOpen, setCropModalOpen] = useState(false);
+  const [cropBox, setCropBox] = useState({ xPct: 10, yPct: 10, wPct: 80, hPct: 80 });
+  const [colorInput, setColorInput] = useState('');
+  const [bgColorInput, setBgColorInput] = useState('');
+  const [device, setDevice] = useState<'desktop' | 'mobile'>('desktop');
+
+  // Guided onboarding inputs
+  const [category, setCategory] = useState<StarterPageCategory>('business');
+  const [siteTitle, setSiteTitle] = useState('');
+  const [description, setDescription] = useState('');
+  const [colorPreference, setColorPreference] = useState('#0a7c78');
+  const [pendingMediaDataUrl, setPendingMediaDataUrl] = useState<string | null>(null);
+  const [attachedDocName, setAttachedDocName] = useState<string | null>(null);
+  const [attachedDocText, setAttachedDocText] = useState<string | null>(null);
+  const [dragSectionIdx, setDragSectionIdx] = useState<number | null>(null);
+  const [dragOverSectionIdx, setDragOverSectionIdx] = useState<number | null>(null);
+  const [dragBlockPreset, setDragBlockPreset] = useState<{
+    kind: StarterWidgetKind;
+    title: string;
+    body: string;
+    icon: string;
+  } | null>(null);
+  const [promptDropActive, setPromptDropActive] = useState(false);
+
+  // Conversational refinement state
+  const [instruction, setInstruction] = useState('');
+  const [chatHistory, setChatHistory] = useState<ChatTurn[]>([]);
+
+  // Busy & confirmation states
+  const [generating, setGenerating] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [publishing, setPublishing] = useState(false);
+  const [confirmPublish, setConfirmPublish] = useState(false);
+  const [replaceConflictPrompt, setReplaceConflictPrompt] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const selectedDomain = useMemo(
+    () => domains.find((d) => d.domainId === selectedDomainId) ?? null,
+    [domains, selectedDomainId],
+  );
+
+  const activeCategoryInfo = useMemo(
+    () => categories.find((c) => c.id === category) ?? categories[0] ?? null,
+    [categories, category],
+  );
+
+  useEffect(() => {
+    let active = true;
+    setLoadingDomains(true);
+    listManagedDomains()
+      .then((rows) => {
+        if (!active) return;
+        setDomains(rows);
+        if (initialDomainId && rows.some((r) => r.domainId === initialDomainId)) {
+          setSelectedDomainId(initialDomainId);
+        } else if (rows[0]) {
+          const activeRow = rows.find((r) => r.lifecycleState === 'ACTIVE') ?? rows[0];
+          setSelectedDomainId(activeRow.domainId);
+        }
+      })
+      .catch((err) => {
+        if (active) setError(err instanceof Error ? err.message : 'Unable to load your domains');
+      })
+      .finally(() => {
+        if (active) setLoadingDomains(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [initialDomainId]);
+
+  const loadDomainPage = useCallback(async (domainId: string, domainName?: string) => {
+    if (!domainId) return;
+    setLoadingPage(true);
+    setError(null);
+    setConfirmPublish(false);
+    setReplaceConflictPrompt(null);
+    try {
+      const data = await getStarterPage(domainId);
+      setPage(data.page);
+      setDraft(data.page?.draft ?? null);
+      setPreviewHtml(data.previewHtml);
+      setPublishedHtml(data.publishedHtml ?? null);
+      setPreviewMode('draft');
+      setConnection(data.connection);
+      setExpiryNotice(data.expiryNotice);
+      setCategories(data.categories);
+      setChatHistory(data.page ? loadStoredChat(domainId) : []);
+      if (data.page) {
+        setCategory(data.page.draft.category);
+        setSiteTitle(data.page.draft.siteTitle);
+        setDescription(data.page.draft.description);
+        setColorPreference(data.page.draft.accentColor);
+        setPendingMediaDataUrl(data.page.draft.mediaDataUrl ?? null);
+      } else {
+        const cleanName = (domainName ?? '').split('.')[0] ?? '';
+        const pretty = cleanName ? cleanName.charAt(0).toUpperCase() + cleanName.slice(1) : '';
+        setSiteTitle(pretty);
+        setDescription('');
+        setColorPreference('#0a7c78');
+        setPendingMediaDataUrl(null);
+        setCategory(data.categories[0]?.id ?? 'business');
+        setOnboardingStep('category');
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load website builder');
+    } finally {
+      setLoadingPage(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!showColorMenu) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (colorMenuRef.current && !colorMenuRef.current.contains(e.target as Node)) {
+        setShowColorMenu(false);
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    return () => document.removeEventListener('mousedown', onPointerDown);
+  }, [showColorMenu]);
+
+  useEffect(() => {
+    chatEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  }, [chatHistory]);
+
+  useEffect(() => {
+    if (!selectedDomainId || typeof window === 'undefined') return;
+    try {
+      if (chatHistory.length > 0) {
+        window.localStorage.setItem(chatStorageKey(selectedDomainId), JSON.stringify(chatHistory.slice(-40)));
+      }
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [selectedDomainId, chatHistory]);
+
+  useEffect(() => {
+    if (selectedDomainId) {
+      loadDomainPage(selectedDomainId, selectedDomain?.nameULabel);
+    }
+  }, [selectedDomainId, selectedDomain?.nameULabel, loadDomainPage]);
+
+  async function handleGenerate(customInstruction?: string) {
+    if (!selectedDomainId) return;
+    const trimmedTitle = (siteTitle || selectedDomain?.nameULabel || 'My Website').trim();
+    const nextInstruction = (customInstruction ?? instruction).trim();
+
+    setGenerating(true);
+    setError(null);
+
+    if (nextInstruction) {
+      setChatHistory((prev) => [...prev, { role: 'user', text: nextInstruction }]);
+      if (!customInstruction) setInstruction('');
+    }
+
+    const combinedDescription = attachedDocText
+      ? `${description.trim() ? `${description.trim()} — ` : ''}${attachedDocText}`.slice(0, 600)
+      : description.trim();
+
+    try {
+      const res = await generateStarterPage(selectedDomainId, {
+        category,
+        siteTitle: trimmedTitle,
+        description: combinedDescription,
+        colorPreference: colorPreference.trim(),
+        instruction: nextInstruction,
+      });
+      let activePage = res.page;
+      let activeHtml = res.previewHtml;
+      if (pendingMediaDataUrl && !activePage.draft.mediaDataUrl) {
+        const savedWithMedia = await saveStarterPageDraft(selectedDomainId, {
+          ...activePage.draft,
+          mediaDataUrl: pendingMediaDataUrl,
+        });
+        activePage = savedWithMedia.page;
+        activeHtml = savedWithMedia.previewHtml;
+      }
+      setPage(activePage);
+      setDraft(activePage.draft);
+      setPreviewHtml(activeHtml);
+      setPublishedHtml(res.publishedHtml ?? null);
+      setPreviewMode('draft');
+      setForceOnboarding(false);
+      setSiteTitle(activePage.draft.siteTitle);
+      setDescription(activePage.draft.description);
+      setColorPreference(activePage.draft.accentColor);
+      setPendingMediaDataUrl(activePage.draft.mediaDataUrl ?? null);
+
+      const replyText =
+        res.message ??
+        (nextInstruction
+          ? 'Updated your draft preview on the right. Let me know if you want any other tweaks, or click Publish Live when ready.'
+          : 'Your starter homepage draft is ready! Ask me for any changes on the left or switch to Edit Fields to fine-tune.');
+      setChatHistory((prev) => [...prev, { role: 'assistant', text: replyText }]);
+      if (res.source === 'unchanged') {
+        notify({ type: 'info', message: replyText });
+      } else {
+        notify({ type: 'success', message: nextInstruction ? 'Draft updated' : 'Starter homepage generated' });
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not generate starter page';
+      setError(msg);
+      if (nextInstruction) {
+        setChatHistory((prev) => [...prev, { role: 'assistant', text: msg }]);
+      }
+      notify({ type: 'error', message: msg });
+    } finally {
+      setGenerating(false);
+    }
+  }
+
+  async function handleSaveDraft() {
+    if (!selectedDomainId || !draft) return;
+    setSaving(true);
+    setError(null);
+    try {
+      const res = await saveStarterPageDraft(selectedDomainId, draft);
+      setPage(res.page);
+      setDraft(res.page.draft);
+      setPreviewHtml(res.previewHtml);
+      setPublishedHtml(res.publishedHtml ?? null);
+      notify({ type: 'success', message: 'Draft saved' });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to save draft';
+      setError(msg);
+      notify({ type: 'error', message: msg });
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handlePublish(replaceExisting = false) {
+    if (!selectedDomainId) return;
+    setPublishing(true);
+    setError(null);
+    try {
+      if (draft) {
+        await saveStarterPageDraft(selectedDomainId, draft);
+      }
+      const res = await publishStarterPage(selectedDomainId, replaceExisting);
+      setPage(res.page);
+      setDraft(res.page.draft);
+      setPreviewHtml(res.previewHtml);
+      setPublishedHtml(res.publishedHtml ?? null);
+      setConnection(res.connection);
+      setConfirmPublish(false);
+      setReplaceConflictPrompt(null);
+      notify({ type: 'success', message: 'Website published live!' });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to publish website';
+      if (msg.toLowerCase().includes('already') || msg.toLowerCase().includes('replace') || msg.toLowerCase().includes('record')) {
+        setReplaceConflictPrompt(msg);
+      } else {
+        setError(msg);
+        notify({ type: 'error', message: msg });
+      }
+    } finally {
+      setPublishing(false);
+    }
+  }
+
+  async function handleUnpublish() {
+    if (!selectedDomainId) return;
+    setPublishing(true);
+    setError(null);
+    try {
+      const res = await unpublishStarterPage(selectedDomainId);
+      setPage(res.page);
+      if (res.page) setDraft(res.page.draft);
+      setPreviewHtml(res.previewHtml);
+      setPublishedHtml(res.publishedHtml ?? null);
+      setPreviewMode('draft');
+      notify({ type: 'info', message: 'Website taken offline (draft kept)' });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to unpublish website';
+      setError(msg);
+      notify({ type: 'error', message: msg });
+    } finally {
+      setPublishing(false);
+    }
+  }
+
+  async function handleDiscard() {
+    if (!selectedDomainId) return;
+    setSaving(true);
+    setError(null);
+    try {
+      const res = await discardStarterPageChanges(selectedDomainId);
+      setPage(res.page);
+      setDraft(res.page.draft);
+      setPreviewHtml(res.previewHtml);
+      setPublishedHtml(res.publishedHtml ?? null);
+      setPreviewMode('draft');
+      notify({ type: 'info', message: 'Reverted to live version' });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to discard changes';
+      setError(msg);
+      notify({ type: 'error', message: msg });
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleFileSelected(file: File, target: 'onboarding' | 'editor') {
+    setError(null);
+    const isImage = ['image/png', 'image/jpeg', 'image/webp'].includes(file.type);
+    try {
+      if (!isImage && target === 'onboarding') {
+        const extracted = await extractDocumentText(file);
+        const snippet = extracted.slice(0, 600);
+        setAttachedDocText(snippet);
+        setAttachedDocName(file.name);
+        if (!description.trim()) setDescription(snippet);
+        notify({ type: 'success', message: `Loaded text from ${file.name}` });
+        return;
+      }
+      const dataUrl = await compressImageToDataUrl(file);
+      if (target === 'onboarding') {
+        setPendingMediaDataUrl(dataUrl);
+        notify({ type: 'success', message: 'Image attached to your starter build' });
+      } else if (draft) {
+        const nextDraft = { ...draft, mediaDataUrl: dataUrl };
+        setDraft(nextDraft);
+        setPendingMediaDataUrl(dataUrl);
+        if (selectedDomainId) {
+          const saved = await saveStarterPageDraft(selectedDomainId, nextDraft);
+          setPage(saved.page);
+          setDraft(saved.page.draft);
+          setPreviewHtml(saved.previewHtml);
+        }
+        notify({ type: 'success', message: 'Image added to your draft' });
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to process file';
+      setError(msg);
+      notify({ type: 'error', message: msg });
+    }
+  }
+
+  async function handleMediaUpload(e: React.ChangeEvent<HTMLInputElement>, target: 'onboarding' | 'editor') {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    await handleFileSelected(file, target);
+  }
+
+  async function handleDelete() {
+    if (!selectedDomainId) return;
+    setSaving(true);
+    setError(null);
+    try {
+      await deleteStarterPage(selectedDomainId);
+      setPage(null);
+      setDraft(null);
+      setPreviewHtml(null);
+      setPublishedHtml(null);
+      setPreviewMode('draft');
+      setChatHistory([]);
+      if (typeof window !== 'undefined') {
+        try {
+          window.localStorage.removeItem(chatStorageKey(selectedDomainId));
+        } catch {
+          // Ignore storage errors
+        }
+      }
+      setOnboardingStep('category');
+      notify({ type: 'info', message: 'Starter website deleted' });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to delete website';
+      setError(msg);
+      notify({ type: 'error', message: msg });
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const selectedStyleKey =
+    selectedTarget?.kind === 'card'
+      ? `card-${selectedTarget.index}`
+      : selectedTarget?.kind ?? null;
+  const activeElementStyle: StarterBlockStyle =
+    (selectedStyleKey && draft?.styles?.[selectedStyleKey]) || {};
+
+  useEffect(() => {
+    setFontSizeInput(activeElementStyle.fontSizePx ? String(activeElementStyle.fontSizePx) : '');
+    setImgWidthInput(
+      activeElementStyle.imageWidthPx
+        ? String(activeElementStyle.imageWidthPx)
+        : selectedTarget?.kind === 'media' && measuredSize
+          ? String(measuredSize.width)
+          : '',
+    );
+    setImgHeightInput(
+      activeElementStyle.imageHeightPx
+        ? String(activeElementStyle.imageHeightPx)
+        : selectedTarget?.kind === 'media' && measuredSize
+          ? String(measuredSize.height)
+          : '',
+    );
+    setBoxWidthInput(
+      activeElementStyle.boxWidthPx
+        ? String(activeElementStyle.boxWidthPx)
+        : selectedTarget?.kind === 'card' && measuredSize
+          ? String(measuredSize.width)
+          : '',
+    );
+    setBoxHeightInput(
+      activeElementStyle.boxHeightPx
+        ? String(activeElementStyle.boxHeightPx)
+        : selectedTarget?.kind === 'card' && measuredSize
+          ? String(measuredSize.height)
+          : '',
+    );
+    setRadiusInput(typeof activeElementStyle.borderRadiusPx === 'number' ? String(activeElementStyle.borderRadiusPx) : '');
+    setColorInput(activeElementStyle.color ?? '');
+    setBgColorInput(activeElementStyle.bgColor ?? '');
+  }, [
+    selectedStyleKey,
+    selectedTarget?.kind,
+    measuredSize,
+    activeElementStyle.fontSizePx,
+    activeElementStyle.imageWidthPx,
+    activeElementStyle.imageHeightPx,
+    activeElementStyle.boxWidthPx,
+    activeElementStyle.boxHeightPx,
+    activeElementStyle.borderRadiusPx,
+    activeElementStyle.color,
+    activeElementStyle.bgColor,
+  ]);
+
+  function updateElementStyle(patch: Partial<StarterBlockStyle>) {
+    if (!draft || !selectedStyleKey) return;
+    const prev = draft.styles?.[selectedStyleKey] ?? {};
+    const nextStyle: StarterBlockStyle = { ...prev, ...patch };
+    setDraft({
+      ...draft,
+      styles: {
+        ...(draft.styles ?? {}),
+        [selectedStyleKey]: nextStyle,
+      },
+    });
+  }
+
+  function resetElementStyle() {
+    if (!draft || !selectedStyleKey || !draft.styles) return;
+    const next = { ...draft.styles };
+    delete next[selectedStyleKey];
+    setDraft({ ...draft, styles: next });
+  }
+
+  if (loadingDomains) {
+    return (
+      <div className="flex min-h-[420px] items-center justify-center">
+        <Loader label="Loading Website Builder..." />
+      </div>
+    );
+  }
+
+  if (domains.length === 0) {
+    if (error) {
+      return (
+        <div className="mx-auto max-w-2xl rounded-xl border border-red-200 bg-white p-8 text-center dark:border-red-900/60 dark:bg-[#141414]">
+          <p className="text-sm font-medium text-red-700 dark:text-red-300">{error}</p>
+          <div className="mt-4 flex justify-center">
+            <Button type="button" onClick={() => window.location.reload()}>
+              Retry
+            </Button>
+          </div>
+        </div>
+      );
+    }
+    return (
+      <div className="mx-auto max-w-2xl rounded-xl border border-neutral-200 bg-white p-8 text-center dark:border-neutral-800 dark:bg-[#141414]">
+        <Globe className="mx-auto mb-3 h-10 w-10 text-[#0a7c78]" />
+        <h1 className="text-xl font-semibold text-neutral-900 dark:text-neutral-100">No domains in your account yet</h1>
+        <p className="mt-2 text-sm text-neutral-600 dark:text-neutral-400">
+          Register a domain first and you can build and publish a free starter homepage for it right here.
+        </p>
+        <div className="mt-5 flex justify-center">
+          <Link href="/domains/search">
+            <Button>Find a Domain</Button>
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
+  const showOnboardingHero = !loadingPage && (!draft || forceOnboarding);
+
+  return (
+    <div className="space-y-5">
+      {/* Top Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <PageBackButton
+            show={Boolean((draft && !forceOnboarding) || (showOnboardingHero && onboardingStep === 'prompt'))}
+            onBack={() => {
+              if (draft && !forceOnboarding) {
+                setOnboardingStep('prompt');
+                setForceOnboarding(true);
+              } else if (showOnboardingHero && onboardingStep === 'prompt') {
+                setOnboardingStep('category');
+              }
+            }}
+          />
+          <div>
+            <div className="flex items-center gap-2">
+              <h1 className="text-xl font-semibold text-neutral-900 dark:text-neutral-100">Website Builder</h1>
+              {page?.suspended ? (
+                <span className="rounded-full bg-red-100 px-2.5 py-0.5 text-xs font-medium text-red-700 dark:bg-red-950/60 dark:text-red-300">
+                  Suspended
+                </span>
+              ) : page?.status === 'PUBLISHED' ? (
+                <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-medium text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
+                  Published Live
+                </span>
+              ) : page ? (
+                <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-medium text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+                  Draft
+                </span>
+              ) : (
+                <span className="rounded-full bg-neutral-100 px-2.5 py-0.5 text-xs font-medium text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300">
+                  Not Started
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-neutral-500 dark:text-neutral-400">
+              Build and publish a fast, single-page starter homepage included free with your Zoiko domain.
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          {forceOnboarding && draft && (
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => setForceOnboarding(false)}
+            >
+              Back to Editor
+            </Button>
+          )}
+          <div className="min-w-[220px]">
+            <Select
+              value={selectedDomainId}
+              onChange={(e) => setSelectedDomainId(e.target.value)}
+              aria-label="Select domain"
+            >
+              {domains.map((d) => (
+                <option key={d.domainId} value={d.domainId}>
+                  {d.nameULabel} ({d.lifecycleState})
+                </option>
+              ))}
+            </Select>
+          </div>
+          {page?.status === 'PUBLISHED' && selectedDomain && (
+            <a
+              href={`https://${selectedDomain.nameULabel}`}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-neutral-200 px-3 py-2 text-xs font-medium text-neutral-700 hover:bg-neutral-50 dark:border-neutral-700 dark:text-neutral-200 dark:hover:bg-neutral-800"
+            >
+              Visit Live Site <ExternalLink className="h-3.5 w-3.5" />
+            </a>
+          )}
+        </div>
+      </div>
+
+      {error && (
+        <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
+          {error}
+        </div>
+      )}
+
+      {page?.suspended && (
+        <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
+          This starter website has been suspended. Please contact Zoiko Domains support for assistance.
+        </div>
+      )}
+
+      {connection && page?.status === 'PUBLISHED' && (
+        <div className="rounded-xl border border-neutral-200 bg-white px-4 py-3 text-xs dark:border-neutral-800 dark:bg-[#141414]">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 font-medium text-neutral-800 dark:text-neutral-200">
+              <CheckCircle2 className={`h-4 w-4 ${connection.state === 'CONNECTED' ? 'text-emerald-600' : 'text-amber-500'}`} />
+              <span>{connection.message}</span>
+            </div>
+            {connection.state === 'WAITING_FOR_DNS' && !connection.managedDns && connection.recordsToAdd.length > 0 && (
+              <span className="text-neutral-500 dark:text-neutral-400">
+                Add A records at your DNS provider: {connection.recordsToAdd.map((r) => `${r.name} -> ${r.value}`).join(', ')}
+              </span>
+            )}
+          </div>
+        </div>
+      )}
+
+      {loadingPage ? (
+        <div className="flex min-h-[420px] items-center justify-center">
+          <Loader label="Loading domain website..." />
+        </div>
+      ) : showOnboardingHero ? (
+        /* Centered Lovable-style Onboarding Hero */
+        <div
+          className="relative overflow-visible rounded-2xl border border-[#e5e5e5] bg-white px-6 py-8 dark:border-neutral-800 dark:bg-[#141414] sm:px-10 sm:py-10"
+          style={{
+            backgroundImage:
+              'radial-gradient(120% 90% at 50% 100%, rgba(10,124,120,0.22) 0%, rgba(216,236,54,0.14) 38%, rgba(255,255,255,0) 72%)',
+          }}
+        >
+          {onboardingStep === 'category' ? (
+            /* Step 1: Ask Category First */
+            <div className="mx-auto max-w-2xl text-center">
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-neutral-200 bg-white/80 px-3 py-1 text-xs font-medium text-neutral-700 backdrop-blur dark:border-neutral-700 dark:bg-neutral-900/80 dark:text-neutral-200">
+                Step 1 of 2 · {selectedDomain?.nameULabel}
+              </span>
+              <h2 className="mt-4 text-3xl font-bold tracking-tight text-neutral-900 dark:text-white sm:text-4xl">
+                What kind of site are you building?
+              </h2>
+              <p className="mt-2.5 text-sm text-neutral-600 dark:text-neutral-400 sm:text-base">
+                Choose a category first so we can tailor your starter homepage layout.
+              </p>
+
+              <div className="mt-8 grid grid-cols-1 gap-3 text-left sm:grid-cols-2">
+                {categories.map((cat) => {
+                  const active = category === cat.id;
+                  return (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      onClick={() => {
+                        setCategory(cat.id);
+                        setOnboardingStep('prompt');
+                      }}
+                      className={`group rounded-2xl border bg-white/90 p-4 shadow-sm transition hover:-translate-y-0.5 hover:border-[#D8EC36] hover:bg-[#D8EC36]/15 hover:shadow-md dark:bg-[#161616]/90 dark:hover:border-[#D8EC36] dark:hover:bg-[#D8EC36]/10 ${
+                        active
+                          ? 'border-[#D8EC36] ring-2 ring-[#D8EC36]/40 dark:border-[#D8EC36] dark:ring-[#D8EC36]/25'
+                          : 'border-neutral-200 dark:border-neutral-800'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="text-sm font-semibold text-neutral-900 dark:text-neutral-100">{cat.label}</span>
+                        <span className="rounded-full bg-[#D8EC36] px-2 py-0.5 text-[11px] font-semibold text-[#171717] opacity-0 transition group-hover:opacity-100">
+                          Select →
+                        </span>
+                      </div>
+                      <p className="mt-1 text-xs text-neutral-500 dark:text-neutral-400">{cat.description}</p>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ) : (
+            /* Step 2: Lovable-Style Centered Prompt Card */
+            <div className="mx-auto max-w-2xl text-center">
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-neutral-200 bg-white/80 px-3 py-1 text-xs font-medium text-neutral-700 backdrop-blur dark:border-neutral-700 dark:bg-neutral-900/80 dark:text-neutral-200">
+                Step 2 of 2 · {activeCategoryInfo?.label ?? 'Category'}
+              </span>
+              <h2 className="mt-3 text-2xl font-bold tracking-tight text-neutral-900 dark:text-white sm:text-4xl">
+                  Build something for {selectedDomain?.nameULabel}
+                </h2>
+                <p className="mt-2 text-sm text-neutral-600 dark:text-neutral-400">
+                  Describe your {activeCategoryInfo?.label.toLowerCase() ?? 'starter'} website, pick your colors, and launch in seconds.
+                </p>
+
+                {/* Centered Lovable-style Prompt Box */}
+                <div
+                  onDragOver={(e) => {
+                    if (e.dataTransfer.types.includes('Files')) {
+                      e.preventDefault();
+                      setPromptDropActive(true);
+                    }
+                  }}
+                  onDragLeave={() => setPromptDropActive(false)}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setPromptDropActive(false);
+                    const file = e.dataTransfer.files?.[0];
+                    if (file) void handleFileSelected(file, 'onboarding');
+                  }}
+                  className={`mt-5 rounded-3xl border bg-white p-4 text-left shadow-xl shadow-black/5 transition dark:bg-[#161616] ${
+                    promptDropActive
+                      ? 'border-[#D8EC36] ring-2 ring-[#D8EC36]/50'
+                      : 'border-neutral-200 dark:border-neutral-800'
+                  }`}
+                >
+                  <div className="mb-2 flex flex-wrap items-center gap-2 border-b border-neutral-100 pb-2 dark:border-neutral-800">
+                    <span className="text-xs font-medium text-neutral-500 dark:text-neutral-400">Site name:</span>
+                    <input
+                      value={siteTitle}
+                      onChange={(e) => setSiteTitle(e.target.value)}
+                      placeholder="e.g. Fresh Bakes Studio"
+                      maxLength={80}
+                      className="flex-1 bg-transparent text-sm font-medium text-neutral-900 placeholder:text-neutral-400 focus:outline-none dark:text-white"
+                    />
+                  </div>
+
+                  <textarea
+                    value={description}
+                    onChange={(e) => setDescription(e.target.value)}
+                    rows={2}
+                    maxLength={600}
+                    placeholder={`Ask Zoiko Builder to create a ${activeCategoryInfo?.label.toLowerCase() ?? 'starter'} homepage for...`}
+                    className="w-full resize-none bg-transparent text-sm text-neutral-900 placeholder:text-neutral-400 focus:outline-none dark:text-neutral-100 sm:text-base"
+                  />
+
+                {/* Bottom Controls Inside Prompt Box */}
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <div ref={colorMenuRef} className="relative flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowColorMenu((v) => !v)}
+                      title="Choose accent color"
+                      className="inline-flex items-center gap-1.5 rounded-full border border-neutral-200 px-3 py-1.5 text-xs font-medium text-neutral-700 hover:bg-neutral-50 dark:border-neutral-700 dark:text-neutral-200 dark:hover:bg-neutral-800"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      <span
+                        className="h-3 w-3 rounded-full"
+                        style={{ backgroundColor: /^#[0-9a-fA-F]{6}$/.test(colorPreference) ? colorPreference : '#0a7c78' }}
+                      />
+                      <span>Colors</span>
+                    </button>
+
+                    <input
+                      ref={onboardingFileRef}
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp,.txt,.md,.csv,.json,.docx,.pdf"
+                      className="hidden"
+                      onChange={(e) => handleMediaUpload(e, 'onboarding')}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => onboardingFileRef.current?.click()}
+                      title="Upload image or document (.docx, .pdf, .txt, .md)"
+                      className="inline-flex items-center gap-1.5 rounded-full border border-neutral-200 px-3 py-1.5 text-xs font-medium text-neutral-700 hover:bg-neutral-50 dark:border-neutral-700 dark:text-neutral-200 dark:hover:bg-neutral-800"
+                    >
+                      <ImagePlus className="h-3.5 w-3.5" />
+                      <span>{pendingMediaDataUrl ? 'Change Media' : 'Media / Docs'}</span>
+                    </button>
+                    {attachedDocName && (
+                      <span className="inline-flex items-center gap-1.5 rounded-full border border-neutral-200 bg-neutral-50 px-2.5 py-1 text-[11px] text-neutral-700 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200">
+                        <FileText className="h-3.5 w-3.5 text-[#0a7c78]" />
+                        <span className="max-w-[140px] truncate">{attachedDocName}</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAttachedDocName(null);
+                            setAttachedDocText(null);
+                          }}
+                          aria-label="Remove document tag"
+                          className="text-neutral-400 hover:text-red-500"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </span>
+                    )}
+                    {pendingMediaDataUrl && (
+                      <span className="inline-flex items-center gap-1.5 rounded-full border border-neutral-200 bg-neutral-50 px-2 py-1 text-[11px] text-neutral-700 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200">
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img src={pendingMediaDataUrl} alt="Attached media" className="h-4 w-4 rounded object-cover" />
+                        <span>Attached</span>
+                        <button
+                          type="button"
+                          onClick={() => setPendingMediaDataUrl(null)}
+                          aria-label="Remove attached media"
+                          className="text-neutral-400 hover:text-red-500"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </span>
+                    )}
+
+                    {showColorMenu && (
+                      <div className="absolute left-0 top-10 z-20 flex w-max max-w-[340px] flex-wrap items-center gap-1.5 rounded-2xl border border-neutral-200 bg-white p-2.5 shadow-lg dark:border-neutral-700 dark:bg-[#1a1a1a]">
+                        {COLOR_PRESETS.map((preset) => (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            onClick={() => {
+                              setColorPreference(preset.hex);
+                              setShowColorMenu(false);
+                            }}
+                            title={preset.label}
+                            className={`flex items-center gap-1 rounded-full border px-2 py-1 text-[11px] ${
+                              colorPreference.toLowerCase() === preset.hex
+                                ? 'border-neutral-900 font-semibold dark:border-white'
+                                : 'border-neutral-200 dark:border-neutral-700'
+                            }`}
+                          >
+                            <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: preset.hex }} />
+                            <span>{preset.label}</span>
+                          </button>
+                        ))}
+                        <input
+                          type="color"
+                          value={/^#[0-9a-fA-F]{6}$/.test(colorPreference) ? colorPreference : '#0a7c78'}
+                          onChange={(e) => setColorPreference(e.target.value)}
+                          aria-label="Custom accent color"
+                          className="h-6 w-7 cursor-pointer rounded border border-neutral-200 bg-transparent p-0.5 dark:border-neutral-700"
+                        />
+                      </div>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => handleGenerate()}
+                    disabled={generating}
+                    className="inline-flex items-center gap-2 rounded-full bg-neutral-900 px-4 py-2 text-xs font-semibold text-white transition hover:bg-neutral-800 disabled:opacity-50 dark:bg-[#D8EC36] dark:text-[#171717] dark:hover:bg-[#cbe028]"
+                  >
+                    <span>{generating ? 'Building...' : 'Build'}</span>
+                    <ArrowUp className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Example Prompt Chips */}
+              <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                {(CATEGORY_PROMPT_EXAMPLES[category] ?? CATEGORY_PROMPT_EXAMPLES.business ?? []).map((example) => (
+                  <button
+                    key={example}
+                    type="button"
+                    onClick={() => setDescription(example)}
+                    className="rounded-full border border-neutral-200/80 bg-white/75 px-3 py-1.5 text-xs text-neutral-600 backdrop-blur transition hover:bg-white dark:border-neutral-700 dark:bg-neutral-900/70 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                  >
+                    {example}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      ) : (
+        /* Step 3: Split-Screen Editor & Live Preview */
+        <div className="grid grid-cols-1 gap-5 lg:h-[calc(100vh-11.5rem)] lg:grid-cols-12">
+          {/* Left Pane: Guided Chat & Manual Editor */}
+          <div
+            className={`flex flex-col rounded-xl border border-neutral-200 bg-white p-4 dark:border-neutral-800 dark:bg-[#141414] lg:col-span-5 lg:h-full ${
+              leftTab === 'chat' ? 'lg:overflow-hidden' : 'lg:overflow-y-auto'
+            }`}
+          >
+            <div className="mb-4 flex items-center gap-1 rounded-lg bg-neutral-100 p-1 dark:bg-neutral-900">
+              <button
+                type="button"
+                onClick={() => setLeftTab('chat')}
+                className={`flex-1 rounded-md px-3 py-1.5 text-xs font-medium transition ${
+                  leftTab === 'chat'
+                    ? 'bg-white text-neutral-900 shadow-sm dark:bg-neutral-800 dark:text-white'
+                    : 'text-neutral-600 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-white'
+                }`}
+              >
+                Guided Builder
+              </button>
+              <button
+                type="button"
+                onClick={() => setLeftTab('edit')}
+                disabled={!draft}
+                className={`flex-1 rounded-md px-3 py-1.5 text-xs font-medium transition disabled:opacity-40 ${
+                  leftTab === 'edit'
+                    ? 'bg-white text-neutral-900 shadow-sm dark:bg-neutral-800 dark:text-white'
+                    : 'text-neutral-600 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-white'
+                }`}
+              >
+                Edit Fields
+              </button>
+            </div>
+
+            {leftTab === 'chat' ? (
+              <div className="flex flex-1 min-h-0 flex-col gap-2.5">
+                <div className="flex shrink-0 items-center justify-between">
+                  <span className="text-xs font-medium text-neutral-700 dark:text-neutral-300">
+                    Refine your page with chat
+                  </span>
+                </div>
+
+                <div className="flex-1 min-h-0 space-y-2 overflow-y-auto rounded-lg bg-neutral-50 p-2.5 dark:bg-neutral-900">
+                  {chatHistory.length === 0 ? (
+                    <p className="text-xs text-neutral-500 dark:text-neutral-400">
+                      Ask for any change below, e.g. updating the headline, tone, button text, or contact details.
+                    </p>
+                  ) : (
+                    chatHistory.map((turn, idx) => (
+                      <div
+                        key={idx}
+                        className={`rounded-lg px-2.5 py-1.5 text-xs ${
+                          turn.role === 'user'
+                            ? 'ml-6 bg-[#D8EC36] font-medium text-[#171717]'
+                            : 'mr-6 bg-white text-neutral-800 dark:bg-neutral-800 dark:text-neutral-200'
+                        }`}
+                      >
+                        {turn.text}
+                      </div>
+                    ))
+                  )}
+                  <div ref={chatEndRef} />
+                </div>
+
+                <div className="shrink-0 space-y-2">
+                  <div className="flex flex-wrap gap-1.5">
+                    {QUICK_REFINEMENTS.map((prompt) => (
+                      <button
+                        key={prompt}
+                        type="button"
+                        disabled={generating || Boolean(page?.suspended)}
+                        onClick={() => handleGenerate(prompt)}
+                        className="rounded-full border border-neutral-200 px-2 py-0.5 text-[10.5px] text-neutral-600 hover:bg-neutral-50 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                      >
+                        {prompt}
+                      </button>
+                    ))}
+                  </div>
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      if (instruction.trim()) handleGenerate();
+                    }}
+                    className="flex gap-2"
+                  >
+                    <input
+                      value={instruction}
+                      onChange={(e) => setInstruction(e.target.value)}
+                      placeholder="e.g. Change the headline to..."
+                      disabled={generating || Boolean(page?.suspended)}
+                      maxLength={300}
+                      className="flex-1 rounded-lg border border-neutral-200 bg-white px-3 py-2 text-sm text-neutral-900 placeholder:text-neutral-400 focus:border-[#0a7c78] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
+                    />
+                    <Button type="submit" disabled={generating || !instruction.trim() || Boolean(page?.suspended)}>
+                      <Send className="h-4 w-4" />
+                    </Button>
+                  </form>
+                </div>
+              </div>
+            ) : (
+              draft && (
+                <div className="space-y-3">
+                  {selectedTarget ? (
+                    <div className="space-y-3">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedTarget(null)}
+                        className="inline-flex items-center gap-1 text-xs font-medium text-[#0a7c78] hover:underline dark:text-[#D8EC36]"
+                      >
+                        ← All Blocks &amp; Settings
+                      </button>
+
+                      {selectedTarget.kind === 'siteTitle' && (
+                        <Input
+                          label="Site Title"
+                          value={draft.siteTitle}
+                          onChange={(e) => setDraft({ ...draft, siteTitle: e.target.value })}
+                          maxLength={80}
+                        />
+                      )}
+
+                      {selectedTarget.kind === 'headline' && (
+                        <Input
+                          label="Headline"
+                          value={draft.headline}
+                          onChange={(e) => setDraft({ ...draft, headline: e.target.value })}
+                          maxLength={120}
+                        />
+                      )}
+
+                      {selectedTarget.kind === 'tagline' && (
+                        <Input
+                          label="Tagline"
+                          value={draft.tagline}
+                          onChange={(e) => setDraft({ ...draft, tagline: e.target.value })}
+                          maxLength={200}
+                        />
+                      )}
+
+                      {selectedTarget.kind === 'description' && (
+                        <div>
+                          <label className="mb-1 block text-xs font-medium text-neutral-700 dark:text-neutral-300">
+                            Description
+                          </label>
+                          <textarea
+                            value={draft.description}
+                            onChange={(e) => setDraft({ ...draft, description: e.target.value })}
+                            rows={5}
+                            maxLength={1000}
+                            className="w-full rounded-lg border border-neutral-200 bg-white px-3 py-2 text-sm text-neutral-900 focus:border-[#0a7c78] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
+                          />
+                        </div>
+                      )}
+
+                      {selectedTarget.kind === 'cta' && (
+                        <div className="space-y-2.5">
+                          <Input
+                            label="Button Text"
+                            value={draft.ctaLabel}
+                            onChange={(e) => setDraft({ ...draft, ctaLabel: e.target.value })}
+                            maxLength={40}
+                          />
+                          <Input
+                            label="Button Link"
+                            value={draft.ctaUrl ?? ''}
+                            onChange={(e) => setDraft({ ...draft, ctaUrl: e.target.value || null })}
+                            placeholder="#contact or https://..."
+                          />
+                        </div>
+                      )}
+
+                      {selectedTarget.kind === 'contact' && (
+                        <Input
+                          label="Contact Email"
+                          type="email"
+                          value={draft.contactEmail ?? ''}
+                          onChange={(e) => setDraft({ ...draft, contactEmail: e.target.value || null })}
+                          placeholder="hello@yourdomain.com"
+                        />
+                      )}
+
+                      {selectedTarget.kind === 'media' && (
+                        <div className="space-y-2">
+                          <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300">
+                            Hero Image
+                          </label>
+                          <input
+                            ref={editorFileRef}
+                            type="file"
+                            accept="image/png,image/jpeg,image/webp"
+                            className="hidden"
+                            onChange={(e) => handleMediaUpload(e, 'editor')}
+                          />
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Button type="button" variant="secondary" onClick={() => editorFileRef.current?.click()}>
+                              <ImagePlus className="mr-1.5 h-3.5 w-3.5" />
+                              {draft.mediaDataUrl ? 'Replace Image' : 'Upload Image'}
+                            </Button>
+                            {draft.mediaDataUrl && (
+                              <>
+                                <Button
+                                  type="button"
+                                  variant="secondary"
+                                  onClick={() => {
+                                    setCropBox({ xPct: 10, yPct: 10, wPct: 80, hPct: 80 });
+                                    setCropModalOpen(true);
+                                  }}
+                                >
+                                  <Crop className="mr-1.5 h-3.5 w-3.5" /> Crop
+                                </Button>
+                                <Button
+                                  type="button"
+                                  variant="secondary"
+                                  onClick={() => {
+                                    setDraft({ ...draft, mediaDataUrl: null });
+                                    setPendingMediaDataUrl(null);
+                                    setSelectedTarget(null);
+                                  }}
+                                >
+                                  Remove
+                                </Button>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      )}
+
+                      {selectedTarget.kind === 'card' && draft.sections[selectedTarget.index] && (() => {
+                        const idx = selectedTarget.index;
+                        const sec = draft.sections[idx]!;
+                        return (
+                          <div className="space-y-2 rounded-lg border border-neutral-200 p-3 dark:border-neutral-800">
+                            <div className="flex items-center justify-between text-xs font-medium text-neutral-700 dark:text-neutral-300">
+                              <span>Edit Block #{idx + 1}</span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const next = draft.sections.filter((_, i) => i !== idx);
+                                  setDraft({ ...draft, sections: next });
+                                  setSelectedTarget(null);
+                                }}
+                                className="inline-flex items-center gap-1 text-red-600 hover:underline"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" /> Delete
+                              </button>
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <input
+                                value={sec.title}
+                                onChange={(e) => {
+                                  const next = [...draft.sections];
+                                  next[idx] = { ...sec, title: e.target.value };
+                                  setDraft({ ...draft, sections: next });
+                                }}
+                                placeholder="Card title"
+                                maxLength={60}
+                                className="flex-1 rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-sm text-neutral-900 focus:border-[#0a7c78] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
+                              />
+                              <SectionIconPicker
+                                value={sec.icon}
+                                onChange={(ic) => {
+                                  const next = [...draft.sections];
+                                  next[idx] = { ...sec, icon: ic };
+                                  setDraft({ ...draft, sections: next });
+                                }}
+                              />
+                            </div>
+                            <textarea
+                              value={sec.body}
+                              onChange={(e) => {
+                                const next = [...draft.sections];
+                                next[idx] = { ...sec, body: e.target.value };
+                                setDraft({ ...draft, sections: next });
+                              }}
+                              rows={sec.kind === 'bullets' || sec.kind === 'points' ? 4 : 3}
+                              maxLength={400}
+                              placeholder={
+                                sec.kind === 'bullets' || sec.kind === 'points'
+                                  ? 'One item per line...'
+                                  : 'Block text'
+                              }
+                              className="w-full rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs text-neutral-900 focus:border-[#0a7c78] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
+                            />
+                            {(!sec.kind || sec.kind === 'card' || sec.kind === 'image' || sec.kind === 'image_card' || sec.kind === 'bullets' || sec.kind === 'points') && (
+                              <div className="flex flex-wrap items-center gap-2 pt-1">
+                                <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs font-medium text-neutral-700 hover:bg-neutral-50 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-200">
+                                  <ImagePlus className="h-3.5 w-3.5" />
+                                  <span>
+                                    {sec.kind === 'image' || sec.kind === 'image_card'
+                                      ? sec.imageDataUrl ? 'Replace Image' : 'Upload Image'
+                                      : sec.imageDataUrl ? 'Replace Icon / Image' : 'Upload Icon / Image'}
+                                  </span>
+                                  <input
+                                    type="file"
+                                    accept="image/png,image/jpeg,image/webp"
+                                    className="hidden"
+                                    onChange={async (e) => {
+                                      const f = e.target.files?.[0];
+                                      e.target.value = '';
+                                      if (!f) return;
+                                      try {
+                                        const url = await compressImageToDataUrl(f);
+                                        const next = [...draft.sections];
+                                        next[idx] = { ...sec, imageDataUrl: url };
+                                        setDraft({ ...draft, sections: next });
+                                      } catch (err) {
+                                        notify({ type: 'error', message: err instanceof Error ? err.message : 'Unable to process image' });
+                                      }
+                                    }}
+                                  />
+                                </label>
+                                {sec.imageDataUrl && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const next = [...draft.sections];
+                                      next[idx] = { ...sec, imageDataUrl: null };
+                                      setDraft({ ...draft, sections: next });
+                                    }}
+                                    className="text-xs text-red-600 hover:underline"
+                                  >
+                                    Remove image
+                                  </button>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
+
+                      {(selectedTarget.kind === 'media' ||
+                        (selectedTarget.kind === 'card' &&
+                          (draft.sections[selectedTarget.index]?.kind === 'image' ||
+                            draft.sections[selectedTarget.index]?.kind === 'image_card' ||
+                            Boolean(draft.sections[selectedTarget.index]?.imageDataUrl)))) && (
+                        <div className="space-y-3 rounded-lg border border-neutral-200 bg-neutral-50/70 p-3 dark:border-neutral-800 dark:bg-neutral-900/50">
+                          <div className="flex items-center justify-between">
+                            <span className="text-xs font-semibold text-neutral-800 dark:text-neutral-200">
+                              Image Style &amp; Layout
+                            </span>
+                            {selectedStyleKey && draft.styles?.[selectedStyleKey] && (
+                              <button
+                                type="button"
+                                onClick={resetElementStyle}
+                                className="text-[11px] font-medium text-neutral-500 hover:text-neutral-800 dark:hover:text-neutral-200"
+                              >
+                                Reset
+                              </button>
+                            )}
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-2">
+                            <div>
+                              <label className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
+                                Width (px)
+                              </label>
+                              <div className="flex items-center overflow-hidden rounded-lg border border-neutral-200 bg-white focus-within:border-[#0a7c78] dark:border-neutral-700 dark:bg-neutral-950">
+                                <input
+                                  type="text"
+                                  inputMode="numeric"
+                                  value={imgWidthInput}
+                                  placeholder="Auto"
+                                  aria-label="Image width in pixels"
+                                  onChange={(e) => {
+                                    const digits = e.target.value.replace(/[^\d]/g, '').slice(0, 3);
+                                    setImgWidthInput(digits);
+                                    if (digits === '') {
+                                      updateElementStyle({ imageWidthPx: undefined });
+                                      return;
+                                    }
+                                    const n = Number(digits);
+                                    if (n >= 40 && n <= 960) updateElementStyle({ imageWidthPx: n });
+                                  }}
+                                  onBlur={() => {
+                                    if (!imgWidthInput) return;
+                                    const clamped = Math.min(960, Math.max(40, Number(imgWidthInput) || 40));
+                                    setImgWidthInput(String(clamped));
+                                    updateElementStyle({ imageWidthPx: clamped });
+                                  }}
+                                  className="w-full min-w-0 bg-transparent px-2.5 py-1.5 text-xs font-medium text-neutral-900 placeholder:text-neutral-400 focus:outline-none dark:text-neutral-100"
+                                />
+                                <div className="flex flex-col border-l border-neutral-200 dark:border-neutral-700">
+                                  <button
+                                    type="button"
+                                    aria-label="Increase image width"
+                                    onClick={() => {
+                                      const next = Math.min(960, (activeElementStyle.imageWidthPx ?? 400) + 20);
+                                      setImgWidthInput(String(next));
+                                      updateElementStyle({ imageWidthPx: next });
+                                    }}
+                                    className="px-1.5 py-0.5 text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                                  >
+                                    <ChevronUp className="h-3 w-3" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    aria-label="Decrease image width"
+                                    onClick={() => {
+                                      const next = Math.max(40, (activeElementStyle.imageWidthPx ?? 400) - 20);
+                                      setImgWidthInput(String(next));
+                                      updateElementStyle({ imageWidthPx: next });
+                                    }}
+                                    className="border-t border-neutral-200 px-1.5 py-0.5 text-neutral-600 hover:bg-neutral-100 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                                  >
+                                    <ChevronDown className="h-3 w-3" />
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+
+                            <div>
+                              <label className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
+                                Height (px)
+                              </label>
+                              <div className="flex items-center overflow-hidden rounded-lg border border-neutral-200 bg-white focus-within:border-[#0a7c78] dark:border-neutral-700 dark:bg-neutral-950">
+                                <input
+                                  type="text"
+                                  inputMode="numeric"
+                                  value={imgHeightInput}
+                                  placeholder="360"
+                                  aria-label="Image height in pixels"
+                                  onChange={(e) => {
+                                    const digits = e.target.value.replace(/[^\d]/g, '').slice(0, 3);
+                                    setImgHeightInput(digits);
+                                    if (digits === '') {
+                                      updateElementStyle({ imageHeightPx: undefined });
+                                      return;
+                                    }
+                                    const n = Number(digits);
+                                    if (n >= 40 && n <= 800) updateElementStyle({ imageHeightPx: n });
+                                  }}
+                                  onBlur={() => {
+                                    if (!imgHeightInput) return;
+                                    const clamped = Math.min(800, Math.max(40, Number(imgHeightInput) || 40));
+                                    setImgHeightInput(String(clamped));
+                                    updateElementStyle({ imageHeightPx: clamped });
+                                  }}
+                                  className="w-full min-w-0 bg-transparent px-2.5 py-1.5 text-xs font-medium text-neutral-900 placeholder:text-neutral-400 focus:outline-none dark:text-neutral-100"
+                                />
+                                <div className="flex flex-col border-l border-neutral-200 dark:border-neutral-700">
+                                  <button
+                                    type="button"
+                                    aria-label="Increase image height"
+                                    onClick={() => {
+                                      const next = Math.min(800, (activeElementStyle.imageHeightPx ?? 360) + 20);
+                                      setImgHeightInput(String(next));
+                                      updateElementStyle({ imageHeightPx: next });
+                                    }}
+                                    className="px-1.5 py-0.5 text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                                  >
+                                    <ChevronUp className="h-3 w-3" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    aria-label="Decrease image height"
+                                    onClick={() => {
+                                      const next = Math.max(40, (activeElementStyle.imageHeightPx ?? 360) - 20);
+                                      setImgHeightInput(String(next));
+                                      updateElementStyle({ imageHeightPx: next });
+                                    }}
+                                    className="border-t border-neutral-200 px-1.5 py-0.5 text-neutral-600 hover:bg-neutral-100 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                                  >
+                                    <ChevronDown className="h-3 w-3" />
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-2">
+                            <div>
+                              <label className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
+                                Image Fit
+                              </label>
+                              <Select
+                                value={activeElementStyle.imageFit ?? 'cover'}
+                                onChange={(e) => updateElementStyle({ imageFit: e.target.value as 'cover' | 'contain' })}
+                              >
+                                <option value="cover">Cover (Crop to fill)</option>
+                                <option value="contain">Contain (Full image)</option>
+                              </Select>
+                            </div>
+                            <div>
+                              <label className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
+                                Border Radius (px)
+                              </label>
+                              <div className="flex items-center overflow-hidden rounded-lg border border-neutral-200 bg-white focus-within:border-[#0a7c78] dark:border-neutral-700 dark:bg-neutral-950">
+                                <input
+                                  type="text"
+                                  inputMode="numeric"
+                                  value={radiusInput}
+                                  placeholder="14"
+                                  aria-label="Image border radius in pixels"
+                                  onChange={(e) => {
+                                    const digits = e.target.value.replace(/[^\d]/g, '').slice(0, 3);
+                                    setRadiusInput(digits);
+                                    if (digits === '') {
+                                      updateElementStyle({ borderRadiusPx: undefined });
+                                      return;
+                                    }
+                                    const n = Math.min(500, Math.max(0, Number(digits)));
+                                    updateElementStyle({ borderRadiusPx: n });
+                                  }}
+                                  className="w-full min-w-0 bg-transparent px-2.5 py-1.5 text-xs font-medium text-neutral-900 placeholder:text-neutral-400 focus:outline-none dark:text-neutral-100"
+                                />
+                                <div className="flex flex-col border-l border-neutral-200 dark:border-neutral-700">
+                                  <button
+                                    type="button"
+                                    aria-label="Increase border radius"
+                                    onClick={() => {
+                                      const next = Math.min(500, (activeElementStyle.borderRadiusPx ?? 14) + 4);
+                                      setRadiusInput(String(next));
+                                      updateElementStyle({ borderRadiusPx: next });
+                                    }}
+                                    className="px-1.5 py-0.5 text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                                  >
+                                    <ChevronUp className="h-3 w-3" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    aria-label="Decrease border radius"
+                                    onClick={() => {
+                                      const next = Math.max(0, (activeElementStyle.borderRadiusPx ?? 14) - 4);
+                                      setRadiusInput(String(next));
+                                      updateElementStyle({ borderRadiusPx: next });
+                                    }}
+                                    className="border-t border-neutral-200 px-1.5 py-0.5 text-neutral-600 hover:bg-neutral-100 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                                  >
+                                    <ChevronDown className="h-3 w-3" />
+                                  </button>
+                                </div>
+                              </div>
+                              <div className="mt-1.5 flex flex-wrap gap-1">
+                                {[
+                                  { label: 'Square', v: 0 },
+                                  { label: 'Rounded', v: 20 },
+                                  { label: 'Pill', v: 48 },
+                                  { label: 'Circle', v: 500 },
+                                ].map((r) => (
+                                  <button
+                                    key={r.label}
+                                    type="button"
+                                    onClick={() => {
+                                      setRadiusInput(String(r.v));
+                                      updateElementStyle({ borderRadiusPx: r.v });
+                                    }}
+                                    className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${
+                                      activeElementStyle.borderRadiusPx === r.v
+                                        ? 'border-[#0a7c78] bg-[#0a7c78]/10 text-[#0a7c78] dark:border-[#D8EC36] dark:text-[#D8EC36]'
+                                        : 'border-neutral-200 text-neutral-600 dark:border-neutral-700 dark:text-neutral-300'
+                                    }`}
+                                  >
+                                    {r.label}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-1 rounded-lg border border-neutral-200 bg-white p-0.5 dark:border-neutral-700 dark:bg-neutral-950">
+                              {(
+                                [
+                                  { id: 'left', icon: AlignLeft, label: 'Align left' },
+                                  { id: 'center', icon: AlignCenter, label: 'Align center' },
+                                  { id: 'right', icon: AlignRight, label: 'Align right' },
+                                ] as const
+                              ).map(({ id, icon: Icon, label }) => (
+                                <button
+                                  key={id}
+                                  type="button"
+                                  title={label}
+                                  onClick={() => updateElementStyle({ align: id })}
+                                  className={`rounded-md p-1.5 ${
+                                    activeElementStyle.align === id
+                                      ? 'bg-[#D8EC36] text-[#171717]'
+                                      : 'text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800'
+                                  }`}
+                                >
+                                  <Icon className="h-3.5 w-3.5" />
+                                </button>
+                              ))}
+                            </div>
+
+                            <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium text-neutral-700 dark:text-neutral-300">
+                              <input
+                                type="checkbox"
+                                checked={Boolean(activeElementStyle.shadow)}
+                                onChange={(e) => updateElementStyle({ shadow: e.target.checked })}
+                                className="accent-[#0a7c78]"
+                              />
+                              Drop Shadow
+                            </label>
+                          </div>
+                        </div>
+                      )}
+
+                      {selectedTarget.kind !== 'media' && (() => {
+                        const isCardBox =
+                          selectedTarget.kind === 'card' &&
+                          !['heading', 'text'].includes(draft.sections[selectedTarget.index]?.kind ?? 'card');
+                        return (
+                        <div className="space-y-3 rounded-lg border border-neutral-200 bg-neutral-50/70 p-3 dark:border-neutral-800 dark:bg-neutral-900/50">
+                          <div className="flex items-center justify-between">
+                            <span className="text-xs font-semibold text-neutral-800 dark:text-neutral-200">
+                              {isCardBox ? 'Box Size & Style' : 'Typography & Spacing'}
+                            </span>
+                            {selectedStyleKey && draft.styles?.[selectedStyleKey] && (
+                              <button
+                                type="button"
+                                onClick={resetElementStyle}
+                                className="text-[11px] font-medium text-neutral-500 hover:text-neutral-800 dark:hover:text-neutral-200"
+                              >
+                                Reset
+                              </button>
+                            )}
+                          </div>
+
+                          {isCardBox ? (
+                            <div className="grid grid-cols-2 gap-2">
+                              <div>
+                                <label className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
+                                  Box Width (px)
+                                </label>
+                                <div className="flex items-center overflow-hidden rounded-lg border border-neutral-200 bg-white focus-within:border-[#0a7c78] dark:border-neutral-700 dark:bg-neutral-950">
+                                  <input
+                                    type="text"
+                                    inputMode="numeric"
+                                    value={boxWidthInput}
+                                    placeholder="Auto"
+                                    aria-label="Box width in pixels"
+                                    onChange={(e) => {
+                                      const digits = e.target.value.replace(/[^\d]/g, '').slice(0, 3);
+                                      setBoxWidthInput(digits);
+                                      if (digits === '') {
+                                        updateElementStyle({ boxWidthPx: undefined });
+                                        return;
+                                      }
+                                      const n = Number(digits);
+                                      if (n >= 120 && n <= 960) updateElementStyle({ boxWidthPx: n });
+                                    }}
+                                    onBlur={() => {
+                                      if (!boxWidthInput) return;
+                                      const clamped = Math.min(960, Math.max(120, Number(boxWidthInput) || 120));
+                                      setBoxWidthInput(String(clamped));
+                                      updateElementStyle({ boxWidthPx: clamped });
+                                    }}
+                                    className="w-full min-w-0 bg-transparent px-2.5 py-1.5 text-xs font-medium text-neutral-900 placeholder:text-neutral-400 focus:outline-none dark:text-neutral-100"
+                                  />
+                                  <div className="flex flex-col border-l border-neutral-200 dark:border-neutral-700">
+                                    <button
+                                      type="button"
+                                      aria-label="Increase box width"
+                                      onClick={() => {
+                                        const next = Math.min(960, (activeElementStyle.boxWidthPx ?? 320) + 20);
+                                        setBoxWidthInput(String(next));
+                                        updateElementStyle({ boxWidthPx: next });
+                                      }}
+                                      className="px-1.5 py-0.5 text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                                    >
+                                      <ChevronUp className="h-3 w-3" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      aria-label="Decrease box width"
+                                      onClick={() => {
+                                        const next = Math.max(120, (activeElementStyle.boxWidthPx ?? 320) - 20);
+                                        setBoxWidthInput(String(next));
+                                        updateElementStyle({ boxWidthPx: next });
+                                      }}
+                                      className="border-t border-neutral-200 px-1.5 py-0.5 text-neutral-600 hover:bg-neutral-100 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                                    >
+                                      <ChevronDown className="h-3 w-3" />
+                                    </button>
+                                  </div>
+                                </div>
+                              </div>
+
+                              <div>
+                                <label className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
+                                  Box Height (px)
+                                </label>
+                                <div className="flex items-center overflow-hidden rounded-lg border border-neutral-200 bg-white focus-within:border-[#0a7c78] dark:border-neutral-700 dark:bg-neutral-950">
+                                  <input
+                                    type="text"
+                                    inputMode="numeric"
+                                    value={boxHeightInput}
+                                    placeholder="Auto"
+                                    aria-label="Box height in pixels"
+                                    onChange={(e) => {
+                                      const digits = e.target.value.replace(/[^\d]/g, '').slice(0, 3);
+                                      setBoxHeightInput(digits);
+                                      if (digits === '') {
+                                        updateElementStyle({ boxHeightPx: undefined });
+                                        return;
+                                      }
+                                      const n = Number(digits);
+                                      if (n >= 80 && n <= 800) updateElementStyle({ boxHeightPx: n });
+                                    }}
+                                    onBlur={() => {
+                                      if (!boxHeightInput) return;
+                                      const clamped = Math.min(800, Math.max(80, Number(boxHeightInput) || 80));
+                                      setBoxHeightInput(String(clamped));
+                                      updateElementStyle({ boxHeightPx: clamped });
+                                    }}
+                                    className="w-full min-w-0 bg-transparent px-2.5 py-1.5 text-xs font-medium text-neutral-900 placeholder:text-neutral-400 focus:outline-none dark:text-neutral-100"
+                                  />
+                                  <div className="flex flex-col border-l border-neutral-200 dark:border-neutral-700">
+                                    <button
+                                      type="button"
+                                      aria-label="Increase box height"
+                                      onClick={() => {
+                                        const next = Math.min(800, (activeElementStyle.boxHeightPx ?? 180) + 20);
+                                        setBoxHeightInput(String(next));
+                                        updateElementStyle({ boxHeightPx: next });
+                                      }}
+                                      className="px-1.5 py-0.5 text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                                    >
+                                      <ChevronUp className="h-3 w-3" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      aria-label="Decrease box height"
+                                      onClick={() => {
+                                        const next = Math.max(80, (activeElementStyle.boxHeightPx ?? 180) - 20);
+                                        setBoxHeightInput(String(next));
+                                        updateElementStyle({ boxHeightPx: next });
+                                      }}
+                                      className="border-t border-neutral-200 px-1.5 py-0.5 text-neutral-600 hover:bg-neutral-100 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                                    >
+                                      <ChevronDown className="h-3 w-3" />
+                                    </button>
+                                  </div>
+                                </div>
+                              </div>
+                            </div>
+                          ) : (
+                            <>
+                              {/* Font Size + / - & Font Family */}
+                              <div className="grid grid-cols-2 gap-2">
+                            <div>
+                              <label className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
+                                Size (px)
+                              </label>
+                              <div className="flex items-center overflow-hidden rounded-lg border border-neutral-200 bg-white focus-within:border-[#0a7c78] dark:border-neutral-700 dark:bg-neutral-950">
+                                <input
+                                  type="text"
+                                  inputMode="numeric"
+                                  value={fontSizeInput}
+                                  placeholder="Auto"
+                                  aria-label="Font size in pixels"
+                                  onChange={(e) => {
+                                    const digits = e.target.value.replace(/[^\d]/g, '').slice(0, 2);
+                                    setFontSizeInput(digits);
+                                    if (digits === '') {
+                                      updateElementStyle({ fontSizePx: undefined });
+                                      return;
+                                    }
+                                    const n = Number(digits);
+                                    if (n >= 12 && n <= 72) {
+                                      updateElementStyle({ fontSizePx: n });
+                                    }
+                                  }}
+                                  onBlur={() => {
+                                    if (fontSizeInput === '') return;
+                                    const clamped = Math.min(72, Math.max(12, Number(fontSizeInput) || 12));
+                                    setFontSizeInput(String(clamped));
+                                    updateElementStyle({ fontSizePx: clamped });
+                                  }}
+                                  className="w-full min-w-0 bg-transparent px-2.5 py-1.5 text-xs font-medium text-neutral-900 placeholder:text-neutral-400 focus:outline-none dark:text-neutral-100"
+                                />
+                                <div className="flex flex-col border-l border-neutral-200 dark:border-neutral-700">
+                                  <button
+                                    type="button"
+                                    aria-label="Increase font size"
+                                    onClick={() => {
+                                      const next = Math.min(72, (activeElementStyle.fontSizePx ?? 16) + 1);
+                                      setFontSizeInput(String(next));
+                                      updateElementStyle({ fontSizePx: next });
+                                    }}
+                                    className="px-1.5 py-0.5 text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                                  >
+                                    <ChevronUp className="h-3 w-3" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    aria-label="Decrease font size"
+                                    onClick={() => {
+                                      const next = Math.max(12, (activeElementStyle.fontSizePx ?? 16) - 1);
+                                      setFontSizeInput(String(next));
+                                      updateElementStyle({ fontSizePx: next });
+                                    }}
+                                    className="border-t border-neutral-200 px-1.5 py-0.5 text-neutral-600 hover:bg-neutral-100 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                                  >
+                                    <ChevronDown className="h-3 w-3" />
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+
+                            <div>
+                              <label className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
+                                Font
+                              </label>
+                              <Select
+                                value={activeElementStyle.fontFamily ?? 'sans'}
+                                onChange={(e) => updateElementStyle({ fontFamily: e.target.value as StarterFontFamily })}
+                              >
+                                <option value="sans">Modern Sans</option>
+                                <option value="inter">Clean UI (Inter)</option>
+                                <option value="poppins">Poppins</option>
+                                <option value="montserrat">Montserrat</option>
+                                <option value="lato">Lato</option>
+                                <option value="opensans">Open Sans</option>
+                                <option value="raleway">Raleway</option>
+                                <option value="geometric">Geometric</option>
+                                <option value="humanist">Humanist</option>
+                                <option value="grotesk">Grotesk</option>
+                                <option value="rounded">Rounded</option>
+                                <option value="serif">Classic Serif</option>
+                                <option value="playfair">Playfair Display</option>
+                                <option value="merriweather">Merriweather</option>
+                                <option value="lora">Lora</option>
+                                <option value="editorial">Editorial</option>
+                                <option value="times">Traditional Serif</option>
+                                <option value="baskerville">Literary Serif</option>
+                                <option value="slab">Slab Serif</option>
+                                <option value="mono">Monospace</option>
+                                <option value="firacode">Fira Code</option>
+                                <option value="typewriter">Typewriter</option>
+                                <option value="display">Display Bold</option>
+                                <option value="casual">Casual Script</option>
+                              </Select>
+                            </div>
+                          </div>
+
+                          {/* Style (B / I / U) + Alignment (L / C / R) */}
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-1 rounded-lg border border-neutral-200 bg-white p-0.5 dark:border-neutral-700 dark:bg-neutral-950">
+                              <button
+                                type="button"
+                                title="Bold"
+                                onClick={() => updateElementStyle({ bold: !activeElementStyle.bold })}
+                                className={`rounded-md p-1.5 ${
+                                  activeElementStyle.bold
+                                    ? 'bg-[#D8EC36] text-[#171717]'
+                                    : 'text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800'
+                                }`}
+                              >
+                                <Bold className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                title="Italic"
+                                onClick={() => updateElementStyle({ italic: !activeElementStyle.italic })}
+                                className={`rounded-md p-1.5 ${
+                                  activeElementStyle.italic
+                                    ? 'bg-[#D8EC36] text-[#171717]'
+                                    : 'text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800'
+                                }`}
+                              >
+                                <Italic className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                title="Underline"
+                                onClick={() => updateElementStyle({ underline: !activeElementStyle.underline })}
+                                className={`rounded-md p-1.5 ${
+                                  activeElementStyle.underline
+                                    ? 'bg-[#D8EC36] text-[#171717]'
+                                    : 'text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800'
+                                }`}
+                              >
+                                <Underline className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+
+                            <div className="flex items-center gap-1 rounded-lg border border-neutral-200 bg-white p-0.5 dark:border-neutral-700 dark:bg-neutral-950">
+                              {(
+                                [
+                                  { id: 'left', icon: AlignLeft, label: 'Align left' },
+                                  { id: 'center', icon: AlignCenter, label: 'Align center' },
+                                  { id: 'right', icon: AlignRight, label: 'Align right' },
+                                ] as const
+                              ).map(({ id, icon: Icon, label }) => (
+                                <button
+                                  key={id}
+                                  type="button"
+                                  title={label}
+                                  onClick={() => updateElementStyle({ align: id })}
+                                  className={`rounded-md p-1.5 ${
+                                    activeElementStyle.align === id
+                                      ? 'bg-[#D8EC36] text-[#171717]'
+                                      : 'text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800'
+                                  }`}
+                                >
+                                  <Icon className="h-3.5 w-3.5" />
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                            </>
+                          )}
+
+                          {/* Text Color & Background / Button Color */}
+                          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                            <div>
+                              <label className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
+                                Text Color
+                              </label>
+                              <div className="flex items-center gap-1.5">
+                                <input
+                                  type="color"
+                                  value={activeElementStyle.color ?? (selectedTarget.kind === 'cta' ? '#ffffff' : '#171717')}
+                                  onChange={(e) => {
+                                    setColorInput(e.target.value);
+                                    updateElementStyle({ color: e.target.value });
+                                  }}
+                                  aria-label="Text color"
+                                  className="h-8 w-9 cursor-pointer rounded border border-neutral-200 bg-transparent p-0.5 dark:border-neutral-700"
+                                />
+                                <input
+                                  value={colorInput}
+                                  onChange={(e) => {
+                                    const v = e.target.value;
+                                    setColorInput(v);
+                                    const trimmed = v.trim();
+                                    if (trimmed === '') {
+                                      updateElementStyle({ color: undefined });
+                                    } else if (/^#[0-9a-fA-F]{6}$/.test(trimmed)) {
+                                      updateElementStyle({ color: trimmed });
+                                    }
+                                  }}
+                                  placeholder={selectedTarget.kind === 'cta' ? '#ffffff' : '#171717'}
+                                  maxLength={7}
+                                  className="w-full rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs text-neutral-900 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
+                                />
+                              </div>
+                            </div>
+
+                            <div>
+                              <label className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
+                                {selectedTarget.kind === 'cta' ? 'Button Color' : 'Background Color'}
+                              </label>
+                              <div className="flex items-center gap-1.5">
+                                <input
+                                  type="color"
+                                  value={activeElementStyle.bgColor ?? (selectedTarget.kind === 'cta' ? draft.accentColor : '#ffffff')}
+                                  onChange={(e) => {
+                                    setBgColorInput(e.target.value);
+                                    updateElementStyle({ bgColor: e.target.value });
+                                  }}
+                                  aria-label={selectedTarget.kind === 'cta' ? 'Button color' : 'Background color'}
+                                  className="h-8 w-9 cursor-pointer rounded border border-neutral-200 bg-transparent p-0.5 dark:border-neutral-700"
+                                />
+                                <input
+                                  value={bgColorInput}
+                                  onChange={(e) => {
+                                    const v = e.target.value;
+                                    setBgColorInput(v);
+                                    const trimmed = v.trim();
+                                    if (trimmed === '') {
+                                      updateElementStyle({ bgColor: undefined });
+                                    } else if (/^#[0-9a-fA-F]{6}$/.test(trimmed)) {
+                                      updateElementStyle({ bgColor: trimmed });
+                                    }
+                                  }}
+                                  placeholder={selectedTarget.kind === 'cta' ? draft.accentColor : 'Transparent'}
+                                  maxLength={7}
+                                  className="w-full rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs text-neutral-900 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
+                                />
+                              </div>
+                            </div>
+                          </div>
+
+                          {selectedTarget.kind === 'cta' && (
+                            <div>
+                              <label className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
+                                Border Radius (px)
+                              </label>
+                              <div className="flex items-center overflow-hidden rounded-lg border border-neutral-200 bg-white focus-within:border-[#0a7c78] dark:border-neutral-700 dark:bg-neutral-950">
+                                <input
+                                  type="text"
+                                  inputMode="numeric"
+                                  value={radiusInput}
+                                  placeholder="8"
+                                  aria-label="Button border radius in pixels"
+                                  onChange={(e) => {
+                                    const digits = e.target.value.replace(/[^\d]/g, '').slice(0, 3);
+                                    setRadiusInput(digits);
+                                    if (digits === '') {
+                                      updateElementStyle({ borderRadiusPx: undefined });
+                                      return;
+                                    }
+                                    updateElementStyle({ borderRadiusPx: Math.min(500, Math.max(0, Number(digits))) });
+                                  }}
+                                  className="w-full min-w-0 bg-transparent px-2.5 py-1.5 text-xs font-medium text-neutral-900 placeholder:text-neutral-400 focus:outline-none dark:text-neutral-100"
+                                />
+                                <div className="flex flex-col border-l border-neutral-200 dark:border-neutral-700">
+                                  <button
+                                    type="button"
+                                    aria-label="Increase button border radius"
+                                    onClick={() => {
+                                      const next = Math.min(500, (activeElementStyle.borderRadiusPx ?? 8) + 2);
+                                      setRadiusInput(String(next));
+                                      updateElementStyle({ borderRadiusPx: next });
+                                    }}
+                                    className="px-1.5 py-0.5 text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                                  >
+                                    <ChevronUp className="h-3 w-3" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    aria-label="Decrease button border radius"
+                                    onClick={() => {
+                                      const next = Math.max(0, (activeElementStyle.borderRadiusPx ?? 8) - 2);
+                                      setRadiusInput(String(next));
+                                      updateElementStyle({ borderRadiusPx: next });
+                                    }}
+                                    className="border-t border-neutral-200 px-1.5 py-0.5 text-neutral-600 hover:bg-neutral-100 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                                  >
+                                    <ChevronDown className="h-3 w-3" />
+                                  </button>
+                                </div>
+                              </div>
+                              <div className="mt-1.5 flex flex-wrap gap-1">
+                                {[
+                                  { label: 'Square', v: 0 },
+                                  { label: 'Rounded', v: 12 },
+                                  { label: 'Pill', v: 99 },
+                                ].map((r) => (
+                                  <button
+                                    key={r.label}
+                                    type="button"
+                                    onClick={() => {
+                                      setRadiusInput(String(r.v));
+                                      updateElementStyle({ borderRadiusPx: r.v });
+                                    }}
+                                    className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${
+                                      activeElementStyle.borderRadiusPx === r.v
+                                        ? 'border-[#0a7c78] bg-[#0a7c78]/10 text-[#0a7c78] dark:border-[#D8EC36] dark:text-[#D8EC36]'
+                                        : 'border-neutral-200 text-neutral-600 dark:border-neutral-700 dark:text-neutral-300'
+                                    }`}
+                                  >
+                                    {r.label}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                        );
+                      })()}
+
+                          {/* Padding Top / Bottom / Left / Right */}
+                          <div>
+                            <label className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
+                              Padding (px)
+                            </label>
+                            <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+                              {(
+                                [
+                                  { key: 'paddingTopPx', label: 'Top' },
+                                  { key: 'paddingBottomPx', label: 'Bottom' },
+                                  { key: 'paddingLeftPx', label: 'Left' },
+                                  { key: 'paddingRightPx', label: 'Right' },
+                                ] as const
+                              ).map(({ key, label }) => {
+                                const cur = activeElementStyle[key] ?? 0;
+                                return (
+                                  <div key={key}>
+                                    <span className="mb-0.5 block text-center text-[10px] text-neutral-500 dark:text-neutral-400">
+                                      {label}
+                                    </span>
+                                    <div className="flex items-center overflow-hidden rounded-lg border border-neutral-200 bg-white focus-within:border-[#0a7c78] dark:border-neutral-700 dark:bg-neutral-950">
+                                      <input
+                                        type="text"
+                                        inputMode="numeric"
+                                        value={activeElementStyle[key] ?? ''}
+                                        placeholder="0"
+                                        aria-label={`${label} padding in pixels`}
+                                        onChange={(e) => {
+                                          const digits = e.target.value.replace(/[^\d]/g, '').slice(0, 3);
+                                          if (digits === '') {
+                                            updateElementStyle({ [key]: undefined });
+                                            return;
+                                          }
+                                          const n = Math.min(120, Math.max(0, Number(digits)));
+                                          updateElementStyle({ [key]: n });
+                                        }}
+                                        className="w-full min-w-0 bg-transparent px-1.5 py-1 text-center text-xs font-medium text-neutral-900 placeholder:text-neutral-400 focus:outline-none dark:text-neutral-100"
+                                      />
+                                      <div className="flex flex-col border-l border-neutral-200 dark:border-neutral-700">
+                                        <button
+                                          type="button"
+                                          aria-label={`Increase ${label} padding`}
+                                          onClick={() => updateElementStyle({ [key]: Math.min(120, cur + 2) })}
+                                          className="px-1 py-0.5 text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                                        >
+                                          <ChevronUp className="h-2.5 w-2.5" />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          aria-label={`Decrease ${label} padding`}
+                                          onClick={() => updateElementStyle({ [key]: Math.max(0, cur - 2) })}
+                                          className="border-t border-neutral-200 px-1 py-0.5 text-neutral-600 hover:bg-neutral-100 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                                        >
+                                          <ChevronDown className="h-2.5 w-2.5" />
+                                        </button>
+                                      </div>
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+
+                          {/* Margin Top / Bottom / Left / Right */}
+                          <div>
+                            <label className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
+                              Margin (px)
+                            </label>
+                            <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+                              {(
+                                [
+                                  { key: 'marginTopPx', label: 'Top' },
+                                  { key: 'marginBottomPx', label: 'Bottom' },
+                                  { key: 'marginLeftPx', label: 'Left' },
+                                  { key: 'marginRightPx', label: 'Right' },
+                                ] as const
+                              ).map(({ key, label }) => {
+                                const cur = activeElementStyle[key] ?? 0;
+                                return (
+                                  <div key={key}>
+                                    <span className="mb-0.5 block text-center text-[10px] text-neutral-500 dark:text-neutral-400">
+                                      {label}
+                                    </span>
+                                    <div className="flex items-center overflow-hidden rounded-lg border border-neutral-200 bg-white focus-within:border-[#0a7c78] dark:border-neutral-700 dark:bg-neutral-950">
+                                      <input
+                                        type="text"
+                                        inputMode="numeric"
+                                        value={activeElementStyle[key] ?? ''}
+                                        placeholder="0"
+                                        aria-label={`${label} margin in pixels`}
+                                        onChange={(e) => {
+                                          const digits = e.target.value.replace(/[^\d]/g, '').slice(0, 3);
+                                          if (digits === '') {
+                                            updateElementStyle({ [key]: undefined });
+                                            return;
+                                          }
+                                          const n = Math.min(120, Math.max(0, Number(digits)));
+                                          updateElementStyle({ [key]: n });
+                                        }}
+                                        className="w-full min-w-0 bg-transparent px-1.5 py-1 text-center text-xs font-medium text-neutral-900 placeholder:text-neutral-400 focus:outline-none dark:text-neutral-100"
+                                      />
+                                      <div className="flex flex-col border-l border-neutral-200 dark:border-neutral-700">
+                                        <button
+                                          type="button"
+                                          aria-label={`Increase ${label} margin`}
+                                          onClick={() => updateElementStyle({ [key]: Math.min(120, cur + 2) })}
+                                          className="px-1 py-0.5 text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                                        >
+                                          <ChevronUp className="h-2.5 w-2.5" />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          aria-label={`Decrease ${label} margin`}
+                                          onClick={() => updateElementStyle({ [key]: Math.max(0, cur - 2) })}
+                                          className="border-t border-neutral-200 px-1 py-0.5 text-neutral-600 hover:bg-neutral-100 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                                        >
+                                          <ChevronDown className="h-2.5 w-2.5" />
+                                        </button>
+                                      </div>
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="rounded-lg border border-[#0a7c78]/25 bg-[#0a7c78]/5 px-3 py-2 text-xs text-neutral-700 dark:border-[#D8EC36]/25 dark:bg-[#D8EC36]/5 dark:text-neutral-300">
+                        Click any title, headline, button, description, card, or contact section on the right preview to edit it here.
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-2">
+                        <div>
+                          <label className="mb-1 block text-xs font-medium text-neutral-700 dark:text-neutral-300">Accent Color</label>
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="color"
+                              value={draft.accentColor}
+                              onChange={(e) => {
+                                setDraft({ ...draft, accentColor: e.target.value });
+                                setColorPreference(e.target.value);
+                              }}
+                              className="h-9 w-11 cursor-pointer rounded border border-neutral-200 bg-transparent p-0.5 dark:border-neutral-700"
+                            />
+                            <input
+                              value={draft.accentColor}
+                              onChange={(e) => {
+                                setDraft({ ...draft, accentColor: e.target.value });
+                                setColorPreference(e.target.value);
+                              }}
+                              maxLength={7}
+                              aria-label="Accent color hex"
+                              className="w-full rounded-lg border border-neutral-200 bg-white px-2.5 py-2 text-sm text-neutral-900 focus:border-[#0a7c78] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
+                            />
+                          </div>
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-neutral-700 dark:text-neutral-300">
+                          <Palette className="h-3.5 w-3.5" /> Preferred color style
+                        </label>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {COLOR_PRESETS.map((preset) => (
+                            <button
+                              key={preset.id}
+                              type="button"
+                              onClick={() => {
+                                setDraft({ ...draft, accentColor: preset.hex });
+                                setColorPreference(preset.hex);
+                              }}
+                              title={preset.label}
+                              className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition ${
+                                draft.accentColor.toLowerCase() === preset.hex
+                                  ? 'border-neutral-900 bg-neutral-100 font-medium dark:border-white dark:bg-neutral-800'
+                                  : 'border-neutral-200 dark:border-neutral-800'
+                              }`}
+                            >
+                              <span className="h-3 w-3 rounded-full" style={{ backgroundColor: preset.hex }} />
+                              <span>{preset.label}</span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="space-y-1.5 border-t border-neutral-200 pt-3 dark:border-neutral-800">
+                        <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300">
+                          Hero Image (optional)
+                        </label>
+                        <input
+                          ref={editorFileRef}
+                          type="file"
+                          accept="image/png,image/jpeg,image/webp"
+                          className="hidden"
+                          onChange={(e) => handleMediaUpload(e, 'editor')}
+                        />
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Button type="button" variant="secondary" onClick={() => editorFileRef.current?.click()}>
+                            <ImagePlus className="mr-1.5 h-3.5 w-3.5" />
+                            {draft.mediaDataUrl ? 'Replace Image' : 'Upload Image'}
+                          </Button>
+                          {draft.mediaDataUrl && (
+                            <>
+                              {/* eslint-disable-next-line @next/next/no-img-element */}
+                              <img src={draft.mediaDataUrl} alt="Current hero" className="h-9 w-14 rounded border border-neutral-200 object-cover dark:border-neutral-700" />
+                              <Button
+                                type="button"
+                                variant="secondary"
+                                onClick={() => {
+                                  setDraft({ ...draft, mediaDataUrl: null });
+                                  setPendingMediaDataUrl(null);
+                                }}
+                              >
+                                Remove
+                              </Button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* WordPress-Style Draggable Blocks & Section Cards */}
+                      <div className="space-y-2.5 border-t border-neutral-200 pt-3 dark:border-neutral-800">
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs font-medium text-neutral-700 dark:text-neutral-300">
+                            Page Blocks &amp; Cards ({draft.sections.length}/12)
+                          </span>
+                          {draft.sections.length < 12 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setDraft({
+                                  ...draft,
+                                  sections: [...draft.sections, { title: 'New Block', body: 'Describe this section.', icon: 'star' }],
+                                })
+                              }
+                              className="inline-flex items-center gap-1 text-xs font-medium text-[#0a7c78] hover:underline dark:text-[#D8EC36]"
+                            >
+                              <Plus className="h-3.5 w-3.5" /> Add block
+                            </button>
+                          )}
+                        </div>
+                        {draft.sections.length < 12 && (
+                          <div className="rounded-lg border border-dashed border-neutral-200 bg-neutral-50/80 p-2.5 dark:border-neutral-800 dark:bg-neutral-900/50">
+                            <div className="mb-2 text-[11px] font-medium text-neutral-500 dark:text-neutral-400">
+                              Widgets — drag onto a block below or click to add:
+                            </div>
+                            <div className="grid grid-cols-3 gap-1.5">
+                              {ELEMENTOR_WIDGETS.map((widget) => (
+                                <button
+                                  key={widget.kind}
+                                  type="button"
+                                  draggable
+                                  onDragStart={(e) => {
+                                    setDragBlockPreset({
+                                      kind: widget.kind,
+                                      title: widget.title,
+                                      body: widget.body,
+                                      icon: widget.icon,
+                                    });
+                                    e.dataTransfer.effectAllowed = 'copy';
+                                  }}
+                                  onDragEnd={() => {
+                                    setDragBlockPreset(null);
+                                    setDragOverSectionIdx(null);
+                                  }}
+                                  onClick={() =>
+                                    setDraft({
+                                      ...draft,
+                                      sections: [
+                                        ...draft.sections,
+                                        { kind: widget.kind, title: widget.title, body: widget.body, icon: widget.icon },
+                                      ],
+                                    })
+                                  }
+                                  className="flex cursor-grab flex-col items-center justify-center gap-1 rounded-lg border border-neutral-200 bg-white px-2 py-2.5 text-center text-[11px] font-medium text-neutral-700 transition hover:border-[#D8EC36] hover:bg-[#D8EC36]/15 active:cursor-grabbing dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-200"
+                                >
+                                  <SectionIconGlyph name={widget.icon} />
+                                  <span>{widget.label}</span>
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                        {draft.sections.map((sec, idx) => (
+                          <div
+                            key={idx}
+                            draggable
+                            onDragStart={(e) => {
+                              setDragSectionIdx(idx);
+                              e.dataTransfer.effectAllowed = 'move';
+                            }}
+                            onDragOver={(e) => {
+                              e.preventDefault();
+                              if (dragOverSectionIdx !== idx) setDragOverSectionIdx(idx);
+                            }}
+                            onDrop={(e) => {
+                              e.preventDefault();
+                              if (dragBlockPreset && draft.sections.length < 12) {
+                                const next = [...draft.sections];
+                                next.splice(idx, 0, { ...dragBlockPreset });
+                                setDraft({ ...draft, sections: next });
+                              } else if (dragSectionIdx !== null && dragSectionIdx !== idx) {
+                                const next = [...draft.sections];
+                                const [moved] = next.splice(dragSectionIdx, 1);
+                                if (moved) next.splice(idx, 0, moved);
+                                setDraft({ ...draft, sections: next });
+                              }
+                              setDragSectionIdx(null);
+                              setDragOverSectionIdx(null);
+                              setDragBlockPreset(null);
+                            }}
+                            onDragEnd={() => {
+                              setDragSectionIdx(null);
+                              setDragOverSectionIdx(null);
+                              setDragBlockPreset(null);
+                            }}
+                            className={`space-y-1.5 rounded-lg border p-2.5 transition ${
+                              dragOverSectionIdx === idx && (dragSectionIdx !== idx || Boolean(dragBlockPreset))
+                                ? 'border-[#D8EC36] bg-[#D8EC36]/10'
+                                : 'border-neutral-200 dark:border-neutral-800'
+                            }`}
+                          >
+                            <div className="flex items-center gap-2">
+                              <span
+                                title="Drag to reorder card"
+                                className="cursor-grab text-neutral-400 hover:text-neutral-600 active:cursor-grabbing dark:hover:text-neutral-200"
+                              >
+                                <GripVertical className="h-4 w-4" />
+                              </span>
+                              <input
+                                value={sec.title}
+                                onChange={(e) => {
+                                  const next = [...draft.sections];
+                                  next[idx] = { ...sec, title: e.target.value };
+                                  setDraft({ ...draft, sections: next });
+                                }}
+                                placeholder="Card title"
+                                maxLength={60}
+                                className="flex-1 rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-sm text-neutral-900 focus:border-[#0a7c78] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
+                              />
+                              <SectionIconPicker
+                                value={sec.icon}
+                                onChange={(ic) => {
+                                  const next = [...draft.sections];
+                                  next[idx] = { ...sec, icon: ic };
+                                  setDraft({ ...draft, sections: next });
+                                }}
+                              />
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const next = draft.sections.filter((_, i) => i !== idx);
+                                  setDraft({ ...draft, sections: next });
+                                }}
+                                className="text-neutral-400 hover:text-red-500"
+                                aria-label="Remove section"
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </button>
+                            </div>
+                            <textarea
+                              value={sec.body}
+                              onChange={(e) => {
+                                const next = [...draft.sections];
+                                next[idx] = { ...sec, body: e.target.value };
+                                setDraft({ ...draft, sections: next });
+                              }}
+                              rows={2}
+                              maxLength={400}
+                              placeholder="Card text"
+                              className="w-full rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs text-neutral-900 focus:border-[#0a7c78] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
+                            />
+                          </div>
+                        ))}
+                      </div>
+                    </>
+                  )}
+
+                  <div className="flex flex-wrap gap-2 pt-2">
+                    <Button type="button" onClick={handleSaveDraft} disabled={saving || Boolean(page?.suspended)} className="flex-1">
+                      {saving ? 'Saving...' : 'Save Draft'}
+                    </Button>
+                    {page?.status === 'PUBLISHED' && page.hasUnpublishedChanges && (
+                      <Button type="button" variant="secondary" onClick={handleDiscard} disabled={saving}>
+                        <RotateCcw className="mr-1 h-3.5 w-3.5" /> Discard
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              )
+            )}
+          </div>
+
+          {/* Right Pane: Instant Live Preview + Publish Controls */}
+          <div className="flex flex-col rounded-xl border border-neutral-200 bg-white p-4 dark:border-neutral-800 dark:bg-[#141414] lg:col-span-7 lg:h-full lg:overflow-hidden">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setFullPreviewOpen(true)}
+                  title="Open full-screen preview"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-neutral-200 px-2.5 py-1.5 text-xs font-medium text-neutral-700 hover:bg-neutral-50 dark:border-neutral-700 dark:text-neutral-200 dark:hover:bg-neutral-800"
+                >
+                  <Maximize2 className="h-3.5 w-3.5" /> Full Preview
+                </button>
+                <div className="flex items-center gap-1 rounded-lg bg-neutral-100 p-1 dark:bg-neutral-900">
+                  <button
+                    type="button"
+                    onClick={() => setDevice('desktop')}
+                    className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium ${
+                      device === 'desktop'
+                        ? 'bg-white text-neutral-900 shadow-sm dark:bg-neutral-800 dark:text-white'
+                        : 'text-neutral-600 dark:text-neutral-400'
+                    }`}
+                  >
+                    <Monitor className="h-3.5 w-3.5" /> Desktop
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDevice('mobile')}
+                    className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium ${
+                      device === 'mobile'
+                        ? 'bg-white text-neutral-900 shadow-sm dark:bg-neutral-800 dark:text-white'
+                        : 'text-neutral-600 dark:text-neutral-400'
+                    }`}
+                  >
+                    <Smartphone className="h-3.5 w-3.5" /> Mobile
+                  </button>
+                </div>
+
+                {publishedHtml && (
+                  <div className="flex items-center gap-1 rounded-lg bg-neutral-100 p-1 dark:bg-neutral-900">
+                    <button
+                      type="button"
+                      onClick={() => setPreviewMode('draft')}
+                      className={`rounded-md px-2.5 py-1 text-xs font-medium ${
+                        previewMode === 'draft'
+                          ? 'bg-white text-neutral-900 shadow-sm dark:bg-neutral-800 dark:text-white'
+                          : 'text-neutral-600 dark:text-neutral-400'
+                      }`}
+                    >
+                      Draft
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPreviewMode('published')}
+                      className={`rounded-md px-2.5 py-1 text-xs font-medium ${
+                        previewMode === 'published'
+                          ? 'bg-[#0a7c78] text-white shadow-sm'
+                          : 'text-neutral-600 dark:text-neutral-400'
+                      }`}
+                    >
+                      View Published
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {draft && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button type="button" variant="secondary" onClick={handleSaveDraft} disabled={saving || Boolean(page?.suspended)}>
+                    {saving ? 'Saving...' : 'Save Draft'}
+                  </Button>
+                  {page?.status === 'PUBLISHED' && (
+                    <Button type="button" variant="secondary" onClick={handleUnpublish} disabled={publishing}>
+                      Unpublish
+                    </Button>
+                  )}
+                  <Button
+                    type="button"
+                    onClick={() => setConfirmPublish(true)}
+                    disabled={publishing || Boolean(page?.suspended)}
+                  >
+                    {publishing ? 'Publishing...' : page?.status === 'PUBLISHED' ? 'Publish Updates' : 'Publish Live'}
+                  </Button>
+                  <button
+                    type="button"
+                    onClick={handleDelete}
+                    disabled={saving || Boolean(page?.suspended)}
+                    title="Delete starter website"
+                    className="rounded-lg border border-neutral-200 p-2 text-neutral-500 hover:border-red-300 hover:text-red-600 dark:border-neutral-700 dark:text-neutral-400"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {confirmPublish && (
+              <div className="mb-3 rounded-lg border border-[#0a7c78]/30 bg-[#0a7c78]/5 p-3 text-xs dark:border-[#D8EC36]/30 dark:bg-[#D8EC36]/5">
+                <p className="font-medium text-neutral-900 dark:text-neutral-100">
+                  Publish your starter homepage live on {selectedDomain?.nameULabel}?
+                </p>
+                {expiryNotice && <p className="mt-1 text-neutral-600 dark:text-neutral-400">{expiryNotice}</p>}
+                <div className="mt-2.5 flex gap-2">
+                  <Button type="button" onClick={() => handlePublish(false)} disabled={publishing}>
+                    {publishing ? 'Publishing...' : 'Confirm & Publish'}
+                  </Button>
+                  <Button type="button" variant="secondary" onClick={() => setConfirmPublish(false)}>
+                    Cancel
+                  </Button>
+                </div>
+              </div>
+            )}
+
+            {replaceConflictPrompt && (
+              <div className="mb-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+                <p className="font-medium">{replaceConflictPrompt}</p>
+                <div className="mt-2 flex gap-2">
+                  <Button type="button" onClick={() => handlePublish(true)} disabled={publishing}>
+                    Replace Existing Website Records & Publish
+                  </Button>
+                  <Button type="button" variant="secondary" onClick={() => setReplaceConflictPrompt(null)}>
+                    Cancel
+                  </Button>
+                </div>
+              </div>
+            )}
+
+            {(previewMode === 'published' && publishedHtml ? publishedHtml : previewHtml) && (
+              <StarterPagePreview
+                html={(previewMode === 'published' && publishedHtml ? publishedHtml : previewHtml)!}
+                device={device}
+                draft={previewMode === 'draft' ? draft : null}
+                domainName={selectedDomain?.nameULabel}
+                selectedTarget={selectedTarget}
+                onSelectTarget={(target, measured) => {
+                  setSelectedTarget(target);
+                  setMeasuredSize(measured ?? null);
+                  setLeftTab('edit');
+                }}
+                onResizeImage={(key, widthPx, heightPx) => {
+                  if (!draft) return;
+                  const prev = draft.styles?.[key] ?? {};
+                  setDraft({
+                    ...draft,
+                    styles: {
+                      ...(draft.styles ?? {}),
+                      [key]: { ...prev, imageWidthPx: widthPx, imageHeightPx: heightPx, imageFit: prev.imageFit ?? 'cover' },
+                    },
+                  });
+                }}
+                onDropWidget={(insertIndex) => {
+                  if (!draft || !dragBlockPreset || draft.sections.length >= 12) return;
+                  const next = [...draft.sections];
+                  const idx = typeof insertIndex === 'number' ? insertIndex : next.length;
+                  next.splice(idx, 0, { ...dragBlockPreset });
+                  setDraft({ ...draft, sections: next });
+                  setSelectedTarget({ kind: 'card', index: idx });
+                  setLeftTab('edit');
+                  setDragBlockPreset(null);
+                  setDragOverSectionIdx(null);
+                }}
+              />
+            )}
+          </div>
+        </div>
+      )}
+
+      {cropModalOpen && draft?.mediaDataUrl && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-xl rounded-2xl border border-neutral-200 bg-white p-5 shadow-2xl dark:border-neutral-800 dark:bg-[#141414]">
+            <div className="mb-3 flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-neutral-900 dark:text-neutral-100">Crop Hero Image</h3>
+              <button
+                type="button"
+                onClick={() => setCropModalOpen(false)}
+                className="rounded-lg p-1 text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="relative mx-auto overflow-hidden rounded-xl border border-neutral-200 bg-neutral-950 dark:border-neutral-800">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={draft.mediaDataUrl} alt="Crop preview" className="block max-h-[320px] w-full object-contain opacity-45" />
+              <div
+                className="pointer-events-none absolute border-2 border-[#D8EC36] shadow-[0_0_0_9999px_rgba(0,0,0,0.45)]"
+                style={{
+                  left: `${cropBox.xPct}%`,
+                  top: `${cropBox.yPct}%`,
+                  width: `${cropBox.wPct}%`,
+                  height: `${cropBox.hPct}%`,
+                }}
+              />
+            </div>
+
+            <div className="mt-4 grid grid-cols-2 gap-3 text-xs">
+              <div>
+                <div className="mb-1 flex justify-between text-neutral-600 dark:text-neutral-400">
+                  <span>Left</span>
+                  <span>{cropBox.xPct}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={80}
+                  value={cropBox.xPct}
+                  onChange={(e) => {
+                    const x = Number(e.target.value);
+                    setCropBox((b) => ({ ...b, xPct: x, wPct: Math.min(b.wPct, 100 - x) }));
+                  }}
+                  className="w-full accent-[#0a7c78]"
+                />
+              </div>
+              <div>
+                <div className="mb-1 flex justify-between text-neutral-600 dark:text-neutral-400">
+                  <span>Top</span>
+                  <span>{cropBox.yPct}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={80}
+                  value={cropBox.yPct}
+                  onChange={(e) => {
+                    const y = Number(e.target.value);
+                    setCropBox((b) => ({ ...b, yPct: y, hPct: Math.min(b.hPct, 100 - y) }));
+                  }}
+                  className="w-full accent-[#0a7c78]"
+                />
+              </div>
+              <div>
+                <div className="mb-1 flex justify-between text-neutral-600 dark:text-neutral-400">
+                  <span>Crop Width</span>
+                  <span>{cropBox.wPct}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={15}
+                  max={100 - cropBox.xPct}
+                  value={cropBox.wPct}
+                  onChange={(e) => setCropBox((b) => ({ ...b, wPct: Number(e.target.value) }))}
+                  className="w-full accent-[#0a7c78]"
+                />
+              </div>
+              <div>
+                <div className="mb-1 flex justify-between text-neutral-600 dark:text-neutral-400">
+                  <span>Crop Height</span>
+                  <span>{cropBox.hPct}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={15}
+                  max={100 - cropBox.yPct}
+                  value={cropBox.hPct}
+                  onChange={(e) => setCropBox((b) => ({ ...b, hPct: Number(e.target.value) }))}
+                  className="w-full accent-[#0a7c78]"
+                />
+              </div>
+            </div>
+
+            <div className="mt-4 flex justify-end gap-2">
+              <Button type="button" variant="secondary" onClick={() => setCropModalOpen(false)}>
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                onClick={async () => {
+                  const src = draft.mediaDataUrl;
+                  if (!src) return;
+                  try {
+                    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+                      const el = new Image();
+                      el.onload = () => resolve(el);
+                      el.onerror = () => reject(new Error('Failed to load image'));
+                      el.src = src;
+                    });
+                    const sx = Math.round((cropBox.xPct / 100) * img.width);
+                    const sy = Math.round((cropBox.yPct / 100) * img.height);
+                    const sw = Math.max(10, Math.round((cropBox.wPct / 100) * img.width));
+                    const sh = Math.max(10, Math.round((cropBox.hPct / 100) * img.height));
+                    const canvas = document.createElement('canvas');
+                    canvas.width = sw;
+                    canvas.height = sh;
+                    const ctx = canvas.getContext('2d');
+                    if (!ctx) return;
+                    ctx.drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
+                    const croppedUrl = canvas.toDataURL('image/jpeg', 0.85);
+                    setDraft({ ...draft, mediaDataUrl: croppedUrl });
+                    setPendingMediaDataUrl(croppedUrl);
+                    setCropModalOpen(false);
+                    notify({ type: 'success', message: 'Image cropped' });
+                  } catch {
+                    notify({ type: 'error', message: 'Could not crop image' });
+                  }
+                }}
+              >
+                Apply Crop
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {fullPreviewOpen && (previewMode === 'published' && publishedHtml ? publishedHtml : previewHtml) && (
+        <div className="fixed inset-0 z-50 flex flex-col bg-black/75 p-3 backdrop-blur-sm sm:p-6">
+          <div className="mx-auto flex w-full max-w-6xl items-center justify-between rounded-t-xl border border-b-0 border-neutral-200 bg-white px-4 py-2.5 dark:border-neutral-800 dark:bg-[#141414]">
+            <div className="flex items-center gap-2 text-xs font-semibold text-neutral-900 dark:text-neutral-100">
+              <span>{selectedDomain?.nameULabel}</span>
+              <span className="rounded-full bg-neutral-100 px-2 py-0.5 text-[11px] font-medium text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300">
+                {previewMode === 'published' && publishedHtml ? 'Published' : 'Draft'}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setFullPreviewOpen(false)}
+              className="inline-flex items-center gap-1 rounded-lg border border-neutral-200 px-2.5 py-1 text-xs font-medium text-neutral-700 hover:bg-neutral-50 dark:border-neutral-700 dark:text-neutral-200 dark:hover:bg-neutral-800"
+            >
+              <X className="h-3.5 w-3.5" /> Close
+            </button>
+          </div>
+          <div className="mx-auto w-full max-w-6xl flex-1 overflow-hidden rounded-b-xl border border-neutral-200 bg-white dark:border-neutral-800">
+            <iframe
+              title="Full website preview"
+              sandbox=""
+              srcDoc={(previewMode === 'published' && publishedHtml ? publishedHtml : previewHtml)!}
+              referrerPolicy="no-referrer"
+              className="h-full w-full border-0 bg-white"
+            />
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

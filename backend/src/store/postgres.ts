@@ -70,6 +70,9 @@ import {
   type AutoRenewAttempt,
   type AutoRenewAttemptRow,
   type JobRunRecord,
+  type StarterPageRecord,
+  type AdminStarterPageRow,
+  type StarterPageLifecycleRow,
   type RegistrarCallRecord,
   type RegistrarCallStats,
   type ChatbotHistoryMessage,
@@ -98,7 +101,7 @@ import {
   type FraudReviewRecord,
   type FraudReviewStatus,
 } from './types.js';
-import type { BulkItemStatus, BulkJobDto, BulkJobKind } from '@zoiko/shared';
+import type { BulkItemStatus, BulkJobDto, BulkJobKind, StarterPageContent } from '@zoiko/shared';
 import type { AddonPricingRuleRecord } from '../domain/addons.js';
 
 const OP_COLUMNS = `operation_id, tenant_id, idempotency_key, request_hash, action, name_alabel, domain_id,
@@ -336,6 +339,192 @@ export class PostgresStore implements Store {
        ON CONFLICT (domain_id) DO UPDATE SET enabled = EXCLUDED.enabled, updated_at = now()`,
       [tenantId, domainId, enabled],
     );
+  }
+
+  private mapStarterPage(row: Record<string, unknown>): StarterPageRecord {
+    return {
+      domainId: String(row.domain_id),
+      tenantId: String(row.tenant_id),
+      draft: row.draft as StarterPageContent,
+      published: (row.published as StarterPageContent | null) ?? null,
+      publishedAt: row.published_at ? new Date(row.published_at as string).toISOString() : null,
+      suspendedAt: row.suspended_at ? new Date(row.suspended_at as string).toISOString() : null,
+      suspendedBy: (row.suspended_by as string | null) ?? null,
+      suspendedReason: (row.suspended_reason as string | null) ?? null,
+      draftUpdatedAt: new Date(row.draft_updated_at as string).toISOString(),
+      updatedAt: new Date(row.updated_at as string).toISOString(),
+    };
+  }
+
+  async getStarterPage(tenantId: string, domainId: string): Promise<StarterPageRecord | null> {
+    const r = await this.pool.query(
+      `SELECT p.* FROM domain_starter_pages p
+       JOIN domains d ON d.domain_id = p.domain_id
+       WHERE d.tenant_id = $1 AND p.domain_id = $2`,
+      [tenantId, domainId],
+    );
+    return r.rows[0] ? this.mapStarterPage(r.rows[0]) : null;
+  }
+
+  async saveStarterDraft(tenantId: string, domainId: string, content: StarterPageContent): Promise<StarterPageRecord | null> {
+    // Insert only for a domain the tenant owns. `published` is never touched here.
+    const r = await this.pool.query(
+      `INSERT INTO domain_starter_pages (domain_id, tenant_id, draft)
+       SELECT domain_id, tenant_id, $3::jsonb FROM domains WHERE tenant_id = $1 AND domain_id = $2
+       ON CONFLICT (domain_id) DO UPDATE
+         SET draft = EXCLUDED.draft, draft_updated_at = now(), updated_at = now()
+       RETURNING *`,
+      [tenantId, domainId, JSON.stringify(content)],
+    );
+    return r.rows[0] ? this.mapStarterPage(r.rows[0]) : null;
+  }
+
+  async publishStarterPage(tenantId: string, domainId: string): Promise<StarterPageRecord | null> {
+    const r = await this.pool.query(
+      `UPDATE domain_starter_pages p SET published = p.draft, published_at = now(), updated_at = now()
+       FROM domains d
+       WHERE d.domain_id = p.domain_id AND d.tenant_id = $1 AND p.domain_id = $2
+       RETURNING p.*`,
+      [tenantId, domainId],
+    );
+    return r.rows[0] ? this.mapStarterPage(r.rows[0]) : null;
+  }
+
+  async unpublishStarterPage(tenantId: string, domainId: string): Promise<StarterPageRecord | null> {
+    const r = await this.pool.query(
+      `UPDATE domain_starter_pages p SET published = NULL, published_at = NULL, updated_at = now()
+       FROM domains d
+       WHERE d.domain_id = p.domain_id AND d.tenant_id = $1 AND p.domain_id = $2
+       RETURNING p.*`,
+      [tenantId, domainId],
+    );
+    return r.rows[0] ? this.mapStarterPage(r.rows[0]) : null;
+  }
+
+  async revertStarterDraft(tenantId: string, domainId: string): Promise<StarterPageRecord | null> {
+    const r = await this.pool.query(
+      `UPDATE domain_starter_pages p SET draft = p.published, draft_updated_at = now(), updated_at = now()
+       FROM domains d
+       WHERE d.domain_id = p.domain_id AND d.tenant_id = $1 AND p.domain_id = $2 AND p.published IS NOT NULL
+       RETURNING p.*`,
+      [tenantId, domainId],
+    );
+    return r.rows[0] ? this.mapStarterPage(r.rows[0]) : null;
+  }
+
+  async listStarterPagesOnInactiveDomains(): Promise<StarterPageLifecycleRow[]> {
+    const r = await this.pool.query(
+      `SELECT d.domain_id, d.tenant_id, d.name_alabel, d.lifecycle_state, d.expires_at
+       FROM domain_starter_pages p JOIN domains d ON d.domain_id = p.domain_id
+       WHERE d.lifecycle_state <> 'ACTIVE'`,
+    );
+    return r.rows.map((row) => ({
+      domainId: String(row.domain_id),
+      tenantId: String(row.tenant_id),
+      nameALabel: String(row.name_alabel),
+      lifecycleState: String(row.lifecycle_state),
+      expiresAt: row.expires_at ? new Date(row.expires_at as string).toISOString() : null,
+    }));
+  }
+
+  async reserveWebsiteAiGeneration(tenantId: string, day: string, dailyLimit: number): Promise<{ ok: boolean; used: number }> {
+    if (dailyLimit <= 0) return { ok: false, used: await this.getWebsiteAiUsed(tenantId, day) };
+    // One statement: the count only goes up while it is below the limit, so a burst cannot overshoot it.
+    const r = await this.pool.query(
+      `INSERT INTO website_ai_usage (tenant_id, day, generations) VALUES ($1, $2::date, 1)
+       ON CONFLICT (tenant_id, day) DO UPDATE SET generations = website_ai_usage.generations + 1
+         WHERE website_ai_usage.generations < $3
+       RETURNING generations`,
+      [tenantId, day, dailyLimit],
+    );
+    return r.rows[0] ? { ok: true, used: Number(r.rows[0].generations) } : { ok: false, used: await this.getWebsiteAiUsed(tenantId, day) };
+  }
+
+  async releaseWebsiteAiGeneration(tenantId: string, day: string): Promise<void> {
+    await this.pool.query(
+      `UPDATE website_ai_usage SET generations = GREATEST(generations - 1, 0) WHERE tenant_id = $1 AND day = $2::date`,
+      [tenantId, day],
+    );
+  }
+
+  async addWebsiteAiCost(tenantId: string, day: string, costMicros: number): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO website_ai_usage (tenant_id, day, cost_micros) VALUES ($1, $2::date, $3)
+       ON CONFLICT (tenant_id, day) DO UPDATE SET cost_micros = website_ai_usage.cost_micros + EXCLUDED.cost_micros`,
+      [tenantId, day, Math.max(0, Math.round(costMicros))],
+    );
+  }
+
+  async getWebsiteAiUsed(tenantId: string, day: string): Promise<number> {
+    const r = await this.pool.query(`SELECT generations FROM website_ai_usage WHERE tenant_id = $1 AND day = $2::date`, [tenantId, day]);
+    return r.rows[0] ? Number(r.rows[0].generations) : 0;
+  }
+
+  async websiteAiMonthSpendMicros(month: string): Promise<number> {
+    const r = await this.pool.query(
+      `SELECT COALESCE(SUM(cost_micros), 0) AS total FROM website_ai_usage
+       WHERE day >= ($1 || '-01')::date AND day < (($1 || '-01')::date + interval '1 month')`,
+      [month],
+    );
+    return Number(r.rows[0].total);
+  }
+
+  async getStarterPageByDomain(domainId: string): Promise<StarterPageRecord | null> {
+    const r = await this.pool.query(`SELECT * FROM domain_starter_pages WHERE domain_id = $1`, [domainId]);
+    return r.rows[0] ? this.mapStarterPage(r.rows[0]) : null;
+  }
+
+  async setStarterPageSuspension(domainId: string, suspension: { by: string; reason: string } | null): Promise<StarterPageRecord | null> {
+    const r = suspension
+      ? await this.pool.query(
+          `UPDATE domain_starter_pages SET suspended_at = now(), suspended_by = $2, suspended_reason = $3, updated_at = now()
+           WHERE domain_id = $1 RETURNING *`,
+          [domainId, suspension.by, suspension.reason],
+        )
+      : await this.pool.query(
+          `UPDATE domain_starter_pages SET suspended_at = NULL, suspended_by = NULL, suspended_reason = NULL, updated_at = now()
+           WHERE domain_id = $1 RETURNING *`,
+          [domainId],
+        );
+    return r.rows[0] ? this.mapStarterPage(r.rows[0]) : null;
+  }
+
+  async listStarterPagesForAdmin(q: { status?: AdminStarterPageRow['status']; search?: string; limit: number }): Promise<AdminStarterPageRow[]> {
+    const where: string[] = [];
+    const params: unknown[] = [];
+    if (q.status === 'SUSPENDED') where.push('p.suspended_at IS NOT NULL');
+    if (q.status === 'LIVE') where.push('p.suspended_at IS NULL AND p.published IS NOT NULL');
+    if (q.status === 'DRAFT') where.push('p.suspended_at IS NULL AND p.published IS NULL');
+    if (q.search?.trim()) {
+      params.push(`%${q.search.trim().replace(/[\\%_]/g, '\\$&')}%`);
+      where.push(`d.name_ulabel ILIKE $${params.length}`);
+    }
+    params.push(q.limit);
+    const r = await this.pool.query(
+      `SELECT p.*, d.name_ulabel FROM domain_starter_pages p JOIN domains d ON d.domain_id = p.domain_id
+       ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
+       ORDER BY p.updated_at DESC LIMIT $${params.length}`,
+      params,
+    );
+    return r.rows.map((row) => {
+      const rec = this.mapStarterPage(row);
+      const shown = rec.published ?? rec.draft;
+      return {
+        domainId: rec.domainId, tenantId: rec.tenantId, domainName: String(row.name_ulabel),
+        status: rec.suspendedAt ? 'SUSPENDED' : rec.published ? 'LIVE' : 'DRAFT',
+        siteTitle: shown.siteTitle, headline: shown.headline, publishedAt: rec.publishedAt,
+        suspendedAt: rec.suspendedAt, suspendedBy: rec.suspendedBy, suspendedReason: rec.suspendedReason, updatedAt: rec.updatedAt,
+      } as AdminStarterPageRow;
+    });
+  }
+
+  async deleteStarterPage(tenantId: string, domainId: string): Promise<boolean> {
+    const r = await this.pool.query(
+      `DELETE FROM domain_starter_pages p USING domains d
+       WHERE d.domain_id = p.domain_id AND d.tenant_id = $1 AND p.domain_id = $2`,
+      [tenantId, domainId],
+    );
+    return (r.rowCount ?? 0) > 0;
   }
 
   async findDomainByName(aLabel: string): Promise<DomainRecord | null> {

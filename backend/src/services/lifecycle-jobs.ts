@@ -47,6 +47,7 @@ export const LIFECYCLE_STEPS = [
   'expiry-sync',
   'registrant-verification',
   'auto-park',
+  'website-cleanup',
   'settle-payments',
   'mail-billing',
   'own-domains',
@@ -65,6 +66,8 @@ export interface JobRunSummary {
   verificationReminders: number;
   /** Unused domains given a parked page. */
   domainsParked: number;
+  /** Websites deleted because their domain expired long ago or left the account. */
+  websitesRemoved?: number;
   /** Checkout authorizations settled before Stripe would expire them. */
   paymentsSettled: number;
   /** Outbox retry emails successfully delivered. */
@@ -105,6 +108,8 @@ export class LifecycleJobs {
 
   /** Set after construction: issues invoices / credit notes for paid and refunded orders. */
   invoices?: InvoiceService;
+  /** Set after construction: deletes websites of expired or departed domains. */
+  starterPages?: { purgeStale(now: Date): Promise<number> };
   /** Set after construction: Zoiko Mail renewals and the failed-payment sequence. */
   mailBilling?: MailBillingService;
   /** Set after construction: ownership checks for email on domains registered elsewhere. */
@@ -118,7 +123,7 @@ export class LifecycleJobs {
     const renewed = Object.entries(s.autoRenew).some(([k, v]) => !k.startsWith('SKIPPED') && v > 0);
     return Boolean(
       s.reconciled || s.transfersChecked || renewed || s.remindersSent || s.expirySynced || s.verificationReminders ||
-        s.domainsParked || s.paymentsSettled || s.emailsRetried || s.invoicesIssued || s.mailRenewed || s.mailRenewalsFailed || s.errors.length,
+        s.domainsParked || s.websitesRemoved || s.paymentsSettled || s.emailsRetried || s.invoicesIssued || s.mailRenewed || s.mailRenewalsFailed || s.errors.length,
     );
   }
 
@@ -221,6 +226,9 @@ export class LifecycleJobs {
     await step('registrant-verification', () => this.remindRegistrantVerification(summary));
     await step('auto-park', async () => {
       if (this.forwarding) summary.domainsParked = await this.forwarding.autoParkUnusedDomains();
+    });
+    await step('website-cleanup', async () => {
+      if (this.starterPages) summary.websitesRemoved = await this.starterPages.purgeStale(this.now());
     });
     await step('settle-payments', async () => {
       summary.paymentsSettled = await this.domains.settleStaleAuthorizations(this.now().getTime());
