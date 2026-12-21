@@ -137,6 +137,291 @@ const UNRESOLVED_STATES: Operation['state'][] = ['SUBMITTING', 'UNKNOWN_OUTCOME'
  * (ARCH REG-01..03, V42-R07..R10, INT21-R07/R08, Commercial Estate Doc 02/03).
  */
 export class DomainService {
+  /**
+   * Step 1 of Internal Transfer: owner initiates a transfer request to another Zoiko customer.
+   * Requires accepting terms ("once transferred and accepted, it cannot be cancelled").
+   */
+  async requestInternalTransfer(
+    actorUserId: string,
+    fromTenantId: string,
+    domainId: string,
+    input: { targetIdentifier: string; updateRegistrantDetails?: boolean; acceptedTerms: boolean },
+  ) {
+    if (!input.acceptedTerms) {
+      throw new ProblemError(
+        400,
+        'TERMS_REQUIRED',
+        'You must accept the Internal Transfer terms and conditions before proceeding.',
+      );
+    }
+    const domain = await this.store.getDomain(fromTenantId, domainId);
+    if (!domain) {
+      throw new ProblemError(404, 'DOMAIN_NOT_FOUND', 'Domain not found');
+    }
+    if (domain.lifecycleState !== 'ACTIVE') {
+      throw new ProblemError(
+        409,
+        'DOMAIN_NOT_ELIGIBLE_FOR_TRANSFER',
+        `Only ACTIVE domains can be transferred internally (current state: ${domain.lifecycleState}).`,
+      );
+    }
+
+    const rawTarget = input.targetIdentifier.trim();
+    if (!rawTarget) {
+      throw new ProblemError(400, 'INVALID_RECIPIENT', 'Enter a recipient Customer ID or email address.');
+    }
+    const recipient = rawTarget.includes('@')
+      ? await this.store.findUserByEmail(rawTarget.toLowerCase())
+      : await this.store.findUserByCustomerId(rawTarget.toUpperCase());
+
+    if (!recipient) {
+      throw new ProblemError(404, 'RECIPIENT_NOT_FOUND', 'No Zoiko Domains account found for that Customer ID or email.');
+    }
+    if (recipient.tenantId === fromTenantId) {
+      throw new ProblemError(409, 'CANNOT_TRANSFER_TO_SELF', 'You already own this domain.');
+    }
+
+    const updateDetails = input.updateRegistrantDetails !== false;
+    const reqRecord = await this.store.createInternalTransfer({
+      domainId: domain.domainId,
+      domainName: domain.nameULabel,
+      fromTenantId,
+      toTenantId: recipient.tenantId,
+      recipientCustomerId: recipient.customerId ?? recipient.userId,
+      recipientEmail: recipient.email,
+      updateRegistrantDetails: updateDetails,
+      acceptedTerms: true,
+    });
+
+    await this.store
+      .createNotification({
+        tenantId: recipient.tenantId,
+        category: 'registration',
+        title: `Internal transfer request for ${domain.nameULabel}`,
+        detail: 'Another Zoiko Domains customer wants to transfer this domain to your account. Review and accept it under Transfers -> Internal Transfer.',
+        targetRoute: '/transfers?tab=push',
+        actionRequired: true,
+      })
+      .catch(() => undefined);
+
+    return reqRecord;
+  }
+
+  async listInternalTransfers(tenantId: string) {
+    return this.store.listInternalTransfers(tenantId);
+  }
+
+  /**
+   * Step 2 of Internal Transfer: recipient accepts the request.
+   * Updates registrant details at Openprovider, reassigns tenantId, sets 60-day ICANN lock,
+   * and logs the transfer. Once accepted, it cannot be cancelled.
+   */
+  async acceptInternalTransfer(actorUserId: string, recipientTenantId: string, transferId: string) {
+    const reqRecord = await this.store.getInternalTransfer(transferId);
+    if (!reqRecord) {
+      throw new ProblemError(404, 'INTERNAL_TRANSFER_NOT_FOUND', 'Internal transfer request not found.');
+    }
+    if (reqRecord.toTenantId !== recipientTenantId) {
+      throw new ProblemError(403, 'FORBIDDEN', 'Only the recipient can accept this internal transfer.');
+    }
+    if (reqRecord.status !== 'PENDING') {
+      throw new ProblemError(409, 'ALREADY_RESOLVED', `This transfer request is already ${reqRecord.status}.`);
+    }
+
+    const domain = await this.store.getDomain(reqRecord.fromTenantId, reqRecord.domainId);
+    if (!domain || domain.lifecycleState !== 'ACTIVE') {
+      throw new ProblemError(409, 'DOMAIN_NOT_ELIGIBLE', 'Domain is no longer active or owned by the sender.');
+    }
+
+    const recipient = await this.store.findUserByEmail(reqRecord.recipientEmail);
+    let transferLockUntil = domain.transferLockUntil ?? null;
+
+    if (reqRecord.updateRegistrantDetails && recipient) {
+      const sixtyDaysMs = 60 * 24 * 60 * 60 * 1000;
+      transferLockUntil = new Date(Date.now() + sixtyDaysMs).toISOString();
+
+      if (this.registrar.updateDomainContacts) {
+        const contact = {
+          firstName: recipient.firstName?.trim() || recipient.displayName.split(' ')[0] || 'Account',
+          lastName: recipient.lastName?.trim() || recipient.displayName.split(' ').slice(1).join(' ') || 'Owner',
+          email: recipient.email,
+          phone: recipient.phone ?? '+1.0000000000',
+          organization: '',
+          addressLine1: recipient.addressLine1 ?? 'On file',
+          city: recipient.city ?? 'New York',
+          stateRegion: recipient.stateRegion ?? 'NY',
+          postalCode: recipient.postalCode ?? '10001',
+          country: recipient.country ?? 'US',
+        };
+        await this.registrar.updateDomainContacts(domain.nameALabel, {
+          registrant: contact,
+          admin: contact,
+          tech: contact,
+          billing: contact,
+        });
+      }
+    }
+
+    const updated = await this.store.reassignDomainTenant(domain.domainId, recipientTenantId, transferLockUntil);
+    if (!updated) {
+      throw new ProblemError(404, 'DOMAIN_NOT_FOUND', 'Domain not found');
+    }
+    const resolved = await this.store.resolveInternalTransfer(transferId, 'ACCEPTED');
+
+    await this.store
+      .createDomainActivityLog({
+        tenantId: recipientTenantId,
+        domainId: domain.domainId,
+        actorUserId,
+        actorEmail: reqRecord.recipientEmail,
+        category: 'TRANSFER',
+        action: 'INTERNAL_TRANSFER_COMPLETED',
+        summary: `Internal transfer accepted by ${reqRecord.recipientCustomerId}`,
+        detail: {
+          transferId,
+          fromTenantId: reqRecord.fromTenantId,
+          toTenantId: recipientTenantId,
+          updateRegistrantDetails: reqRecord.updateRegistrantDetails,
+          transferLockUntil,
+        },
+      })
+      .catch(() => undefined);
+
+    return { transfer: resolved, domain: updated };
+  }
+
+  async declineInternalTransfer(recipientTenantId: string, transferId: string) {
+    const reqRecord = await this.store.getInternalTransfer(transferId);
+    if (!reqRecord) {
+      throw new ProblemError(404, 'INTERNAL_TRANSFER_NOT_FOUND', 'Internal transfer request not found.');
+    }
+    if (reqRecord.toTenantId !== recipientTenantId) {
+      throw new ProblemError(403, 'FORBIDDEN', 'Only the recipient can decline this internal transfer.');
+    }
+    if (reqRecord.status !== 'PENDING') {
+      throw new ProblemError(409, 'ALREADY_RESOLVED', `This transfer request is already ${reqRecord.status}.`);
+    }
+    return this.store.resolveInternalTransfer(transferId, 'DECLINED');
+  }
+
+  /**
+   * Internal Domain Push: transfer ownership of an active domain from one Zoiko customer
+   * to another by Customer ID or email, optionally updating registrant contact details
+   * and enforcing ICANN's 60-day transfer-out lock when registrant details change.
+   */
+  async pushDomainToCustomer(
+    actorUserId: string,
+    fromTenantId: string,
+    domainId: string,
+    input: { targetIdentifier: string; updateRegistrantDetails?: boolean },
+  ): Promise<{
+    domain: DomainRecord;
+    recipientCustomerId: string;
+    recipientEmail: string;
+    transferLockUntil: string | null;
+  }> {
+    const domain = await this.store.getDomain(fromTenantId, domainId);
+    if (!domain) {
+      throw new ProblemError(404, 'DOMAIN_NOT_FOUND', 'Domain not found');
+    }
+    if (domain.lifecycleState !== 'ACTIVE') {
+      throw new ProblemError(
+        409,
+        'DOMAIN_NOT_ELIGIBLE_FOR_PUSH',
+        `Only ACTIVE domains can be pushed (current state: ${domain.lifecycleState}).`,
+      );
+    }
+
+    const rawTarget = input.targetIdentifier.trim();
+    if (!rawTarget) {
+      throw new ProblemError(400, 'INVALID_RECIPIENT', 'Enter a recipient Customer ID or email address.');
+    }
+
+    const recipient = rawTarget.includes('@')
+      ? await this.store.findUserByEmail(rawTarget.toLowerCase())
+      : await this.store.findUserByCustomerId(rawTarget.toUpperCase());
+
+    if (!recipient) {
+      throw new ProblemError(404, 'RECIPIENT_NOT_FOUND', 'No Zoiko Domains account found for that Customer ID or email.');
+    }
+    if (recipient.tenantId === fromTenantId) {
+      throw new ProblemError(409, 'CANNOT_PUSH_TO_SELF', 'You already own this domain.');
+    }
+
+    const updateDetails = input.updateRegistrantDetails !== false;
+    let transferLockUntil = domain.transferLockUntil ?? null;
+
+    if (updateDetails) {
+      const sixtyDaysMs = 60 * 24 * 60 * 60 * 1000;
+      transferLockUntil = new Date(Date.now() + sixtyDaysMs).toISOString();
+
+      if (this.registrar.updateDomainContacts) {
+        const contact = {
+          firstName: recipient.firstName?.trim() || recipient.displayName.split(' ')[0] || 'Account',
+          lastName: recipient.lastName?.trim() || recipient.displayName.split(' ').slice(1).join(' ') || 'Owner',
+          email: recipient.email,
+          phone: recipient.phone ?? '+1.0000000000',
+          organization: '',
+          addressLine1: recipient.addressLine1 ?? 'On file',
+          city: recipient.city ?? 'New York',
+          stateRegion: recipient.stateRegion ?? 'NY',
+          postalCode: recipient.postalCode ?? '10001',
+          country: recipient.country ?? 'US',
+        };
+        await this.registrar.updateDomainContacts(domain.nameALabel, {
+          registrant: contact,
+          admin: contact,
+          tech: contact,
+          billing: contact,
+        });
+      }
+    }
+
+    const updated = await this.store.reassignDomainTenant(domain.domainId, recipient.tenantId, transferLockUntil);
+    if (!updated) {
+      throw new ProblemError(404, 'DOMAIN_NOT_FOUND', 'Domain not found');
+    }
+
+    await this.store
+      .createDomainActivityLog({
+        tenantId: recipient.tenantId,
+        domainId: domain.domainId,
+        actorUserId,
+        actorEmail: recipient.email,
+        category: 'TRANSFER',
+        action: 'DOMAIN_PUSHED',
+        summary: `Domain pushed to ${recipient.customerId ?? recipient.email}`,
+        detail: {
+          fromTenantId,
+          toTenantId: recipient.tenantId,
+          recipientCustomerId: recipient.customerId ?? recipient.userId,
+          updateRegistrantDetails: updateDetails,
+          transferLockUntil,
+        },
+      })
+      .catch(() => undefined);
+
+    await this.store
+      .createNotification({
+        tenantId: recipient.tenantId,
+        category: 'registration',
+        title: `${domain.nameULabel} was transferred to your account`,
+        detail: updateDetails
+          ? 'Registrant details were updated to your profile. Please verify your email within 15 days (ICANN RAA). A 60-day transfer-out lock applies.'
+          : 'This domain was pushed to your Zoiko Domains account.',
+        targetRoute: `/domains/${domain.domainId}`,
+        actionRequired: updateDetails,
+      })
+      .catch(() => undefined);
+
+    return {
+      domain: updated,
+      recipientCustomerId: recipient.customerId ?? recipient.userId,
+      recipientEmail: recipient.email,
+      transferLockUntil,
+    };
+  }
+
   constructor(
     private readonly store: Store,
     private readonly registrar: RegistrarAdapter,

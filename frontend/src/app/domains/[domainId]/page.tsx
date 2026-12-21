@@ -13,7 +13,7 @@ import { DomainShell } from '@/features/domain/DomainShell';
 import { PortalShell, usePortal } from '@/features/portal/PortalShell';
 import { DomainEmailCard } from '@/features/email/DomainEmailCard';
 import { MoveDnsToZoikoModal } from '@/features/dns/MoveDnsToZoiko';
-import { createQuote, updateDomainSettings } from '@/lib/domain-api';
+import { createQuote, pushDomainToCustomer, updateDomainSettings } from '@/lib/domain-api';
 import {
   deleteManagedDomain,
   getDomainAuthCode,
@@ -152,6 +152,9 @@ function DomainDetailContent() {
   const [bundle, setBundle] = useState<DomainManagementBundleDto | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
+  const [pushTarget, setPushTarget] = useState('');
+  const [pushUpdateContacts, setPushUpdateContacts] = useState(true);
+  const [pushError, setPushError] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const [defaultNs, setDefaultNs] = useState<string[]>([]);
@@ -533,6 +536,24 @@ function DomainDetailContent() {
                 <strong>{new Date(domain.transferLockUntil).toDateString()}</strong> following a domain owner change.
               </div>
             )}
+
+            {/* Internal Transfer to another Zoiko Customer ID / Email */}
+            <div className="rounded-[10px] border border-[#e5e5e5] bg-[#fafafa] p-4 space-y-3">
+              <div>
+                <div className="text-[13.5px] font-semibold text-[#171717]">
+                  Internal Transfer
+                </div>
+                <p className="mt-0.5 text-[12.5px] text-[#525252]">
+                  Transfer this domain to another Zoiko Domains customer. Once accepted by the recipient, it cannot be cancelled.
+                </p>
+              </div>
+              <Link
+                href="/transfers?tab=push"
+                className="inline-flex items-center rounded-[8px] border border-[#e5e5e5] bg-white px-3.5 py-2 text-[13px] font-medium text-[#171717] hover:bg-[#f4f4f5]"
+              >
+                Go to Internal Transfer
+              </Link>
+            </div>
 
             <div className="flex items-center justify-between">
               <span className="text-[14px] text-[#171717]">Domain lock</span>

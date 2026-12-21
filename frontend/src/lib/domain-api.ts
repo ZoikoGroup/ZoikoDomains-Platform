@@ -662,3 +662,59 @@ export async function deleteStarterPage(domainId: string): Promise<{ deleted: bo
     'Unable to delete starter website',
   );
 }
+
+
+export async function pushDomainToCustomer(
+  domainId: string,
+  input: { targetIdentifier: string; updateRegistrantDetails?: boolean },
+): Promise<{
+  domain: unknown;
+  recipientCustomerId: string;
+  recipientEmail: string;
+  transferLockUntil: string | null;
+}> {
+  return apiFetch(`/domains/${encodeURIComponent(domainId)}/push`, {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+
+}
+
+export interface InternalTransferDto {
+  id: string;
+  domainId: string;
+  domainName: string;
+  fromTenantId: string;
+  toTenantId: string;
+  recipientCustomerId: string;
+  recipientEmail: string;
+  updateRegistrantDetails: boolean;
+  acceptedTerms: boolean;
+  status: 'PENDING' | 'ACCEPTED' | 'DECLINED' | 'CANCELLED';
+  createdAt: string;
+  resolvedAt: string | null;
+}
+
+export async function requestInternalTransfer(
+  domainId: string,
+  input: { targetIdentifier: string; updateRegistrantDetails?: boolean; acceptedTerms: boolean },
+): Promise<InternalTransferDto> {
+  return apiFetch(`/domains/${encodeURIComponent(domainId)}/internal-transfer`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+}
+
+export async function listInternalTransfers(): Promise<InternalTransferDto[]> {
+  return apiFetch('/internal-transfers');
+}
+
+export async function acceptInternalTransfer(id: string): Promise<{ transfer: InternalTransferDto; domain: unknown }> {
+  return apiFetch(`/internal-transfers/${encodeURIComponent(id)}/accept`, { method: 'POST' });
+}
+
+export async function declineInternalTransfer(id: string): Promise<InternalTransferDto> {
+  return apiFetch(`/internal-transfers/${encodeURIComponent(id)}/decline`, { method: 'POST' });
+
+}

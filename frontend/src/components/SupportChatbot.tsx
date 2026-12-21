@@ -68,6 +68,7 @@ const SLASH_COMMANDS = [
   { cmd: '/billing', desc: 'Orders & PDF invoices', query: 'View my invoices' },
   { cmd: '/inr', desc: 'Convert .com price to INR', query: 'How much is .com in INR?' },
   { cmd: '/ticket', desc: 'Create a support ticket', query: 'Create a support ticket' },
+  { cmd: '/bug', desc: 'Report an issue or bug', query: 'Create a support ticket' },
 ];
 
 function renderInlineFormatting(line: string): React.ReactNode[] {

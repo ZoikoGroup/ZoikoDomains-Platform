@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { InternalTransferRecord } from './types.js';
 import type {
   StarterPageContent,
   AdminAuditLogDto,
@@ -649,6 +650,72 @@ export class MemoryStore implements Store {
     return [...this.domains.values()]
       .filter((d) => d.tenantId === tenantId)
       .map((d) => ({ ...d }));
+  }
+
+  private readonly internalTransfers = new Map<string, InternalTransferRecord>();
+
+  async reassignDomainTenant(
+    domainId: string,
+    newTenantId: string,
+    transferLockUntil?: string | null,
+  ): Promise<DomainRecord | null> {
+    const existing = this.domains.get(domainId);
+    if (!existing) return null;
+    const updated: DomainRecord = {
+      ...existing,
+      tenantId: newTenantId,
+      ...(transferLockUntil !== undefined ? { transferLockUntil } : {}),
+    };
+    this.domains.set(domainId, updated);
+    return { ...updated };
+  }
+
+  async createInternalTransfer(input: {
+    domainId: string;
+    domainName: string;
+    fromTenantId: string;
+    toTenantId: string;
+    recipientCustomerId: string;
+    recipientEmail: string;
+    updateRegistrantDetails: boolean;
+    acceptedTerms: boolean;
+  }): Promise<InternalTransferRecord> {
+    const rec: InternalTransferRecord = {
+      id: randomUUID(),
+      ...input,
+      status: 'PENDING',
+      createdAt: new Date().toISOString(),
+      resolvedAt: null,
+    };
+    this.internalTransfers.set(rec.id, rec);
+    return { ...rec };
+  }
+
+  async listInternalTransfers(tenantId: string): Promise<InternalTransferRecord[]> {
+    return [...this.internalTransfers.values()]
+      .filter((t) => t.fromTenantId === tenantId || t.toTenantId === tenantId)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .map((t) => ({ ...t }));
+  }
+
+  async getInternalTransfer(id: string): Promise<InternalTransferRecord | null> {
+    const rec = this.internalTransfers.get(id);
+    return rec ? { ...rec } : null;
+  }
+
+  async resolveInternalTransfer(
+    id: string,
+    status: 'ACCEPTED' | 'DECLINED' | 'CANCELLED',
+  ): Promise<InternalTransferRecord | null> {
+    const rec = this.internalTransfers.get(id);
+    if (!rec) return null;
+    const updated: InternalTransferRecord = {
+      ...rec,
+      status,
+      resolvedAt: new Date().toISOString(),
+    };
+    this.internalTransfers.set(id, updated);
+    return { ...updated };
   }
 
   async getDomain(tenantId: string, domainId: string): Promise<DomainRecord | null> {
