@@ -1,5 +1,6 @@
 import { presentNameservers } from '../domain/nameservers.js';
 import { randomUUID } from 'node:crypto';
+import type { InternalTransferRecord } from './types.js';
 import { openSecret, sealSecret } from '../services/secret-box.js';
 import type pg from 'pg';
 import type {
@@ -737,6 +738,81 @@ export class PostgresStore implements Store {
     );
     if (!res.rows[0]) return null;
     return this.getDomain(newTenantId, domainId);
+  }
+
+  private mapInternalTransferRow(row: Record<string, unknown>): InternalTransferRecord {
+    return {
+      id: row.id as string,
+      domainId: row.domain_id as string,
+      domainName: row.domain_name as string,
+      fromTenantId: row.from_tenant_id as string,
+      toTenantId: row.to_tenant_id as string,
+      recipientCustomerId: row.recipient_customer_id as string,
+      recipientEmail: row.recipient_email as string,
+      updateRegistrantDetails: row.update_registrant_details as boolean,
+      acceptedTerms: row.accepted_terms as boolean,
+      status: row.status as InternalTransferRecord['status'],
+      createdAt: (row.created_at as Date).toISOString(),
+      resolvedAt: row.resolved_at ? (row.resolved_at as Date).toISOString() : null,
+    };
+  }
+
+  async createInternalTransfer(input: {
+    domainId: string;
+    domainName: string;
+    fromTenantId: string;
+    toTenantId: string;
+    recipientCustomerId: string;
+    recipientEmail: string;
+    updateRegistrantDetails: boolean;
+    acceptedTerms: boolean;
+  }): Promise<InternalTransferRecord> {
+    const res = await this.pool.query(
+      `INSERT INTO internal_transfers
+         (domain_id, domain_name, from_tenant_id, to_tenant_id, recipient_customer_id, recipient_email, update_registrant_details, accepted_terms)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+       RETURNING *`,
+      [
+        input.domainId,
+        input.domainName,
+        input.fromTenantId,
+        input.toTenantId,
+        input.recipientCustomerId,
+        input.recipientEmail,
+        input.updateRegistrantDetails,
+        input.acceptedTerms,
+      ],
+    );
+    return this.mapInternalTransferRow(res.rows[0]!);
+  }
+
+  async listInternalTransfers(tenantId: string): Promise<InternalTransferRecord[]> {
+    const res = await this.pool.query(
+      `SELECT * FROM internal_transfers
+       WHERE from_tenant_id = $1 OR to_tenant_id = $1
+       ORDER BY created_at DESC`,
+      [tenantId],
+    );
+    return res.rows.map((r) => this.mapInternalTransferRow(r));
+  }
+
+  async getInternalTransfer(id: string): Promise<InternalTransferRecord | null> {
+    const res = await this.pool.query(`SELECT * FROM internal_transfers WHERE id = $1`, [id]);
+    return res.rows[0] ? this.mapInternalTransferRow(res.rows[0]) : null;
+  }
+
+  async resolveInternalTransfer(
+    id: string,
+    status: 'ACCEPTED' | 'DECLINED' | 'CANCELLED',
+  ): Promise<InternalTransferRecord | null> {
+    const res = await this.pool.query(
+      `UPDATE internal_transfers
+       SET status = $2, resolved_at = NOW()
+       WHERE id = $1
+       RETURNING *`,
+      [id, status],
+    );
+    return res.rows[0] ? this.mapInternalTransferRow(res.rows[0]) : null;
   }
 
   async listDomains(tenantId: string): Promise<DomainRecord[]> {

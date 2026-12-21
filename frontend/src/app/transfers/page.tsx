@@ -27,7 +27,15 @@ import {
   type ManagedDomainDto,
   type OperationDto,
 } from '@/lib/domain-api';
-import { checkTransfer, createQuote, pushDomainToCustomer } from '@/lib/domain-api';
+import {
+  acceptInternalTransfer,
+  checkTransfer,
+  createQuote,
+  declineInternalTransfer,
+  listInternalTransfers,
+  requestInternalTransfer,
+  type InternalTransferDto,
+} from '@/lib/domain-api';
 import { getDomainAuthCode } from '@/lib/domain-dns-api';
 import { transferRuleFor } from '@zoiko/shared';
 
@@ -109,6 +117,8 @@ function TransfersContent() {
   const [pushDomainId, setPushDomainId] = useState('');
   const [pushTarget, setPushTarget] = useState('');
   const [pushUpdateContacts, setPushUpdateContacts] = useState(true);
+  const [pushAcceptedTerms, setPushAcceptedTerms] = useState(false);
+  const [internalTransfers, setInternalTransfers] = useState<InternalTransferDto[]>([]);
   const [pushing, setPushing] = useState(false);
   const [pushError, setPushError] = useState<string | null>(null);
   const [pushSuccess, setPushSuccess] = useState<string | null>(null);
@@ -207,7 +217,7 @@ function TransfersContent() {
           {[
             { id: 'inbound' as const, label: 'Transfer to Zoiko', icon: ArrowDownLeft },
             { id: 'outbound' as const, label: 'Transfer from Zoiko', icon: ArrowUpRight },
-            { id: 'push' as const, label: 'Push to Zoiko Account', icon: ArrowUpRight },
+            { id: 'push' as const, label: 'Internal Transfer', icon: ArrowUpRight },
             { id: 'status' as const, label: 'Transfer Status', icon: ArrowLeftRight },
           ].map((tab) => {
             const isActive = activeTab === tab.id;
@@ -474,12 +484,21 @@ function TransfersContent() {
       )}
 
       {activeTab === 'push' && (
-        <section className="rounded-[12px] border border-[#e5e5e5] bg-white p-6 space-y-4 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
-          <div className="border-b border-[#eeeeee] pb-3">
-            <h2 className="text-[16px] font-semibold text-[#171717]">Push Domain to Another Zoiko Account</h2>
-            <p className="mt-0.5 text-[12.5px] text-[#737373]">
-              Instantly transfer an active domain to another Zoiko Domains customer by Customer ID or email.
-            </p>
+        <section className="rounded-[12px] border border-[#e5e5e5] bg-white p-6 space-y-5 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#eeeeee] pb-3">
+            <div>
+              <h2 className="text-[16px] font-semibold text-[#171717]">Internal Transfer</h2>
+              <p className="mt-0.5 text-[12.5px] text-[#737373]">
+                Transfer an active domain to another Zoiko Domains customer by Customer ID or email. The recipient must accept the request.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => void listInternalTransfers().then(setInternalTransfers).catch(() => undefined)}
+              className="text-[12.5px] font-medium text-[#4d7c0f] hover:underline"
+            >
+              Refresh requests
+            </button>
           </div>
 
           {pushError && (
@@ -494,9 +513,9 @@ function TransfersContent() {
           )}
 
           {domains.filter((d) => d.lifecycleState === 'ACTIVE').length === 0 ? (
-            <p className="text-[13.5px] text-[#525252]">You have no active domains eligible to push.</p>
+            <p className="text-[13.5px] text-[#525252]">You have no active domains eligible for internal transfer.</p>
           ) : (
-            <div className="space-y-4 max-w-[540px]">
+            <div className="space-y-4 max-w-[580px]">
               <div>
                 <label className="block text-[13px] font-medium text-[#171717]">Select Domain</label>
                 <select
@@ -530,45 +549,128 @@ function TransfersContent() {
                   className="mt-0.5"
                 />
                 <span>
-                  Update registrant contact details to the new owner (ICANN: applies a 60-day transfer-out lock and requires email verification within 15 days).
+                  Update registrant contact details at Openprovider to the new owner (ICANN: applies a 60-day transfer-out lock and requires email verification within 15 days).
                 </span>
               </label>
+
+              <div className="rounded-[8px] border border-[#e5e5e5] bg-[#fafafa] p-3.5 text-[12px] text-[#525252] space-y-1.5">
+                <div className="font-semibold text-[#171717]">Internal Transfer Terms &amp; Conditions</div>
+                <ul className="list-disc pl-4 space-y-1">
+                  <li><strong>Irreversible once accepted:</strong> Once the recipient accepts the internal transfer, it cannot be cancelled or reversed.</li>
+                  <li><strong>ICANN Change of Registrant:</strong> Updating registrant details triggers a 60-day transfer-out lock and requires the new owner to verify their email within 15 days.</li>
+                  <li><strong>Eligibility:</strong> Only ACTIVE domains not under dispute or redemption can be transferred.</li>
+                </ul>
+                <label className="flex items-start gap-2 pt-1.5 text-[12.5px] font-medium text-[#171717]">
+                  <input
+                    type="checkbox"
+                    checked={pushAcceptedTerms}
+                    onChange={(e) => setPushAcceptedTerms(e.target.checked)}
+                    className="mt-0.5"
+                  />
+                  <span>I accept these terms and understand this transfer cannot be cancelled once accepted.</span>
+                </label>
+              </div>
 
               <Button
                 type="button"
                 loading={pushing}
-                loadingText="Pushing domain..."
+                loadingText="Sending request..."
                 onClick={async () => {
                   if (!pushDomainId) {
-                    setPushError('Please select a domain to push.');
+                    setPushError('Please select a domain to transfer.');
                     return;
                   }
                   if (!pushTarget.trim()) {
                     setPushError('Enter a recipient Customer ID or email.');
                     return;
                   }
+                  if (!pushAcceptedTerms) {
+                    setPushError('Please accept the Internal Transfer terms and conditions.');
+                    return;
+                  }
                   setPushError(null);
                   setPushSuccess(null);
                   setPushing(true);
                   try {
-                    const res = await pushDomainToCustomer(pushDomainId, {
+                    const res = await requestInternalTransfer(pushDomainId, {
                       targetIdentifier: pushTarget.trim(),
                       updateRegistrantDetails: pushUpdateContacts,
+                      acceptedTerms: true,
                     });
                     setPushSuccess(
-                      `Domain pushed to ${res.recipientEmail} (${res.recipientCustomerId}).`,
+                      `Internal transfer request sent to ${res.recipientEmail} (${res.recipientCustomerId}). Waiting for recipient acceptance.`,
                     );
                     setPushDomainId('');
                     setPushTarget('');
+                    setPushAcceptedTerms(false);
+                    void listInternalTransfers().then(setInternalTransfers).catch(() => undefined);
                   } catch (err) {
-                    setPushError(err instanceof Error ? err.message : 'Unable to push domain.');
+                    setPushError(err instanceof Error ? err.message : 'Unable to send internal transfer request.');
                   } finally {
                     setPushing(false);
                   }
                 }}
               >
-                Push Domain
+                Request Internal Transfer
               </Button>
+            </div>
+          )}
+
+          {internalTransfers.length > 0 && (
+            <div className="border-t border-[#eeeeee] pt-4 space-y-2.5">
+              <h3 className="text-[14px] font-semibold text-[#171717]">Internal Transfer Requests</h3>
+              <div className="space-y-2">
+                {internalTransfers.map((t) => (
+                  <div
+                    key={t.id}
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-[8px] border border-[#e5e5e5] px-3.5 py-2.5 text-[13px]"
+                  >
+                    <div>
+                      <span className="font-[family-name:var(--font-mono)] font-medium text-[#171717]">
+                        {t.domainName}
+                      </span>{' '}
+                      <span className="text-[#525252]">
+                        → {t.recipientEmail} ({t.recipientCustomerId})
+                      </span>
+                      <div className="text-[11.5px] text-[#737373]">
+                        Status: <strong>{t.status}</strong> · {new Date(t.createdAt).toLocaleString()}
+                      </div>
+                    </div>
+                    {t.status === 'PENDING' && (
+                      <div className="flex gap-2">
+                        <Button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await acceptInternalTransfer(t.id);
+                              setPushSuccess(`Accepted internal transfer for ${t.domainName}.`);
+                              void listInternalTransfers().then(setInternalTransfers).catch(() => undefined);
+                            } catch (err) {
+                              setPushError(err instanceof Error ? err.message : 'Unable to accept transfer.');
+                            }
+                          }}
+                        >
+                          Accept
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          onClick={async () => {
+                            try {
+                              await declineInternalTransfer(t.id);
+                              void listInternalTransfers().then(setInternalTransfers).catch(() => undefined);
+                            } catch (err) {
+                              setPushError(err instanceof Error ? err.message : 'Unable to decline transfer.');
+                            }
+                          }}
+                        >
+                          Decline
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
             </div>
           )}
         </section>

@@ -518,6 +518,21 @@ export interface AdminCustomerNote {
   createdAt: string;
 }
 
+export interface InternalTransferRecord {
+  id: string;
+  domainId: string;
+  domainName: string;
+  fromTenantId: string;
+  toTenantId: string;
+  recipientCustomerId: string;
+  recipientEmail: string;
+  updateRegistrantDetails: boolean;
+  acceptedTerms: boolean;
+  status: 'PENDING' | 'ACCEPTED' | 'DECLINED' | 'CANCELLED';
+  createdAt: string;
+  resolvedAt: string | null;
+}
+
 export interface Store {
   ensureAccount(acc: RegistrarAccountRecord): Promise<void>;
   findOperationByKey(tenantId: string, key: string): Promise<Operation | null>;
@@ -572,6 +587,19 @@ export interface Store {
   confirmRenewal(c: ConfirmRenewal, expectedVersion: number): Promise<Operation>;
   listDomains(tenantId: string): Promise<DomainRecord[]>;
   reassignDomainTenant(domainId: string, newTenantId: string, transferLockUntil?: string | null): Promise<DomainRecord | null>;
+  createInternalTransfer(input: {
+    domainId: string;
+    domainName: string;
+    fromTenantId: string;
+    toTenantId: string;
+    recipientCustomerId: string;
+    recipientEmail: string;
+    updateRegistrantDetails: boolean;
+    acceptedTerms: boolean;
+  }): Promise<InternalTransferRecord>;
+  listInternalTransfers(tenantId: string): Promise<InternalTransferRecord[]>;
+  getInternalTransfer(id: string): Promise<InternalTransferRecord | null>;
+  resolveInternalTransfer(id: string, status: 'ACCEPTED' | 'DECLINED' | 'CANCELLED'): Promise<InternalTransferRecord | null>;
   getDomain(tenantId: string, domainId: string): Promise<DomainRecord | null>;
   updateDomainSettings(
     tenantId: string,

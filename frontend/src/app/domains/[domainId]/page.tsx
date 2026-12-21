@@ -525,68 +525,22 @@ function DomainDetailContent() {
               </div>
             )}
 
-            {/* Internal Push to another Zoiko Customer ID / Email */}
+            {/* Internal Transfer to another Zoiko Customer ID / Email */}
             <div className="rounded-[10px] border border-[#e5e5e5] bg-[#fafafa] p-4 space-y-3">
               <div>
                 <div className="text-[13.5px] font-semibold text-[#171717]">
-                  Push to Another Zoiko Account
+                  Internal Transfer
                 </div>
                 <p className="mt-0.5 text-[12.5px] text-[#525252]">
-                  Transfer this domain instantly to another Zoiko Domains customer by Customer ID or email.
+                  Transfer this domain to another Zoiko Domains customer. Once accepted by the recipient, it cannot be cancelled.
                 </p>
               </div>
-              {pushError && (
-                <div className="rounded-[8px] border border-[#fecaca] bg-[#fef2f2] px-3 py-2 text-[12.5px] text-[#b91c1c]">
-                  {pushError}
-                </div>
-              )}
-              <div className="flex flex-col gap-2.5 sm:flex-row">
-                <Input
-                  label="Recipient Customer ID or email"
-                  value={pushTarget}
-                  onChange={(e) => setPushTarget(e.target.value)}
-                  placeholder="Recipient Customer ID (e.g. CUS-...) or email"
-                  className="flex-1"
-                />
-                <Button
-                  type="button"
-                  variant="secondary"
-                  loading={busy === 'push'}
-                  loadingText="Pushing..."
-                  onClick={async () => {
-                    if (!pushTarget.trim()) {
-                      setPushError('Enter a recipient Customer ID or email.');
-                      return;
-                    }
-                    setPushError(null);
-                    setBusy('push');
-                    try {
-                      await pushDomainToCustomer(domain.domainId, {
-                        targetIdentifier: pushTarget.trim(),
-                        updateRegistrantDetails: pushUpdateContacts,
-                      });
-                      router.push('/domains');
-                    } catch (err) {
-                      setPushError(err instanceof Error ? err.message : 'Unable to push domain.');
-                    } finally {
-                      setBusy(null);
-                    }
-                  }}
-                >
-                  Push Domain
-                </Button>
-              </div>
-              <label className="flex items-start gap-2 text-[12.5px] text-[#525252]">
-                <input
-                  type="checkbox"
-                  checked={pushUpdateContacts}
-                  onChange={(e) => setPushUpdateContacts(e.target.checked)}
-                  className="mt-0.5"
-                />
-                <span>
-                  Update registrant contact details to the new owner (ICANN: applies a 60-day transfer-out lock and requires email verification within 15 days).
-                </span>
-              </label>
+              <Link
+                href="/transfers?tab=push"
+                className="inline-flex items-center rounded-[8px] border border-[#e5e5e5] bg-white px-3.5 py-2 text-[13px] font-medium text-[#171717] hover:bg-[#f4f4f5]"
+              >
+                Go to Internal Transfer
+              </Link>
             </div>
 
             <div className="flex items-center justify-between">

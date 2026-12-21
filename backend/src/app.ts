@@ -2091,6 +2091,36 @@ export function buildApp(
   }
 
   // --- Authenticated Domains, Settings & Operations ---
+  app.post<{ Params: { id: string } }>('/v1/domains/:id/internal-transfer', async (req) => {
+    const user = await requireSession(req);
+    const domainId = uuidParamSchema.parse(req.params.id);
+    const body = z
+      .object({
+        targetIdentifier: z.string().trim().min(2).max(200),
+        updateRegistrantDetails: z.boolean().optional(),
+        acceptedTerms: z.boolean(),
+      })
+      .parse(req.body);
+    return service.requestInternalTransfer(user.userId, user.tenantId, domainId, body);
+  });
+
+  app.get('/v1/internal-transfers', async (req) => {
+    const user = await requireSession(req);
+    return service.listInternalTransfers(user.tenantId);
+  });
+
+  app.post<{ Params: { id: string } }>('/v1/internal-transfers/:id/accept', async (req) => {
+    const user = await requireSession(req);
+    const transferId = uuidParamSchema.parse(req.params.id);
+    return service.acceptInternalTransfer(user.userId, user.tenantId, transferId);
+  });
+
+  app.post<{ Params: { id: string } }>('/v1/internal-transfers/:id/decline', async (req) => {
+    const user = await requireSession(req);
+    const transferId = uuidParamSchema.parse(req.params.id);
+    return service.declineInternalTransfer(user.tenantId, transferId);
+  });
+
   app.post<{ Params: { id: string } }>('/v1/domains/:id/push', async (req) => {
     const user = await requireSession(req);
     const domainId = uuidParamSchema.parse(req.params.id);
