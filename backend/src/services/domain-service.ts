@@ -137,6 +137,124 @@ const UNRESOLVED_STATES: Operation['state'][] = ['SUBMITTING', 'UNKNOWN_OUTCOME'
  * (ARCH REG-01..03, V42-R07..R10, INT21-R07/R08, Commercial Estate Doc 02/03).
  */
 export class DomainService {
+  /**
+   * Internal Domain Push: transfer ownership of an active domain from one Zoiko customer
+   * to another by Customer ID or email, optionally updating registrant contact details
+   * and enforcing ICANN's 60-day transfer-out lock when registrant details change.
+   */
+  async pushDomainToCustomer(
+    actorUserId: string,
+    fromTenantId: string,
+    domainId: string,
+    input: { targetIdentifier: string; updateRegistrantDetails?: boolean },
+  ): Promise<{
+    domain: DomainRecord;
+    recipientCustomerId: string;
+    recipientEmail: string;
+    transferLockUntil: string | null;
+  }> {
+    const domain = await this.store.getDomain(fromTenantId, domainId);
+    if (!domain) {
+      throw new ProblemError(404, 'DOMAIN_NOT_FOUND', 'Domain not found');
+    }
+    if (domain.lifecycleState !== 'ACTIVE') {
+      throw new ProblemError(
+        409,
+        'DOMAIN_NOT_ELIGIBLE_FOR_PUSH',
+        `Only ACTIVE domains can be pushed (current state: ${domain.lifecycleState}).`,
+      );
+    }
+
+    const rawTarget = input.targetIdentifier.trim();
+    if (!rawTarget) {
+      throw new ProblemError(400, 'INVALID_RECIPIENT', 'Enter a recipient Customer ID or email address.');
+    }
+
+    const recipient = rawTarget.includes('@')
+      ? await this.store.findUserByEmail(rawTarget.toLowerCase())
+      : await this.store.findUserByCustomerId(rawTarget.toUpperCase());
+
+    if (!recipient) {
+      throw new ProblemError(404, 'RECIPIENT_NOT_FOUND', 'No Zoiko Domains account found for that Customer ID or email.');
+    }
+    if (recipient.tenantId === fromTenantId) {
+      throw new ProblemError(409, 'CANNOT_PUSH_TO_SELF', 'You already own this domain.');
+    }
+
+    const updateDetails = input.updateRegistrantDetails !== false;
+    let transferLockUntil = domain.transferLockUntil ?? null;
+
+    if (updateDetails) {
+      const sixtyDaysMs = 60 * 24 * 60 * 60 * 1000;
+      transferLockUntil = new Date(Date.now() + sixtyDaysMs).toISOString();
+
+      if (this.registrar.updateDomainContacts) {
+        const contact = {
+          firstName: recipient.firstName?.trim() || recipient.displayName.split(' ')[0] || 'Account',
+          lastName: recipient.lastName?.trim() || recipient.displayName.split(' ').slice(1).join(' ') || 'Owner',
+          email: recipient.email,
+          phone: recipient.phone ?? '+1.0000000000',
+          organization: '',
+          addressLine1: recipient.addressLine1 ?? 'On file',
+          city: recipient.city ?? 'New York',
+          stateRegion: recipient.stateRegion ?? 'NY',
+          postalCode: recipient.postalCode ?? '10001',
+          country: recipient.country ?? 'US',
+        };
+        await this.registrar.updateDomainContacts(domain.nameALabel, {
+          registrant: contact,
+          admin: contact,
+          tech: contact,
+          billing: contact,
+        });
+      }
+    }
+
+    const updated = await this.store.reassignDomainTenant(domain.domainId, recipient.tenantId, transferLockUntil);
+    if (!updated) {
+      throw new ProblemError(404, 'DOMAIN_NOT_FOUND', 'Domain not found');
+    }
+
+    await this.store
+      .createDomainActivityLog({
+        tenantId: recipient.tenantId,
+        domainId: domain.domainId,
+        actorUserId,
+        actorEmail: recipient.email,
+        category: 'TRANSFER',
+        action: 'DOMAIN_PUSHED',
+        summary: `Domain pushed to ${recipient.customerId ?? recipient.email}`,
+        detail: {
+          fromTenantId,
+          toTenantId: recipient.tenantId,
+          recipientCustomerId: recipient.customerId ?? recipient.userId,
+          updateRegistrantDetails: updateDetails,
+          transferLockUntil,
+        },
+      })
+      .catch(() => undefined);
+
+    await this.store
+      .createNotification({
+        tenantId: recipient.tenantId,
+        category: 'registration',
+        title: `${domain.nameULabel} was transferred to your account`,
+        detail: updateDetails
+          ? 'Registrant details were updated to your profile. Please verify your email within 15 days (ICANN RAA). A 60-day transfer-out lock applies.'
+          : 'This domain was pushed to your Zoiko Domains account.',
+        targetRoute: `/domains/${domain.domainId}`,
+        actionRequired: updateDetails,
+      })
+      .catch(() => undefined);
+
+    return {
+      domain: updated,
+      recipientCustomerId: recipient.customerId ?? recipient.userId,
+      recipientEmail: recipient.email,
+      transferLockUntil,
+    };
+  }
+
   constructor(
     private readonly store: Store,
     private readonly registrar: RegistrarAdapter,

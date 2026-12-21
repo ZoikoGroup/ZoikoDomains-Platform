@@ -785,13 +785,20 @@ export function completeAdminRefund(orderId: string): Promise<{ ok: boolean; amo
   );
 }
 
-/** Download the dispute evidence pack (JSON) for an order. Logged in the audit trail. */
+/** Download the dispute evidence pack (.zip with PDF + JSON) for an order. Logged in the audit trail. */
 export async function downloadAdminEvidence(orderId: string, domainName: string): Promise<void> {
-  const pack = await adminFetch<unknown>(`/admin/orders/${encodeURIComponent(orderId)}/evidence`, {}, 'Unable to build evidence');
-  const url = URL.createObjectURL(new Blob([JSON.stringify(pack, null, 2)], { type: 'application/json' }));
+  const res = await fetch(`${API_BASE}/admin/orders/${encodeURIComponent(orderId)}/evidence?format=zip`, {
+    credentials: 'include',
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => null) as { detail?: string; title?: string } | null;
+    throw new Error(body?.detail || body?.title || 'Unable to build evidence');
+  }
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `evidence-${domainName}-${orderId.slice(0, 8)}.json`;
+  a.download = `evidence-${domainName}-${orderId.slice(0, 8)}.zip`;
   a.click();
   URL.revokeObjectURL(url);
 }

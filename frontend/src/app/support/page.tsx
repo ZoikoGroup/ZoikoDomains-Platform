@@ -186,6 +186,12 @@ function SupportContent() {
             {tab.label}
           </button>
         ))}
+        <Link
+          href="/report-issue"
+          className="ml-auto -mb-px border-b-2 border-transparent px-3 py-2 text-[13.5px] font-medium text-[#4d7c0f] hover:text-[#3f6212] hover:underline"
+        >
+          Report a Bug / Issue
+        </Link>
       </nav>
       )}
 

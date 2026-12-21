@@ -660,4 +660,18 @@ export async function deleteStarterPage(domainId: string): Promise<{ deleted: bo
     { method: 'DELETE' },
     'Unable to delete starter website',
   );
+export async function pushDomainToCustomer(
+  domainId: string,
+  input: { targetIdentifier: string; updateRegistrantDetails?: boolean },
+): Promise<{
+  domain: unknown;
+  recipientCustomerId: string;
+  recipientEmail: string;
+  transferLockUntil: string | null;
+}> {
+  return apiFetch(`/domains/${encodeURIComponent(domainId)}/push`, {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+
 }
