@@ -2626,8 +2626,76 @@ export const STARTER_PAGE_EXPIRED_KEEP_DAYS = 90;
 export const STARTER_PAGE_EXPIRY_NOTICE =
   `If your domain expires, your website goes offline straight away. If you renew it, the website comes back on its own. We keep the website of an expired domain for ${STARTER_PAGE_EXPIRED_KEEP_DAYS} days and then delete it. If the domain is transferred away or released, the website is deleted.`;
 
-export const STARTER_WIDGET_KINDS = ['card', 'container', 'heading', 'text', 'image', 'image_card', 'bullets', 'points'] as const;
+export const STARTER_WIDGET_KINDS = [
+  'card',
+  'container',
+  'heading',
+  'text',
+  'image',
+  'image_card',
+  'bullets',
+  'points',
+  'button',
+  'divider',
+  'spacer',
+  'quote',
+  'accordion',
+  'social_links',
+  'gallery',
+  'pricing_card',
+] as const;
 export type StarterWidgetKind = (typeof STARTER_WIDGET_KINDS)[number];
+
+export const STARTER_SOCIAL_PLATFORMS = ['instagram', 'linkedin', 'x', 'youtube', 'whatsapp', 'github'] as const;
+export type StarterSocialPlatform = (typeof STARTER_SOCIAL_PLATFORMS)[number];
+
+export function parseSocialLinks(body: string): Array<{ platform: StarterSocialPlatform; url: string }> {
+  const baseUrls: Record<StarterSocialPlatform, string> = {
+    instagram: 'https://instagram.com/',
+    linkedin: 'https://linkedin.com/in/',
+    x: 'https://x.com/',
+    youtube: 'https://youtube.com/@',
+    whatsapp: 'https://wa.me/',
+    github: 'https://github.com/',
+  };
+  const detectPlatform = (val: string): StarterSocialPlatform => {
+    const low = val.toLowerCase();
+    if (low.includes('instagram')) return 'instagram';
+    if (low.includes('linkedin')) return 'linkedin';
+    if (low.includes('youtube') || low.includes('youtu.be')) return 'youtube';
+    if (low.includes('whatsapp') || low.includes('wa.me')) return 'whatsapp';
+    if (low.includes('github')) return 'github';
+    return 'x';
+  };
+  const out: Array<{ platform: StarterSocialPlatform; url: string }> = [];
+  for (const rawLine of body.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const pipeIdx = line.indexOf('|');
+    let platform: StarterSocialPlatform;
+    let target: string;
+    if (pipeIdx > 0) {
+      const pRaw = line.slice(0, pipeIdx).trim().toLowerCase();
+      platform = (STARTER_SOCIAL_PLATFORMS as readonly string[]).includes(pRaw)
+        ? (pRaw as StarterSocialPlatform)
+        : detectPlatform(pRaw);
+      target = line.slice(pipeIdx + 1).trim();
+    } else {
+      platform = detectPlatform(line);
+      target = line;
+    }
+    if (!target) continue;
+    let url = target;
+    if (!/^https?:\/\//i.test(url)) {
+      const cleanHandle = url.replace(/^@/, '');
+      url = platform === 'whatsapp' ? `${baseUrls.whatsapp}${cleanHandle.replace(/[^\d]/g, '')}` : `${baseUrls[platform]}${cleanHandle}`;
+    }
+    if (isSafeStarterLink(url)) {
+      out.push({ platform, url });
+    }
+  }
+  return out;
+}
 
 export const STARTER_FONT_FAMILIES = [
   'sans', 'inter', 'poppins', 'montserrat', 'lato', 'opensans', 'raleway', 'geometric', 'humanist', 'grotesk', 'rounded',
@@ -2665,18 +2733,65 @@ export const StarterBlockStyleSchema = z.object({
 });
 export type StarterBlockStyle = z.output<typeof StarterBlockStyleSchema>;
 
-export const StarterPageSectionSchema = z.object({
-  kind: z.enum(STARTER_WIDGET_KINDS).optional(),
-  title: z.string().trim().min(1).max(60),
-  body: z.string().trim().max(400),
-  icon: z.string().trim().max(30).default('star'),
-  imageDataUrl: z
-    .preprocess(
-      (v) => (v === '' ? null : v),
-      z.string().trim().max(160_000).refine(isSafeStarterMediaDataUrl, 'Use a PNG, JPEG, or WebP image under 120 KB').nullable(),
-    )
-    .optional(),
-});
+export interface StarterPageSection {
+  kind?: StarterWidgetKind;
+  placement?: 'before_hero' | 'grid' | 'after_contact';
+  title: string;
+  body: string;
+  icon: string;
+  priceLabel?: string;
+  ctaLabel?: string;
+  linkUrl?: string | null;
+  imageDataUrl?: string | null;
+  galleryColumns?: number;
+  galleryImages?: Array<{ imageDataUrl: string; caption?: string }>;
+  direction?: 'column' | 'row';
+  gapPx?: number;
+  justifyContent?: 'start' | 'center' | 'end' | 'between';
+  alignItems?: 'start' | 'center' | 'end' | 'stretch';
+  children?: StarterPageSection[];
+}
+
+const StarterImageDataUrlSchema = z
+  .preprocess(
+    (v) => (v === '' ? null : v),
+    z.string().trim().max(160_000).refine(isSafeStarterMediaDataUrl, 'Use a PNG, JPEG, or WebP image under 120 KB').nullable(),
+  )
+  .optional();
+
+export const StarterPageSectionSchema: z.ZodType<StarterPageSection> = z.lazy(() =>
+  z.object({
+    kind: z.enum(STARTER_WIDGET_KINDS).optional(),
+    placement: z.enum(['before_hero', 'grid', 'after_contact']).optional(),
+    title: z.string().trim().min(1).max(60),
+    body: z.string().trim().max(400),
+    icon: z.string().trim().max(30).default('star'),
+    priceLabel: z.string().trim().max(30).optional(),
+    ctaLabel: z.string().trim().max(30).optional(),
+    linkUrl: z
+      .preprocess(
+        (v) => (v === '' ? null : v),
+        z.string().trim().max(500).refine(isSafeStarterLink, 'Use a web address, an email link or #contact').nullable(),
+      )
+      .optional(),
+    imageDataUrl: StarterImageDataUrlSchema,
+    galleryColumns: z.number().int().min(2).max(4).optional(),
+    galleryImages: z
+      .array(
+        z.object({
+          imageDataUrl: z.string().trim().max(160_000).refine(isSafeStarterMediaDataUrl, 'Use a PNG, JPEG, or WebP image under 120 KB'),
+          caption: z.string().trim().max(80).optional(),
+        }),
+      )
+      .max(4)
+      .optional(),
+    direction: z.enum(['column', 'row']).optional(),
+    gapPx: z.number().int().min(0).max(64).optional(),
+    justifyContent: z.enum(['start', 'center', 'end', 'between']).optional(),
+    alignItems: z.enum(['start', 'center', 'end', 'stretch']).optional(),
+    children: z.array(StarterPageSectionSchema).max(12).optional(),
+  }),
+);
 
 export const StarterPageContentSchema = z.object({
   category: z.enum(STARTER_PAGE_CATEGORIES),
@@ -2694,6 +2809,7 @@ export const StarterPageContentSchema = z.object({
     .default(null),
   themePreset: z.string().trim().max(30).default('teal'),
   accentColor: z.string().trim().regex(/^#[0-9a-fA-F]{6}$/, 'Use a colour like #0a7c78').default('#0a7c78'),
+  gridColumns: z.number().int().min(1).max(4).optional(),
   mediaDataUrl: z
     .preprocess(
       (v) => (v === '' ? null : v),
@@ -3192,6 +3308,7 @@ export interface ChatbotDomainSummary {
 const CHATBOT_ALLOWED_ROUTE_PREFIXES = [
   '/domains/search',
   '/domains',
+  '/builder',
   '/cart',
   '/checkout',
   '/dns-security',
@@ -4163,6 +4280,22 @@ export function buildChatbotReply(input: {
         label: 'Open Child NS',
         href: '/dns-security?tab=child_ns',
         next: ['What are nameservers?', 'Manage DNS records'],
+      },
+      {
+        re: /\b(ai chat builder|guided builder|ai builder|website builder|starter website|starter page|edit fields|page builder)\b/,
+        reply:
+          'Zoiko Website Builder (/builder) is a free single-page website builder included with your Zoiko domain. Its Guided Builder (AI chat builder) lets you generate and refine your site with plain-English prompts (with dynamic suggestions, Copy, and Reset-to-turn), while Edit Fields gives you 12 drag-and-drop widgets, separate Box/Title/Description styling, independent Desktop & Mobile overrides, Navigator reordering, Undo/Redo, Full Preview, Save Draft, and Publish Live.',
+        label: 'Open Website Builder',
+        href: '/builder',
+        next: ['What widgets are in Website Builder?', 'How do Desktop and Mobile styles work?'],
+      },
+      {
+        re: /\b(widgets?|navigator|undo|redo|style target|full preview|publish live|save draft)\b/,
+        reply:
+          'In Website Builder (/builder), Edit Fields includes 12 drag-and-drop widgets (Heading, Text, Image, Button, Divider, Spacer, Image Card, Bullets, Points, Quote, Accordion, Icon Card), a Style Target switcher (Box, Title, Description), independent Desktop & Mobile style modes, drag-and-drop Navigator reordering, Undo/Redo (Ctrl+Z / Ctrl+Y), Full Preview, Save Draft, and Publish Live.',
+        label: 'Open Website Builder',
+        href: '/builder',
+        next: ['What is Guided Builder?', 'How do I publish my website?'],
       },
       {
         re: /\b(301|302|permanent redirect|temporary redirect)\b/,

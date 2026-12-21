@@ -4,8 +4,11 @@ import React from 'react';
 import {
   isSafeStarterLink,
   isSafeStarterMediaDataUrl,
+  parseSocialLinks,
   type StarterBlockStyle,
   type StarterPageContent,
+  type StarterPageSection,
+  type StarterSocialPlatform,
 } from '@zoiko/shared';
 
 const FONT_STACKS: Record<string, string> = {
@@ -103,7 +106,7 @@ export type BuilderEditTarget =
   | { kind: 'cta' }
   | { kind: 'media' }
   | { kind: 'description' }
-  | { kind: 'card'; index: number }
+  | { kind: 'card'; index: number; childPath?: number[] }
   | { kind: 'contact' };
 
 const ICON_PATHS: Record<string, string> = {
@@ -228,8 +231,20 @@ function PreviewIcon({ name, color }: { name: string; color: string }) {
 
 function sameTarget(a: BuilderEditTarget | null | undefined, b: BuilderEditTarget): boolean {
   if (!a || a.kind !== b.kind) return false;
-  if (a.kind === 'card' && b.kind === 'card') return a.index === b.index;
+  if (a.kind === 'card' && b.kind === 'card') {
+    const ap = a.childPath ?? [];
+    const bp = b.childPath ?? [];
+    return a.index === b.index && ap.length === bp.length && ap.every((v, i) => v === bp[i]);
+  }
   return true;
+}
+
+function cardKeyFromPath(path: number[]): string {
+  return `card-${path.join('-')}`;
+}
+
+function targetFromPath(path: number[]): BuilderEditTarget {
+  return { kind: 'card', index: path[0]!, ...(path.length > 1 ? { childPath: path.slice(1) } : {}) };
 }
 
 /**
@@ -248,6 +263,14 @@ export function StarterPagePreview({
   onSelectTarget,
   onResizeImage,
   onDropWidget,
+  onReorderSections,
+  onDropIntoContainer,
+  onMoveSectionIntoContainer,
+  onDuplicateSection,
+  onDeleteSection,
+  onAddPresetSection,
+  onInlineEdit,
+  onDropElement,
 }: {
   html: string;
   device: 'desktop' | 'mobile';
@@ -256,10 +279,83 @@ export function StarterPagePreview({
   selectedTarget?: BuilderEditTarget | null;
   onSelectTarget?: (target: BuilderEditTarget, measured?: { width: number; height: number }) => void;
   onResizeImage?: (targetKey: string, widthPx: number, heightPx: number) => void;
-  onDropWidget?: (insertIndex?: number) => void;
+  onDropWidget?: (insertIndex?: number, placement?: 'before_hero' | 'grid' | 'after_contact') => void;
+  onReorderSections?: (fromIndex: number, toIndex: number, placement?: 'before_hero' | 'grid' | 'after_contact') => void;
+  onDropIntoContainer?: (parentPath: number[]) => void;
+  onMoveSectionIntoContainer?: (fromIndex: number, parentPath: number[]) => void;
+  onDuplicateSection?: (path: number[]) => void;
+  onDeleteSection?: (path: number[]) => void;
+  onAddPresetSection?: (preset: '1-col' | '2-col' | '3-col') => void;
+  onInlineEdit?: (patch: {
+    field?: 'siteTitle' | 'headline' | 'tagline' | 'description' | 'ctaLabel';
+    path?: number[];
+    prop?: 'title' | 'body';
+    value: string;
+  }) => void;
+  onDropElement?: (
+    elementKind: 'siteTitle' | 'headline' | 'tagline' | 'cta' | 'media' | 'description' | 'contact',
+    dest: { insertIndex?: number; placement?: 'before_hero' | 'grid' | 'after_contact'; containerPath?: number[] },
+  ) => void;
 }) {
   const [dropActive, setDropActive] = React.useState(false);
   const [dropTargetIdx, setDropTargetIdx] = React.useState<number | null>(null);
+  const [dragFromIdx, setDragFromIdx] = React.useState<number | null>(null);
+  const dragFromIdxRef = React.useRef<number | null>(null);
+  const dragElementRef = React.useRef<'siteTitle' | 'headline' | 'tagline' | 'cta' | 'media' | 'description' | 'contact' | null>(null);
+  const [dropContainerKey, setDropContainerKey] = React.useState<string | null>(null);
+  const [editingKey, setEditingKey] = React.useState<string | null>(null);
+  const elementDragProps = (
+    elKind: 'siteTitle' | 'headline' | 'tagline' | 'cta' | 'media' | 'description' | 'contact',
+  ) =>
+    onDropElement
+      ? {
+          draggable: editingKey === null,
+          onDragStart: (e: React.DragEvent) => {
+            e.stopPropagation();
+            dragElementRef.current = elKind;
+            e.dataTransfer.effectAllowed = 'copyMove';
+            e.dataTransfer.setData('text/plain', `element:${elKind}`);
+          },
+          onDragEnd: () => {
+            dragElementRef.current = null;
+            setDropActive(false);
+            setDropTargetIdx(null);
+            setDropContainerKey(null);
+          },
+        }
+      : {};
+  const inlineProps = (
+    key: string,
+    patch: { field?: 'siteTitle' | 'headline' | 'tagline' | 'description' | 'ctaLabel'; path?: number[]; prop?: 'title' | 'body' },
+  ) =>
+    onInlineEdit
+      ? {
+          contentEditable: editingKey === key,
+          suppressContentEditableWarning: true,
+          onDoubleClick: (e: React.MouseEvent) => {
+            e.stopPropagation();
+            setEditingKey(key);
+          },
+          onBlur: (e: React.FocusEvent<HTMLElement>) => {
+            if (editingKey !== key) return;
+            setEditingKey(null);
+            const val = e.currentTarget.innerText.trim();
+            if (val || patch.prop === 'body' || patch.field === 'tagline' || patch.field === 'description') {
+              onInlineEdit({ ...patch, value: val });
+            }
+          },
+          onKeyDown: (e: React.KeyboardEvent<HTMLElement>) => {
+            if (editingKey === key && e.key === 'Enter' && !e.shiftKey && patch.prop !== 'body' && patch.field !== 'description') {
+              e.preventDefault();
+              e.currentTarget.blur();
+            }
+            if (editingKey === key && e.key === 'Escape') {
+              e.preventDefault();
+              setEditingKey(null);
+            }
+          },
+        }
+      : {};
   const selectWithSize = (target: BuilderEditTarget, el: HTMLElement | null) => {
     if (!onSelectTarget) return;
     if (!el) {
@@ -300,22 +396,897 @@ export function StarterPagePreview({
     const accent = /^#[0-9a-fA-F]{6}$/.test(draft.accentColor) ? draft.accentColor : '#0a7c78';
     const mediaSrc = draft.mediaDataUrl && isSafeStarterMediaDataUrl(draft.mediaDataUrl) ? draft.mediaDataUrl : null;
     const hasCta = Boolean(draft.ctaUrl && isSafeStarterLink(draft.ctaUrl)) || Boolean(draft.ctaLabel);
+    const styleFor = (key: string): StarterBlockStyle | undefined => {
+      const desk = draft.styles?.[key];
+      if (device !== 'mobile') return desk;
+      const mob = draft.styles?.[`mobile:${key}`];
+      if (!mob) return desk;
+      return { ...(desk ?? {}), ...mob };
+    };
 
     const ringClass = (t: BuilderEditTarget) =>
-      `cursor-pointer rounded-lg transition hover:outline-dashed hover:outline-2 hover:outline-[#0a7c78] ${
+      `cursor-pointer rounded-lg transition hover:outline-dashed hover:outline-2 hover:outline-[#D8EC36] ${
         sameTarget(selectedTarget, t) ? 'outline outline-2 outline-[#D8EC36] bg-[#D8EC36]/5' : ''
       }`;
+
+    const renderTopSection = (s: StarterPageSection, path: number[], inRow = false): React.ReactNode => {
+      const isTop = path.length === 1;
+      const idx = path[0]!;
+      const styleKey = cardKeyFromPath(path);
+      const target = targetFromPath(path);
+      const kind = s.kind ?? 'card';
+      const blockStyle = toReactStyle(styleFor(styleKey), inRow ? { flex: '1 1 200px' } : undefined);
+      const titleStyle = toReactStyle(styleFor(`${styleKey}-title`));
+      const bodyStyle = toReactStyle(styleFor(`${styleKey}-body`));
+      const cardImg = s.imageDataUrl && isSafeStarterMediaDataUrl(s.imageDataUrl) ? s.imageDataUrl : null;
+      const lines = s.body
+        .split(/\r?\n/)
+        .map((l) => l.replace(/^[•\-*]\s*/, '').trim())
+        .filter(Boolean);
+
+      const dragProps =
+        isTop && onReorderSections
+          ? {
+              draggable: true,
+              onDragStart: (e: React.DragEvent) => {
+                e.stopPropagation();
+                dragFromIdxRef.current = idx;
+                e.dataTransfer.effectAllowed = 'copyMove';
+                e.dataTransfer.setData('text/plain', `section:${idx}`);
+                requestAnimationFrame(() => setDragFromIdx(idx));
+              },
+              onDragEnd: () => {
+                dragFromIdxRef.current = null;
+                setDragFromIdx(null);
+                setDropTargetIdx(null);
+                setDropContainerKey(null);
+              },
+            }
+          : {};
+
+      const dropProps =
+        isTop && (onDropWidget || onReorderSections)
+          ? {
+              onDragOver: (e: React.DragEvent) => {
+                e.preventDefault();
+                e.stopPropagation();
+                e.dataTransfer.dropEffect = dragFromIdxRef.current !== null ? 'move' : 'copy';
+                setDropTargetIdx((cur) => (cur === idx ? cur : idx));
+              },
+              onDragLeave: () => setDropTargetIdx((cur) => (cur === idx ? null : cur)),
+              onDrop: (e: React.DragEvent) => {
+                e.preventDefault();
+                e.stopPropagation();
+                setDropActive(false);
+                setDropTargetIdx(null);
+                setDropContainerKey(null);
+                const pl = s.placement ?? 'grid';
+                const dt = e.dataTransfer.getData('text/plain');
+                const elKind = dragElementRef.current ?? (dt.startsWith('element:') ? (dt.slice(8) as Parameters<NonNullable<typeof onDropElement>>[0]) : null);
+                if (elKind) {
+                  dragElementRef.current = null;
+                  onDropElement?.(elKind, { insertIndex: idx, placement: pl });
+                  return;
+                }
+                const from = dragFromIdxRef.current ?? (dt.startsWith('section:') ? Number(dt.slice(8)) : null);
+                if (from !== null && !Number.isNaN(from)) {
+                  dragFromIdxRef.current = null;
+                  setDragFromIdx(null);
+                  if (from !== idx || draft.sections[from]?.placement !== pl) {
+                    onReorderSections?.(from, idx, pl);
+                  }
+                } else {
+                  onDropWidget?.(idx, pl);
+                }
+              },
+            }
+          : {};
+      const dragClass = isTop && onReorderSections ? 'select-none cursor-grab active:cursor-grabbing' : '';
+      const dropHighlight = isTop && dropTargetIdx === idx ? 'ring-2 ring-[#D8EC36] bg-[#D8EC36]/10' : '';
+      const isDraggingThis = isTop && dragFromIdx === idx ? 'opacity-50' : '';
+      const spanClass = isTop
+        ? s.direction === 'row'
+          ? ''
+          : s.direction === 'column'
+            ? 'sm:col-span-2'
+            : ['card', 'image_card', 'bullets', 'points'].includes(kind)
+              ? ''
+              : 'sm:col-span-2'
+        : 'w-full';
+      const dupBadge = onDuplicateSection || onDeleteSection ? (
+        <div className="absolute right-2 top-2 z-10 flex items-center gap-1 opacity-0 transition group-hover/blk:opacity-100">
+          {onDuplicateSection && (
+            <button
+              type="button"
+              title="Duplicate block"
+              onClick={(e) => {
+                e.stopPropagation();
+                onDuplicateSection(path);
+              }}
+              className="rounded border border-neutral-300 bg-white/95 px-1.5 py-0.5 text-[10px] font-medium text-neutral-700 shadow-sm hover:bg-[#D8EC36]/40"
+            >
+              Duplicate
+            </button>
+          )}
+          {onDeleteSection && (
+            <button
+              type="button"
+              title="Delete block"
+              onClick={(e) => {
+                e.stopPropagation();
+                onDeleteSection(path);
+              }}
+              className="rounded border border-red-200 bg-white/95 px-1.5 py-0.5 text-[10px] font-medium text-red-600 shadow-sm hover:bg-red-50"
+            >
+              ✕
+            </button>
+          )}
+        </div>
+      ) : null;
+
+      if (kind === 'container') {
+        const dir = s.direction === 'row' ? 'row' : 'column';
+        const gap = typeof s.gapPx === 'number' ? s.gapPx : 12;
+        const jcMap = { start: 'flex-start', center: 'center', end: 'flex-end', between: 'space-between' } as const;
+        const aiMap = { start: 'flex-start', center: 'center', end: 'flex-end', stretch: 'stretch' } as const;
+        const cDropActive = dropContainerKey === styleKey;
+        return (
+          <section
+            key={styleKey}
+            {...dragProps}
+            {...dropProps}
+            onClick={(e) => {
+              e.stopPropagation();
+              selectWithSize(target, e.currentTarget);
+            }}
+            title={`Click to edit "${s.title}" or drag to move`}
+            style={blockStyle}
+            className={`${isTop ? 'sm:col-span-2' : 'w-full'} group/blk relative rounded-[14px] border border-[#e5e5e5] bg-[#f6f7f6] p-7 ${dragClass} ${dropHighlight} ${isDraggingThis} ${ringClass(target)}`}
+          >
+            {((isTop && onReorderSections) || onDuplicateSection || onDeleteSection) && (
+              <div
+                className={`absolute -top-3 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1 rounded-full bg-[#D8EC36] px-2.5 py-0.5 text-[10px] font-semibold text-[#171717] shadow-md transition ${
+                  sameTarget(selectedTarget, target) ? 'opacity-100' : 'opacity-0 group-hover/blk:opacity-100'
+                }`}
+              >
+                {isTop && onReorderSections && idx > 0 && (
+                  <button
+                    type="button"
+                    title="Move up"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onReorderSections(idx, idx - 1, s.placement ?? 'grid');
+                    }}
+                    className="rounded px-1 hover:bg-white/20"
+                  >
+                    ↑
+                  </button>
+                )}
+                {isTop && onReorderSections && idx < draft.sections.length - 1 && (
+                  <button
+                    type="button"
+                    title="Move down"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onReorderSections(idx, idx + 1, s.placement ?? 'grid');
+                    }}
+                    className="rounded px-1 hover:bg-white/20"
+                  >
+                    ↓
+                  </button>
+                )}
+                {isTop && onReorderSections && (
+                  <span className="cursor-grab px-1 opacity-90" title="Drag container">
+                    ⋮⋮
+                  </span>
+                )}
+                {onDuplicateSection && (
+                  <button
+                    type="button"
+                    title="Duplicate container"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onDuplicateSection(path);
+                    }}
+                    className="rounded px-1 hover:bg-white/20"
+                  >
+                    ❐
+                  </button>
+                )}
+                {onDeleteSection && (
+                  <button
+                    type="button"
+                    title="Delete container"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onDeleteSection(path);
+                    }}
+                    className="rounded px-1 text-[#D8EC36] hover:bg-white/20"
+                  >
+                    ✕
+                  </button>
+                )}
+              </div>
+            )}
+            <div className="min-w-0">
+              <h3
+                {...inlineProps(`${styleKey}-title`, { path, prop: 'title' })}
+                className="mb-1 text-[20px] font-semibold outline-none"
+              >
+                {s.title}
+              </h3>
+              {s.body && (
+                <p
+                  {...inlineProps(`${styleKey}-body`, { path, prop: 'body' })}
+                  className="m-0 whitespace-pre-line text-[15px] text-[#525252] outline-none"
+                  style={{ color: blockStyle?.color }}
+                >
+                  {s.body}
+                </p>
+              )}
+            </div>
+            {(s.children?.length ?? 0) > 0 && (
+              <div
+                className="mt-4 flex flex-wrap"
+                style={{
+                  flexDirection: dir,
+                  gap: `${gap}px`,
+                  justifyContent: jcMap[s.justifyContent ?? 'start'],
+                  alignItems: aiMap[s.alignItems ?? 'stretch'],
+                }}
+              >
+                {s.children!.map((ch, ci) => renderTopSection(ch, [...path, ci], dir === 'row'))}
+              </div>
+            )}
+            {(onDropIntoContainer || onMoveSectionIntoContainer) && (
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setDropContainerKey((cur) => (cur === styleKey ? cur : styleKey));
+                  setDropTargetIdx((cur) => (cur === null ? cur : null));
+                }}
+                onDragLeave={(e) => {
+                  e.stopPropagation();
+                  setDropContainerKey((cur) => (cur === styleKey ? null : cur));
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setDropActive(false);
+                  setDropTargetIdx(null);
+                  setDropContainerKey(null);
+                  const dt = e.dataTransfer.getData('text/plain');
+                  const elKind = dragElementRef.current ?? (dt.startsWith('element:') ? (dt.slice(8) as Parameters<NonNullable<typeof onDropElement>>[0]) : null);
+                  if (elKind) {
+                    dragElementRef.current = null;
+                    onDropElement?.(elKind, { containerPath: path });
+                    return;
+                  }
+                  const from = dragFromIdxRef.current ?? (dt.startsWith('section:') ? Number(dt.slice(8)) : null);
+                  if (from !== null && !Number.isNaN(from)) {
+                    dragFromIdxRef.current = null;
+                    setDragFromIdx(null);
+                    if (from !== path[0]) {
+                      onMoveSectionIntoContainer?.(from, path);
+                    }
+                  } else {
+                    onDropIntoContainer?.(path);
+                  }
+                }}
+                className={`mt-4 rounded-lg border border-dashed px-3 py-2 text-center text-[11px] font-medium transition ${
+                  cDropActive
+                    ? 'border-[#D8EC36] bg-[#D8EC36]/30 text-neutral-900'
+                    : 'border-neutral-300/80 text-neutral-500 hover:border-[#D8EC36] hover:bg-[#D8EC36]/10'
+                }`}
+              >
+                + Drop widget or container inside ({dir === 'row' ? 'Left → Right' : 'Top ↓ Bottom'})
+              </div>
+            )}
+          </section>
+        );
+      }
+
+      if (kind === 'button') {
+        const align = styleFor(styleKey)?.align ?? 'left';
+        return (
+          <div
+            key={styleKey}
+            {...dragProps}
+            {...dropProps}
+            onClick={(e) => {
+              e.stopPropagation();
+              selectWithSize(target, e.currentTarget);
+            }}
+            title={`Click to edit "${s.title}"`}
+            className={`${spanClass} group/blk relative py-1 ${dragClass} ${dropHighlight} ${isDraggingThis}`}
+            style={{ textAlign: align }}
+          >
+            {dupBadge}
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                selectWithSize(target, e.currentTarget);
+              }}
+              style={toReactStyle(styleFor(styleKey), { backgroundColor: accent, color: '#ffffff' })}
+              className={`inline-block rounded-[8px] px-6 py-3 text-[15px] font-semibold transition ${ringClass(target)}`}
+            >
+              {s.title || 'Click Here'}
+            </button>
+          </div>
+        );
+      }
+
+      if (kind === 'divider') {
+        return (
+          <div
+            key={styleKey}
+            {...dragProps}
+            {...dropProps}
+            onClick={(e) => {
+              e.stopPropagation();
+              selectWithSize(target, e.currentTarget);
+            }}
+            title="Click to edit Divider"
+            className={`${spanClass} group/blk relative py-3 ${dragClass} ${dropHighlight} ${isDraggingThis} ${ringClass(target)}`}
+          >
+            {dupBadge}
+            <hr
+              className="m-0 border-0 border-t-2 border-[#e5e5e5]"
+              style={{ borderColor: blockStyle?.color ?? blockStyle?.backgroundColor ?? '#e5e5e5' }}
+            />
+          </div>
+        );
+      }
+
+      if (kind === 'spacer') {
+        const h = styleFor(styleKey)?.boxHeightPx ?? 32;
+        return (
+          <div
+            key={styleKey}
+            {...dragProps}
+            {...dropProps}
+            onClick={(e) => {
+              e.stopPropagation();
+              selectWithSize(target, e.currentTarget);
+            }}
+            title={`Spacer (${h}px) — click to adjust height`}
+            style={{ ...blockStyle, height: `${h}px` }}
+            className={`${spanClass} group/blk relative flex items-center justify-center rounded-lg border border-dashed border-neutral-300/70 bg-neutral-50/40 text-[10px] font-medium text-neutral-400 ${dragClass} ${dropHighlight} ${isDraggingThis} ${ringClass(target)}`}
+          >
+            {dupBadge}
+            <span>Spacer ({h}px)</span>
+          </div>
+        );
+      }
+
+      if (kind === 'quote') {
+        return (
+          <blockquote
+            key={styleKey}
+            {...dragProps}
+            {...dropProps}
+            onClick={(e) => {
+              e.stopPropagation();
+              selectWithSize(target, e.currentTarget);
+            }}
+            title={`Click to edit "${s.title}"`}
+            style={blockStyle}
+            className={`${spanClass} group/blk relative m-0 rounded-[12px] border border-[#e5e5e5] border-l-4 bg-[#f6f7f6] px-6 py-5 ${dragClass} ${dropHighlight} ${isDraggingThis} ${ringClass(target)}`}
+          >
+            {dupBadge}
+            <p
+              {...inlineProps(`${styleKey}-body`, { path, prop: 'body' })}
+              className="m-0 mb-2 text-[17px] italic text-[#171717] outline-none"
+              style={{ color: blockStyle?.color }}
+            >
+              “{s.body}”
+            </p>
+            <cite
+              {...inlineProps(`${styleKey}-title`, { path, prop: 'title' })}
+              className="text-[13px] font-semibold not-italic text-[#525252] outline-none"
+            >
+              — {s.title}
+            </cite>
+          </blockquote>
+        );
+      }
+
+      if (kind === 'accordion') {
+        return (
+          <div
+            key={styleKey}
+            {...dragProps}
+            {...dropProps}
+            onClick={(e) => {
+              e.stopPropagation();
+              selectWithSize(target, e.currentTarget);
+            }}
+            title={`Click to edit "${s.title}"`}
+            style={blockStyle}
+            className={`${spanClass} group/blk relative rounded-[12px] border border-[#e5e5e5] bg-[#f6f7f6] px-5 py-4 ${dragClass} ${dropHighlight} ${isDraggingThis} ${ringClass(target)}`}
+          >
+            {dupBadge}
+            <details open>
+              <summary className="cursor-pointer text-[16px] font-semibold text-[#171717]" style={titleStyle}>{s.title}</summary>
+              <p
+                {...inlineProps(`${styleKey}-body`, { path, prop: 'body' })}
+                className="mt-2.5 whitespace-pre-line text-[14px] text-[#525252] outline-none"
+                style={{ color: blockStyle?.color, ...bodyStyle }}
+              >
+                {s.body}
+              </p>
+            </details>
+          </div>
+        );
+      }
+
+      if (kind === 'social_links') {
+        const items = parseSocialLinks(s.body);
+        const align = styleFor(styleKey)?.align ?? 'left';
+        const justifyClass = align === 'center' ? 'justify-center' : align === 'right' ? 'justify-end' : 'justify-start';
+        const socialSvg: Record<StarterSocialPlatform, React.ReactNode> = {
+          instagram: (
+            <>
+              <rect x="2" y="2" width="20" height="20" rx="5" />
+              <circle cx="12" cy="12" r="4" />
+              <circle cx="17.5" cy="6.5" r="1" />
+            </>
+          ),
+          linkedin: (
+            <>
+              <path d="M16 8a6 6 0 0 1 6 6v7h-4v-7a2 2 0 0 0-4 0v7h-4v-7a6 6 0 0 1 6-6z" />
+              <rect x="2" y="9" width="4" height="12" />
+              <circle cx="4" cy="4" r="2" />
+            </>
+          ),
+          x: <path d="M4 4l16 16M20 4L4 20" />,
+          youtube: (
+            <>
+              <rect x="2" y="5" width="20" height="14" rx="4" />
+              <polygon points="10,9 16,12 10,15" fill="currentColor" stroke="none" />
+            </>
+          ),
+          whatsapp: <path d="M21 11.5a8.5 8.5 0 0 1-12.5 7.5L3 20l1-5.2A8.5 8.5 0 1 1 21 11.5z" />,
+          github: (
+            <path d="M9 19c-4.5 1.5-4.5-2.5-6-3m12 6v-3.5c0-1 .1-1.4-.5-2 2.8-.3 5.5-1.4 5.5-6a4.6 4.6 0 0 0-1.3-3.2 4.2 4.2 0 0 0-.1-3.2s-1.1-.3-3.5 1.3a12.3 12.3 0 0 0-6.2 0C6.5 2.8 5.4 3.1 5.4 3.1a4.2 4.2 0 0 0-.1 3.2A4.6 4.6 0 0 0 4 9.5c0 4.6 2.7 5.7 5.5 6-.6.6-.6 1.2-.5 2V22" />
+          ),
+        };
+        return (
+          <div
+            key={styleKey}
+            {...dragProps}
+            {...dropProps}
+            onClick={(e) => {
+              e.stopPropagation();
+              selectWithSize(target, e.currentTarget);
+            }}
+            title={`Click to edit "${s.title}"`}
+            style={blockStyle}
+            className={`${spanClass} group/blk relative py-2 px-1.5 ${dragClass} ${dropHighlight} ${isDraggingThis} ${ringClass(target)}`}
+          >
+            {dupBadge}
+            {s.title && (
+              <h3 className="mb-2.5 text-[16px] font-semibold text-[#171717]" style={titleStyle}>
+                {s.title}
+              </h3>
+            )}
+            <div className={`flex flex-wrap items-center gap-2.5 ${justifyClass}`}>
+              {items.map((item, i) => (
+                <a
+                  key={`${item.platform}-${i}`}
+                  href={item.url}
+                  target="_blank"
+                  rel="noopener noreferrer nofollow"
+                  onClick={(e) => e.preventDefault()}
+                  aria-label={item.platform}
+                  title={`${item.platform}: ${item.url}`}
+                  className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-[#e5e5e5] bg-[#f6f7f6] text-[#171717] transition hover:border-[#D8EC36] hover:bg-[#D8EC36]/25"
+                  style={bodyStyle}
+                >
+                  <svg viewBox="0 0 24 24" className="h-[18px] w-[18px]" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                    {socialSvg[item.platform]}
+                  </svg>
+                </a>
+              ))}
+              {items.length === 0 && (
+                <span className="text-xs text-neutral-400">Add social links in Edit Fields</span>
+              )}
+            </div>
+          </div>
+        );
+      }
+
+      if (kind === 'heading') {
+        return (
+          <div
+            key={styleKey}
+            {...dragProps}
+            {...dropProps}
+            onClick={(e) => {
+              e.stopPropagation();
+              onSelectTarget(target);
+            }}
+            title={`Click to edit "${s.title}"`}
+            style={blockStyle}
+            className={`${spanClass} group/blk relative ${s.placement === 'after_contact' ? 'py-0.5 px-2' : 'py-2 px-1.5'} ${dragClass} ${dropHighlight} ${isDraggingThis} ${ringClass(target)}`}
+          >
+            {dupBadge}
+            <div className={s.direction === 'row' ? 'flex flex-wrap items-baseline gap-x-3 gap-y-1' : ''}>
+              <h2 className="text-[26px] font-bold tracking-tight" style={{ fontSize: blockStyle?.fontSize, fontWeight: blockStyle?.fontWeight, ...titleStyle }}>{s.title}</h2>
+              {s.body && <p className={s.direction === 'row' ? 'm-0 text-[15px] text-[#525252]' : 'mt-1 text-[15px] text-[#525252]'} style={{ color: blockStyle?.color, ...bodyStyle }}>{s.body}</p>}
+            </div>
+          </div>
+        );
+      }
+
+      if (kind === 'text') {
+        return (
+          <div
+            key={styleKey}
+            {...dragProps}
+            {...dropProps}
+            onClick={(e) => {
+              e.stopPropagation();
+              onSelectTarget(target);
+            }}
+            title={`Click to edit "${s.title}"`}
+            style={blockStyle}
+            className={`${spanClass} group/blk relative ${s.placement === 'after_contact' ? 'py-0.5 px-2' : 'py-2 px-1.5'} ${dragClass} ${dropHighlight} ${isDraggingThis} ${ringClass(target)}`}
+          >
+            {dupBadge}
+            <div className={s.direction === 'row' ? 'flex flex-wrap items-baseline gap-x-3 gap-y-1' : ''}>
+              <h3
+                className={s.direction === 'row' ? 'm-0 text-[18px] font-semibold' : 'mb-1.5 text-[18px] font-semibold'}
+                style={{ fontSize: blockStyle?.fontSize, fontWeight: blockStyle?.fontWeight, ...titleStyle }}
+              >
+                {s.title}
+              </h3>
+              <p
+                className="m-0 whitespace-pre-line text-[15px] text-[#525252]"
+                style={{ color: blockStyle?.color, fontSize: blockStyle?.fontSize, ...bodyStyle }}
+              >
+                {s.body}
+              </p>
+            </div>
+          </div>
+        );
+      }
+
+      if (kind === 'gallery') {
+        const cols = s.galleryColumns && s.galleryColumns >= 2 && s.galleryColumns <= 4 ? s.galleryColumns : 3;
+        const imgs = (s.galleryImages ?? []).filter((g) => isSafeStarterMediaDataUrl(g.imageDataUrl));
+        const colClass =
+          device === 'mobile'
+            ? 'grid-cols-1'
+            : cols === 4
+              ? 'grid-cols-2 sm:grid-cols-4'
+              : cols === 2
+                ? 'grid-cols-1 sm:grid-cols-2'
+                : 'grid-cols-1 sm:grid-cols-3';
+        return (
+          <div
+            key={styleKey}
+            {...dragProps}
+            {...dropProps}
+            onClick={(e) => {
+              e.stopPropagation();
+              selectWithSize(target, e.currentTarget);
+            }}
+            title={`Click to edit "${s.title}"`}
+            style={blockStyle}
+            className={`${spanClass} group/blk relative py-2 px-1.5 ${dragClass} ${dropHighlight} ${isDraggingThis} ${ringClass(target)}`}
+          >
+            {dupBadge}
+            {s.title && (
+              <h3 className="mb-1 text-[18px] font-semibold text-[#171717]" style={titleStyle}>
+                {s.title}
+              </h3>
+            )}
+            {s.body && (
+              <p className="mb-3 text-[14px] text-[#525252]" style={bodyStyle}>
+                {s.body}
+              </p>
+            )}
+            {imgs.length > 0 ? (
+              <div className={`grid gap-3 ${colClass}`}>
+                {imgs.map((g, i) => (
+                  <figure key={i} className="m-0">
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={g.imageDataUrl}
+                      alt={g.caption || s.title}
+                      style={toImageReactStyle(styleFor(styleKey))}
+                      className="block h-[170px] w-full rounded-[10px] border border-[#e5e5e5] object-cover"
+                    />
+                    {g.caption && (
+                      <figcaption className="mt-1 text-[13px] text-[#525252]">{g.caption}</figcaption>
+                    )}
+                  </figure>
+                ))}
+              </div>
+            ) : (
+              <div className={`grid gap-3 ${colClass}`}>
+                {Array.from({ length: cols }).map((_, i) => (
+                  <div
+                    key={i}
+                    className="flex h-[130px] items-center justify-center rounded-[10px] border border-dashed border-[#d4d4d4] bg-[#f6f7f6] text-xs text-[#737373]"
+                  >
+                    Photo {i + 1} (click to upload)
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        );
+      }
+
+      if (kind === 'image') {
+        return (
+          <figure
+            key={styleKey}
+            {...dragProps}
+            {...dropProps}
+            onClick={(e) => {
+              e.stopPropagation();
+              onSelectTarget(target);
+            }}
+            title={`Click to edit "${s.title}"`}
+            style={blockStyle}
+            className={`${spanClass} group/blk relative m-0 ${dragClass} ${dropHighlight} ${isDraggingThis} ${ringClass(target)}`}
+          >
+            {dupBadge}
+            {cardImg ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={cardImg}
+                alt={s.title}
+                style={toImageReactStyle(styleFor(styleKey))}
+                className="block max-h-[340px] w-full rounded-[12px] border border-[#e5e5e5] object-cover"
+              />
+            ) : (
+              <div className="flex h-40 items-center justify-center rounded-[12px] border border-dashed border-[#d4d4d4] bg-[#f6f7f6] text-xs text-[#737373]">
+                Click to upload an image
+              </div>
+            )}
+            <figcaption className="mt-2 flex flex-col gap-0.5 text-[14px] text-[#525252]">
+              <strong className="text-[#171717]" style={{ color: blockStyle?.color, ...titleStyle }}>{s.title}</strong>
+              {s.body && <span style={bodyStyle}>{s.body}</span>}
+            </figcaption>
+          </figure>
+        );
+      }
+
+      if (kind === 'image_card') {
+        return (
+          <article
+            key={styleKey}
+            {...dragProps}
+            {...dropProps}
+            onClick={(e) => {
+              e.stopPropagation();
+              selectWithSize(target, e.currentTarget);
+            }}
+            title={`Click to edit "${s.title}"`}
+            style={blockStyle}
+            className={`${spanClass} group/blk relative rounded-[12px] border border-[#e5e5e5] bg-[#f6f7f6] p-[22px] ${dragClass} ${dropHighlight} ${isDraggingThis} ${ringClass(target)}`}
+          >
+            {dupBadge}
+            {cardImg ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={cardImg}
+                alt={s.title}
+                style={toImageReactStyle(styleFor(styleKey))}
+                className="mb-3 block h-40 w-full rounded-[8px] object-cover"
+              />
+            ) : (
+              <div className="mb-3 flex h-32 items-center justify-center rounded-[8px] border border-dashed border-[#d4d4d4] bg-white text-xs text-[#737373]">
+                Click to upload card image
+              </div>
+            )}
+            <h3 className="mb-1.5 text-[18px] font-semibold" style={titleStyle}>{s.title}</h3>
+            <p className="m-0 text-[15px] text-[#525252]" style={{ color: blockStyle?.color, ...bodyStyle }}>{s.body}</p>
+          </article>
+        );
+      }
+
+      if (kind === 'bullets') {
+        const items = lines.length ? lines : s.body ? [s.body] : [];
+        return (
+          <article
+            key={styleKey}
+            {...dragProps}
+            {...dropProps}
+            onClick={(e) => {
+              e.stopPropagation();
+              selectWithSize(target, e.currentTarget);
+            }}
+            title={`Click to edit "${s.title}"`}
+            style={blockStyle}
+            className={`${spanClass} group/blk relative rounded-[12px] border border-[#e5e5e5] bg-[#f6f7f6] p-[22px] ${dragClass} ${dropHighlight} ${isDraggingThis} ${ringClass(target)}`}
+          >
+            {dupBadge}
+            {cardImg ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={cardImg}
+                alt={s.title}
+                style={toImageReactStyle(styleFor(styleKey))}
+                className="block h-10 w-10 rounded-lg object-cover"
+              />
+            ) : (
+              <PreviewIcon name={s.icon} color={accent} />
+            )}
+            <h3 className="mb-2 mt-3 text-[18px] font-semibold" style={titleStyle}>{s.title}</h3>
+            <ul className="m-0 list-disc space-y-1 pl-5 text-[15px] text-[#525252]" style={{ color: blockStyle?.color, ...bodyStyle }}>
+              {items.map((item, i) => (
+                <li key={i}>{item}</li>
+              ))}
+            </ul>
+          </article>
+        );
+      }
+
+      if (kind === 'points') {
+        const items = lines.length ? lines : s.body ? [s.body] : [];
+        return (
+          <article
+            key={styleKey}
+            {...dragProps}
+            {...dropProps}
+            onClick={(e) => {
+              e.stopPropagation();
+              selectWithSize(target, e.currentTarget);
+            }}
+            title={`Click to edit "${s.title}"`}
+            style={blockStyle}
+            className={`${spanClass} group/blk relative rounded-[12px] border border-[#e5e5e5] bg-[#f6f7f6] p-[22px] ${dragClass} ${dropHighlight} ${isDraggingThis} ${ringClass(target)}`}
+          >
+            {dupBadge}
+            {cardImg ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={cardImg}
+                alt={s.title}
+                style={toImageReactStyle(styleFor(styleKey))}
+                className="block h-10 w-10 rounded-lg object-cover"
+              />
+            ) : (
+              <PreviewIcon name={s.icon} color={accent} />
+            )}
+            <h3 className="mb-2 mt-3 text-[18px] font-semibold" style={titleStyle}>{s.title}</h3>
+            <ul className="m-0 list-none space-y-1.5 p-0 text-[15px] text-[#525252]" style={{ color: blockStyle?.color, ...bodyStyle }}>
+              {items.map((item, i) => (
+                <li key={i} className="flex items-start gap-2">
+                  <span className="font-bold" style={{ color: accent }}>&#10003;</span>
+                  <span>{item}</span>
+                </li>
+              ))}
+            </ul>
+          </article>
+        );
+      }
+
+      if (kind === 'pricing_card') {
+        const items = lines.length ? lines : s.body ? [s.body] : [];
+        return (
+          <article
+            key={styleKey}
+            {...dragProps}
+            {...dropProps}
+            onClick={(e) => {
+              e.stopPropagation();
+              selectWithSize(target, e.currentTarget);
+            }}
+            title={`Click to edit "${s.title}"`}
+            style={blockStyle}
+            className={`${spanClass} group/blk relative flex flex-col rounded-[12px] border border-[#e5e5e5] bg-[#f6f7f6] p-[22px] ${dragClass} ${dropHighlight} ${isDraggingThis} ${ringClass(target)}`}
+          >
+            {dupBadge}
+            <h3 className="m-0 text-[18px] font-semibold text-[#171717]" style={titleStyle}>
+              {s.title}
+            </h3>
+            {s.priceLabel && (
+              <div className="mt-2 text-[28px] font-extrabold leading-tight" style={{ color: accent }}>
+                {s.priceLabel}
+              </div>
+            )}
+            <ul className="mt-3 mb-4 list-none space-y-1.5 p-0 text-[15px] text-[#525252]" style={{ color: blockStyle?.color, ...bodyStyle }}>
+              {items.map((item, i) => (
+                <li key={i} className="flex items-start gap-2">
+                  <span className="font-bold" style={{ color: accent }}>&#10003;</span>
+                  <span>{item}</span>
+                </li>
+              ))}
+            </ul>
+            <div className="mt-auto pt-2">
+              <span
+                className="inline-block w-full rounded-[8px] px-4 py-2.5 text-center text-[14px] font-semibold text-white"
+                style={{ backgroundColor: accent }}
+              >
+                {s.ctaLabel || 'Get Started'}
+              </span>
+            </div>
+          </article>
+        );
+      }
+
+      return (
+        <article
+          key={styleKey}
+          {...dragProps}
+          {...dropProps}
+          onClick={(e) => {
+            e.stopPropagation();
+            selectWithSize(target, e.currentTarget);
+          }}
+          title={`Click to edit "${s.title}"`}
+          style={blockStyle}
+          className={`group/blk relative rounded-[12px] border border-[#e5e5e5] bg-[#f6f7f6] p-[22px] ${dragClass} ${dropHighlight} ${isDraggingThis} ${ringClass(target)}`}
+        >
+          {dupBadge}
+          <div className={s.direction === 'row' ? 'flex items-start gap-3.5' : ''}>
+            <div className="shrink-0">
+              {cardImg ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={cardImg}
+                  alt={s.title}
+                  style={toImageReactStyle(styleFor(styleKey))}
+                  className="block h-10 w-10 rounded-lg object-cover"
+                />
+              ) : (
+                <PreviewIcon name={s.icon} color={accent} />
+              )}
+            </div>
+            <div className="min-w-0 flex-1">
+              <h3
+                className={s.direction === 'row' ? 'mb-1 text-[18px] font-semibold' : 'mb-1.5 mt-3 text-[18px] font-semibold'}
+                style={{ fontSize: blockStyle?.fontSize, fontWeight: blockStyle?.fontWeight, ...titleStyle }}
+              >
+                {s.title}
+              </h3>
+              <p className="m-0 text-[15px] text-[#525252]" style={{ color: blockStyle?.color, fontSize: blockStyle?.fontSize, ...bodyStyle }}>{s.body}</p>
+            </div>
+          </div>
+        </article>
+      );
+    };
+
+    const beforeHeroItems = draft.sections
+      .map((s, idx) => ({ s, idx }))
+      .filter(({ s }) => s.placement === 'before_hero');
+    const gridItems = draft.sections
+      .map((s, idx) => ({ s, idx }))
+      .filter(({ s }) => !s.placement || s.placement === 'grid');
+    const afterContactItems = draft.sections
+      .map((s, idx) => ({ s, idx }))
+      .filter(({ s }) => s.placement === 'after_contact');
 
     return (
       <div
         onDragOver={(e) => {
-          if (onDropWidget) {
+          if (onDropWidget || dragFromIdxRef.current !== null) {
             e.preventDefault();
-            setDropActive(true);
+            setDropActive((cur) => (cur ? cur : true));
           }
         }}
         onDragLeave={() => setDropActive(false)}
         onDrop={(e) => {
+          const from = dragFromIdxRef.current;
+          if (from !== null) {
+            e.preventDefault();
+            dragFromIdxRef.current = null;
+            setDragFromIdx(null);
+            setDropActive(false);
+            setDropTargetIdx(null);
+            setDropContainerKey(null);
+            const endIdx = Math.max(0, draft.sections.length - 1);
+            if (from !== endIdx) onReorderSections?.(from, endIdx);
+            return;
+          }
           if (onDropWidget) {
             e.preventDefault();
             setDropActive(false);
@@ -332,14 +1303,48 @@ export function StarterPagePreview({
           }`}
           style={{ width: device === 'mobile' ? 390 : '100%', maxWidth: '100%' }}
         >
-          <header className="border-b border-[#e5e5e5]">
+          <header
+            className={`border-b border-[#e5e5e5] transition ${
+              dropTargetIdx === -1 ? 'ring-2 ring-inset ring-[#D8EC36] bg-[#D8EC36]/10' : ''
+            }`}
+            onDragOver={(e) => {
+              if (onDropWidget || dragFromIdxRef.current !== null) {
+                e.preventDefault();
+                e.stopPropagation();
+                e.dataTransfer.dropEffect = dragFromIdxRef.current !== null ? 'move' : 'copy';
+                setDropTargetIdx(-1);
+              }
+            }}
+            onDragLeave={() => setDropTargetIdx((cur) => (cur === -1 ? null : cur))}
+            onDrop={(e) => {
+              const from = dragFromIdxRef.current;
+              if (from !== null) {
+                e.preventDefault();
+                e.stopPropagation();
+                dragFromIdxRef.current = null;
+                setDragFromIdx(null);
+                setDropActive(false);
+                setDropTargetIdx(null);
+                onReorderSections?.(from, 0, 'before_hero');
+                return;
+              }
+              if (onDropWidget) {
+                e.preventDefault();
+                e.stopPropagation();
+                setDropActive(false);
+                setDropTargetIdx(null);
+                onDropWidget(0, 'before_hero');
+              }
+            }}
+          >
             <div className="mx-auto flex min-h-[64px] max-w-[960px] items-center px-6">
               <button
                 type="button"
-                title="Click to edit Site Title"
+                {...elementDragProps('siteTitle')}
+                title="Click to edit Site Title or drag to place in a section"
                 onClick={() => onSelectTarget({ kind: 'siteTitle' })}
-                style={toReactStyle(draft.styles?.siteTitle)}
-                className={`px-2 py-1 text-left text-[18px] font-bold ${ringClass({ kind: 'siteTitle' })}`}
+                style={toReactStyle(styleFor('siteTitle'))}
+                className={`select-none cursor-grab active:cursor-grabbing px-2 py-1 text-left text-[18px] font-bold ${ringClass({ kind: 'siteTitle' })}`}
               >
                 {draft.siteTitle || 'Site Title'}
               </button>
@@ -347,17 +1352,38 @@ export function StarterPagePreview({
           </header>
 
           <main>
+            {beforeHeroItems.length > 0 && (
+              <section
+                className={`mx-auto grid max-w-[960px] gap-4 px-6 pt-7 ${
+                  device === 'mobile' ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'
+                }`}
+              >
+                {beforeHeroItems.map(({ s, idx }) => renderTopSection(s, [idx]))}
+              </section>
+            )}
             <section
               className={`py-14 transition ${dropTargetIdx === 0 ? 'ring-2 ring-inset ring-[#D8EC36] bg-[#D8EC36]/5' : ''}`}
               onDragOver={(e) => {
-                if (onDropWidget) {
+                if (onDropWidget || dragFromIdxRef.current !== null) {
                   e.preventDefault();
                   e.stopPropagation();
+                  e.dataTransfer.dropEffect = dragFromIdxRef.current !== null ? 'move' : 'copy';
                   setDropTargetIdx(0);
                 }
               }}
               onDragLeave={() => setDropTargetIdx(null)}
               onDrop={(e) => {
+                const from = dragFromIdxRef.current;
+                if (from !== null) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  dragFromIdxRef.current = null;
+                  setDragFromIdx(null);
+                  setDropActive(false);
+                  setDropTargetIdx(null);
+                  if (from !== 0) onReorderSections?.(from, 0);
+                  return;
+                }
                 if (onDropWidget) {
                   e.preventDefault();
                   e.stopPropagation();
@@ -369,43 +1395,47 @@ export function StarterPagePreview({
             >
               <div className="mx-auto max-w-[960px] px-6">
                 <h1
+                  {...elementDragProps('headline')}
                   onClick={() => onSelectTarget({ kind: 'headline' })}
-                  title="Click to edit Headline"
-                  style={toReactStyle(draft.styles?.headline)}
-                  className={`mb-4 px-1.5 py-1 text-3xl font-bold leading-[1.1] tracking-tight sm:text-5xl ${ringClass({ kind: 'headline' })}`}
+                  title="Click to edit Headline or drag into a container"
+                  style={toReactStyle(styleFor('headline'))}
+                  className={`select-none cursor-grab active:cursor-grabbing mb-4 px-1.5 py-1 text-3xl font-bold leading-[1.1] tracking-tight sm:text-5xl ${ringClass({ kind: 'headline' })}`}
                 >
                   {draft.headline || 'Headline'}
                 </h1>
 
                 {draft.tagline ? (
                   <p
+                    {...elementDragProps('tagline')}
                     onClick={() => onSelectTarget({ kind: 'tagline' })}
-                    title="Click to edit Tagline"
-                    style={toReactStyle(draft.styles?.tagline)}
-                    className={`mb-7 max-w-[640px] px-1.5 py-1 text-[20px] text-[#525252] ${ringClass({ kind: 'tagline' })}`}
+                    title="Click to edit Tagline or drag into a container"
+                    style={toReactStyle(styleFor('tagline'))}
+                    className={`select-none cursor-grab active:cursor-grabbing mb-7 max-w-[640px] px-1.5 py-1 text-[20px] text-[#525252] ${ringClass({ kind: 'tagline' })}`}
                   >
                     {draft.tagline}
                   </p>
                 ) : (
                   <p
+                    {...elementDragProps('tagline')}
                     onClick={() => onSelectTarget({ kind: 'tagline' })}
-                    style={toReactStyle(draft.styles?.tagline)}
-                    className={`mb-7 max-w-[640px] px-1.5 py-1 text-sm italic text-neutral-400 ${ringClass({ kind: 'tagline' })}`}
+                    style={toReactStyle(styleFor('tagline'))}
+                    className={`select-none cursor-grab active:cursor-grabbing mb-7 max-w-[640px] px-1.5 py-1 text-sm italic text-neutral-400 ${ringClass({ kind: 'tagline' })}`}
                   >
                     + Click to add a tagline
                   </p>
                 )}
 
                 {hasCta && (
-                  <div style={{ textAlign: draft.styles?.cta?.align ?? 'left' }}>
+                  <div style={{ textAlign: styleFor('cta')?.align ?? 'left' }}>
                     <button
                       type="button"
+                      {...elementDragProps('cta')}
                       onClick={() => onSelectTarget({ kind: 'cta' })}
-                      title="Click to edit Button"
-                      className={`inline-block rounded-[8px] px-6 py-3 text-[15px] font-semibold text-white transition ${
+                      title="Click to edit Button or drag into a container"
+                      className={`select-none cursor-grab active:cursor-grabbing inline-block rounded-[8px] px-6 py-3 text-[15px] font-semibold text-white transition ${
                         sameTarget(selectedTarget, { kind: 'cta' }) ? 'ring-4 ring-[#D8EC36]' : 'hover:opacity-90'
                       }`}
-                      style={toReactStyle(draft.styles?.cta, { backgroundColor: accent })}
+                      style={toReactStyle(styleFor('cta'), { backgroundColor: accent })}
                     >
                       {draft.ctaLabel || 'Get in touch'}
                     </button>
@@ -413,18 +1443,19 @@ export function StarterPagePreview({
                 )}
 
                 {mediaSrc && (
-                  <div className="mt-7" style={{ textAlign: draft.styles?.media?.align ?? 'left' }}>
+                  <div className="mt-7" style={{ textAlign: styleFor('media')?.align ?? 'left' }}>
                     <div
+                      {...elementDragProps('media')}
                       onClick={(e) => selectWithSize({ kind: 'media' }, e.currentTarget.querySelector('img'))}
-                      title="Click to edit Hero Image"
-                      style={toReactStyle(draft.styles?.media)}
-                      className={`relative inline-block max-w-full rounded-[14px] ${ringClass({ kind: 'media' })}`}
+                      title="Click to edit Hero Image or drag into a container"
+                      style={toReactStyle(styleFor('media'))}
+                      className={`select-none cursor-grab active:cursor-grabbing relative inline-block max-w-full rounded-[14px] ${ringClass({ kind: 'media' })}`}
                     >
                       {/* eslint-disable-next-line @next/next/no-img-element */}
                       <img
                         src={mediaSrc}
                         alt={draft.siteTitle}
-                        style={toImageReactStyle(draft.styles?.media)}
+                        style={toImageReactStyle(styleFor('media'))}
                         className="block max-h-[360px] w-full rounded-[14px] border border-[#e5e5e5] object-cover"
                       />
                       {sameTarget(selectedTarget, { kind: 'media' }) && onResizeImage && (
@@ -478,14 +1509,26 @@ export function StarterPagePreview({
                 dropTargetIdx === 0 ? 'ring-2 ring-inset ring-[#D8EC36] bg-[#D8EC36]/5' : ''
               }`}
               onDragOver={(e) => {
-                if (onDropWidget) {
+                if (onDropWidget || dragFromIdxRef.current !== null) {
                   e.preventDefault();
                   e.stopPropagation();
+                  e.dataTransfer.dropEffect = dragFromIdxRef.current !== null ? 'move' : 'copy';
                   setDropTargetIdx(0);
                 }
               }}
               onDragLeave={() => setDropTargetIdx(null)}
               onDrop={(e) => {
+                const from = dragFromIdxRef.current;
+                if (from !== null) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  dragFromIdxRef.current = null;
+                  setDragFromIdx(null);
+                  setDropActive(false);
+                  setDropTargetIdx(null);
+                  if (from !== 0) onReorderSections?.(from, 0);
+                  return;
+                }
                 if (onDropWidget) {
                   e.preventDefault();
                   e.stopPropagation();
@@ -496,263 +1539,103 @@ export function StarterPagePreview({
               }}
             >
               <div
+                {...elementDragProps('description')}
                 onClick={() => onSelectTarget({ kind: 'description' })}
-                title="Click to edit Description"
-                style={toReactStyle(draft.styles?.description)}
-                className={`max-w-[720px] p-1.5 text-[18px] leading-[1.6] text-[#525252] ${ringClass({ kind: 'description' })}`}
+                title="Click to edit Description or drag into a container"
+                style={toReactStyle(styleFor('description'))}
+                className={`select-none cursor-grab active:cursor-grabbing max-w-[720px] p-1.5 text-[18px] leading-[1.6] text-[#525252] ${ringClass({ kind: 'description' })}`}
               >
                 {draft.description || 'Click to add a description...'}
               </div>
             </section>
 
-            {draft.sections.length > 0 && (
+            {gridItems.length > 0 && (
               <section
+                onDragOver={(e) => {
+                  if (onDropWidget || dragFromIdxRef.current !== null || dragElementRef.current !== null) {
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = dragFromIdxRef.current !== null ? 'move' : 'copy';
+                  }
+                }}
+                onDrop={(e) => {
+                  const endGridIdx = Math.max(0, gridItems[gridItems.length - 1]!.idx);
+                  const from = dragFromIdxRef.current;
+                  if (from !== null) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    dragFromIdxRef.current = null;
+                    setDragFromIdx(null);
+                    setDropActive(false);
+                    setDropTargetIdx(null);
+                    onReorderSections?.(from, endGridIdx, 'grid');
+                    return;
+                  }
+                  if (onDropWidget) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setDropActive(false);
+                    setDropTargetIdx(null);
+                    onDropWidget(endGridIdx + 1, 'grid');
+                  }
+                }}
                 className={`mx-auto grid max-w-[960px] gap-4 px-6 pb-14 ${
-                  device === 'mobile' ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'
+                  device === 'mobile'
+                    ? 'grid-cols-1'
+                    : draft.gridColumns === 4
+                      ? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-4'
+                      : draft.gridColumns === 3
+                        ? 'grid-cols-1 sm:grid-cols-3'
+                        : draft.gridColumns === 1
+                          ? 'grid-cols-1'
+                          : 'grid-cols-1 sm:grid-cols-2'
                 }`}
               >
-                {draft.sections.map((s, idx) => {
-                  const kind = s.kind ?? 'card';
-                  const blockStyle = toReactStyle(draft.styles?.[`card-${idx}`]);
-                  const cardImg = s.imageDataUrl && isSafeStarterMediaDataUrl(s.imageDataUrl) ? s.imageDataUrl : null;
-                  const lines = s.body
-                    .split(/\r?\n/)
-                    .map((l) => l.replace(/^[•\-*]\s*/, '').trim())
-                    .filter(Boolean);
-
-                  const dropProps = onDropWidget
-                    ? {
-                        onDragOver: (e: React.DragEvent) => {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          setDropTargetIdx(idx);
-                        },
-                        onDragLeave: () => setDropTargetIdx((cur) => (cur === idx ? null : cur)),
-                        onDrop: (e: React.DragEvent) => {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          setDropActive(false);
-                          setDropTargetIdx(null);
-                          onDropWidget(idx);
-                        },
-                      }
-                    : {};
-                  const dropHighlight = dropTargetIdx === idx ? 'ring-2 ring-[#D8EC36] bg-[#D8EC36]/10' : '';
-
-                  if (kind === 'container') {
-                    return (
-                      <section
-                        key={idx}
-                        onClick={(e) => selectWithSize({ kind: 'card', index: idx }, e.currentTarget)}
-                        {...dropProps}
-                        title={`Click to edit "${s.title}"`}
-                        style={blockStyle}
-                        className={`sm:col-span-2 rounded-[14px] border border-[#e5e5e5] bg-[#f6f7f6] p-7 ${dropHighlight} ${ringClass({ kind: 'card', index: idx })}`}
-                      >
-                        <h3 className="mb-2 text-[20px] font-semibold">{s.title}</h3>
-                        {s.body && (
-                          <p className="m-0 whitespace-pre-line text-[15px] text-[#525252]" style={{ color: blockStyle?.color }}>
-                            {s.body}
-                          </p>
-                        )}
-                      </section>
-                    );
-                  }
-
-                  if (kind === 'heading') {
-                    return (
-                      <div
-                        key={idx}
-                        onClick={() => onSelectTarget({ kind: 'card', index: idx })}
-                        {...dropProps}
-                        title={`Click to edit "${s.title}"`}
-                        style={blockStyle}
-                        className={`sm:col-span-2 py-2 px-1.5 ${dropHighlight} ${ringClass({ kind: 'card', index: idx })}`}
-                      >
-                        <h2 className="text-[26px] font-bold tracking-tight" style={{ fontSize: blockStyle?.fontSize, fontWeight: blockStyle?.fontWeight }}>{s.title}</h2>
-                        {s.body && <p className="mt-1 text-[15px] text-[#525252]" style={{ color: blockStyle?.color }}>{s.body}</p>}
-                      </div>
-                    );
-                  }
-
-                  if (kind === 'text') {
-                    return (
-                      <div
-                        key={idx}
-                        onClick={() => onSelectTarget({ kind: 'card', index: idx })}
-                        {...dropProps}
-                        title={`Click to edit "${s.title}"`}
-                        style={blockStyle}
-                        className={`sm:col-span-2 rounded-[12px] border border-[#e5e5e5] bg-[#f6f7f6] p-[22px] ${dropHighlight} ${ringClass({ kind: 'card', index: idx })}`}
-                      >
-                        <h3 className="mb-2 text-[18px] font-semibold">{s.title}</h3>
-                        <p className="m-0 whitespace-pre-line text-[15px] text-[#525252]" style={{ color: blockStyle?.color }}>{s.body}</p>
-                      </div>
-                    );
-                  }
-
-                  if (kind === 'image') {
-                    return (
-                      <figure
-                        key={idx}
-                        onClick={() => onSelectTarget({ kind: 'card', index: idx })}
-                        {...dropProps}
-                        title={`Click to edit "${s.title}"`}
-                        style={blockStyle}
-                        className={`sm:col-span-2 m-0 ${dropHighlight} ${ringClass({ kind: 'card', index: idx })}`}
-                      >
-                        {cardImg ? (
-                          // eslint-disable-next-line @next/next/no-img-element
-                          <img
-                            src={cardImg}
-                            alt={s.title}
-                            style={toImageReactStyle(draft.styles?.[`card-${idx}`])}
-                            className="block max-h-[340px] w-full rounded-[12px] border border-[#e5e5e5] object-cover"
-                          />
-                        ) : (
-                          <div className="flex h-40 items-center justify-center rounded-[12px] border border-dashed border-[#d4d4d4] bg-[#f6f7f6] text-xs text-[#737373]">
-                            Click to upload an image
-                          </div>
-                        )}
-                        <figcaption className="mt-2 flex flex-col gap-0.5 text-[14px] text-[#525252]">
-                          <strong className="text-[#171717]" style={{ color: blockStyle?.color }}>{s.title}</strong>
-                          {s.body && <span>{s.body}</span>}
-                        </figcaption>
-                      </figure>
-                    );
-                  }
-
-                  if (kind === 'image_card') {
-                    return (
-                      <article
-                        key={idx}
-                        onClick={(e) => selectWithSize({ kind: 'card', index: idx }, e.currentTarget)}
-                        {...dropProps}
-                        title={`Click to edit "${s.title}"`}
-                        style={blockStyle}
-                        className={`rounded-[12px] border border-[#e5e5e5] bg-[#f6f7f6] p-[22px] ${dropHighlight} ${ringClass({ kind: 'card', index: idx })}`}
-                      >
-                        {cardImg ? (
-                          // eslint-disable-next-line @next/next/no-img-element
-                          <img
-                            src={cardImg}
-                            alt={s.title}
-                            style={toImageReactStyle(draft.styles?.[`card-${idx}`])}
-                            className="mb-3 block h-40 w-full rounded-[8px] object-cover"
-                          />
-                        ) : (
-                          <div className="mb-3 flex h-32 items-center justify-center rounded-[8px] border border-dashed border-[#d4d4d4] bg-white text-xs text-[#737373]">
-                            Click to upload card image
-                          </div>
-                        )}
-                        <h3 className="mb-1.5 text-[18px] font-semibold">{s.title}</h3>
-                        <p className="m-0 text-[15px] text-[#525252]" style={{ color: blockStyle?.color }}>{s.body}</p>
-                      </article>
-                    );
-                  }
-
-                  if (kind === 'bullets') {
-                    const items = lines.length ? lines : s.body ? [s.body] : [];
-                    return (
-                      <article
-                        key={idx}
-                        onClick={(e) => selectWithSize({ kind: 'card', index: idx }, e.currentTarget)}
-                        {...dropProps}
-                        title={`Click to edit "${s.title}"`}
-                        style={blockStyle}
-                        className={`rounded-[12px] border border-[#e5e5e5] bg-[#f6f7f6] p-[22px] ${dropHighlight} ${ringClass({ kind: 'card', index: idx })}`}
-                      >
-                        {cardImg ? (
-                          // eslint-disable-next-line @next/next/no-img-element
-                          <img
-                            src={cardImg}
-                            alt={s.title}
-                            style={toImageReactStyle(draft.styles?.[`card-${idx}`])}
-                            className="block h-10 w-10 rounded-lg object-cover"
-                          />
-                        ) : (
-                          <PreviewIcon name={s.icon} color={accent} />
-                        )}
-                        <h3 className="mb-2 mt-3 text-[18px] font-semibold">{s.title}</h3>
-                        <ul className="m-0 list-disc space-y-1 pl-5 text-[15px] text-[#525252]" style={{ color: blockStyle?.color }}>
-                          {items.map((item, i) => (
-                            <li key={i}>{item}</li>
-                          ))}
-                        </ul>
-                      </article>
-                    );
-                  }
-
-                  if (kind === 'points') {
-                    const items = lines.length ? lines : s.body ? [s.body] : [];
-                    return (
-                      <article
-                        key={idx}
-                        onClick={(e) => selectWithSize({ kind: 'card', index: idx }, e.currentTarget)}
-                        {...dropProps}
-                        title={`Click to edit "${s.title}"`}
-                        style={blockStyle}
-                        className={`rounded-[12px] border border-[#e5e5e5] bg-[#f6f7f6] p-[22px] ${dropHighlight} ${ringClass({ kind: 'card', index: idx })}`}
-                      >
-                        {cardImg ? (
-                          // eslint-disable-next-line @next/next/no-img-element
-                          <img
-                            src={cardImg}
-                            alt={s.title}
-                            style={toImageReactStyle(draft.styles?.[`card-${idx}`])}
-                            className="block h-10 w-10 rounded-lg object-cover"
-                          />
-                        ) : (
-                          <PreviewIcon name={s.icon} color={accent} />
-                        )}
-                        <h3 className="mb-2 mt-3 text-[18px] font-semibold">{s.title}</h3>
-                        <ul className="m-0 list-none space-y-1.5 p-0 text-[15px] text-[#525252]" style={{ color: blockStyle?.color }}>
-                          {items.map((item, i) => (
-                            <li key={i} className="flex items-start gap-2">
-                              <span className="font-bold" style={{ color: accent }}>&#10003;</span>
-                              <span>{item}</span>
-                            </li>
-                          ))}
-                        </ul>
-                      </article>
-                    );
-                  }
-
-                  return (
-                    <article
-                      key={idx}
-                      onClick={(e) => selectWithSize({ kind: 'card', index: idx }, e.currentTarget)}
-                      {...dropProps}
-                      title={`Click to edit "${s.title}"`}
-                      style={blockStyle}
-                      className={`rounded-[12px] border border-[#e5e5e5] bg-[#f6f7f6] p-[22px] ${dropHighlight} ${ringClass({ kind: 'card', index: idx })}`}
-                    >
-                      {cardImg ? (
-                        // eslint-disable-next-line @next/next/no-img-element
-                        <img
-                          src={cardImg}
-                          alt={s.title}
-                          style={toImageReactStyle(draft.styles?.[`card-${idx}`])}
-                          className="block h-10 w-10 rounded-lg object-cover"
-                        />
-                      ) : (
-                        <PreviewIcon name={s.icon} color={accent} />
-                      )}
-                      <h3 className="mb-1.5 mt-3 text-[18px] font-semibold">{s.title}</h3>
-                      <p className="m-0 text-[15px] text-[#525252]" style={{ color: blockStyle?.color }}>{s.body}</p>
-                    </article>
-                  );
-                })}
+                {gridItems.map(({ s, idx }) => renderTopSection(s, [idx]))}
               </section>
             )}
 
-            <section className="border-t border-[#e5e5e5] py-10">
+            <section
+              className={`border-t border-[#e5e5e5] ${afterContactItems.length > 0 ? 'pt-10 pb-0' : 'py-10'} transition ${
+                dropTargetIdx === draft.sections.length ? 'ring-2 ring-inset ring-[#D8EC36] bg-[#D8EC36]/5' : ''
+              }`}
+              onDragOver={(e) => {
+                if (onDropWidget || dragFromIdxRef.current !== null) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  e.dataTransfer.dropEffect = dragFromIdxRef.current !== null ? 'move' : 'copy';
+                  setDropTargetIdx(draft.sections.length);
+                }
+              }}
+              onDragLeave={() => setDropTargetIdx((cur) => (cur === draft.sections.length ? null : cur))}
+              onDrop={(e) => {
+                const from = dragFromIdxRef.current;
+                if (from !== null) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  dragFromIdxRef.current = null;
+                  setDragFromIdx(null);
+                  setDropActive(false);
+                  setDropTargetIdx(null);
+                  const endIdx = Math.max(0, draft.sections.length - 1);
+                  onReorderSections?.(from, endIdx, 'after_contact');
+                  return;
+                }
+                if (onDropWidget) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setDropActive(false);
+                  setDropTargetIdx(null);
+                  onDropWidget(draft.sections.length, 'after_contact');
+                }
+              }}
+            >
               <div className="mx-auto max-w-[960px] px-6">
                 <div
+                  {...elementDragProps('contact')}
                   onClick={() => onSelectTarget({ kind: 'contact' })}
-                  title="Click to edit Contact Email"
-                  style={toReactStyle(draft.styles?.contact)}
-                  className={`p-2 ${ringClass({ kind: 'contact' })}`}
+                  title="Click to edit Contact Email or drag into a container"
+                  style={toReactStyle(styleFor('contact'))}
+                  className={`select-none cursor-grab active:cursor-grabbing p-2 ${ringClass({ kind: 'contact' })}`}
                 >
                   <h2 className="mb-2 text-2xl font-bold">Get in touch</h2>
                   {draft.contactEmail ? (
@@ -768,9 +1651,53 @@ export function StarterPagePreview({
                 </div>
               </div>
             </section>
+
+            {afterContactItems.length > 0 && (
+              <section
+                className={`mx-auto grid max-w-[960px] gap-4 px-6 pb-10 pt-0 ${
+                  device === 'mobile' ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'
+                }`}
+              >
+                {afterContactItems.map(({ s, idx }) => renderTopSection(s, [idx]))}
+              </section>
+            )}
           </main>
 
-          <footer className="border-t border-[#e5e5e5] py-6 text-[14px] text-[#525252]">
+          <footer
+            className={`border-t border-[#e5e5e5] py-6 text-[14px] text-[#525252] transition ${
+              dropTargetIdx === draft.sections.length ? 'ring-2 ring-inset ring-[#D8EC36] bg-[#D8EC36]/5' : ''
+            }`}
+            onDragOver={(e) => {
+              if (onDropWidget || dragFromIdxRef.current !== null) {
+                e.preventDefault();
+                e.stopPropagation();
+                e.dataTransfer.dropEffect = dragFromIdxRef.current !== null ? 'move' : 'copy';
+                setDropTargetIdx(draft.sections.length);
+              }
+            }}
+            onDragLeave={() => setDropTargetIdx((cur) => (cur === draft.sections.length ? null : cur))}
+            onDrop={(e) => {
+              const from = dragFromIdxRef.current;
+              if (from !== null) {
+                e.preventDefault();
+                e.stopPropagation();
+                dragFromIdxRef.current = null;
+                setDragFromIdx(null);
+                setDropActive(false);
+                setDropTargetIdx(null);
+                const endIdx = Math.max(0, draft.sections.length - 1);
+                onReorderSections?.(from, endIdx, 'after_contact');
+                return;
+              }
+              if (onDropWidget) {
+                e.preventDefault();
+                e.stopPropagation();
+                setDropActive(false);
+                setDropTargetIdx(null);
+                onDropWidget(draft.sections.length, 'after_contact');
+              }
+            }}
+          >
             <div className="mx-auto max-w-[960px] px-6">
               &copy; {new Date().getFullYear()} {draft.siteTitle} &middot; {domainName ?? ''} &middot; Built with Zoiko Domains
             </div>

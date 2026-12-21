@@ -603,6 +603,7 @@ export async function generateStarterPage(
     description?: string;
     colorPreference?: string;
     instruction?: string;
+    recentChat?: Array<{ role: 'user' | 'assistant'; text: string }>;
   },
 ): Promise<StarterPageGenerateResponse> {
   return apiFetch<StarterPageGenerateResponse>(

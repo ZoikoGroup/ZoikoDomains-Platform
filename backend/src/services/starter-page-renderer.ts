@@ -1,8 +1,10 @@
 import {
   isSafeStarterLink,
   isSafeStarterMediaDataUrl,
+  parseSocialLinks,
   type StarterBlockStyle,
   type StarterPageContent,
+  type StarterSocialPlatform,
 } from '@zoiko/shared';
 import { DEFAULT_ACCENT } from './starter-page-templates.js';
 
@@ -122,6 +124,14 @@ const ICONS: Record<string, string> = {
   server: '<rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/>',
   shoppingBag: '<path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z"/><line x1="3" y1="6" x2="21" y2="6"/><path d="M16 10a4 4 0 0 1-8 0"/>',
 };
+const SOCIAL_SVG: Record<StarterSocialPlatform, string> = {
+  instagram: '<rect x="2" y="2" width="20" height="20" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17.5" cy="6.5" r="1"/>',
+  linkedin: '<path d="M16 8a6 6 0 0 1 6 6v7h-4v-7a2 2 0 0 0-4 0v7h-4v-7a6 6 0 0 1 6-6z"/><rect x="2" y="9" width="4" height="12"/><circle cx="4" cy="4" r="2"/>',
+  x: '<path d="M4 4l16 16M20 4L4 20"/>',
+  youtube: '<rect x="2" y="5" width="20" height="14" rx="4"/><polygon points="10,9 16,12 10,15" fill="currentColor" stroke="none"/>',
+  whatsapp: '<path d="M21 11.5a8.5 8.5 0 0 1-12.5 7.5L3 20l1-5.2A8.5 8.5 0 1 1 21 11.5z"/>',
+  github: '<path d="M9 19c-4.5 1.5-4.5-2.5-6-3m12 6v-3.5c0-1 .1-1.4-.5-2 2.8-.3 5.5-1.4 5.5-6a4.6 4.6 0 0 0-1.3-3.2 4.2 4.2 0 0 0-.1-3.2s-1.1-.3-3.5 1.3a12.3 12.3 0 0 0-6.2 0C6.5 2.8 5.4 3.1 5.4 3.1a4.2 4.2 0 0 0-.1 3.2A4.6 4.6 0 0 0 4 9.5c0 4.6 2.7 5.7 5.5 6-.6.6-.6 1.2-.5 2V22"/>',
+};
 const icon = (name: string) =>
   `<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] ?? ICONS.star}</svg>`;
 
@@ -166,8 +176,8 @@ const FONT_STACKS: Record<string, string> = {
   casual: '"Comic Sans MS","Segoe Print",cursive,sans-serif',
 };
 
-function styleAttr(st?: StarterBlockStyle): string {
-  if (!st) return '';
+function styleParts(st?: StarterBlockStyle): string[] {
+  if (!st) return [];
   const parts: string[] = [];
   if (typeof st.fontSizePx === 'number' && st.fontSizePx >= 12 && st.fontSizePx <= 72) parts.push(`font-size:${st.fontSizePx}px`);
   if (st.fontFamily && FONT_STACKS[st.fontFamily]) parts.push(`font-family:${FONT_STACKS[st.fontFamily]}`);
@@ -190,7 +200,13 @@ function styleAttr(st?: StarterBlockStyle): string {
   if (typeof st.borderRadiusPx === 'number' && st.borderRadiusPx >= 0 && st.borderRadiusPx <= 500) parts.push(`border-radius:${st.borderRadiusPx}px`);
   if (typeof st.boxWidthPx === 'number' && st.boxWidthPx >= 120 && st.boxWidthPx <= 960) parts.push(`width:${st.boxWidthPx}px;max-width:100%`);
   if (typeof st.boxHeightPx === 'number' && st.boxHeightPx >= 80 && st.boxHeightPx <= 800) parts.push(`height:${st.boxHeightPx}px;overflow:auto`);
-  return parts.length ? ` style="${parts.join(';')}"` : '';
+  return parts;
+}
+
+function styleAttr(st?: StarterBlockStyle, sbKey?: string): string {
+  const parts = styleParts(st);
+  const sb = sbKey ? ` data-sb="${esc(sbKey)}"` : '';
+  return parts.length ? `${sb} style="${parts.join(';')}"` : sb;
 }
 
 function imageStyleAttr(st?: StarterBlockStyle): string {
@@ -222,48 +238,138 @@ export function renderStarterPageHtml(
   const title = `${c.siteTitle}${c.headline && c.headline !== c.siteTitle ? ` | ${c.headline}` : ''}`;
   const summary = (c.tagline || c.description).slice(0, 160);
 
-  const renderSection = (s: StarterPageContent['sections'][number], idx: number): string => {
+  const renderSection = (s: StarterPageContent['sections'][number], key: string): string => {
     const kind = s.kind ?? 'card';
-    const st = styleAttr(c.styles?.[`card-${idx}`]);
+    const st = styleAttr(c.styles?.[key], key);
+    const tSt = styleAttr(c.styles?.[`${key}-title`], `${key}-title`);
+    const bSt = styleAttr(c.styles?.[`${key}-body`], `${key}-body`);
     const img = s.imageDataUrl && isSafeStarterMediaDataUrl(s.imageDataUrl) ? s.imageDataUrl : null;
+    const spanCls = s.direction === 'row' ? '' : s.direction === 'column' ? ' blk-full' : '';
+    const fullCls = s.direction === 'row' ? '' : 'blk-full ';
     const lines = s.body
       .split(/\r?\n/)
       .map((l) => l.replace(/^[•\-*]\s*/, '').trim())
       .filter(Boolean);
     if (kind === 'container') {
-      return `<section class="blk-full blk-container"${st}><h3>${esc(s.title)}</h3>${s.body ? `<p>${esc(s.body)}</p>` : ''}</section>`;
+      const dir = s.direction === 'row' ? 'row' : 'column';
+      const gap = typeof s.gapPx === 'number' ? s.gapPx : 12;
+      const jcMap: Record<string, string> = { start: 'flex-start', center: 'center', end: 'flex-end', between: 'space-between' };
+      const aiMap: Record<string, string> = { start: 'flex-start', center: 'center', end: 'flex-end', stretch: 'stretch' };
+      const jc = jcMap[s.justifyContent ?? 'start'] ?? 'flex-start';
+      const ai = aiMap[s.alignItems ?? 'stretch'] ?? 'stretch';
+      const childrenHtml = (s.children ?? []).map((ch, ci) => renderSection(ch, `${key}-${ci}`)).join('');
+      const inner = childrenHtml
+        ? `<div class="blk-container-items${dir === 'row' ? ' blk-row' : ''}" style="display:flex;flex-direction:${dir};gap:${gap}px;justify-content:${jc};align-items:${ai};flex-wrap:wrap">${childrenHtml}</div>`
+        : '';
+      return `<section class="blk-full blk-container"${st}><h3>${esc(s.title)}</h3>${s.body ? `<p>${esc(s.body)}</p>` : ''}${inner}</section>`;
     }
+    if (kind === 'button') {
+      const href = s.linkUrl && isSafeStarterLink(s.linkUrl) ? s.linkUrl : '#contact';
+      const ext = href !== '#contact' && !href.startsWith('mailto:');
+      const safeHref = href.startsWith('mailto:') ? entities(href) : esc(href);
+      const align = c.styles?.[key]?.align ?? 'left';
+      return `<div class="blk-full" style="text-align:${align}"><a class="btn" href="${safeHref}"${ext ? ' rel="noopener noreferrer nofollow"' : ''}${st}>${esc(s.title)}</a></div>`;
+    }
+    if (kind === 'divider') {
+      return `<hr class="blk-full blk-div"${st}>`;
+    }
+    if (kind === 'spacer') {
+      const h = c.styles?.[key]?.boxHeightPx ?? 32;
+      return `<div class="blk-full" style="height:${h}px" aria-hidden="true"></div>`;
+    }
+    if (kind === 'quote') {
+      return `<blockquote class="blk-full blk-quote"${st}><p${bSt}>${esc(s.body)}</p><cite${tSt}>${esc(s.title)}</cite></blockquote>`;
+    }
+    if (kind === 'accordion') {
+      return `<details class="blk-full blk-acc"${st}><summary${tSt}>${esc(s.title)}</summary><p${bSt}>${esc(s.body)}</p></details>`;
+    }
+    if (kind === 'social_links') {
+      const items = parseSocialLinks(s.body);
+      const jc = c.styles?.[key]?.align === 'center' ? 'center' : c.styles?.[key]?.align === 'right' ? 'flex-end' : 'flex-start';
+      const linksHtml = items
+        .map(
+          (item) =>
+            `<a class="soc-btn" href="${esc(item.url)}" target="_blank" rel="noopener noreferrer nofollow" aria-label="${esc(item.platform)}" title="${esc(item.platform)}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${SOCIAL_SVG[item.platform]}</svg></a>`,
+        )
+        .join('');
+      return `<div class="${fullCls}blk-soc"${st}>${s.title ? `<h3${tSt}>${esc(s.title)}</h3>` : ''}<div class="soc-row" style="justify-content:${jc}">${linksHtml}</div></div>`;
+    }
+    if (kind === 'gallery') {
+      const cols = s.galleryColumns && s.galleryColumns >= 2 && s.galleryColumns <= 4 ? s.galleryColumns : 3;
+      const imgs = (s.galleryImages ?? []).filter((g) => isSafeStarterMediaDataUrl(g.imageDataUrl));
+      const itemsHtml = imgs
+        .map(
+          (g) =>
+            `<figure class="gal-item"><img src="${esc(g.imageDataUrl)}" alt="${esc(g.caption || s.title)}"${imageStyleAttr(c.styles?.[key])}>${g.caption ? `<figcaption>${esc(g.caption)}</figcaption>` : ''}</figure>`,
+        )
+        .join('');
+      return `<div class="blk-full blk-gal"${st}>${s.title ? `<h3${tSt}>${esc(s.title)}</h3>` : ''}${s.body ? `<p${bSt}>${esc(s.body)}</p>` : ''}${itemsHtml ? `<div class="gal-grid" style="grid-template-columns:repeat(${cols},minmax(0,1fr))">${itemsHtml}</div>` : ''}</div>`;
+    }
+    const rowCls = s.direction === 'row' ? ' blk-row-inner' : '';
     if (kind === 'heading') {
-      return `<div class="blk-full blk-head"${st}><h2>${esc(s.title)}</h2>${s.body ? `<p>${esc(s.body)}</p>` : ''}</div>`;
+      return `<div class="${fullCls}blk-head${rowCls}"${st}><h2${tSt}>${esc(s.title)}</h2>${s.body ? `<p${bSt}>${esc(s.body)}</p>` : ''}</div>`;
     }
     if (kind === 'text') {
-      return `<div class="blk-full blk-text"${st}><h3>${esc(s.title)}</h3><p>${esc(s.body)}</p></div>`;
+      return `<div class="${fullCls}blk-text${rowCls}"${st}><h3${tSt}>${esc(s.title)}</h3><p${bSt}>${esc(s.body)}</p></div>`;
     }
     if (kind === 'image') {
-      return `<figure class="blk-full blk-img"${st}>${img ? `<img src="${img}" alt="${esc(s.title)}"${imageStyleAttr(c.styles?.[`card-${idx}`])}>` : ''}<figcaption><strong>${esc(s.title)}</strong>${s.body ? `<span>${esc(s.body)}</span>` : ''}</figcaption></figure>`;
+      return `<figure class="blk-full blk-img"${st}>${img ? `<img src="${img}" alt="${esc(s.title)}"${imageStyleAttr(c.styles?.[key])}>` : ''}<figcaption><strong${tSt}>${esc(s.title)}</strong>${s.body ? `<span${bSt}>${esc(s.body)}</span>` : ''}</figcaption></figure>`;
     }
     if (kind === 'image_card') {
-      return `<article class="card card-img"${st}>${img ? `<img class="card-pic" src="${img}" alt="${esc(s.title)}"${imageStyleAttr(c.styles?.[`card-${idx}`])}>` : icon(s.icon)}<h3>${esc(s.title)}</h3><p>${esc(s.body)}</p></article>`;
+      return `<article class="card card-img"${st}>${img ? `<img class="card-pic" src="${img}" alt="${esc(s.title)}"${imageStyleAttr(c.styles?.[key])}>` : icon(s.icon)}<h3${tSt}>${esc(s.title)}</h3><p${bSt}>${esc(s.body)}</p></article>`;
     }
     const lead = img
-      ? `<img class="card-ic-img" src="${img}" alt="${esc(s.title)}"${imageStyleAttr(c.styles?.[`card-${idx}`])}>`
+      ? `<img class="card-ic-img" src="${img}" alt="${esc(s.title)}"${imageStyleAttr(c.styles?.[key])}>`
       : icon(s.icon);
     if (kind === 'bullets') {
       const items = (lines.length ? lines : [s.body]).filter(Boolean).map((l) => `<li>${esc(l)}</li>`).join('');
-      return `<article class="card"${st}>${lead}<h3>${esc(s.title)}</h3><ul class="wlist">${items}</ul></article>`;
+      return `<article class="card"${st}>${lead}<h3${tSt}>${esc(s.title)}</h3><ul class="wlist"${bSt}>${items}</ul></article>`;
     }
     if (kind === 'points') {
       const items = (lines.length ? lines : [s.body]).filter(Boolean).map((l) => `<li><span class="pt-dot">&#10003;</span><span>${esc(l)}</span></li>`).join('');
-      return `<article class="card"${st}>${lead}<h3>${esc(s.title)}</h3><ul class="wpts">${items}</ul></article>`;
+      return `<article class="card"${st}>${lead}<h3${tSt}>${esc(s.title)}</h3><ul class="wpts"${bSt}>${items}</ul></article>`;
     }
-    return `<article class="card"${st}>${lead}<h3>${esc(s.title)}</h3><p>${esc(s.body)}</p></article>`;
+    if (kind === 'pricing_card') {
+      const items = (lines.length ? lines : [s.body]).filter(Boolean).map((l) => `<li><span class="pt-dot">&#10003;</span><span>${esc(l)}</span></li>`).join('');
+      const priceHtml = s.priceLabel ? `<div class="price-tag">${esc(s.priceLabel)}</div>` : '';
+      const href = s.linkUrl && isSafeStarterLink(s.linkUrl) ? s.linkUrl : '#contact';
+      const ext = href !== '#contact' && !href.startsWith('mailto:');
+      const safeHref = href.startsWith('mailto:') ? entities(href) : esc(href);
+      const btnText = s.ctaLabel || 'Get Started';
+      return `<article class="card card-price${spanCls}"${st}><h3${tSt}>${esc(s.title)}</h3>${priceHtml}<ul class="wpts"${bSt}>${items}</ul><div class="price-cta"><a class="btn" href="${safeHref}"${ext ? ' rel="noopener noreferrer nofollow"' : ''}>${esc(btnText)}</a></div></article>`;
+    }
+    return `<article class="card${spanCls}"${st}>${lead}<h3${tSt}>${esc(s.title)}</h3><p${bSt}>${esc(s.body)}</p></article>`;
   };
-  const sections = c.sections.map((s, idx) => renderSection(s, idx)).join('');
+  const beforeHero = c.sections
+    .map((s, idx) => ({ s, idx }))
+    .filter(({ s }) => s.placement === 'before_hero')
+    .map(({ s, idx }) => renderSection(s, `card-${idx}`))
+    .join('');
+  const sections = c.sections
+    .map((s, idx) => ({ s, idx }))
+    .filter(({ s }) => !s.placement || s.placement === 'grid')
+    .map(({ s, idx }) => renderSection(s, `card-${idx}`))
+    .join('');
+  const afterContact = c.sections
+    .map((s, idx) => ({ s, idx }))
+    .filter(({ s }) => s.placement === 'after_contact')
+    .map(({ s, idx }) => renderSection(s, `card-${idx}`))
+    .join('');
 
   const contact = c.contactEmail
     ? `<p>Email us at ${contactLink(c.contactEmail)}</p>`
     : '<p class="muted">Contact details will be added soon.</p>';
 
+  const mobileCssRules = Object.entries(c.styles ?? {})
+    .filter(([k]) => k.startsWith('mobile:'))
+    .map(([k, st]) => {
+      const targetKey = k.slice(7).replace(/[^a-zA-Z0-9_-]/g, '');
+      const parts = styleParts(st).map((p) => `${p}!important`);
+      return targetKey && parts.length ? `[data-sb="${targetKey}"]{${parts.join(';')}}` : '';
+    })
+    .filter(Boolean)
+    .join('');
+  const mobileMedia = mobileCssRules ? `@media (max-width:640px){${mobileCssRules}}` : '';
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -288,18 +394,29 @@ header .wrap{display:flex;align-items:center;min-height:64px;font-weight:700;fon
 .hero-media img{display:block;width:100%;max-height:360px;object-fit:cover;border-radius:14px;border:1px solid var(--line)}
 .about{padding-top:8px;padding-bottom:40px;color:var(--mut);font-size:18px}
 .about p{max-width:720px;margin:0}
-.grid{display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));padding-bottom:56px}
+.grid{display:grid;gap:16px;grid-template-columns:${c.gridColumns ? `repeat(${c.gridColumns},minmax(0,1fr))` : 'repeat(auto-fit,minmax(240px,1fr))'};padding-bottom:56px}
+@media (max-width:640px){.grid{grid-template-columns:1fr}}
 .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:22px}
 .card h3{margin:12px 0 6px;font-size:18px}.card p{margin:0;color:var(--mut)}
 .card-pic{display:block;width:100%;height:160px;object-fit:cover;border-radius:8px;margin-bottom:4px}
 .card-ic-img{display:block;width:40px;height:40px;border-radius:8px;object-fit:cover}
 .blk-full{grid-column:1 / -1}
-.blk-container{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:28px}.blk-container h3{margin:0 0 8px;font-size:20px}.blk-container p{margin:0;color:var(--mut);white-space:pre-line}
+.blk-container{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:28px}.blk-container h3{margin:0 0 8px;font-size:20px}.blk-container p{margin:0;color:var(--mut);white-space:pre-line}.blk-container-items{margin-top:16px}.blk-container-items.blk-row>*{flex:1 1 200px}
+.blk-div{border:0;border-top:2px solid var(--line);margin:8px 0;width:100%}
+.blk-quote{margin:0;background:var(--card);border:1px solid var(--line);border-left:4px solid var(--a);border-radius:12px;padding:20px 24px}.blk-quote p{margin:0 0 8px;font-style:italic;font-size:17px}.blk-quote cite{font-style:normal;font-weight:600;color:var(--mut);font-size:14px}
+.blk-acc{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px 20px}.blk-acc summary{cursor:pointer;font-weight:600;font-size:16px}.blk-acc p{margin:10px 0 0;color:var(--mut);white-space:pre-line}
+.blk-soc{padding:8px 0}.blk-soc h3{margin:0 0 10px;font-size:16px}.soc-row{display:flex;flex-wrap:wrap;gap:10px}.soc-btn{display:inline-flex;align-items:center;justify-content:center;width:40px;height:40px;border-radius:9999px;border:1px solid var(--line);background:var(--card);color:var(--fg);text-decoration:none}.soc-btn svg{width:18px;height:18px}.soc-btn:hover{border-color:var(--a);color:var(--a)}
+.blk-gal{padding:8px 0}.blk-gal h3{margin:0 0 4px;font-size:18px}.blk-gal p{margin:0 0 12px;color:var(--mut)}.gal-grid{display:grid;gap:12px}.gal-item{margin:0}.gal-item img{display:block;width:100%;height:170px;object-fit:cover;border-radius:10px;border:1px solid var(--line)}.gal-item figcaption{margin-top:4px;font-size:13px;color:var(--mut)}
+@media (max-width:640px){.gal-grid{grid-template-columns:1fr!important}}
 .blk-head{padding:12px 0 4px}.blk-head h2{margin:0 0 6px;font-size:26px;letter-spacing:-.01em}.blk-head p{margin:0;color:var(--mut)}
-.blk-text{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:22px}.blk-text h3{margin:0 0 8px;font-size:18px}.blk-text p{margin:0;color:var(--mut);white-space:pre-line}
+.blk-text{padding:8px 0}.blk-text h3{margin:0 0 6px;font-size:18px}.blk-text p{margin:0;color:var(--mut);white-space:pre-line}
+.blk-text[style*="font-size"] h3,.blk-text[style*="font-size"] p,.card[style*="font-size"] h3,.card[style*="font-size"] p{font-size:inherit}
+.blk-text[style*="font-weight"] h3,.card[style*="font-weight"] h3{font-weight:inherit}
+.blk-row-inner{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 12px}.blk-row-inner h2,.blk-row-inner h3{margin:0}
 .blk-img{margin:0}.blk-img img{display:block;width:100%;max-height:360px;object-fit:cover;border-radius:12px;border:1px solid var(--line)}.blk-img figcaption{margin-top:8px;display:flex;flex-direction:column;gap:2px;font-size:14px;color:var(--mut)}.blk-img figcaption strong{color:var(--fg)}
 .wlist{margin:8px 0 0;padding-left:18px;color:var(--mut)}.wlist li{margin:4px 0}
 .wpts{list-style:none;margin:8px 0 0;padding:0;color:var(--mut)}.wpts li{display:flex;gap:8px;align-items:flex-start;margin:5px 0}.pt-dot{color:var(--a);font-weight:700}
+.card-price{display:flex;flex-direction:column}.price-tag{font-size:28px;font-weight:800;color:var(--a);margin:6px 0 10px;line-height:1.1}.price-cta{margin-top:auto;padding-top:16px}.price-cta .btn{width:100%;text-align:center}
 .ic{width:28px;height:28px;color:var(--a)}
 #contact{border-top:1px solid var(--line);padding:40px 0}
 #contact h2{margin:0 0 8px}.muted{color:var(--mut)}
@@ -307,20 +424,23 @@ header .wrap{display:flex;align-items:center;min-height:64px;font-weight:700;fon
 .mail::before{content:attr(data-u) "\\40" attr(data-d)}
 footer{border-top:1px solid var(--line);padding:24px 0;color:var(--mut);font-size:14px}
 footer a{color:inherit}
+${mobileMedia}
 </style>
 </head>
 <body>
-<header><div class="wrap"${styleAttr(c.styles?.siteTitle)}>${esc(c.siteTitle)}</div></header>
+<header><div class="wrap"${styleAttr(c.styles?.siteTitle, 'siteTitle')}>${esc(c.siteTitle)}</div></header>
 <main>
+${beforeHero ? `<section class="wrap grid" style="padding-top:28px;padding-bottom:0">${beforeHero}</section>` : ''}
 <section class="hero"><div class="wrap">
-<h1${styleAttr(c.styles?.headline)}>${esc(c.headline)}</h1>
-${c.tagline ? `<p class="tag"${styleAttr(c.styles?.tagline)}>${esc(c.tagline)}</p>` : ''}
-${ctaHref ? `<div style="text-align:${c.styles?.cta?.align ?? 'left'}"><a class="btn" href="${ctaHref}"${external ? ' rel="noopener noreferrer nofollow"' : ''}${styleAttr(c.styles?.cta)}>${esc(c.ctaLabel)}</a></div>` : ''}
-${mediaSrc ? `<div class="hero-media"${styleAttr(c.styles?.media)}><img src="${mediaSrc}" alt="${esc(c.siteTitle)}"${imageStyleAttr(c.styles?.media)}></div>` : ''}
+<h1${styleAttr(c.styles?.headline, 'headline')}>${esc(c.headline)}</h1>
+${c.tagline ? `<p class="tag"${styleAttr(c.styles?.tagline, 'tagline')}>${esc(c.tagline)}</p>` : ''}
+${ctaHref ? `<div style="text-align:${c.styles?.cta?.align ?? 'left'}"><a class="btn" href="${ctaHref}"${external ? ' rel="noopener noreferrer nofollow"' : ''}${styleAttr(c.styles?.cta, 'cta')}>${esc(c.ctaLabel)}</a></div>` : ''}
+${mediaSrc ? `<div class="hero-media"${styleAttr(c.styles?.media, 'media')}><img src="${mediaSrc}" alt="${esc(c.siteTitle)}"${imageStyleAttr(c.styles?.media)}></div>` : ''}
 </div></section>
-${c.description ? `<section class="wrap about"${styleAttr(c.styles?.description)}><p>${esc(c.description)}</p></section>` : ''}
+${c.description ? `<section class="wrap about"${styleAttr(c.styles?.description, 'description')}><p>${esc(c.description)}</p></section>` : ''}
 ${sections ? `<section class="wrap grid">${sections}</section>` : ''}
-<section id="contact"><div class="wrap"${styleAttr(c.styles?.contact)}><h2>Get in touch</h2>${contact}</div></section>
+<section id="contact"${afterContact ? ' style="padding-bottom:4px"' : ''}><div class="wrap"${styleAttr(c.styles?.contact, 'contact')}><h2>Get in touch</h2>${contact}</div></section>
+${afterContact ? `<section class="wrap grid" style="padding-top:0">${afterContact}</section>` : ''}
 </main>
 <footer><div class="wrap">&copy; ${year} ${esc(c.siteTitle)} &middot; ${esc(domainName)} &middot; Built with Zoiko Domains${reportUrl ? ` &middot; <a href="${reportUrl}" rel="noopener noreferrer">Report this website</a>` : ''}</div></footer>
 </body>

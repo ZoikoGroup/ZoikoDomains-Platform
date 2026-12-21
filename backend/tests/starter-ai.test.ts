@@ -267,6 +267,56 @@ describe('changes to an existing page', () => {
     const r = await h.generator.generate(a.actor, a.domainId, { ...input, instruction: 'Make the headline shorter' });
     expect(r.source).toBe('ai');
   });
+
+  it('supports addSections, patchSections, removeSectionIndexes with style remapping, and null style resets', async () => {
+    let step = 0;
+    const h = await harness({
+      limits: { dailyLimit: 10 },
+      provider: async () => {
+        step += 1;
+        if (step === 1) return reply();
+        if (step === 2) {
+          return {
+            text: JSON.stringify({
+              addSections: [{ kind: 'accordion', title: 'Delivery FAQ', body: 'Same-day local delivery.', icon: 'check' }],
+            }),
+          };
+        }
+        if (step === 3) {
+          return {
+            text: JSON.stringify({
+              patchSections: [{ index: 1, title: 'Pastries & Cakes', kind: 'text' }],
+              styles: { 'card-2': { fontSizePx: 12, bold: true }, 'card-2-title': { color: '#0a7c78' } },
+            }),
+          };
+        }
+        return {
+          text: JSON.stringify({
+            removeSectionIndexes: [0],
+            styles: { 'card-2': { bold: null } },
+          }),
+        };
+      },
+    });
+    const a = await h.owner('surgical@example.com');
+    await h.generator.generate(a.actor, a.domainId, input);
+
+    const added = await h.generator.generate(a.actor, a.domainId, { ...input, instruction: 'Add an FAQ accordion section' });
+    expect(added.source).toBe('ai');
+    expect(added.page.draft.sections).toHaveLength(4);
+    expect(added.page.draft.sections[3]).toMatchObject({ kind: 'accordion', title: 'Delivery FAQ' });
+
+    const patched = await h.generator.generate(a.actor, a.domainId, { ...input, instruction: 'Rename second card and style third' });
+    expect(patched.page.draft.sections[1]).toMatchObject({ title: 'Pastries & Cakes', kind: 'text' });
+    expect(patched.page.draft.styles?.['card-2']).toMatchObject({ fontSizePx: 12, bold: true });
+    expect(patched.page.draft.styles?.['card-2-title']).toMatchObject({ color: '#0a7c78' });
+
+    const removed = await h.generator.generate(a.actor, a.domainId, { ...input, instruction: 'Remove first card and unbold third' });
+    expect(removed.page.draft.sections).toHaveLength(3);
+    expect(removed.page.draft.sections[0]?.title).toBe('Pastries & Cakes');
+    expect(removed.page.draft.styles?.['card-1']).toEqual({ fontSizePx: 12 });
+    expect(removed.page.draft.styles?.['card-1-title']).toEqual({ color: '#0a7c78' });
+  });
 });
 
 describe('simultaneous requests', () => {
