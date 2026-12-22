@@ -16,6 +16,7 @@ export function createRegistrar(): RegistrarAdapter {
         password: config.OPENPROVIDER_PASSWORD,
         defaultHandle: config.OPENPROVIDER_DEFAULT_HANDLE,
         nsGroup: config.OPENPROVIDER_NS_GROUP,
+        balanceCurrency: process.env.OPENPROVIDER_BALANCE_CURRENCY ?? 'USD',
       });
     }
     case 'fake':

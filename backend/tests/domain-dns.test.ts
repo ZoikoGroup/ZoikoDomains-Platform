@@ -6,6 +6,23 @@ import { DomainDnsService } from '../src/services/domain-dns-service.js';
 import { DomainService } from '../src/services/domain-service.js';
 import { MemoryStore } from '../src/store/memory.js';
 
+/** Fresh email-OTP step-up, required before transfer actions (auth-code). */
+async function stepUp(app: ReturnType<typeof buildApp>, cookie: string): Promise<string> {
+  const { devPreviewCode } = (
+    await app.inject({ method: 'POST', url: '/v1/auth/step-up/request-otp', headers: { cookie } })
+  ).json();
+  const verify = await app.inject({
+    method: 'POST',
+    url: '/v1/auth/step-up/verify',
+    headers: { cookie },
+    payload: { method: 'email_otp', code: devPreviewCode },
+  });
+  if (verify.statusCode !== 200) throw new Error(`step-up ${verify.statusCode} ${verify.body}`);
+  const raw = verify.headers['set-cookie'];
+  const list = Array.isArray(raw) ? raw : [String(raw)];
+  return `${cookie}; ${list.find((c) => c.startsWith('zoiko_stepup='))!.split(';')[0]}`;
+}
+
 async function registerUserAndDomain(
   app: ReturnType<typeof buildApp>,
   email: string,
@@ -277,10 +294,18 @@ describe('White-labeled DNS, Domain Management & Immutable Activity Logs', () =>
     expect(idorLogs.statusCode).toBe(404);
 
     // 10. EPP Auth Code + Inbound Transfer + Delete (requires unlock) + Restore
-    const authCodeRes = await app.inject({
+    // Transfer-out requires a fresh identity check: refused without step-up, allowed with it.
+    const authCodeNoStepUp = await app.inject({
       method: 'GET',
       url: `/v1/domains/${owner.domainId}/auth-code`,
       headers: { cookie: owner.cookie },
+    });
+    expect(authCodeNoStepUp.statusCode).toBe(403);
+    expect(authCodeNoStepUp.json().title).toBe('STEP_UP_REQUIRED');
+    const authCodeRes = await app.inject({
+      method: 'GET',
+      url: `/v1/domains/${owner.domainId}/auth-code`,
+      headers: { cookie: await stepUp(app, owner.cookie) },
     });
     expect(authCodeRes.statusCode).toBe(200);
     expect(authCodeRes.json().authCode).toContain('ZK-');
@@ -331,11 +356,12 @@ describe('White-labeled DNS, Domain Management & Immutable Activity Logs', () =>
     expect(restoreDomRes.statusCode).toBe(200);
     expect(restoreDomRes.json().domain.lifecycleState).toBe('ACTIVE');
 
-    // IDOR on auth-code
+    // IDOR on auth-code: the attacker passes their OWN step-up, so a 404 (not a step-up 403) proves
+    // the cross-tenant ownership check still blocks them.
     const idorAuthCode = await app.inject({
       method: 'GET',
       url: `/v1/domains/${owner.domainId}/auth-code`,
-      headers: { cookie: attacker.cookie },
+      headers: { cookie: await stepUp(app, attacker.cookie) },
     });
     expect(idorAuthCode.statusCode).toBe(404);
   });

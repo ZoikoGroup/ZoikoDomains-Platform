@@ -371,7 +371,10 @@ function OverviewContent() {
 
       {/* 5 KPI Summary Cards */}
       <div className="grid grid-cols-2 gap-3.5 sm:grid-cols-3 lg:grid-cols-5">
-        <div className="rounded-[12px] border border-[#e5e5e5] bg-white p-4 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+        <Link
+          href="/domains"
+          className="block rounded-[12px] border border-[#e5e5e5] bg-white p-4 shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-colors hover:border-[#84cc16]"
+        >
           <div className="flex items-center gap-2 text-[12px] font-medium text-[#525252]">
             <span className="flex h-7 w-7 items-center justify-center rounded-[7px] bg-[#ecfccb] text-[#4d7c0f]">
               <Globe className="h-3.5 w-3.5" strokeWidth={2} />
@@ -384,9 +387,12 @@ function OverviewContent() {
           <div className="mt-1.5 text-[11.5px] text-[#737373]">
             In your workspace
           </div>
-        </div>
+        </Link>
 
-        <div className="rounded-[12px] border border-[#e5e5e5] bg-white p-4 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+        <Link
+          href="/domains"
+          className="block rounded-[12px] border border-[#e5e5e5] bg-white p-4 shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-colors hover:border-[#84cc16]"
+        >
           <div className="flex items-center gap-2 text-[12px] font-medium text-[#525252]">
             <span className="flex h-7 w-7 items-center justify-center rounded-[7px] bg-[#ecfccb] text-[#4d7c0f]">
               <CheckCircle2 className="h-3.5 w-3.5" strokeWidth={2} />
@@ -401,9 +407,12 @@ function OverviewContent() {
               ? `${Math.round((activeDomains.length / domains.length) * 100)}% active`
               : 'Ready to register'}
           </div>
-        </div>
+        </Link>
 
-        <div className="rounded-[12px] border border-[#e5e5e5] bg-white p-4 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+        <Link
+          href="/renewals"
+          className="block rounded-[12px] border border-[#e5e5e5] bg-white p-4 shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-colors hover:border-[#84cc16]"
+        >
           <div className="flex items-center gap-2 text-[12px] font-medium text-[#525252]">
             <span className="flex h-7 w-7 items-center justify-center rounded-[7px] bg-[#fef9c3] text-[#a16207]">
               <Clock className="h-3.5 w-3.5" strokeWidth={2} />
@@ -414,9 +423,12 @@ function OverviewContent() {
             {loading ? '—' : expiringSoonDomains.length}
           </div>
           <div className="mt-1.5 text-[11.5px] text-[#737373]">In next 30 days</div>
-        </div>
+        </Link>
 
-        <div className="rounded-[12px] border border-[#e5e5e5] bg-white p-4 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+        <Link
+          href="/transfers?tab=status"
+          className="block rounded-[12px] border border-[#e5e5e5] bg-white p-4 shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-colors hover:border-[#84cc16]"
+        >
           <div className="flex items-center gap-2 text-[12px] font-medium text-[#525252]">
             <span className="flex h-7 w-7 items-center justify-center rounded-[7px] bg-[#f4f4f5] text-[#525252]">
               <Hourglass className="h-3.5 w-3.5" strokeWidth={2} />
@@ -429,9 +441,12 @@ function OverviewContent() {
           <div className="mt-1.5 text-[11.5px] text-[#737373]">
             {pendingCount > 0 ? 'Requires attention' : 'All settled'}
           </div>
-        </div>
+        </Link>
 
-        <div className="col-span-2 rounded-[12px] border border-[#e5e5e5] bg-white p-4 shadow-[0_1px_2px_rgba(0,0,0,0.03)] sm:col-span-1">
+        <Link
+          href="/dns-security"
+          className="col-span-2 block rounded-[12px] border border-[#e5e5e5] bg-white p-4 shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-colors hover:border-[#84cc16] sm:col-span-1"
+        >
           <div className="flex items-center gap-2 text-[12px] font-medium text-[#525252]">
             <span className="flex h-7 w-7 items-center justify-center rounded-[7px] bg-[#ecfccb] text-[#4d7c0f]">
               <ShieldCheck className="h-3.5 w-3.5" strokeWidth={2} />
@@ -458,7 +473,7 @@ function OverviewContent() {
           <div className="mt-1.5 text-[11.5px] text-[#737373]">
             Lock · Privacy · DNSSEC
           </div>
-        </div>
+        </Link>
       </div>
 
       {/* Main Content Row: Your Domains Table + Domain Protection Summary */}

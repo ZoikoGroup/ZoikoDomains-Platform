@@ -1036,9 +1036,31 @@ export function buildApp(
     }
   }
 
-  app.get('/v1/auth/step-up/status', async (req) => {
+  // Transferring a domain (pushing it to another account, or taking out the auth code to move it to
+  // another registrar) is irreversible, so it requires a *fresh* identity check — email OTP or an
+  // authenticator code verified within the last 5 minutes, not just an unexpired step-up.
+  const TRANSFER_STEPUP_MAX_AGE_MS = 5 * 60 * 1000;
+  function requireTransferStepUp(req: FastifyRequest, user: AuthUser): void {
+    const status = authService.getStepUpStatus(user, readCookie(req, STEP_UP_COOKIE), {
+      maxAgeMs: TRANSFER_STEPUP_MAX_AGE_MS,
+    });
+    if (!status.verified) {
+      throw new ProblemError(
+        403,
+        'STEP_UP_REQUIRED',
+        "For your security, verify it's you with a 6-digit code (email or authenticator app) before transferring a domain. The check is valid for 5 minutes.",
+      );
+    }
+  }
+
+  app.get<{ Querystring: { maxAgeSec?: string } }>('/v1/auth/step-up/status', async (req) => {
     const user = await requireSession(req);
-    return authService.getStepUpStatus(user, readCookie(req, STEP_UP_COOKIE));
+    // Optional ?maxAgeSec=<n> lets a caller (e.g. the transfer screen) ask whether the step-up is
+    // fresh enough for a high-risk action, not merely unexpired.
+    const maxAgeSecRaw = Number(req.query.maxAgeSec);
+    const opts =
+      Number.isFinite(maxAgeSecRaw) && maxAgeSecRaw > 0 ? { maxAgeMs: maxAgeSecRaw * 1000 } : undefined;
+    return authService.getStepUpStatus(user, readCookie(req, STEP_UP_COOKIE), opts);
   });
 
   app.post('/v1/auth/step-up/request-otp', async (req) => {
@@ -1704,6 +1726,15 @@ export function buildApp(
     };
   });
 
+  app.get('/v1/admin/pricing/live', async (req) => {
+    await requireAdmin(req, 'billing.manage');
+    const rules = adminStore ? await adminStore.listPricingRules() : [];
+    return {
+      extensions: service.listCatalog(),
+      rules,
+    };
+  });
+
   app.get('/v1/domains/availability', async (req) => {
     const { names } = availabilityQuery.parse(req.query);
     if (names.length > 50) throw new ProblemError(422, 'TOO_MANY_NAMES', 'Check at most 50 names at once');
@@ -2110,6 +2141,7 @@ export function buildApp(
   // --- Authenticated Domains, Settings & Operations ---
   app.post<{ Params: { id: string } }>('/v1/domains/:id/internal-transfer', async (req) => {
     const user = await requireSession(req);
+    requireTransferStepUp(req, user);
     const domainId = uuidParamSchema.parse(req.params.id);
     const body = z
       .object({
@@ -2516,6 +2548,7 @@ export function buildApp(
 
   app.get<{ Params: { id: string } }>('/v1/domains/:id/auth-code', async (req) => {
     const user = await requireSession(req);
+    requireTransferStepUp(req, user);
     if (!domainDnsService) throw new ProblemError(503, 'DNS_UNAVAILABLE', 'DNS management not configured');
     const domainId = uuidParamSchema.parse(req.params.id);
     const authCode = await domainDnsService.getAuthCode(user, domainId);

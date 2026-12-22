@@ -30,6 +30,8 @@ export interface OpenproviderOptions {
   password: string;
   defaultHandle?: string;
   nsGroup?: string;
+  /** Account currency for the reseller balance (the /resellers endpoint does not report it). Default USD. */
+  balanceCurrency?: string;
   timeoutMs?: number;
   fetchFn?: typeof fetch;
 }
@@ -109,6 +111,7 @@ export class OpenproviderAdapter implements RegistrarAdapter {
 
   private readonly baseUrl: string;
   private readonly nsGroup: string;
+  private readonly balanceCurrency: string;
   private readonly timeoutMs: number;
   private readonly availabilityCache = new Map<string, { value: AvailabilityResult; expires: number }>();
   private readonly fetchFn: typeof fetch;
@@ -121,6 +124,8 @@ export class OpenproviderAdapter implements RegistrarAdapter {
     this.baseUrl = opts.baseUrl.replace(/\/+$/, '');
     this.accountId = this.baseUrl.includes('sandbox') ? 'openprovider-sandbox' : 'openprovider-live';
     this.nsGroup = opts.nsGroup ?? 'dns-openprovider';
+    // The /resellers endpoint does not return a currency, so it is configured (account currency).
+    this.balanceCurrency = (opts.balanceCurrency ?? 'USD').toUpperCase();
     this.timeoutMs = opts.timeoutMs ?? 25_000;
     this.fetchFn = opts.fetchFn ?? fetch;
   }
@@ -351,17 +356,24 @@ export class OpenproviderAdapter implements RegistrarAdapter {
   }
 
   /**
-   * Funds in the reseller account. Openprovider's reseller record carries the balance; the exact field
-   * is not guaranteed, so this returns null (shown as "unavailable") instead of guessing.
+   * Funds in the reseller account. Openprovider's `GET /resellers` returns `balance` (total) and
+   * `reserved_balance` (held for pending ops); spendable ≈ balance - reserved. No currency is reported,
+   * so the configured account currency is used. Returns null if no numeric balance is present.
    */
   async getAccountBalance(): Promise<RegistrarBalance | null> {
+    // GET /resellers returns the reseller record directly in `data`: { balance, reserved_balance, ... }.
+    // It does NOT include a currency, so we use the configured account currency (default USD).
     const data = await this.call<Record<string, unknown>>('GET', '/resellers');
-    const first = (Array.isArray(data.results) ? data.results[0] : data) as Record<string, unknown> | undefined;
-    const bal = (first?.balance ?? (first?.reseller as Record<string, unknown> | undefined)?.balance ?? (first?.credentials as Record<string, unknown> | undefined)?.balance) as unknown;
-    const amount = typeof bal === 'number' ? bal : typeof bal === 'string' ? Number(bal) : bal && typeof bal === 'object' ? Number((bal as { balance?: unknown; amount?: unknown }).balance ?? (bal as { amount?: unknown }).amount) : NaN;
+    const toNum = (v: unknown): number =>
+      typeof v === 'number' ? v : typeof v === 'string' ? Number(v) : NaN;
+    const amount = toNum(data.balance);
     if (!Number.isFinite(amount)) return null;
-    const cur = (first?.currency ?? (bal as { currency?: unknown } | null)?.currency ?? 'EUR') as unknown;
-    return { amount, currency: typeof cur === 'string' && cur.length === 3 ? cur.toUpperCase() : 'EUR' };
+    const reserved = toNum(data.reserved_balance);
+    return {
+      amount,
+      currency: this.balanceCurrency,
+      ...(Number.isFinite(reserved) ? { reserved } : {}),
+    };
   }
 
   /** Records one API call for diagnostics. Never throws and never includes request bodies or tokens. */

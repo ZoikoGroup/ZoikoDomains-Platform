@@ -924,7 +924,7 @@ export interface RegistrarCall {
 }
 
 export type RegistrarBalanceView =
-  | { available: true; amount: number; currency: string }
+  | { available: true; amount: number; currency: string; reserved?: number }
   | { available: false; reason: string };
 
 export interface RegistrarOverview {
