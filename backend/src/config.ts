@@ -44,7 +44,7 @@ const schema = z.object({
   // When ADMIN_BOOTSTRAP_EMAIL + ADMIN_BOOTSTRAP_PASSWORD are set, that admin account is
   // created/updated (role=admin, super_admin, email pre-verified) on startup from env.
   ADMIN_BOOTSTRAP_EMAIL: z.string().email().optional(),
-  ADMIN_BOOTSTRAP_PASSWORD: z.string().min(12).optional(),
+  ADMIN_BOOTSTRAP_PASSWORD: z.string().min(8).optional(),
   ADMIN_BOOTSTRAP_NAME: z.string().default('Zoiko Admin'),
   // When true, admin sign-in is password-only (no 2FA). Env-gated recovery escape hatch; turn
   // off once email/authenticator 2FA is usable again. See loginAdmin() for the security note.
