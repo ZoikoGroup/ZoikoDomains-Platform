@@ -115,7 +115,9 @@ export class RegistrarDiagnostics {
     } else {
       try {
         const b = await this.registrar.getAccountBalance();
-        value = b ? { available: true, amount: b.amount, currency: b.currency } : { available: false, reason: 'The registrar did not return a balance.' };
+        value = b
+          ? { available: true, amount: b.amount, currency: b.currency, ...(b.reserved !== undefined ? { reserved: b.reserved } : {}) }
+          : { available: false, reason: 'The registrar did not return a balance.' };
       } catch (err) {
         value = { available: false, reason: `Could not read the balance: ${err instanceof Error ? err.message : String(err)}`.slice(0, 200) };
       }
@@ -238,5 +240,5 @@ export class RegistrarDiagnostics {
 }
 
 export type BalanceView =
-  | { available: true; amount: number; currency: string }
+  | { available: true; amount: number; currency: string; reserved?: number }
   | { available: false; reason: string };

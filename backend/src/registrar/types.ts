@@ -21,8 +21,11 @@ export interface RegistrarCallLog {
 }
 
 export interface RegistrarBalance {
+  /** Total funds in the account. */
   amount: number;
   currency: string;
+  /** Funds held for pending operations, when the registrar reports them. Spendable ≈ amount - reserved. */
+  reserved?: number;
 }
 
 export interface RegistrarAdapter {
