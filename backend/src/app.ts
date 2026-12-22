@@ -1704,6 +1704,15 @@ export function buildApp(
     };
   });
 
+  app.get('/v1/admin/pricing/live', async (req) => {
+    await requireAdmin(req, 'billing.manage');
+    const rules = adminStore ? await adminStore.listPricingRules() : [];
+    return {
+      extensions: service.listCatalog(),
+      rules,
+    };
+  });
+
   app.get('/v1/domains/availability', async (req) => {
     const { names } = availabilityQuery.parse(req.query);
     if (names.length > 50) throw new ProblemError(422, 'TOO_MANY_NAMES', 'Check at most 50 names at once');
