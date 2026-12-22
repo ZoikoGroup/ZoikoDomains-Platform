@@ -830,12 +830,24 @@ export class AuthService {
     }
   }
 
-  getStepUpStatus(user: AuthUser, rawToken: string | undefined): StepUpStatusDto {
+  getStepUpStatus(
+    user: AuthUser,
+    rawToken: string | undefined,
+    opts?: { maxAgeMs?: number },
+  ): StepUpStatusDto {
     const availableMethods: StepUpMethod[] = ['email_otp'];
     if (user.totpConfigured) availableMethods.push('totp');
     const expiresAt = verifyStepUpToken(user.userId, rawToken);
+    let verified = expiresAt !== null;
+    // Some high-risk actions (e.g. domain transfers) require a *fresh* step-up, not just an
+    // unexpired one. The token carries only its expiry, so the verification time is derived as
+    // (expiry - STEP_UP_TTL_MS); reject it when that is older than the caller's maxAgeMs.
+    if (verified && expiresAt && opts?.maxAgeMs !== undefined) {
+      const verifiedAtMs = new Date(expiresAt).getTime() - STEP_UP_TTL_MS;
+      if (Date.now() - verifiedAtMs > opts.maxAgeMs) verified = false;
+    }
     return {
-      verified: expiresAt !== null,
+      verified,
       expiresAt,
       availableMethods,
     };

@@ -16,6 +16,23 @@ import { LifecycleJobs } from '../src/services/lifecycle-jobs.js';
 import { InvoiceService } from '../src/services/invoice-service.js';
 import { EmailService, type EmailSendPayload } from '../src/services/email-service.js';
 
+/** Fresh email-OTP step-up, required before transfer actions (auth-code, internal-transfer). */
+async function stepUp(app: ReturnType<typeof buildApp>, cookie: string): Promise<string> {
+  const { devPreviewCode } = (
+    await app.inject({ method: 'POST', url: '/v1/auth/step-up/request-otp', headers: { cookie } })
+  ).json();
+  const verify = await app.inject({
+    method: 'POST',
+    url: '/v1/auth/step-up/verify',
+    headers: { cookie },
+    payload: { method: 'email_otp', code: devPreviewCode },
+  });
+  if (verify.statusCode !== 200) throw new Error(`step-up ${verify.statusCode} ${verify.body}`);
+  const raw = verify.headers['set-cookie'];
+  const list = Array.isArray(raw) ? raw : [String(raw)];
+  return `${cookie}; ${list.find((c) => c.startsWith('zoiko_stepup='))!.split(';')[0]}`;
+}
+
 const DOMAIN_RETAIL = calculateRetailMinor(1299, { commissionBps: 3000, minMarginMinor: 0, roundingMode: 'EXACT' });
 // Fake registrar transfer wholesale 1099 + default 30% commission.
 const TRANSFER_RETAIL = calculateRetailMinor(1099, { commissionBps: 3000, minMarginMinor: 0, roundingMode: 'EXACT' });
@@ -184,7 +201,11 @@ describe('paid inbound transfers', () => {
     const lockDays = (new Date(moved!.transferLockUntil!).getTime() - Date.now()) / 86_400_000;
     expect(lockDays).toBeGreaterThan(59);
     expect(moved!.registrarLock).toBe(true);
-    const code = await h.app.inject({ method: 'GET', url: `/v1/domains/${moved!.domainId}/auth-code`, headers: { cookie: u.cookie } });
+    // Transferring out requires a fresh identity check first: without step-up the auth code is refused.
+    const noStepUp = await h.app.inject({ method: 'GET', url: `/v1/domains/${moved!.domainId}/auth-code`, headers: { cookie: u.cookie } });
+    expect(noStepUp.statusCode).toBe(403);
+    expect(noStepUp.json().title).toBe('STEP_UP_REQUIRED');
+    const code = await h.app.inject({ method: 'GET', url: `/v1/domains/${moved!.domainId}/auth-code`, headers: { cookie: await stepUp(h.app, u.cookie) } });
     expect(code.statusCode).toBe(409);
     expect(code.json().title).toBe('ICANN_60_DAY_TRANSFER_LOCK');
     const unlock = await h.app.inject({
@@ -805,7 +826,7 @@ describe('proactive protections', () => {
     const after = (await h.store.getDomain(tenantId, d!.domainId))!;
     expect(after.registrarLock).toBe(true);
     expect((new Date(after.transferLockUntil!).getTime() - Date.now()) / 86_400_000).toBeGreaterThan(179);
-    const code = await h.app.inject({ method: 'GET', url: `/v1/domains/${d!.domainId}/auth-code`, headers: { cookie: u.cookie } });
+    const code = await h.app.inject({ method: 'GET', url: `/v1/domains/${d!.domainId}/auth-code`, headers: { cookie: await stepUp(h.app, u.cookie) } });
     expect(code.statusCode).toBe(409);
   });
 
