@@ -1,5 +1,12 @@
-import Fastify, { type FastifyInstance } from 'fastify';
+import Fastify, { type FastifyInstance, type FastifyReply } from 'fastify';
 import type { ForwardingService } from './services/forwarding-service.js';
+import {
+  CONTACT_FORM_PATH,
+  CONTACT_FORM_TOKEN_PLACEHOLDER,
+  contactHostKey,
+  type ContactFormFields,
+  type SiteContactService,
+} from './services/site-contact-form.js';
 
 const esc = (s: string) =>
   s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
@@ -46,6 +53,17 @@ export function parkedPageHtml(domainName: string, appUrl: string): string {
 </html>`;
 }
 
+/** The page a visitor sees after sending (or failing to send) the contact form. */
+function contactResultHtml(ok: boolean, message: string): string {
+  const back = "/";
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="robots" content="noindex">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>${ok ? 'Message sent' : 'Message not sent'}</title></head>
+<body style="font-family:system-ui,sans-serif;padding:40px;max-width:560px;margin:0 auto;color:#525252">
+<h1 style="color:#171717;font-size:20px">${ok ? 'Message sent' : 'Message not sent'}</h1>
+<p>${esc(message)}</p>
+<p><a href="${back}" style="color:#171717">Back to the website</a></p></body></html>`;
+}
+
 const notServedHtml = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="robots" content="noindex">
 <title>Not configured</title></head><body style="font-family:system-ui,sans-serif;padding:40px;color:#525252">
 <h1 style="color:#171717;font-size:20px">This address is not configured</h1>
@@ -63,7 +81,7 @@ const unavailableHtml = `<!doctype html><html lang="en"><head><meta charset="utf
  */
 export function buildForwardingApp(
   forwarding: ForwardingService,
-  opts: { logger?: boolean; rateLimit?: { max: number; windowMs: number } } = {},
+  opts: { logger?: boolean; rateLimit?: { max: number; windowMs: number }; contact?: SiteContactService } = {},
 ): FastifyInstance {
   // No proxy trust: Caddy passes the visitor's Host header unchanged, and X-Forwarded-* from
   // the internet must never decide which domain's redirect is served (cache poisoning).
@@ -102,6 +120,49 @@ export function buildForwardingApp(
   });
 
   app.get('/_zoiko/health', async () => ({ ok: true }));
+
+  // The contact form of a published website posts here (see SiteContactService). Plain form data, small.
+  app.addContentTypeParser('application/x-www-form-urlencoded', { parseAs: 'string', bodyLimit: 16 * 1024 }, (_req, body, done) => {
+    done(null, Object.fromEntries(new URLSearchParams(body as string)));
+  });
+  const contactReply = (reply: FastifyReply, status: number, ok: boolean, message: string) =>
+    reply
+      .status(status)
+      .type('text/html; charset=utf-8')
+      .header('Cache-Control', 'no-store')
+      .header('X-Robots-Tag', 'noindex')
+      .header('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'")
+      .send(contactResultHtml(ok, message));
+  app.post(CONTACT_FORM_PATH, async (req, reply) => {
+    const host = String(req.headers.host ?? '');
+    const contact = opts.contact;
+    if (!contact) return reply.status(404).type('text/plain').send('Not found');
+    // A browser always says where a form came from; a different website must not post for this one.
+    const origin = String(req.headers.origin ?? '');
+    if (origin && origin !== 'null') {
+      let originHost = '';
+      try {
+        originHost = new URL(origin).host;
+      } catch {
+        originHost = '';
+      }
+      if (contactHostKey(originHost) !== contactHostKey(host)) {
+        return contactReply(reply, 403, false, 'This form can only be sent from the website itself.');
+      }
+    }
+    const raw = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const str = (v: unknown) => (typeof v === 'string' ? v : undefined);
+    const fields: ContactFormFields = {
+      name: str(raw.name), email: str(raw.email), message: str(raw.message), website: str(raw.website), t: str(raw.t),
+    };
+    const result = await contact.submit(host, fields, rlKey(req)).catch((err) => {
+      req.log.error({ err }, 'contact form failed');
+      return null;
+    });
+    if (!result) return contactReply(reply, 503, false, 'Your message could not be sent. Please try again later.');
+    if (!result.ok) return contactReply(reply, result.status, false, result.message);
+    return contactReply(reply, 200, true, 'Thank you. Your message has been sent to the owner of this website.');
+  });
 
   // Caddy `on_demand_tls { ask ... }`: 200 lets Caddy fetch a certificate for this host.
   app.get<{ Querystring: { domain?: string } }>('/_zoiko/tls-check', async (req, reply) => {
@@ -154,16 +215,23 @@ export function buildForwardingApp(
       // and the same strict policy as the parked page (no scripts; inline styles and data images only).
       // Browsers then keep using HTTPS for 180 days. Not applied to subdomains, which may be used for other things.
       if (scheme === 'https') reply.header('Strict-Transport-Security', 'max-age=15552000');
+      // A page with a contact form gets a fresh signed token and may submit to its own address only;
+      // every other page keeps `form-action 'none'`.
+      const hasForm = decision.html.includes(CONTACT_FORM_TOKEN_PLACEHOLDER);
+      const html =
+        hasForm && opts.contact
+          ? decision.html.split(CONTACT_FORM_TOKEN_PLACEHOLDER).join(opts.contact.issueToken(host))
+          : decision.html;
       return reply
         .status(200)
         .type('text/html; charset=utf-8')
         .header('Cache-Control', 'public, max-age=60')
         .header(
           'Content-Security-Policy',
-          "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'",
+          `default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action ${hasForm && opts.contact ? "'self'" : "'none'"}`,
         )
         .header('X-Content-Type-Options', 'nosniff')
-        .send(decision.html);
+        .send(html);
     }
     return reply
       .status(200)

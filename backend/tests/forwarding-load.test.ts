@@ -58,7 +58,7 @@ describe('public server under load', () => {
     const { actor } = await h.owner('crowd@example.com');
     const { operation } = await h.domains.register({ tenantId: actor.tenantId, idempotencyKey: 'seed:crowd.com', domainName: 'crowd.com', years: 1, expectedPriceMinor: 1299, currency: 'USD' });
     await h.pages.saveDraft(actor, operation.domainId!, content);
-    await h.pages.publish(actor, operation.domainId!);
+    await h.pages.publish(actor, operation.domainId!, { acceptRules: true });
     h.forwarding.clearCache();
 
     const lookups = vi.spyOn(h.store, 'findDomainByName');

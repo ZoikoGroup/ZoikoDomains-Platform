@@ -1,11 +1,14 @@
 import {
   isSafeStarterLink,
+  STARTER_ANIMATIONS,
+  STARTER_LOOPING_ANIMATIONS,
   isSafeStarterMediaDataUrl,
   parseSocialLinks,
   type StarterBlockStyle,
   type StarterPageContent,
   type StarterSocialPlatform,
 } from '@zoiko/shared';
+import { CONTACT_FORM_PATH, CONTACT_FORM_TOKEN_PLACEHOLDER, CONTACT_LIMITS } from './site-contact-form.js';
 import { DEFAULT_ACCENT } from './starter-page-templates.js';
 
 /**
@@ -126,6 +129,8 @@ const ICONS: Record<string, string> = {
 };
 const SOCIAL_SVG: Record<StarterSocialPlatform, string> = {
   instagram: '<rect x="2" y="2" width="20" height="20" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17.5" cy="6.5" r="1"/>',
+  email: '<rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-10 7L2 7"/>',
+  facebook: '<path d="M18 2h-3a5 5 0 0 0-5 5v3H7v4h3v8h4v-8h3l1-4h-4V7a1 1 0 0 1 1-1h3z"/>',
   linkedin: '<path d="M16 8a6 6 0 0 1 6 6v7h-4v-7a2 2 0 0 0-4 0v7h-4v-7a6 6 0 0 1 6-6z"/><rect x="2" y="9" width="4" height="12"/><circle cx="4" cy="4" r="2"/>',
   x: '<path d="M4 4l16 16M20 4L4 20"/>',
   youtube: '<rect x="2" y="5" width="20" height="14" rx="4"/><polygon points="10,9 16,12 10,15" fill="currentColor" stroke="none"/>',
@@ -176,6 +181,36 @@ const FONT_STACKS: Record<string, string> = {
   casual: '"Comic Sans MS","Segoe Print",cursive,sans-serif',
 };
 
+const ANIM_TARGETS = '.hero h1,.hero p.tag,.hero .btn,.hero-media,.about,.card,.blk-container,.blk-quote,.blk-acc,.blk-gal,.blk-text,.blk-img,.blk-head,.blk-soc,#contact .wrap';
+/** Blocks below the top section: these play as they scroll into view, the top ones play when the page opens. */
+const ANIM_TARGETS_BELOW = '.about,.card,.blk-container,.blk-quote,.blk-acc,.blk-gal,.blk-text,.blk-img,.blk-head,.blk-soc,#contact .wrap';
+const ANIM_KEYFRAMES: Record<string, string> = {
+  fade: 'from{opacity:0}to{opacity:1}',
+  'slide-up': 'from{opacity:0;transform:translateY(28px)}to{opacity:1;transform:none}',
+  'slide-left': 'from{opacity:0;transform:translateX(-36px)}to{opacity:1;transform:none}',
+  'slide-right': 'from{opacity:0;transform:translateX(36px)}to{opacity:1;transform:none}',
+  zoom: 'from{opacity:0;transform:scale(.92)}to{opacity:1;transform:none}',
+  'slide-down': 'from{opacity:0;transform:translateY(-28px)}to{opacity:1;transform:none}',
+  'zoom-out': 'from{opacity:0;transform:scale(1.12)}to{opacity:1;transform:none}',
+  flip: 'from{opacity:0;transform:perspective(600px) rotateX(-60deg)}to{opacity:1;transform:none}',
+  rotate: 'from{opacity:0;transform:rotate(-8deg) scale(.95)}to{opacity:1;transform:none}',
+  pulse: '0%,100%{transform:scale(1)}50%{transform:scale(1.05)}',
+  float: '0%,100%{transform:translateY(0)}50%{transform:translateY(-8px)}',
+  bounce: '0%,100%{transform:translateY(0)}40%{transform:translateY(-14px)}60%{transform:translateY(-6px)}',
+  'fade-pulse': '0%,100%{opacity:1}50%{opacity:.35}',
+};
+/** Styles for entrance animations. Pure CSS: published pages run no scripts. */
+const ANIMATION_CSS = (() => {
+  const names = Object.keys(ANIM_KEYFRAMES);
+  const frames = names.map((n) => `@keyframes sb-${n}{${ANIM_KEYFRAMES[n]}}`).join('');
+  const run = (n: string) => (STARTER_LOOPING_ANIMATIONS.includes(n) ? `sb-${n} 2.6s ease-in-out infinite` : `sb-${n} .8s ease both`);
+  const page = names.map((n) => `body[data-pa="${n}"] :is(${ANIM_TARGETS}):not([data-anim]){animation:${run(n)}}`).join('');
+  const block = names.map((n) => `[data-anim="${n}"]{animation:${run(n)}}`).join('');
+  const entrance = names.filter((n) => !STARTER_LOOPING_ANIMATIONS.includes(n));
+  const reveal = `@supports (animation-timeline:view()){${entrance.map((n) => `body[data-pa="${n}"] :is(${ANIM_TARGETS_BELOW}):not([data-anim]),[data-anim="${n}"]:not(.hero *)`).join(',')}{animation-timeline:view();animation-range:entry 0% cover 30%}}`;
+  return `${frames}${page}${block}[data-anim="none"]{animation:none}${reveal}@media (prefers-reduced-motion:reduce){body[data-pa] *,[data-anim]{animation:none!important}}`;
+})();
+
 function styleParts(st?: StarterBlockStyle): string[] {
   if (!st) return [];
   const parts: string[] = [];
@@ -197,6 +232,7 @@ function styleParts(st?: StarterBlockStyle): string[] {
   if (typeof st.marginLeftPx === 'number' && st.marginLeftPx >= 0 && st.marginLeftPx <= 120) parts.push(`margin-left:${st.marginLeftPx}px`);
   if (st.color && /^#[0-9a-fA-F]{6}$/.test(st.color)) parts.push(`color:${st.color}`);
   if (st.bgColor && /^#[0-9a-fA-F]{6}$/.test(st.bgColor)) parts.push(`background-color:${st.bgColor}`);
+  if (st.bgImageDataUrl && isSafeStarterMediaDataUrl(st.bgImageDataUrl)) parts.push(`background-image:url('${st.bgImageDataUrl}');background-size:cover;background-position:center`);
   if (typeof st.borderRadiusPx === 'number' && st.borderRadiusPx >= 0 && st.borderRadiusPx <= 500) parts.push(`border-radius:${st.borderRadiusPx}px`);
   if (typeof st.boxWidthPx === 'number' && st.boxWidthPx >= 120 && st.boxWidthPx <= 960) parts.push(`width:${st.boxWidthPx}px;max-width:100%`);
   if (typeof st.boxHeightPx === 'number' && st.boxHeightPx >= 80 && st.boxHeightPx <= 800) parts.push(`height:${st.boxHeightPx}px;overflow:auto`);
@@ -205,7 +241,7 @@ function styleParts(st?: StarterBlockStyle): string[] {
 
 function styleAttr(st?: StarterBlockStyle, sbKey?: string): string {
   const parts = styleParts(st);
-  const sb = sbKey ? ` data-sb="${esc(sbKey)}"` : '';
+  const sb = (sbKey ? ` data-sb="${esc(sbKey)}"` : '') + (st?.animation && (STARTER_ANIMATIONS as readonly string[]).includes(st.animation) ? ` data-anim="${st.animation}"` : '');
   return parts.length ? `${sb} style="${parts.join(';')}"` : sb;
 }
 
@@ -228,6 +264,14 @@ export function renderStarterPageHtml(
   domainName: string,
   opts: { reportUrl?: string; year?: number } = {},
 ): string {
+  const pageAnimName = c.animation && c.animation !== 'none' && (STARTER_ANIMATIONS as readonly string[]).includes(c.animation) ? c.animation : null;
+  const pageAnim = pageAnimName ? ` data-pa="${pageAnimName}"` : '';
+  const bgPic = c.backgroundImageDataUrl && isSafeStarterMediaDataUrl(c.backgroundImageDataUrl) ? c.backgroundImageDataUrl : null;
+  const overlay = typeof c.backgroundOverlayPct === 'number' ? Math.min(80, Math.max(0, Math.round(c.backgroundOverlayPct))) : 40;
+  const pageBg = bgPic
+    ? `body{background-image:linear-gradient(color-mix(in srgb,var(--bg) ${overlay}%,transparent),color-mix(in srgb,var(--bg) ${overlay}%,transparent)),url('${bgPic}');background-size:cover;background-position:center;background-attachment:fixed}`
+    : '';
+  const animCss = pageAnimName || Object.values(c.styles ?? {}).some((s) => s.animation && s.animation !== 'none') ? ANIMATION_CSS : '';
   const accent = /^#[0-9a-fA-F]{6}$/.test(c.accentColor) ? c.accentColor : DEFAULT_ACCENT;
   const cta = c.ctaUrl && isSafeStarterLink(c.ctaUrl) ? c.ctaUrl : null;
   const external = cta !== null && cta !== '#contact' && !cta.startsWith('mailto:');
@@ -356,15 +400,26 @@ export function renderStarterPageHtml(
     .map(({ s, idx }) => renderSection(s, `card-${idx}`))
     .join('');
 
+  const contactForm = c.contactForm
+    ? `<form class="cf" method="post" action="${CONTACT_FORM_PATH}" accept-charset="utf-8">
+<input type="hidden" name="t" value="${CONTACT_FORM_TOKEN_PLACEHOLDER}">
+<p class="cf-hp" aria-hidden="true"><label>Leave this empty<input type="text" name="website" tabindex="-1" autocomplete="off"></label></p>
+<label>Your name<input type="text" name="name" required maxlength="${CONTACT_LIMITS.nameMax}" autocomplete="name"></label>
+<label>Your email<input type="email" name="email" required maxlength="${CONTACT_LIMITS.emailMax}" autocomplete="email"></label>
+<label>Message<textarea name="message" required minlength="${CONTACT_LIMITS.messageMin}" maxlength="${CONTACT_LIMITS.messageMax}" rows="5"></textarea></label>
+<button class="btn" type="submit">Send message</button>
+<p class="cf-note">Your name, email and message are sent to the owner of this website.</p>
+</form>`
+    : '';
   const contact = c.contactEmail
-    ? `<p>Email us at ${contactLink(c.contactEmail)}</p>`
-    : '<p class="muted">Contact details will be added soon.</p>';
+    ? `<p>Email us at ${contactLink(c.contactEmail)}</p>${contactForm}`
+    : contactForm || '<p class="muted">Contact details will be added soon.</p>';
 
   const mobileCssRules = Object.entries(c.styles ?? {})
     .filter(([k]) => k.startsWith('mobile:'))
     .map(([k, st]) => {
       const targetKey = k.slice(7).replace(/[^a-zA-Z0-9_-]/g, '');
-      const parts = styleParts(st).map((p) => `${p}!important`);
+      const parts = styleParts({ ...st, bgImageDataUrl: undefined }).map((p) => `${p}!important`);
       return targetKey && parts.length ? `[data-sb="${targetKey}"]{${parts.join(';')}}` : '';
     })
     .filter(Boolean)
@@ -382,6 +437,8 @@ export function renderStarterPageHtml(
 @media (prefers-color-scheme:dark){:root{--bg:#121212;--fg:#f5f5f5;--mut:#b3b3b3;--card:#1c1c1c;--line:#2e2e2e}}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.6 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+${pageBg}
+${animCss}
 .wrap{max-width:960px;margin:0 auto;padding:0 24px}
 header{border-bottom:1px solid var(--line)}
 header .wrap{display:flex;align-items:center;min-height:64px;font-weight:700;font-size:18px}
@@ -389,6 +446,7 @@ header .wrap{display:flex;align-items:center;min-height:64px;font-weight:700;fon
 .hero h1{font-size:clamp(30px,6vw,52px);line-height:1.1;margin:0 0 16px;letter-spacing:-.02em}
 .hero p.tag{font-size:20px;color:var(--mut);margin:0 0 28px;max-width:640px}
 .btn{display:inline-block;background:var(--a);color:#fff;text-decoration:none;font-weight:600;padding:13px 24px;border-radius:8px}
+.cf{display:grid;gap:12px;max-width:520px;margin-top:14px}.cf label{display:grid;gap:4px;font-size:14px;font-weight:600}.cf input,.cf textarea{font:inherit;font-weight:400;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:#fff;color:var(--fg)}.cf button{border:0;cursor:pointer;justify-self:start;font:inherit;font-weight:600}.cf-note{margin:0;font-size:13px;color:var(--mut)}.cf-hp{position:absolute;left:-10000px;width:1px;height:1px;overflow:hidden}
 .btn:focus-visible,.mail:focus-visible{outline:3px solid var(--a);outline-offset:3px}
 .hero-media{margin-top:28px}
 .hero-media img{display:block;width:100%;max-height:360px;object-fit:cover;border-radius:14px;border:1px solid var(--line)}
@@ -427,7 +485,7 @@ footer a{color:inherit}
 ${mobileMedia}
 </style>
 </head>
-<body>
+<body${pageAnim}>
 <header><div class="wrap"${styleAttr(c.styles?.siteTitle, 'siteTitle')}>${esc(c.siteTitle)}</div></header>
 <main>
 ${beforeHero ? `<section class="wrap grid" style="padding-top:28px;padding-bottom:0">${beforeHero}</section>` : ''}

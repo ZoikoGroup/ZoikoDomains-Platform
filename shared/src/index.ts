@@ -2646,21 +2646,24 @@ export const STARTER_WIDGET_KINDS = [
 ] as const;
 export type StarterWidgetKind = (typeof STARTER_WIDGET_KINDS)[number];
 
-export const STARTER_SOCIAL_PLATFORMS = ['instagram', 'linkedin', 'x', 'youtube', 'whatsapp', 'github'] as const;
+export const STARTER_SOCIAL_PLATFORMS = ['instagram', 'facebook', 'linkedin', 'x', 'youtube', 'whatsapp', 'github', 'email'] as const;
 export type StarterSocialPlatform = (typeof STARTER_SOCIAL_PLATFORMS)[number];
 
 export function parseSocialLinks(body: string): Array<{ platform: StarterSocialPlatform; url: string }> {
   const baseUrls: Record<StarterSocialPlatform, string> = {
     instagram: 'https://instagram.com/',
+    facebook: 'https://facebook.com/',
     linkedin: 'https://linkedin.com/in/',
     x: 'https://x.com/',
     youtube: 'https://youtube.com/@',
     whatsapp: 'https://wa.me/',
     github: 'https://github.com/',
+    email: 'mailto:',
   };
   const detectPlatform = (val: string): StarterSocialPlatform => {
     const low = val.toLowerCase();
     if (low.includes('instagram')) return 'instagram';
+    if (low.includes('facebook') || low.includes('fb.com') || low.includes('fb.me')) return 'facebook';
     if (low.includes('linkedin')) return 'linkedin';
     if (low.includes('youtube') || low.includes('youtu.be')) return 'youtube';
     if (low.includes('whatsapp') || low.includes('wa.me')) return 'whatsapp';
@@ -2676,9 +2679,13 @@ export function parseSocialLinks(body: string): Array<{ platform: StarterSocialP
     let target: string;
     if (pipeIdx > 0) {
       const pRaw = line.slice(0, pipeIdx).trim().toLowerCase();
-      platform = (STARTER_SOCIAL_PLATFORMS as readonly string[]).includes(pRaw)
-        ? (pRaw as StarterSocialPlatform)
-        : detectPlatform(pRaw);
+      if (pRaw === 'twitter') {
+        platform = 'x';
+      } else if ((STARTER_SOCIAL_PLATFORMS as readonly string[]).includes(pRaw)) {
+        platform = pRaw as StarterSocialPlatform;
+      } else {
+        continue;
+      }
       target = line.slice(pipeIdx + 1).trim();
     } else {
       platform = detectPlatform(line);
@@ -2688,7 +2695,7 @@ export function parseSocialLinks(body: string): Array<{ platform: StarterSocialP
     let url = target;
     if (!/^https?:\/\//i.test(url)) {
       const cleanHandle = url.replace(/^@/, '');
-      url = platform === 'whatsapp' ? `${baseUrls.whatsapp}${cleanHandle.replace(/[^\d]/g, '')}` : `${baseUrls[platform]}${cleanHandle}`;
+      url = platform === 'email' ? `mailto:${url}` : platform === 'whatsapp' ? `${baseUrls.whatsapp}${cleanHandle.replace(/[^\d]/g, '')}` : `${baseUrls[platform]}${cleanHandle}`;
     }
     if (isSafeStarterLink(url)) {
       out.push({ platform, url });
@@ -2704,7 +2711,19 @@ export const STARTER_FONT_FAMILIES = [
 ] as const;
 export type StarterFontFamily = (typeof STARTER_FONT_FAMILIES)[number];
 
+export const STARTER_ANIMATIONS = [
+  'none', 'fade', 'slide-up', 'slide-down', 'slide-left', 'slide-right', 'zoom', 'zoom-out', 'flip', 'rotate',
+  'pulse', 'float', 'bounce', 'fade-pulse',
+] as const;
+/** These keep repeating (a gentle loop); the rest play once as the block appears. */
+export const STARTER_LOOPING_ANIMATIONS: readonly string[] = ['pulse', 'float', 'bounce', 'fade-pulse'];
+export type StarterAnimation = (typeof STARTER_ANIMATIONS)[number];
+
 export const StarterBlockStyleSchema = z.object({
+  /** Entrance animation for this block. Overrides the page-wide animation; 'none' turns it off. */
+  animation: z.enum(STARTER_ANIMATIONS).optional(),
+  /** Picture shown behind this block. */
+  bgImageDataUrl: z.string().trim().max(160_000).refine(isSafeStarterMediaDataUrl, 'Use a PNG, JPEG, or WebP image under 120 KB').optional(),
   fontSizePx: z.number().int().min(12).max(72).optional(),
   fontFamily: z.enum(STARTER_FONT_FAMILIES).optional(),
   bold: z.boolean().optional(),
@@ -2759,8 +2778,17 @@ const StarterImageDataUrlSchema = z
   )
   .optional();
 
-export const StarterPageSectionSchema: z.ZodType<StarterPageSection> = z.lazy(() =>
-  z.object({
+/** How many boxes can sit inside boxes (a box on the page is level 0). */
+export const STARTER_MAX_NESTING = 3;
+/** Most blocks one page can hold, nested ones included. */
+export const STARTER_MAX_BLOCKS = 80;
+
+/**
+ * Built one level at a time, so the check never goes deeper than the limit: a draft nested
+ * thousands of levels deep is refused with a plain message instead of breaking the save.
+ */
+function starterSectionSchema(levelsBelow: number): z.ZodType<StarterPageSection> {
+  return z.object({
     kind: z.enum(STARTER_WIDGET_KINDS).optional(),
     placement: z.enum(['before_hero', 'grid', 'after_contact']).optional(),
     title: z.string().trim().min(1).max(60),
@@ -2789,9 +2817,28 @@ export const StarterPageSectionSchema: z.ZodType<StarterPageSection> = z.lazy(()
     gapPx: z.number().int().min(0).max(64).optional(),
     justifyContent: z.enum(['start', 'center', 'end', 'between']).optional(),
     alignItems: z.enum(['start', 'center', 'end', 'stretch']).optional(),
-    children: z.array(StarterPageSectionSchema).max(12).optional(),
-  }),
-);
+    children:
+      levelsBelow > 0
+        ? z.array(starterSectionSchema(levelsBelow - 1)).max(12).optional()
+        : z
+            .array(z.any())
+            .max(0, `Boxes can only be placed ${STARTER_MAX_NESTING} levels deep. Move this box out of the others.`)
+            .optional(),
+  }) as unknown as z.ZodType<StarterPageSection>;
+}
+
+export const StarterPageSectionSchema: z.ZodType<StarterPageSection> = starterSectionSchema(STARTER_MAX_NESTING);
+
+export function countStarterBlocks(sections: ReadonlyArray<StarterPageSection>): number {
+  let n = 0;
+  const stack: StarterPageSection[] = [...sections];
+  while (stack.length > 0) {
+    const s = stack.pop()!;
+    n++;
+    if (s.children) stack.push(...s.children);
+  }
+  return n;
+}
 
 export const StarterPageContentSchema = z.object({
   category: z.enum(STARTER_PAGE_CATEGORIES),
@@ -2810,6 +2857,17 @@ export const StarterPageContentSchema = z.object({
   themePreset: z.string().trim().max(30).default('teal'),
   accentColor: z.string().trim().regex(/^#[0-9a-fA-F]{6}$/, 'Use a colour like #0a7c78').default('#0a7c78'),
   gridColumns: z.number().int().min(1).max(4).optional(),
+  /** Show a contact form on the page. Messages go to the account owner's email, never to an address on the page. */
+  contactForm: z.boolean().optional(),
+  /** Picture behind the whole page. */
+  backgroundImageDataUrl: z.preprocess(
+    (v) => (v === '' ? null : v),
+    z.string().trim().max(160_000).refine(isSafeStarterMediaDataUrl, 'Use a PNG, JPEG, or WebP image under 120 KB').nullable(),
+  ).optional(),
+  /** How much the page colour covers the background picture, 0 (none) to 80. */
+  backgroundOverlayPct: z.number().int().min(0).max(80).optional(),
+  /** Entrance animation for every block on the page (a block can override it). */
+  animation: z.enum(STARTER_ANIMATIONS).optional(),
   mediaDataUrl: z
     .preprocess(
       (v) => (v === '' ? null : v),
@@ -2818,8 +2876,25 @@ export const StarterPageContentSchema = z.object({
     .optional(),
   sections: z.array(StarterPageSectionSchema).max(12).default([]),
   styles: z.record(z.string(), StarterBlockStyleSchema).optional(),
+}).superRefine((c, ctx) => {
+  if (countStarterBlocks(c.sections) > STARTER_MAX_BLOCKS) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['sections'],
+      message: `A page can hold up to ${STARTER_MAX_BLOCKS} blocks. Remove some blocks and try again.`,
+    });
+  }
 });
 export type StarterPageContent = z.output<typeof StarterPageContentSchema>;
+
+/** Version of the website rules the customer agrees to before publishing. Change it when the rules change, so everyone is asked again. */
+export const STARTER_RULES_VERSION = '2026-12-18';
+export const STARTER_RULES_SUMMARY: readonly string[] = [
+  'I am responsible for everything my website says and shows.',
+  'My website will not imitate a person or company, offer another company\'s login or support, or ask visitors for passwords, card numbers or security codes.',
+  'My website will not contain malware, illegal goods or services, or adult or hateful content, and I have the right to use all the text and images on it.',
+  'Zoiko Domains may take my website down if it receives a credible report or believes these rules were broken.',
+];
 
 export interface StarterPageDto {
   domainId: string;
@@ -2833,6 +2908,13 @@ export interface StarterPageDto {
   draftUpdatedAt: string;
   /** Disabled by Zoiko after a report. The owner is not told why here; they contact support. */
   suspended: boolean;
+  /** An earlier live version exists, so "Restore previous version" is possible. */
+  hasPreviousVersion: boolean;
+  previousPublishedAt: string | null;
+  /** The owner has already accepted the current website rules, so publishing does not ask again. */
+  rulesAccepted: boolean;
+  /** Goes up on every change to the draft. Send it back when saving, so a save from an out-of-date screen is refused. */
+  draftVersion: number;
 }
 
 /** Where a domain stands in pointing its website traffic at our servers. */
@@ -4284,7 +4366,7 @@ export function buildChatbotReply(input: {
       {
         re: /\b(ai chat builder|guided builder|ai builder|website builder|starter website|starter page|edit fields|page builder)\b/,
         reply:
-          'Zoiko Website Builder (/builder) is a free single-page website builder included with your Zoiko domain. Its Guided Builder (AI chat builder) lets you generate and refine your site with plain-English prompts (with dynamic suggestions, Copy, and Reset-to-turn), while Edit Fields gives you 12 drag-and-drop widgets, separate Box/Title/Description styling, independent Desktop & Mobile overrides, Navigator reordering, Undo/Redo, Full Preview, Save Draft, and Publish Live.',
+          'Zoiko Website Builder (/builder) is a single-page website builder for your Zoiko domain. For pricing and plan availability, please contact Support. Its Guided Builder (AI chat builder) lets you generate and refine your site with plain-English prompts (with dynamic suggestions, Copy, and Reset-to-turn), while Edit Fields gives you 12 drag-and-drop widgets, separate Box/Title/Description styling, independent Desktop & Mobile overrides, Navigator reordering, Undo/Redo, Full Preview, Save Draft, and Publish Live.',
         label: 'Open Website Builder',
         href: '/builder',
         next: ['What widgets are in Website Builder?', 'How do Desktop and Mobile styles work?'],
@@ -4292,7 +4374,7 @@ export function buildChatbotReply(input: {
       {
         re: /\b(widgets?|navigator|undo|redo|style target|full preview|publish live|save draft)\b/,
         reply:
-          'In Website Builder (/builder), Edit Fields includes 12 drag-and-drop widgets (Heading, Text, Image, Button, Divider, Spacer, Image Card, Bullets, Points, Quote, Accordion, Icon Card), a Style Target switcher (Box, Title, Description), independent Desktop & Mobile style modes, drag-and-drop Navigator reordering, Undo/Redo (Ctrl+Z / Ctrl+Y), Full Preview, Save Draft, and Publish Live.',
+          'In Website Builder (/builder), Edit Fields includes drag-and-drop widgets (such as Heading, Text, Image, Button, Divider, Spacer, Image Card, Bullets, Points, Quote, Accordion, Gallery, Social Links, Pricing Card), a Style Target switcher (Box, Title, Description), independent Desktop & Mobile style modes, drag-and-drop Navigator reordering, Undo/Redo (Ctrl+Z / Ctrl+Y), Full Preview, Save Draft, and Publish Live.',
         label: 'Open Website Builder',
         href: '/builder',
         next: ['What is Guided Builder?', 'How do I publish my website?'],

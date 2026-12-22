@@ -4,12 +4,14 @@ import React from 'react';
 import {
   isSafeStarterLink,
   isSafeStarterMediaDataUrl,
+  STARTER_LOOPING_ANIMATIONS,
   parseSocialLinks,
   type StarterBlockStyle,
   type StarterPageContent,
   type StarterPageSection,
   type StarterSocialPlatform,
 } from '@zoiko/shared';
+import { ContactFormPreview } from './ContactFormPreview';
 
 const FONT_STACKS: Record<string, string> = {
   sans: 'system-ui,-apple-system,Segoe UI,Roboto,sans-serif',
@@ -38,6 +40,22 @@ const FONT_STACKS: Record<string, string> = {
   casual: '"Comic Sans MS","Segoe Print",cursive,sans-serif',
 };
 
+const PREVIEW_KEYFRAMES =
+  '@keyframes sb-fade{from{opacity:0}to{opacity:1}}' +
+  '@keyframes sb-slide-up{from{opacity:0;transform:translateY(28px)}to{opacity:1;transform:none}}' +
+  '@keyframes sb-slide-left{from{opacity:0;transform:translateX(-36px)}to{opacity:1;transform:none}}' +
+  '@keyframes sb-slide-right{from{opacity:0;transform:translateX(36px)}to{opacity:1;transform:none}}' +
+  '@keyframes sb-zoom{from{opacity:0;transform:scale(.92)}to{opacity:1;transform:none}}' +
+  '@keyframes sb-slide-down{from{opacity:0;transform:translateY(-28px)}to{opacity:1;transform:none}}' +
+  '@keyframes sb-zoom-out{from{opacity:0;transform:scale(1.12)}to{opacity:1;transform:none}}' +
+  '@keyframes sb-flip{from{opacity:0;transform:perspective(600px) rotateX(-60deg)}to{opacity:1;transform:none}}' +
+  '@keyframes sb-rotate{from{opacity:0;transform:rotate(-8deg) scale(.95)}to{opacity:1;transform:none}}' +
+  '@keyframes sb-pulse{0%,100%{transform:scale(1)}50%{transform:scale(1.05)}}' +
+  '@keyframes sb-float{0%,100%{transform:translateY(0)}50%{transform:translateY(-8px)}}' +
+  '@keyframes sb-bounce{0%,100%{transform:translateY(0)}40%{transform:translateY(-14px)}60%{transform:translateY(-6px)}}' +
+  '@keyframes sb-fade-pulse{0%,100%{opacity:1}50%{opacity:.35}}' +
+  '@media (prefers-reduced-motion:reduce){[style*="sb-"]{animation:none!important}}';
+
 function toReactStyle(st?: StarterBlockStyle, extra?: React.CSSProperties): React.CSSProperties | undefined {
   if (!st && !extra) return undefined;
   const out: React.CSSProperties = { ...extra };
@@ -59,6 +77,14 @@ function toReactStyle(st?: StarterBlockStyle, extra?: React.CSSProperties): Reac
   if (typeof st?.marginLeftPx === 'number') out.marginLeft = `${st.marginLeftPx}px`;
   if (st?.color) out.color = st.color;
   if (st?.bgColor) out.backgroundColor = st.bgColor;
+  if (st?.bgImageDataUrl && isSafeStarterMediaDataUrl(st.bgImageDataUrl)) {
+    out.backgroundImage = `url("${st.bgImageDataUrl}")`;
+    out.backgroundSize = 'cover';
+    out.backgroundPosition = 'center';
+  }
+  if (st?.animation && st.animation !== 'none') {
+    out.animation = STARTER_LOOPING_ANIMATIONS.includes(st.animation) ? `sb-${st.animation} 2.6s ease-in-out infinite` : `sb-${st.animation} .8s ease both`;
+  }
   if (typeof st?.borderRadiusPx === 'number') out.borderRadius = `${st.borderRadiusPx}px`;
   if (typeof st?.boxWidthPx === 'number') {
     out.width = `${st.boxWidthPx}px`;
@@ -396,13 +422,20 @@ export function StarterPagePreview({
     const accent = /^#[0-9a-fA-F]{6}$/.test(draft.accentColor) ? draft.accentColor : '#0a7c78';
     const mediaSrc = draft.mediaDataUrl && isSafeStarterMediaDataUrl(draft.mediaDataUrl) ? draft.mediaDataUrl : null;
     const hasCta = Boolean(draft.ctaUrl && isSafeStarterLink(draft.ctaUrl)) || Boolean(draft.ctaLabel);
+    const pageAnim = draft.animation && draft.animation !== 'none' ? draft.animation : null;
+    const withPageAnim = (key: string, st: StarterBlockStyle | undefined): StarterBlockStyle | undefined => {
+      if (!pageAnim || st?.animation || key === 'siteTitle' || /-(title|body)$/.test(key)) return st;
+      return { ...(st ?? {}), animation: pageAnim };
+    };
     const styleFor = (key: string): StarterBlockStyle | undefined => {
       const desk = draft.styles?.[key];
-      if (device !== 'mobile') return desk;
+      if (device !== 'mobile') return withPageAnim(key, desk);
       const mob = draft.styles?.[`mobile:${key}`];
-      if (!mob) return desk;
-      return { ...(desk ?? {}), ...mob };
+      if (!mob) return withPageAnim(key, desk);
+      return withPageAnim(key, { ...(desk ?? {}), ...mob });
     };
+    const pageBgPic = draft.backgroundImageDataUrl && isSafeStarterMediaDataUrl(draft.backgroundImageDataUrl) ? draft.backgroundImageDataUrl : null;
+    const pageOverlay = (typeof draft.backgroundOverlayPct === 'number' ? draft.backgroundOverlayPct : 40) / 100;
 
     const ringClass = (t: BuilderEditTarget) =>
       `cursor-pointer rounded-lg transition hover:outline-dashed hover:outline-2 hover:outline-[#D8EC36] ${
@@ -834,6 +867,13 @@ export function StarterPagePreview({
               <circle cx="17.5" cy="6.5" r="1" />
             </>
           ),
+          email: (
+            <>
+              <rect x="2" y="4" width="20" height="16" rx="2" />
+              <path d="m22 7-10 7L2 7" />
+            </>
+          ),
+          facebook: <path d="M18 2h-3a5 5 0 0 0-5 5v3H7v4h3v8h4v-8h3l1-4h-4V7a1 1 0 0 1 1-1h3z" />,
           linkedin: (
             <>
               <path d="M16 8a6 6 0 0 1 6 6v7h-4v-7a2 2 0 0 0-4 0v7h-4v-7a6 6 0 0 1 6-6z" />
@@ -1301,8 +1341,20 @@ export function StarterPagePreview({
           className={`h-[560px] lg:h-full overflow-y-auto bg-white text-[#171717] ${
             device === 'mobile' ? 'rounded-2xl border border-neutral-300 shadow-lg' : 'w-full'
           }`}
-          style={{ width: device === 'mobile' ? 390 : '100%', maxWidth: '100%' }}
+          style={{
+            width: device === 'mobile' ? 390 : '100%',
+            maxWidth: '100%',
+            ...(pageBgPic
+              ? {
+                  backgroundImage: `linear-gradient(rgba(255,255,255,${pageOverlay}),rgba(255,255,255,${pageOverlay})),url("${pageBgPic}")`,
+                  backgroundSize: 'cover',
+                  backgroundPosition: 'center',
+                  backgroundAttachment: 'local',
+                }
+              : {}),
+          }}
         >
+          <style>{PREVIEW_KEYFRAMES}</style>
           <header
             className={`border-b border-[#e5e5e5] transition ${
               dropTargetIdx === -1 ? 'ring-2 ring-inset ring-[#D8EC36] bg-[#D8EC36]/10' : ''
@@ -1648,6 +1700,7 @@ export function StarterPagePreview({
                   ) : (
                     <p className="text-[15px] text-[#525252]">Contact details will be added soon. (Click to add email)</p>
                   )}
+                  {draft.contactForm && <ContactFormPreview accent={accent} />}
                 </div>
               </div>
             </section>

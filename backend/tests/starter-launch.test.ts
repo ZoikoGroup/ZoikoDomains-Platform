@@ -148,7 +148,7 @@ async function harness() {
     });
     const id = operation.domainId!;
     await pages.saveDraft(actor, id, { category: 'business', siteTitle: 'Fresh Bakes', headline: 'Fresh bread', ctaLabel: 'Order' });
-    if (publish) await pages.publish(actor, id);
+    if (publish) await pages.publish(actor, id, { acceptRules: true });
     return { id, name };
   };
   const visit = (host: string, headers: Record<string, string> = {}, url = '/') => web.inject({ method: 'GET', url, headers: { host, ...headers } });

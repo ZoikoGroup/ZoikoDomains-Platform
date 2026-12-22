@@ -406,6 +406,13 @@ export interface StarterPageRecord {
   suspendedAt: string | null;
   suspendedBy: string | null;
   suspendedReason: string | null;
+  /** The version that was live before `published` (or before the page was taken offline). */
+  previousPublished: StarterPageContent | null;
+  previousPublishedAt: string | null;
+  rulesAcceptedAt: string | null;
+  rulesVersion: string | null;
+  /** Goes up on every change to the draft. */
+  draftVersion: number;
   draftUpdatedAt: string;
   updatedAt: string;
 }
@@ -596,15 +603,31 @@ export interface Store {
 
   // Starter website: edits go to `draft`; visitors only ever see `published`.
   getStarterPage(tenantId: string, domainId: string): Promise<StarterPageRecord | null>;
-  /** Create or replace the draft. Null when the tenant does not own the domain. Never touches `published`. */
-  saveStarterDraft(tenantId: string, domainId: string, content: StarterPageContent): Promise<StarterPageRecord | null>;
+  /**
+   * Create or replace the draft. Null when the tenant does not own the domain. Never touches `published`.
+   * With `expectedVersion`, the save only happens if the draft is still at that version; otherwise 'CONFLICT'.
+   */
+  saveStarterDraft(
+    tenantId: string,
+    domainId: string,
+    content: StarterPageContent,
+    expectedVersion?: number,
+  ): Promise<StarterPageRecord | null | 'CONFLICT'>;
   /** Copy the draft to `published` in one statement. Null when there is no page. */
-  publishStarterPage(tenantId: string, domainId: string): Promise<StarterPageRecord | null>;
-  /** Take the page offline but keep the draft. Null when there is no page. */
+  publishStarterPage(
+    tenantId: string,
+    domainId: string,
+    opts?: { rulesVersion?: string; keepPrevious?: boolean },
+  ): Promise<StarterPageRecord | null>;
+  /** Swap the live version with the previous one. Null when there is no page or no previous version. */
+  restorePreviousStarterPage(tenantId: string, domainId: string): Promise<StarterPageRecord | null>;
+  /** Take the page offline but keep the draft (the live version becomes the previous one). Null when there is no page. */
   unpublishStarterPage(tenantId: string, domainId: string): Promise<StarterPageRecord | null>;
   /** Replace the draft with the live version. Null when nothing is published. */
   revertStarterDraft(tenantId: string, domainId: string): Promise<StarterPageRecord | null>;
   deleteStarterPage(tenantId: string, domainId: string): Promise<boolean>;
+  /** Account erasure: removes every website draft and published page of the tenant, plus its AI usage counts. Returns the domains that had a page. */
+  eraseStarterDataForTenant(tenantId: string): Promise<{ domainIds: string[]; usageRowsRemoved: number }>;
   /** Admin: any tenant's page by domain. */
   getStarterPageByDomain(domainId: string): Promise<StarterPageRecord | null>;
   /** Admin: suspend (with who and why) or restore (null). Null when there is no page. */

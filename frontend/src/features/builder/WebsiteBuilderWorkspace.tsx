@@ -6,6 +6,7 @@ import {
   AlignCenter,
   AlignLeft,
   AlignRight,
+  ArrowRight,
   ArrowUp,
   Bold,
   CheckCircle2,
@@ -22,6 +23,7 @@ import {
   Maximize2,
   Monitor,
   Palette,
+  Paperclip,
   Plus,
   Redo2,
   RotateCcw,
@@ -43,23 +45,29 @@ import type {
   StarterPageDto,
   StarterWidgetKind,
 } from '@zoiko/shared';
+import { STARTER_MAX_NESTING, STARTER_RULES_SUMMARY } from '@zoiko/shared';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { Select } from '@/components/ui/ListSelect';
 import { Loader } from '@/components/ui/Loader';
 import { PageBackButton } from '@/components/ui/PageBackButton';
 import { usePortal } from '@/features/portal/PortalShell';
+import { CategoryIcon } from '@/features/builder/CategoryIcon';
 import {
   deleteStarterPage,
   discardStarterPageChanges,
+  isDraftChangedError,
   generateStarterPage,
   getStarterPage,
   listManagedDomains,
   publishStarterPage,
+  restorePreviousStarterPage,
   saveStarterPageDraft,
   unpublishStarterPage,
   type ManagedDomainDto,
 } from '@/lib/domain-api';
+import { ContactFormToggle } from './ContactFormToggle';
+import { BlockEffectsControls, PageEffectsControls } from './EffectsControls';
 import { StarterPagePreview, type BuilderEditTarget } from './StarterPagePreview';
 
 const COLOR_PRESETS = [
@@ -111,6 +119,18 @@ function deleteSectionAtPath(sections: PageSectionNode[], path: number[]): PageS
   return sections.map((s, i) =>
     i === head ? { ...s, children: deleteSectionAtPath(s.children ?? [], rest) } : s,
   );
+}
+
+const NEST_MESSAGE = `Boxes can only be placed ${STARTER_MAX_NESTING} levels deep. Move this one out of the others first.`;
+
+/** How many levels of boxes sit below this block (0 for a block with no children). */
+function sectionHeight(s: PageSectionNode): number {
+  return (s.children ?? []).reduce((max, c) => Math.max(max, 1 + sectionHeight(c)), 0);
+}
+
+/** Whether a block (and everything inside it) can be put inside the box at `parentPath` without going too deep. */
+function fitsNesting(parentPath: number[], moved?: PageSectionNode): boolean {
+  return parentPath.length + (moved ? sectionHeight(moved) : 0) <= STARTER_MAX_NESTING;
 }
 
 function appendChildAtPath(
@@ -550,36 +570,27 @@ interface ChatTurn {
   snapshot?: StarterPageContent;
 }
 
+/** Two suggestions, chosen from what this page is actually missing, most useful first. */
 function getQuickRefinements(draft: StarterPageContent | null, chat: ChatTurn[]): string[] {
-  const used = new Set(
-    chat.filter((m) => m.role === 'user').map((m) => m.text.trim().toLowerCase()),
-  );
+  const used = new Set(chat.filter((m) => m.role === 'user').map((m) => m.text.trim().toLowerCase()));
   const candidates: string[] = [];
   if (draft) {
+    const kinds = draft.sections.map((s) => s.kind ?? 'card');
     if (!draft.contactEmail) candidates.push('Add contact details in get in touch');
     if (draft.headline.trim().length > 36) candidates.push('Make the headline shorter');
+    if (draft.ctaLabel.trim().length > 18) candidates.push('Make the button text shorter');
     const hasDuplicateTitles = draft.sections.some(
       (s, i) => draft.sections.findIndex((x) => x.title.trim().toLowerCase() === s.title.trim().toLowerCase()) !== i,
     );
     if (hasDuplicateTitles) candidates.push('Remove duplicate sections');
     if (draft.sections.length < 3) candidates.push('Add 3 feature cards');
-    if (draft.styles && Object.keys(draft.styles).length > 1) candidates.push('Make card styles consistent');
-    if (!draft.sections.some((s) => s.kind === 'accordion')) candidates.push('Add an FAQ accordion section');
-    if (draft.sections.some((s) => s.direction !== 'row')) candidates.push('Arrange cards left to right');
-    if (draft.ctaLabel.trim().length > 18) candidates.push('Make CTA button shorter');
+    if (!kinds.includes('social_links')) candidates.push('Add facebook and instagram icons in social links');
+    if (!kinds.includes('accordion')) candidates.push('Add an FAQ accordion section');
+    if (!kinds.includes('quote')) candidates.push('Add a testimonial quote block');
+    if (draft.sections.some((s) => (s.kind ?? 'card') === 'card' && s.direction === 'column')) candidates.push('Arrange cards left to right');
   }
-  const fallbacks = [
-    'Make the headline shorter',
-    'Add an FAQ accordion section',
-    'Make the tone warmer',
-    'Update accent color to deep teal',
-    'Add a testimonial quote block',
-    'Make CTA button label clearer',
-  ];
-  for (const f of fallbacks) {
-    if (!candidates.includes(f)) candidates.push(f);
-  }
-  return candidates.filter((c) => !used.has(c.toLowerCase())).slice(0, 3);
+  candidates.push('Make the tone warmer');
+  return candidates.filter((c, i) => candidates.indexOf(c) === i && !used.has(c.toLowerCase())).slice(0, 2);
 }
 
 const CATEGORY_PROMPT_EXAMPLES: Record<string, string[]> = {
@@ -601,7 +612,23 @@ const CATEGORY_PROMPT_EXAMPLES: Record<string, string[]> = {
   ],
 };
 
-const chatStorageKey = (domainId: string) => `zoiko.builder.chat.${domainId}`;
+// "v2": chats saved before the mix-up fix could hold another domain's messages, so they are not read any more.
+const chatStorageKey = (domainId: string) => `zoiko.builder.chat.v2.${domainId}`;
+const LEGACY_CHAT_KEY_PREFIX = 'zoiko.builder.chat.';
+
+function removeLegacyChats() {
+  if (typeof window === 'undefined') return;
+  try {
+    const old: string[] = [];
+    for (let i = 0; i < window.localStorage.length; i++) {
+      const k = window.localStorage.key(i);
+      if (k && k.startsWith(LEGACY_CHAT_KEY_PREFIX) && !k.startsWith(`${LEGACY_CHAT_KEY_PREFIX}v2.`)) old.push(k);
+    }
+    old.forEach((k) => window.localStorage.removeItem(k));
+  } catch {
+    // Storage unavailable: nothing to clean.
+  }
+}
 
 function loadStoredChat(domainId: string): ChatTurn[] {
   if (typeof window === 'undefined') return [];
@@ -852,6 +879,10 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
   const [description, setDescription] = useState('');
   const [colorPreference, setColorPreference] = useState('#0a7c78');
   const [pendingMediaDataUrl, setPendingMediaDataUrl] = useState<string | null>(null);
+  // Files attached to the next chat message (kept until it is sent).
+  const [chatImage, setChatImage] = useState<{ name: string; dataUrl: string } | null>(null);
+  const [chatDoc, setChatDoc] = useState<{ name: string; text: string } | null>(null);
+  const chatFileRef = useRef<HTMLInputElement | null>(null);
   const [attachedDocName, setAttachedDocName] = useState<string | null>(null);
   const [attachedDocText, setAttachedDocText] = useState<string | null>(null);
   const [dragSectionIdx, setDragSectionIdx] = useState<number | null>(null);
@@ -867,12 +898,21 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
   // Conversational refinement state
   const [instruction, setInstruction] = useState('');
   const [chatHistory, setChatHistory] = useState<ChatTurn[]>([]);
+  // Which domain the chat on screen belongs to, so one domain's chat is never saved under another's name.
+  const chatOwnerRef = useRef('');
+  useEffect(() => {
+    removeLegacyChats();
+  }, []);
+  const loadSeqRef = useRef(0);
 
   // Busy & confirmation states
   const [generating, setGenerating] = useState(false);
   const [saving, setSaving] = useState(false);
   const [publishing, setPublishing] = useState(false);
   const [confirmPublish, setConfirmPublish] = useState(false);
+  const [rulesTicked, setRulesTicked] = useState(false);
+  const [confirmRestore, setConfirmRestore] = useState(false);
+  const [changedElsewhere, setChangedElsewhere] = useState(false);
   const [replaceConflictPrompt, setReplaceConflictPrompt] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -913,12 +953,18 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
 
   const loadDomainPage = useCallback(async (domainId: string, domainName?: string) => {
     if (!domainId) return;
+    const seq = ++loadSeqRef.current;
+    chatOwnerRef.current = '';
+    setChatHistory([]);
+    setChatImage(null);
+    setChatDoc(null);
     setLoadingPage(true);
     setError(null);
     setConfirmPublish(false);
     setReplaceConflictPrompt(null);
     try {
       const data = await getStarterPage(domainId);
+      if (seq !== loadSeqRef.current) return; // the customer already switched to another domain
       setPage(data.page);
       setDraft(data.page?.draft ?? null);
       setPreviewHtml(data.previewHtml);
@@ -927,6 +973,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
       setConnection(data.connection);
       setExpiryNotice(data.expiryNotice);
       setCategories(data.categories);
+      chatOwnerRef.current = domainId;
       setChatHistory(data.page ? loadStoredChat(domainId) : []);
       if (data.page) {
         setCategory(data.page.draft.category);
@@ -945,9 +992,10 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
         setOnboardingStep('category');
       }
     } catch (err) {
+      if (seq !== loadSeqRef.current) return;
       setError(err instanceof Error ? err.message : 'Unable to load website builder');
     } finally {
-      setLoadingPage(false);
+      if (seq === loadSeqRef.current) setLoadingPage(false);
     }
   }, []);
 
@@ -967,20 +1015,21 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
   }, [chatHistory]);
 
   useEffect(() => {
-    if (!selectedDomainId || typeof window === 'undefined') return;
+    const owner = chatOwnerRef.current;
+    if (!owner || typeof window === 'undefined') return;
     try {
       if (chatHistory.length > 0) {
         try {
-          window.localStorage.setItem(chatStorageKey(selectedDomainId), JSON.stringify(chatHistory.slice(-15)));
+          window.localStorage.setItem(chatStorageKey(owner), JSON.stringify(chatHistory.slice(-15)));
         } catch {
           const compact = chatHistory.slice(-40).map((t) => ({ role: t.role, text: t.text }));
-          window.localStorage.setItem(chatStorageKey(selectedDomainId), JSON.stringify(compact));
+          window.localStorage.setItem(chatStorageKey(owner), JSON.stringify(compact));
         }
       }
     } catch {
       // Ignore storage quota errors
     }
-  }, [selectedDomainId, chatHistory]);
+  }, [chatHistory]);
 
   useEffect(() => {
     if (selectedDomainId) {
@@ -988,23 +1037,94 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
     }
   }, [selectedDomainId, selectedDomain?.nameULabel, loadDomainPage]);
 
+  /** An image sent on its own in the chat: it becomes the page's main picture, with no rewrite of the text. */
+  async function applyChatImageOnly(image: { name: string; dataUrl: string }, asBackground = false, userText = '') {
+    if (!selectedDomainId || !draft) return;
+    setGenerating(true);
+    setError(null);
+    const snap = JSON.parse(JSON.stringify(draft)) as StarterPageContent;
+    setChatHistory((prev) => [...prev, { role: 'user', text: [userText, `📎 ${image.name}`].filter(Boolean).join('\n'), snapshot: snap }]);
+    setChatImage(null);
+    if (asBackground) setInstruction('');
+    try {
+      const saved = await saveStarterPageDraft(
+        selectedDomainId,
+        asBackground ? { ...draft, backgroundImageDataUrl: image.dataUrl } : { ...draft, mediaDataUrl: image.dataUrl },
+      );
+      setPage(saved.page);
+      setDraft(saved.page.draft);
+      setPreviewHtml(saved.previewHtml);
+      setPreviewMode('draft');
+      setPendingMediaDataUrl(saved.page.draft.mediaDataUrl ?? null);
+      setChatHistory((prev) => [
+        ...prev,
+        {
+          role: 'assistant',
+          text: asBackground
+            ? 'Added your image as the page background. Use Page effects in Edit Fields to make it lighter or darker, or remove it.'
+            : 'Added your image as the main picture on the page. Use Edit Fields to add more photos or move it.',
+        },
+      ]);
+      notify({ type: 'success', message: 'Image added to your draft' });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not add the image';
+      setChatImage(image);
+      setError(msg);
+      setChatHistory((prev) => [...prev, { role: 'assistant', text: msg }]);
+      notify({ type: 'error', message: msg });
+    } finally {
+      setGenerating(false);
+    }
+  }
+
+  async function handleChatFile(file: File) {
+    setError(null);
+    try {
+      if (['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
+        setChatImage({ name: file.name, dataUrl: await compressImageToDataUrl(file) });
+      } else {
+        const text = (await extractDocumentText(file)).slice(0, 600);
+        setChatDoc({ name: file.name, text });
+      }
+    } catch (err) {
+      notify({ type: 'error', message: err instanceof Error ? err.message : 'Unable to read that file' });
+    }
+  }
+
   async function handleGenerate(customInstruction?: string) {
     if (!selectedDomainId) return;
     const trimmedTitle = (siteTitle || selectedDomain?.nameULabel || 'My Website').trim();
-    const nextInstruction = (customInstruction ?? instruction).trim();
+    const imageForChat = customInstruction === undefined ? chatImage : null;
+    const docForChat = customInstruction === undefined ? chatDoc : null;
+    let nextInstruction = (customInstruction ?? instruction).trim();
+    if (!nextInstruction && docForChat) nextInstruction = 'Use the attached document to update my page content.';
+    if (!nextInstruction && imageForChat) {
+      await applyChatImageOnly(imageForChat);
+      return;
+    }
+    if (imageForChat && /\b(background|backdrop|wallpaper)\b/i.test(nextInstruction)) {
+      await applyChatImageOnly(imageForChat, true, nextInstruction);
+      return;
+    }
 
     setGenerating(true);
     setError(null);
 
     if (nextInstruction) {
       const snap = draft ? (JSON.parse(JSON.stringify(draft)) as StarterPageContent) : undefined;
-      setChatHistory((prev) => [...prev, { role: 'user', text: nextInstruction, ...(snap ? { snapshot: snap } : {}) }]);
+      const shown = [nextInstruction, imageForChat ? `📎 ${imageForChat.name}` : '', docForChat ? `📎 ${docForChat.name}` : ''].filter(Boolean).join('\n');
+      setChatHistory((prev) => [...prev, { role: 'user', text: shown, ...(snap ? { snapshot: snap } : {}) }]);
       if (!customInstruction) setInstruction('');
+      if (imageForChat) setChatImage(null);
+      if (docForChat) setChatDoc(null);
     }
 
-    const combinedDescription = attachedDocText
-      ? `${description.trim() ? `${description.trim()} — ` : ''}${attachedDocText}`.slice(0, 600)
+    const baseDescription = docForChat
+      ? `${description.trim() ? `${description.trim()} — ` : ''}${docForChat.text}`.slice(0, 600)
       : description.trim();
+    const combinedDescription = attachedDocText
+      ? `${baseDescription ? `${baseDescription} — ` : ''}${attachedDocText}`.slice(0, 600)
+      : baseDescription;
 
     try {
       const res = await generateStarterPage(selectedDomainId, {
@@ -1019,6 +1139,11 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
       });
       let activePage = res.page;
       let activeHtml = res.previewHtml;
+      if (imageForChat) {
+        const savedWithImage = await saveStarterPageDraft(selectedDomainId, { ...activePage.draft, mediaDataUrl: imageForChat.dataUrl });
+        activePage = savedWithImage.page;
+        activeHtml = savedWithImage.previewHtml;
+      }
       if (pendingMediaDataUrl && !activePage.draft.mediaDataUrl) {
         const savedWithMedia = await saveStarterPageDraft(selectedDomainId, {
           ...activePage.draft,
@@ -1039,10 +1164,11 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
       setPendingMediaDataUrl(activePage.draft.mediaDataUrl ?? null);
 
       const replyText =
-        res.message ??
+        (res.message ??
         (nextInstruction
           ? 'Updated your draft preview on the right. Let me know if you want any other tweaks, or click Publish Live when ready.'
-          : 'Your starter homepage draft is ready! Ask me for any changes on the left or switch to Edit Fields to fine-tune.');
+          : 'Your starter homepage draft is ready! Ask me for any changes on the left or switch to Edit Fields to fine-tune.')) +
+        (imageForChat ? ' Your image is now the main picture.' : '');
       setChatHistory((prev) => [...prev, { role: 'assistant', text: replyText }]);
       if (res.source === 'unchanged') {
         notify({ type: 'info', message: replyText });
@@ -1055,6 +1181,8 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
       if (nextInstruction) {
         setChatHistory((prev) => [...prev, { role: 'assistant', text: msg }]);
       }
+      if (imageForChat) setChatImage(imageForChat);
+      if (docForChat) setChatDoc(docForChat);
       notify({ type: 'error', message: msg });
     } finally {
       setGenerating(false);
@@ -1071,8 +1199,13 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
       setDraft(res.page.draft);
       setPreviewHtml(res.previewHtml);
       setPublishedHtml(res.publishedHtml ?? null);
+      setChangedElsewhere(false);
       notify({ type: 'success', message: 'Draft saved' });
     } catch (err) {
+      if (isDraftChangedError(err)) {
+        setChangedElsewhere(true);
+        return;
+      }
       const msg = err instanceof Error ? err.message : 'Unable to save draft';
       setError(msg);
       notify({ type: 'error', message: msg });
@@ -1089,7 +1222,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
       if (draft) {
         await saveStarterPageDraft(selectedDomainId, draft);
       }
-      const res = await publishStarterPage(selectedDomainId, replaceExisting);
+      const res = await publishStarterPage(selectedDomainId, replaceExisting, rulesTicked || Boolean(page?.rulesAccepted));
       setPage(res.page);
       setDraft(res.page.draft);
       setPreviewHtml(res.previewHtml);
@@ -1099,6 +1232,11 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
       setReplaceConflictPrompt(null);
       notify({ type: 'success', message: 'Website published live!' });
     } catch (err) {
+      if (isDraftChangedError(err)) {
+        setChangedElsewhere(true);
+        setConfirmPublish(false);
+        return;
+      }
       const msg = err instanceof Error ? err.message : 'Unable to publish website';
       if (msg.toLowerCase().includes('already') || msg.toLowerCase().includes('replace') || msg.toLowerCase().includes('record')) {
         setReplaceConflictPrompt(msg);
@@ -1106,6 +1244,27 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
         setError(msg);
         notify({ type: 'error', message: msg });
       }
+    } finally {
+      setPublishing(false);
+    }
+  }
+
+  async function handleRestorePrevious() {
+    if (!selectedDomainId) return;
+    setPublishing(true);
+    setError(null);
+    try {
+      const res = await restorePreviousStarterPage(selectedDomainId);
+      setPage(res.page);
+      setPreviewHtml(res.previewHtml);
+      setPublishedHtml(res.publishedHtml ?? null);
+      setConnection(res.connection);
+      setConfirmRestore(false);
+      notify({ type: 'success', message: 'Previous version is live again. Your draft was not changed.' });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to restore the previous version';
+      setError(msg);
+      notify({ type: 'error', message: msg });
     } finally {
       setPublishing(false);
     }
@@ -1371,7 +1530,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
         <Globe className="mx-auto mb-3 h-10 w-10 text-[#0a7c78]" />
         <h1 className="text-xl font-semibold text-neutral-900 dark:text-neutral-100">No domains in your account yet</h1>
         <p className="mt-2 text-sm text-neutral-600 dark:text-neutral-400">
-          Register a domain first and you can build and publish a free starter homepage for it right here.
+          Register a domain first and you can build and publish a starter homepage for it right here.
         </p>
         <div className="mt-5 flex justify-center">
           <Link href="/domains/search">
@@ -1422,7 +1581,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
               )}
             </div>
             <p className="text-xs text-neutral-500 dark:text-neutral-400">
-              Build and publish a fast, single-page starter homepage included free with your Zoiko domain.
+              Build and publish a fast, single-page starter homepage for your Zoiko domain.
             </p>
           </div>
         </div>
@@ -1466,6 +1625,25 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
       {error && (
         <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
           {error}
+        </div>
+      )}
+
+      {changedElsewhere && (
+        <div className="flex flex-wrap items-center gap-3 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+          <span className="min-w-0 flex-1">
+            This website was changed in another tab or on another device. Your last change was not saved, so nothing was
+            overwritten. Reload to see the latest version, then make your change again.
+          </span>
+          <Button
+            type="button"
+            onClick={async () => {
+              if (!selectedDomainId) return;
+              await loadDomainPage(selectedDomainId, selectedDomain?.nameULabel);
+              setChangedElsewhere(false);
+            }}
+          >
+            Reload latest version
+          </Button>
         </div>
       )}
 
@@ -1517,7 +1695,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                 Choose a category first so we can tailor your starter homepage layout.
               </p>
 
-              <div className="mt-8 grid grid-cols-1 gap-3 text-left sm:grid-cols-2">
+              <div className="mt-9 grid grid-cols-1 gap-4 text-left sm:grid-cols-2">
                 {categories.map((cat) => {
                   const active = category === cat.id;
                   return (
@@ -1528,19 +1706,18 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                         setCategory(cat.id);
                         setOnboardingStep('prompt');
                       }}
-                      className={`group rounded-2xl border bg-white/90 p-4 shadow-sm transition hover:-translate-y-0.5 hover:border-[#D8EC36] hover:bg-[#D8EC36]/15 hover:shadow-md dark:bg-[#161616]/90 dark:hover:border-[#D8EC36] dark:hover:bg-[#D8EC36]/10 ${
-                        active
-                          ? 'border-[#D8EC36] ring-2 ring-[#D8EC36]/40 dark:border-[#D8EC36] dark:ring-[#D8EC36]/25'
-                          : 'border-neutral-200 dark:border-neutral-800'
+                      className={`group flex h-full items-start gap-4 rounded-2xl border bg-white p-5 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-[#D8EC36] hover:shadow-md focus:outline-none focus-visible:ring-2 focus-visible:ring-[#D8EC36] dark:bg-[#161616] ${
+                        active ? 'border-[#D8EC36] ring-2 ring-[#D8EC36]/40' : 'border-neutral-200 dark:border-neutral-800'
                       }`}
                     >
-                      <div className="flex items-center justify-between">
-                        <span className="text-sm font-semibold text-neutral-900 dark:text-neutral-100">{cat.label}</span>
-                        <span className="rounded-full bg-[#D8EC36] px-2 py-0.5 text-[11px] font-semibold text-[#171717] opacity-0 transition group-hover:opacity-100">
-                          Select →
-                        </span>
-                      </div>
-                      <p className="mt-1 text-xs text-neutral-500 dark:text-neutral-400">{cat.description}</p>
+                      <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#D8EC36]/30 text-[#2f3a00] transition group-hover:bg-[#D8EC36] dark:text-[#D8EC36] dark:group-hover:text-[#171717]">
+                        <CategoryIcon id={cat.id} />
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block text-[15px] font-semibold text-neutral-900 dark:text-neutral-100">{cat.label}</span>
+                        <span className="mt-1 block text-[13px] leading-5 text-neutral-500 dark:text-neutral-400">{cat.description}</span>
+                      </span>
+                      <ArrowRight className="mt-1 h-4 w-4 shrink-0 text-neutral-300 transition group-hover:translate-x-0.5 group-hover:text-neutral-900 dark:group-hover:text-white" />
                     </button>
                   );
                 })}
@@ -1870,22 +2047,81 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                       </button>
                     ))}
                   </div>
+                  {(chatImage || chatDoc) && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {chatImage && (
+                        <span className="inline-flex items-center gap-1.5 rounded-full border border-neutral-200 bg-neutral-50 py-1 pl-1 pr-2 text-[11px] text-neutral-700 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200">
+                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                          <img src={chatImage.dataUrl} alt="" className="h-6 w-6 rounded-full object-cover" />
+                          <span className="max-w-[160px] truncate">{chatImage.name}</span>
+                          <button type="button" onClick={() => setChatImage(null)} aria-label="Remove image" className="text-neutral-400 hover:text-red-500">
+                            <X className="h-3 w-3" />
+                          </button>
+                        </span>
+                      )}
+                      {chatDoc && (
+                        <span className="inline-flex items-center gap-1.5 rounded-full border border-neutral-200 bg-neutral-50 px-2.5 py-1 text-[11px] text-neutral-700 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200">
+                          <FileText className="h-3.5 w-3.5 text-[#0a7c78]" />
+                          <span className="max-w-[160px] truncate">{chatDoc.name}</span>
+                          <button type="button" onClick={() => setChatDoc(null)} aria-label="Remove document" className="text-neutral-400 hover:text-red-500">
+                            <X className="h-3 w-3" />
+                          </button>
+                        </span>
+                      )}
+                    </div>
+                  )}
                   <form
                     onSubmit={(e) => {
                       e.preventDefault();
-                      if (instruction.trim()) handleGenerate();
+                      if (instruction.trim() || chatImage || chatDoc) handleGenerate();
+                    }}
+                    onDragOver={(e) => e.preventDefault()}
+                    onDrop={(e) => {
+                      const f = e.dataTransfer.files?.[0];
+                      if (f) {
+                        e.preventDefault();
+                        void handleChatFile(f);
+                      }
                     }}
                     className="flex gap-2"
                   >
                     <input
+                      ref={chatFileRef}
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp,.txt,.md,.csv,.json,.docx,.pdf"
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        e.target.value = '';
+                        if (f) void handleChatFile(f);
+                      }}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => chatFileRef.current?.click()}
+                      disabled={generating || Boolean(page?.suspended)}
+                      title="Attach an image or document (.docx, .pdf, .txt, .md)"
+                      aria-label="Attach an image or document"
+                      className="flex w-10 shrink-0 items-center justify-center rounded-lg border border-neutral-200 bg-white text-neutral-600 hover:bg-neutral-50 disabled:opacity-50 dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                    >
+                      <Paperclip className="h-4 w-4" />
+                    </button>
+                    <input
                       value={instruction}
                       onChange={(e) => setInstruction(e.target.value)}
-                      placeholder="e.g. Change the headline to..."
+                      onPaste={(e) => {
+                        const f = Array.from(e.clipboardData.files ?? []).find((x) => x.type.startsWith('image/'));
+                        if (f) {
+                          e.preventDefault();
+                          void handleChatFile(f);
+                        }
+                      }}
+                      placeholder={chatImage || chatDoc ? 'Add a message about it (optional)...' : 'e.g. Change the headline to...'}
                       disabled={generating || Boolean(page?.suspended)}
                       maxLength={300}
                       className="flex-1 rounded-lg border border-neutral-200 bg-white px-3 py-2 text-sm text-neutral-900 placeholder:text-neutral-400 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
                     />
-                    <Button type="submit" disabled={generating || !instruction.trim() || Boolean(page?.suspended)}>
+                    <Button type="submit" disabled={generating || (!instruction.trim() && !chatImage && !chatDoc) || Boolean(page?.suspended)}>
                       <Send className="h-4 w-4" />
                     </Button>
                   </form>
@@ -2078,6 +2314,14 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                           value={draft.contactEmail ?? ''}
                           onChange={(e) => setDraft({ ...draft, contactEmail: e.target.value || null })}
                           placeholder="hello@yourdomain.com"
+                        />
+                      )}
+
+                      {selectedTarget.kind === 'contact' && (
+                        <ContactFormToggle
+                          enabled={Boolean(draft.contactForm)}
+                          onChange={(on) => setDraft({ ...draft, contactForm: on })}
+                          disabled={Boolean(page?.suspended)}
                         />
                       )}
 
@@ -2334,6 +2578,8 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                 {(
                                   [
                                     ['instagram', 'Instagram', 'https://instagram.com/...'],
+                                    ['facebook', 'Facebook', 'https://facebook.com/...'],
+                                    ['email', 'Email', 'you@example.com'],
                                     ['linkedin', 'LinkedIn', 'https://linkedin.com/in/...'],
                                     ['x', 'X (Twitter)', 'https://x.com/...'],
                                     ['youtube', 'YouTube', 'https://youtube.com/@...'],
@@ -2630,6 +2876,26 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                               </button>
                             ))}
                           </div>
+                        </div>
+                      )}
+
+                      {cardStyleSubTarget === 'block' &&
+                        (selectedTarget.kind === 'media' ||
+                          (selectedTarget.kind === 'card' &&
+                            (activeCardSection?.kind === 'image' ||
+                              activeCardSection?.kind === 'image_card' ||
+                              activeCardSection?.kind === 'gallery' ||
+                              Boolean(activeCardSection?.imageDataUrl)))) && (
+                        <div className="space-y-2 rounded-lg border border-neutral-200 bg-neutral-50/70 p-3 dark:border-neutral-800 dark:bg-neutral-900/50">
+                          <span className="text-xs font-semibold text-neutral-800 dark:text-neutral-200">Animation</span>
+                          <BlockEffectsControls
+                            showBackground={false}
+                            style={activeElementStyle}
+                            pageAnimation={draft.animation}
+                            onChange={updateElementStyle}
+                            pickImage={compressImageToDataUrl}
+                            onError={(m) => notify({ type: 'error', message: m })}
+                          />
                         </div>
                       )}
 
@@ -3290,6 +3556,14 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                             </div>
                           </div>
 
+                          <BlockEffectsControls
+                            style={activeElementStyle}
+                            pageAnimation={draft.animation}
+                            onChange={updateElementStyle}
+                            pickImage={compressImageToDataUrl}
+                            onError={(m) => notify({ type: 'error', message: m })}
+                          />
+
                           {selectedTarget.kind === 'cta' && (
                             <div>
                               <label className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
@@ -3788,6 +4062,13 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                         </div>
                       </div>
 
+                      <PageEffectsControls
+                        draft={draft}
+                        onChange={setDraft}
+                        pickImage={compressImageToDataUrl}
+                        onError={(m) => notify({ type: 'error', message: m })}
+                      />
+
                       {/* WordPress-Style Draggable Blocks & Section Cards */}
                       <div className="space-y-2.5 border-t border-neutral-200 pt-3 dark:border-neutral-800">
                         <div className="flex items-center justify-between">
@@ -4034,6 +4315,8 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                 {(
                                   [
                                     ['instagram', 'Instagram', 'https://instagram.com/...'],
+                                    ['facebook', 'Facebook', 'https://facebook.com/...'],
+                                    ['email', 'Email', 'you@example.com'],
                                     ['linkedin', 'LinkedIn', 'https://linkedin.com/in/...'],
                                     ['x', 'X (Twitter)', 'https://x.com/...'],
                                     ['youtube', 'YouTube', 'https://youtube.com/@...'],
@@ -4110,8 +4393,8 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
 
           {/* Right Pane: Instant Live Preview + Publish Controls */}
           <div className="flex flex-col rounded-xl border border-neutral-200 bg-white p-4 dark:border-neutral-800 dark:bg-[#141414] lg:col-span-7 lg:h-full lg:overflow-hidden">
-            <div className="mb-3 flex items-center justify-between gap-1.5 overflow-x-auto whitespace-nowrap">
-              <div className="flex shrink-0 items-center gap-1.5">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-1.5 lg:flex-nowrap lg:overflow-x-auto lg:whitespace-nowrap">
+              <div className="flex flex-wrap items-center gap-1.5 lg:shrink-0 lg:flex-nowrap">
                 <div className="flex items-center gap-1">
                   <button
                     type="button"
@@ -4136,7 +4419,21 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                 </div>
                 <button
                   type="button"
-                  onClick={() => setFullPreviewOpen(true)}
+                  onClick={async () => {
+                    // The full preview is drawn by the server from the saved draft, so save unsaved edits first.
+                    if (selectedDomainId && draft && page && previewMode !== 'published' && JSON.stringify(draft) !== JSON.stringify(page.draft)) {
+                      try {
+                        const saved = await saveStarterPageDraft(selectedDomainId, draft);
+                        setPage(saved.page);
+                        setPreviewHtml(saved.previewHtml);
+                      } catch (err) {
+                        if (isDraftChangedError(err)) setChangedElsewhere(true);
+                        else notify({ type: 'error', message: err instanceof Error ? err.message : 'Could not refresh the preview' });
+                        return;
+                      }
+                    }
+                    setFullPreviewOpen(true);
+                  }}
                   title="Open full-screen preview"
                   className="inline-flex items-center gap-1 rounded-lg border border-neutral-200 px-2 py-1.5 text-xs font-medium text-neutral-700 hover:bg-neutral-50 dark:border-neutral-700 dark:text-neutral-200 dark:hover:bg-neutral-800"
                 >
@@ -4196,10 +4493,21 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
               </div>
 
               {draft && (
-                <div className="flex shrink-0 items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5 lg:shrink-0 lg:flex-nowrap">
                   <Button type="button" variant="secondary" className="!px-2.5 !py-1.5 !text-xs" onClick={handleSaveDraft} disabled={saving || Boolean(page?.suspended)}>
                     {saving ? 'Saving...' : 'Save Draft'}
                   </Button>
+                  {page?.hasPreviousVersion && (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      className="!px-2.5 !py-1.5 !text-xs"
+                      onClick={() => setConfirmRestore(true)}
+                      disabled={publishing || Boolean(page?.suspended)}
+                    >
+                      Restore previous version
+                    </Button>
+                  )}
                   {page?.status === 'PUBLISHED' && (
                     <Button type="button" variant="secondary" className="!px-2.5 !py-1.5 !text-xs" onClick={handleUnpublish} disabled={publishing}>
                       Unpublish
@@ -4232,11 +4540,56 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                   Publish your starter homepage live on {selectedDomain?.nameULabel}?
                 </p>
                 {expiryNotice && <p className="mt-1 text-neutral-600 dark:text-neutral-400">{expiryNotice}</p>}
+                {!page?.rulesAccepted && (
+                  <div className="mt-2.5 rounded-md border border-neutral-200 bg-white p-2.5 dark:border-neutral-700 dark:bg-neutral-900">
+                    <p className="font-medium text-neutral-900 dark:text-neutral-100">Website rules</p>
+                    <ul className="mt-1 list-disc space-y-0.5 pl-4 text-neutral-600 dark:text-neutral-400">
+                      {STARTER_RULES_SUMMARY.map((rule) => (
+                        <li key={rule}>{rule}</li>
+                      ))}
+                    </ul>
+                    <label className="mt-2 flex cursor-pointer items-start gap-2 text-neutral-900 dark:text-neutral-100">
+                      <input
+                        type="checkbox"
+                        className="mt-0.5"
+                        checked={rulesTicked}
+                        onChange={(e) => setRulesTicked(e.target.checked)}
+                      />
+                      <span>
+                        I accept these rules and the{' '}
+                        <Link href="/terms" target="_blank" className="underline">
+                          Terms
+                        </Link>
+                        .
+                      </span>
+                    </label>
+                  </div>
+                )}
                 <div className="mt-2.5 flex gap-2">
-                  <Button type="button" onClick={() => handlePublish(false)} disabled={publishing}>
+                  <Button type="button" onClick={() => handlePublish(false)} disabled={publishing || (!page?.rulesAccepted && !rulesTicked)}>
                     {publishing ? 'Publishing...' : 'Confirm & Publish'}
                   </Button>
                   <Button type="button" variant="secondary" onClick={() => setConfirmPublish(false)}>
+                    Cancel
+                  </Button>
+                </div>
+              </div>
+            )}
+
+            {confirmRestore && (
+              <div className="mb-3 rounded-lg border border-[#0a7c78]/30 bg-[#0a7c78]/5 p-3 text-xs dark:border-[#D8EC36]/30 dark:bg-[#D8EC36]/5">
+                <p className="font-medium text-neutral-900 dark:text-neutral-100">
+                  Go back to the version that was live before?
+                  {page?.previousPublishedAt ? ` (published on ${new Date(page.previousPublishedAt).toLocaleDateString()})` : ''}
+                </p>
+                <p className="mt-1 text-neutral-600 dark:text-neutral-400">
+                  It goes live straight away. The version live now is kept, so you can switch back. Your draft is not changed.
+                </p>
+                <div className="mt-2.5 flex gap-2">
+                  <Button type="button" onClick={handleRestorePrevious} disabled={publishing}>
+                    {publishing ? 'Restoring...' : 'Restore previous version'}
+                  </Button>
+                  <Button type="button" variant="secondary" onClick={() => setConfirmRestore(false)}>
                     Cancel
                   </Button>
                 </div>
@@ -4306,6 +4659,10 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                   if (!draft || !dragBlockPreset) return;
                   const parent = getSectionAtPath(draft.sections, parentPath);
                   if (!parent || (parent.children?.length ?? 0) >= 12) return;
+                  if (!fitsNesting(parentPath, dragBlockPreset as PageSectionNode)) {
+                    notify({ type: 'error', message: NEST_MESSAGE });
+                    return;
+                  }
                   const newIdx = parent.children?.length ?? 0;
                   const nextSections = appendChildAtPath(draft.sections, parentPath, { ...dragBlockPreset });
                   setDraft({ ...draft, sections: nextSections });
@@ -4330,6 +4687,10 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                   ];
                   const parent = getSectionAtPath(remaining, adjParentPath);
                   if (!parent || (parent.children?.length ?? 0) >= 12) return;
+                  if (!fitsNesting(adjParentPath, moved)) {
+                    notify({ type: 'error', message: NEST_MESSAGE });
+                    return;
+                  }
                   const newIdx = parent.children?.length ?? 0;
                   const nextSections = appendChildAtPath(remaining, adjParentPath, moved);
                   setDraft({ ...draft, sections: nextSections });
@@ -4384,6 +4745,10 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                   if (dest.containerPath) {
                     const parent = getSectionAtPath(draft.sections, dest.containerPath);
                     if (!parent || (parent.children?.length ?? 0) >= 12) return;
+                    if (!fitsNesting(dest.containerPath, built.block)) {
+                      notify({ type: 'error', message: NEST_MESSAGE });
+                      return;
+                    }
                     const cIdx = parent.children?.length ?? 0;
                     const nextSections = appendChildAtPath(draft.sections, dest.containerPath, built.block);
                     const nextPath = [...dest.containerPath, cIdx];

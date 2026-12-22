@@ -1,4 +1,4 @@
-import { StarterPageContentSchema, STARTER_PAGE_CATEGORIES, type AuthUser } from '@zoiko/shared';
+import { parseSocialLinks, StarterPageContentSchema, STARTER_PAGE_CATEGORIES, type AuthUser } from '@zoiko/shared';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildApp } from '../src/app.js';
 import { FakeRegistrarAdapter } from '../src/registrar/fake.js';
@@ -261,11 +261,24 @@ describe('changes to an existing page', () => {
   });
 
   it('applies a change when the AI answers', async () => {
-    const h = await harness({ provider: async () => reply() });
+    let n = 0;
+    const h = await harness({ provider: async () => (n++ === 0 ? reply() : reply({ headline: 'Shorter headline', reply: 'Made the headline shorter.' })) });
     const a = await h.owner('apply@example.com');
     await h.generator.generate(a.actor, a.domainId, input);
     const r = await h.generator.generate(a.actor, a.domainId, { ...input, instruction: 'Make the headline shorter' });
     expect(r.source).toBe('ai');
+    expect(r.page.draft.headline).toBe('Shorter headline');
+    expect(r.message).toBe('Made the headline shorter.');
+  });
+
+  it('says so instead of "updated" when the AI answer changes nothing', async () => {
+    const h = await harness({ provider: async () => reply() });
+    const a = await h.owner('nochange@example.com');
+    const first = await h.generator.generate(a.actor, a.domainId, input);
+    const r = await h.generator.generate(a.actor, a.domainId, { ...input, instruction: 'Make the headline shorter' });
+    expect(r.source).toBe('unchanged');
+    expect(r.page.draft).toEqual(first.page.draft);
+    expect(r.message).toMatch(/could not find anything to change/i);
   });
 
   it('supports addSections, patchSections, removeSectionIndexes with style remapping, and null style resets', async () => {
@@ -310,12 +323,36 @@ describe('changes to an existing page', () => {
     expect(patched.page.draft.sections[1]).toMatchObject({ title: 'Pastries & Cakes', kind: 'text' });
     expect(patched.page.draft.styles?.['card-2']).toMatchObject({ fontSizePx: 12, bold: true });
     expect(patched.page.draft.styles?.['card-2-title']).toMatchObject({ color: '#0a7c78' });
+    expect(patched.message).toContain('Updated');
+    expect(patched.message).toContain('#0a7c78');
 
     const removed = await h.generator.generate(a.actor, a.domainId, { ...input, instruction: 'Remove first card and unbold third' });
     expect(removed.page.draft.sections).toHaveLength(3);
     expect(removed.page.draft.sections[0]?.title).toBe('Pastries & Cakes');
     expect(removed.page.draft.styles?.['card-1']).toEqual({ fontSizePx: 12 });
     expect(removed.page.draft.styles?.['card-1-title']).toEqual({ color: '#0a7c78' });
+  });
+
+  it('answers off-topic or conversational questions via noChange + reply without modifying the draft', async () => {
+    let step = 0;
+    const h = await harness({
+      provider: async () => {
+        step += 1;
+        if (step === 1) return reply();
+        return {
+          text: JSON.stringify({
+            noChange: true,
+            reply: 'I am the Zoiko Website Builder assistant and only help build and edit your page. Try asking me to update your headline, colors, or add a widget.',
+          }),
+        };
+      },
+    });
+    const a = await h.owner('chatonly@example.com');
+    const first = await h.generator.generate(a.actor, a.domainId, input);
+    const second = await h.generator.generate(a.actor, a.domainId, { ...input, instruction: 'where do you live' });
+    expect(second.source).toBe('unchanged');
+    expect(second.page.draft).toEqual(first.page.draft);
+    expect(second.message).toContain('Website Builder assistant');
   });
 });
 
@@ -373,5 +410,209 @@ describe('the AI provider', () => {
     vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('network down'); }));
     const provider = createWebsiteAiProvider({ GROQ_API_KEY: 'k' } as NodeJS.ProcessEnv)!;
     expect(await provider({ system: 's', user: 'u' })).toBeNull();
+  });
+});
+
+describe('exact edits to the headline, title and button', () => {
+  const setup = async (email: string) => {
+    const provider = vi.fn(async () => reply({ headline: 'Showcases' }));
+    const h = await harness({ provider });
+    const a = await h.owner(email);
+    await h.generator.generate(a.actor, a.domainId, input);
+    provider.mockClear();
+    const say = (instruction: string) => h.generator.generate(a.actor, a.domainId, { ...input, instruction });
+    return { provider, say };
+  };
+
+  it('puts a capital on a headline typed in small letters', async () => {
+    const { say, provider } = await setup('case-a@example.com');
+    const r = await say('change headline to explore our work');
+    expect(r.page.draft.headline).toBe('Explore our work');
+    expect(provider).not.toHaveBeenCalled(); // done directly, no AI needed
+    expect((await say('change the button to get a quote')).page.draft.ctaLabel).toBe('Get a quote');
+  });
+
+  it('leaves text the customer capitalised themselves exactly as typed', async () => {
+    const { say } = await setup('case-b@example.com');
+    expect((await say('change headline to iPhone Repairs in LEEDS')).page.draft.headline).toBe('iPhone Repairs in LEEDS');
+  });
+
+  it('applies capital letters when the same text is typed again with different capitals', async () => {
+    const { say, provider } = await setup('case-c@example.com');
+    expect((await say('change headline to showcases')).page.draft.headline).toBe('Showcases'); // the case from the builder screen
+    expect((await say('SHOWCASES')).page.draft.headline).toBe('SHOWCASES');
+    expect((await say('"showcases"')).page.draft.headline).toBe('showcases'); // typed in small letters on purpose
+    expect((await say('ShowCases')).page.draft.headline).toBe('ShowCases');
+    expect(provider).not.toHaveBeenCalled();
+  });
+
+  it('does the same for the site title, the button and the tagline', async () => {
+    const { say } = await setup('case-d@example.com');
+    const before = (await say('change the site title to zoiko app')).page.draft; // siteTitle keeps what was typed
+    expect(before.siteTitle).toBe('zoiko app');
+    expect((await say('Zoiko App')).page.draft.siteTitle).toBe('Zoiko App');
+  });
+
+  it('understands "make the headline uppercase / lowercase / title case"', async () => {
+    const { say } = await setup('case-e@example.com');
+    await say('change headline to fresh bread baked daily');
+    expect((await say('make the headline uppercase')).page.draft.headline).toBe('FRESH BREAD BAKED DAILY');
+    expect((await say('make headline lowercase')).page.draft.headline).toBe('fresh bread baked daily');
+    expect((await say('make the headline title case')).page.draft.headline).toBe('Fresh Bread Baked Daily');
+    expect((await say('make the headline sentence case')).page.draft.headline).toBe('Fresh bread baked daily');
+    expect((await say('make the button text uppercase')).page.draft.ctaLabel).toBe('ORDER TODAY');
+  });
+});
+
+describe('whole-page text styling', () => {
+  it('colours every heading at once, even with typos, without using the AI', async () => {
+    const provider = vi.fn(async () => reply({ headline: 'Showcases' }));
+    const h = await harness({ provider });
+    const a = await h.owner('bulk-a@example.com');
+    await h.generator.generate(a.actor, a.domainId, input);
+    provider.mockClear();
+    const r = await h.generator.generate(a.actor, a.domainId, { ...input, instruction: 'all other heaing also blue' });
+    const styles = r.page.draft.styles ?? {};
+    const n = r.page.draft.sections.length;
+    expect(styles.headline?.color).toMatch(/^#[0-9a-f]{6}$/i);
+    for (let i = 0; i < n; i++) expect(styles[`card-${i}-title`]?.color).toBe(styles.headline!.color);
+    expect(r.message).toMatch(/all \d+ section headings blue/);
+    expect(provider).not.toHaveBeenCalled();
+    const b = await h.generator.generate(a.actor, a.domainId, { ...input, instruction: 'make all titles bold' });
+    expect(b.page.draft.styles?.['card-0-title']?.bold).toBe(true);
+    expect(b.page.draft.styles?.['card-0-title']?.color).toBe(styles.headline!.color); // earlier colour kept
+  });
+});
+
+describe('style commands are exact', () => {
+  const setup = async (email: string) => {
+    const provider = vi.fn(async () => reply({ headline: 'Showcases' }));
+    const h = await harness({ provider });
+    const a = await h.owner(email);
+    await h.generator.generate(a.actor, a.domainId, input);
+    provider.mockClear();
+    const say = async (instruction: string) => (await h.generator.generate(a.actor, a.domainId, { ...input, instruction })).page.draft.styles ?? {};
+    return { provider, say };
+  };
+  const cases: Array<[string, (s: Record<string, any>) => unknown]> = [
+    ['make the headline bold', (s) => s.headline?.bold === true],
+    ['headline blue', (s) => /^#/.test(s.headline?.color)],
+    ['make the tagline italic', (s) => s.tagline?.italic === true],
+    ['make the button green', (s) => /^#/.test(s.cta?.bgColor) && !s.cta?.color],
+    ['make the button text white', (s) => /^#/.test(s.cta?.color)],
+    ['make the headline bigger', (s) => s.headline?.fontSizePx === 53],
+    ['make the headline slightly smaller', (s) => s.headline?.fontSizePx === 46],
+    ['centre the headline', (s) => s.headline?.align === 'center'],
+    ['make the second card title red', (s) => /^#/.test(s['card-1-title']?.color)],
+    ['make the 3rd card bold', (s) => s['card-2']?.bold === true],
+    ['make the last card title underlined', (s) => Object.keys(s).some((k) => k.endsWith('-title') && s[k].underline)],
+    ['center all descriptions', (s) => s.description?.align === 'center' && s['card-0-body']?.align === 'center'],
+    ['make all cards bold', (s) => s['card-0']?.bold === true && s['card-1']?.bold === true],
+    ['all card titles larger', (s) => s['card-0-title']?.fontSizePx === 23],
+  ];
+  for (const [say_, check] of cases) {
+    it(`"${say_}"`, async () => {
+      const { say, provider } = await setup(`style-${Math.random().toString(36).slice(2)}@example.com`);
+      expect(check(await say(say_))).toBeTruthy();
+      expect(provider).not.toHaveBeenCalled();
+    });
+  }
+
+  it('leaves word changes and vague requests to the AI', async () => {
+    const { say, provider } = await setup('style-ai@example.com');
+    await say('make the headline shorter');
+    await say('change the headline to Fresh bread');
+    await say('add a blue section');
+    expect(provider).toHaveBeenCalled();
+  });
+});
+
+describe('animations and backgrounds', () => {
+  const setup = async (email: string) => {
+    const provider = vi.fn(async () => reply({ headline: 'Showcases' }));
+    const h = await harness({ provider });
+    const a = await h.owner(email);
+    await h.generator.generate(a.actor, a.domainId, input);
+    provider.mockClear();
+    const say = (instruction: string) => h.generator.generate(a.actor, a.domainId, { ...input, instruction });
+    return { provider, say };
+  };
+
+  it('adds and removes a page-wide animation without using the AI', async () => {
+    const { say, provider } = await setup('anim-a@example.com');
+    const r = await say('add fade-in animation to all sections');
+    expect(r.page.draft.animation).toBe('fade');
+    expect(r.message).toMatch(/fade-in/);
+    expect((await say('add zoom animation')).page.draft.animation).toBe('zoom');
+    expect((await say('add slide in from left animation to the page')).page.draft.animation).toBe('slide-left');
+    expect((await say('add animation effets')).page.draft.animation).toBe('slide-up');
+    expect((await say('i need zoom animtion')).page.draft.animation).toBe('zoom');
+    expect((await say('remove animations')).page.draft.animation).toBeUndefined();
+    expect(provider).not.toHaveBeenCalled();
+  });
+
+  it('tells the customer how to add a background picture, and removes one', async () => {
+    const { say, provider } = await setup('anim-b@example.com');
+    expect((await say('add background image')).message).toMatch(/paperclip/);
+    expect((await say('remove background image')).message).toMatch(/no background/i);
+    expect(provider).not.toHaveBeenCalled();
+  });
+});
+
+describe('social link icons', () => {
+  const setup = async (email: string) => {
+    const provider = vi.fn(async () => reply({ headline: 'Showcases' }));
+    const h = await harness({ provider });
+    const a = await h.owner(email);
+    await h.generator.generate(a.actor, a.domainId, input);
+    provider.mockClear();
+    const say = (instruction: string) => h.generator.generate(a.actor, a.domainId, { ...input, instruction });
+    return { provider, say };
+  };
+  const platformsOf = (page: { draft: { sections: Array<{ kind?: string; body: string }> } }) =>
+    page.draft.sections
+      .filter((s) => s.kind === 'social_links')
+      .flatMap((s) => parseSocialLinks(s.body).map((i) => i.platform));
+
+  it('adds Facebook and WhatsApp when asked, in one block, without using the AI', async () => {
+    const { say, provider } = await setup('social-a@example.com');
+    const r = await say('add facebook and whatsapp icons in social links');
+    expect(platformsOf(r.page)).toEqual(expect.arrayContaining(['facebook', 'whatsapp']));
+    expect(r.page.draft.sections.filter((s) => s.kind === 'social_links')).toHaveLength(1);
+    expect(r.message).toMatch(/Facebook and WhatsApp/);
+    expect(r.message).toMatch(/placeholder/i);
+    expect(provider).not.toHaveBeenCalled();
+  });
+
+  it('keeps icons already there and never adds one twice', async () => {
+    const { say } = await setup('social-b@example.com');
+    await say('add instagram to social links');
+    const again = await say('add facebook, instagram and github icons to the social links');
+    const list = platformsOf(again.page);
+    expect(list.filter((p) => p === 'instagram')).toHaveLength(1);
+    expect(list).toEqual(expect.arrayContaining(['instagram', 'facebook', 'github']));
+    expect((await say('add facebook to social links')).message).toMatch(/already/);
+  });
+
+  it('removes an icon and understands Twitter as X', async () => {
+    const { say } = await setup('social-c@example.com');
+    await say('add facebook and twitter and youtube icons in social links');
+    expect(platformsOf((await say('remove facebook from social links')).page)).toEqual(['x', 'youtube']);
+  });
+
+  it('understands "follow us", "mail" and a misspelt WhatsApp from the builder screen', async () => {
+    const { say, provider } = await setup('social-e@example.com');
+    const r = await say('add facebook,mail,whatsp icons in follow us');
+    expect(platformsOf(r.page)).toEqual(expect.arrayContaining(['facebook', 'email', 'whatsapp']));
+    const body = r.page.draft.sections.find((s) => s.kind === 'social_links')!.body;
+    expect(body).toMatch(/email\|[^\s@]+@[^\s@]+/); // the email icon uses a real address, not a placeholder
+    expect(r.message).toMatch(/Facebook, Email and WhatsApp/);
+    expect(provider).not.toHaveBeenCalled();
+  });
+
+  it('hands a platform it does not know to the assistant instead of guessing', async () => {
+    const { say, provider } = await setup('social-d@example.com');
+    await say('add tiktok icon in social links');
+    expect(provider).toHaveBeenCalled();
   });
 });

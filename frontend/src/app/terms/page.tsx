@@ -49,7 +49,7 @@ export default function TermsPage() {
               Terms of Service
             </h1>
             <p className="mt-1 text-[13px] text-[#737373]">
-              Effective Date: December 1, 2026 · Last updated: December 18, 2026 · Operated by Zoiko Tech Inc. (d/b/a Zoiko Domains)
+              Effective Date: December 1, 2026 · Last updated: December 22, 2026 · Operated by Zoiko Tech Inc. (d/b/a Zoiko Domains)
             </p>
           </div>
 
@@ -187,6 +187,11 @@ export default function TermsPage() {
                   abuse@zoikodomains.com
                 </a>{' '}
                 with the web address of the page.
+              </p>
+              <p className="mt-2">
+                If you switch on the contact form for your website, messages from visitors are sent to the email address
+                of your Zoiko account. You are responsible for how you use them and for answering visitors lawfully, and
+                you must not use the form to send visitors unwanted marketing.
               </p>
             </section>
 

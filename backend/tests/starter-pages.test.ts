@@ -76,7 +76,7 @@ describe('draft and published copies', () => {
     expect(first.published).toBeNull();
     expect((await live(h, u.name)).statusCode).toBe(404); // saving a draft publishes nothing
 
-    const pub = await h.pages.publish(u.actor, u.domainId);
+    const pub = await h.pages.publish(u.actor, u.domainId, { acceptRules: true });
     expect(pub.page.status).toBe('PUBLISHED');
     expect(pub.page.hasUnpublishedChanges).toBe(false);
     expect(pub.connection.state).toBe('CONNECTED');
@@ -91,7 +91,7 @@ describe('draft and published copies', () => {
     expect((await live(h, u.name)).body).toContain('<h1>Welcome</h1>');
     expect((await live(h, `www.${u.name}`)).body).toContain('<h1>Welcome</h1>');
 
-    await h.pages.publish(u.actor, u.domainId);
+    await h.pages.publish(u.actor, u.domainId, { acceptRules: true });
     expect((await live(h, u.name)).body).toContain('<h1>Fresh Bakes Daily</h1>');
     expect((await h.pages.get(u.actor.tenantId, u.domainId))!.hasUnpublishedChanges).toBe(false);
   });
@@ -102,7 +102,7 @@ describe('draft and published copies', () => {
     await expect(h.pages.discardChanges(u.actor, u.domainId)).rejects.toMatchObject({ status: 409 }); // nothing live yet
 
     await h.pages.saveDraft(u.actor, u.domainId, content('Live version'));
-    await h.pages.publish(u.actor, u.domainId);
+    await h.pages.publish(u.actor, u.domainId, { acceptRules: true });
     await h.pages.saveDraft(u.actor, u.domainId, content('Half-finished edit'));
     const back = await h.pages.discardChanges(u.actor, u.domainId);
     expect(back.draft.headline).toBe('Live version');
@@ -115,7 +115,7 @@ describe('draft and published copies', () => {
     expect((await live(h, u.name)).statusCode).toBe(404);
     expect((await h.store.listDnsRecords(u.actor.tenantId, u.domainId)).filter((r) => r.type === 'A')).toEqual([]);
 
-    await h.pages.publish(u.actor, u.domainId);
+    await h.pages.publish(u.actor, u.domainId, { acceptRules: true });
     expect((await live(h, u.name)).body).toContain('Next version');
   });
 
@@ -155,7 +155,7 @@ describe('draft and published copies', () => {
     for (const call of [
       () => h.pages.get(b.actor.tenantId, a.domainId),
       () => h.pages.saveDraft(b.actor, a.domainId, content('Hijack')),
-      () => h.pages.publish(b.actor, a.domainId),
+      () => h.pages.publish(b.actor, a.domainId, { acceptRules: true }),
       () => h.pages.unpublish(b.actor, a.domainId),
       () => h.pages.remove(b.actor, a.domainId),
     ]) {
@@ -172,28 +172,28 @@ describe('draft and published copies', () => {
     await dns.createDnsRecord(u.actor, u.domainId, { type: 'A', name: '@', value: '198.51.100.7', ttl: 3600 });
     await h.pages.saveDraft(u.actor, u.domainId, content('New site'));
 
-    await expect(h.pages.publish(u.actor, u.domainId)).rejects.toMatchObject({ status: 409, code: 'DNS_CONFLICT' });
+    await expect(h.pages.publish(u.actor, u.domainId, { acceptRules: true })).rejects.toMatchObject({ status: 409, code: 'DNS_CONFLICT' });
     expect((await h.pages.get(u.actor.tenantId, u.domainId))!.status).toBe('DRAFT');
     expect((await live(h, u.name)).statusCode).toBe(404);
 
-    await h.pages.publish(u.actor, u.domainId, { replaceExisting: true });
+    await h.pages.publish(u.actor, u.domainId, { replaceExisting: true, acceptRules: true });
     expect((await live(h, u.name)).body).toContain('New site');
   });
 
   it('only an active domain with a saved page can be published', async () => {
     const h = await harness();
     const u = await owner(h, 'state@zoiko.test', 'state-check.com');
-    await expect(h.pages.publish(u.actor, u.domainId)).rejects.toMatchObject({ status: 409, code: 'NO_DRAFT' });
+    await expect(h.pages.publish(u.actor, u.domainId, { acceptRules: true })).rejects.toMatchObject({ status: 409, code: 'NO_DRAFT' });
     await h.pages.saveDraft(u.actor, u.domainId, content('Hello'));
     await h.store.updateDomainSettings(u.actor.tenantId, u.domainId, { lifecycleState: 'EXPIRED' });
-    await expect(h.pages.publish(u.actor, u.domainId)).rejects.toMatchObject({ status: 409, code: 'DOMAIN_NOT_ACTIVE' });
+    await expect(h.pages.publish(u.actor, u.domainId, { acceptRules: true })).rejects.toMatchObject({ status: 409, code: 'DOMAIN_NOT_ACTIVE' });
   });
 
   it('deleting the website takes it offline and removes the draft', async () => {
     const h = await harness();
     const u = await owner(h, 'del@zoiko.test', 'delete-me.com');
     await h.pages.saveDraft(u.actor, u.domainId, content('Bye'));
-    await h.pages.publish(u.actor, u.domainId);
+    await h.pages.publish(u.actor, u.domainId, { acceptRules: true });
     expect(await h.pages.remove(u.actor, u.domainId)).toBe(true);
     expect(await h.pages.get(u.actor.tenantId, u.domainId)).toBeNull();
     expect((await live(h, u.name)).statusCode).toBe(404);

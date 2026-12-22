@@ -14,6 +14,7 @@ import React, {
   useState,
 } from 'react';
 import Link from 'next/link';
+import { isBuilderHref, openBuilderWindow } from '@/lib/builder-window';
 import { searchAdminCustomers } from '@/lib/admin-api';
 import { adminCanOpenTab } from '@/lib/admin-permissions';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
@@ -79,7 +80,7 @@ export interface ToastMessage {
   message: string;
 }
 
-interface PortalContextValue {
+export interface PortalContextValue {
   user: AuthUser;
   notifications: NotificationDto[];
   unreadCount: number;
@@ -88,7 +89,7 @@ interface PortalContextValue {
   notify: (toast: Omit<ToastMessage, 'id'>) => void;
 }
 
-const PortalContext = createContext<PortalContextValue | null>(null);
+export const PortalContext = createContext<PortalContextValue | null>(null);
 
 export function usePortal(): PortalContextValue {
   const ctx = useContext(PortalContext);
@@ -229,6 +230,23 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
     } catch {
       // Keep UI responsive; pages surface session/API errors when needed.
     }
+  }, []);
+
+  // Any link to the Website Builder editor opens the builder's own window, never this one.
+  useEffect(() => {
+    function onClick(e: MouseEvent) {
+      if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      const a = (e.target as Element | null)?.closest?.('a');
+      if (!a || a.target === '_blank') return;
+      const href = a.getAttribute('href');
+      if (href && href.startsWith('/') && isBuilderHref(href)) {
+        e.preventDefault();
+        e.stopPropagation();
+        openBuilderWindow(href);
+      }
+    }
+    document.addEventListener('click', onClick, true);
+    return () => document.removeEventListener('click', onClick, true);
   }, []);
 
   const refreshUser = useCallback(async () => {
@@ -471,6 +489,7 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
       label: string;
       icon: React.ReactNode;
       matchPrefix?: boolean;
+      newWindow?: boolean;
       badge?: number;
       children?: Array<{ href: string; label: string }>;
     }>;
@@ -694,10 +713,11 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
           ],
         },
         {
-          href: '/builder',
+          href: '/website-builder',
           label: 'Website Builder',
           icon: <Sparkles className="h-[17px] w-[17px]" strokeWidth={1.75} />,
           matchPrefix: true,
+          newWindow: true,
         },
       ],
     },
@@ -846,6 +866,10 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
       window.dispatchEvent(
         new CustomEvent('zoiko-admin-tab', { detail: { tab: tabId, q: searchQ } }),
       );
+    }
+    if (isBuilderHref(href)) {
+      openBuilderWindow(href);
+      return;
     }
     router.push(href);
   }
@@ -1067,7 +1091,8 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
                         <Link
                           key={item.href}
                           href={item.href}
-                          aria-label={item.label}
+                          {...(item.newWindow ? { target: '_blank', rel: 'noopener noreferrer' } : {})}
+                          aria-label={item.newWindow ? `${item.label} (opens in a new window)` : item.label}
                           aria-current={active ? 'page' : undefined}
                           onClick={() => {
                             setMobileMenuOpen(false);

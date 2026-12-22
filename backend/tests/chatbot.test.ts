@@ -703,7 +703,8 @@ describe('Support Chatbot (/v1/support/chat)', () => {
     expect(aiBuilderRes.action).toMatchObject({ href: '/builder' });
 
     const widgetsRes = ask('what widgets are in website builder?');
-    expect(widgetsRes.reply).toContain('12 drag-and-drop widgets');
+    expect(widgetsRes.reply).toContain('drag-and-drop widgets');
+    expect(widgetsRes.reply).not.toMatch(/\bfree\b/i);
     expect(widgetsRes.action).toMatchObject({ href: '/builder' });
   });
 });

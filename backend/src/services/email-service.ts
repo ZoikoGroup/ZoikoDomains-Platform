@@ -46,6 +46,7 @@ export type EmailEventKey =
   | 'support.ticket_created'
   | 'support.ticket_updated'
   | 'incident.notice'
+  | 'site.contact_message'
   | 'dns.zone_changed'
   | 'product.updates';
 
@@ -78,6 +79,8 @@ const MANDATORY_EVENTS = new Set<EmailEventKey>([
   'support.ticket_created',
   'support.ticket_updated',
   'incident.notice',
+  // A visitor's message through the contact form the owner switched on. Not a marketing email.
+  'site.contact_message',
 ]);
 
 export type EmailLayoutKind = 'L1' | 'L2' | 'L3' | 'L4' | 'L5' | 'L6';
@@ -381,6 +384,8 @@ export class EmailService {
     text: string;
     attachments?: Array<{ filename: string; content: Buffer }>;
     throwOnFailure?: boolean;
+    /** Where a reply goes. Defaults to our support address. */
+    replyTo?: string;
   }): Promise<void> {
     const allowed = await this.shouldSend(input.userId ?? undefined, input.eventKey);
     if (!allowed) {
@@ -434,7 +439,7 @@ export class EmailService {
       const result = await this.transport.send({
         from: this.from,
         to: input.to,
-        replyTo: this.replyTo,
+        replyTo: input.replyTo ?? this.replyTo,
         subject: input.subject,
         html,
         text,
@@ -1482,6 +1487,45 @@ export class EmailService {
       subject: emailSubject,
       html,
       text,
+    });
+  }
+
+  /**
+   * A visitor's message from the contact form of a published website, sent to the website's owner.
+   * The visitor's address is only the reply-to (never the sender), and line breaks are already removed from it.
+   */
+  async sendWebsiteContactMessageEmail(input: {
+    userId: string;
+    to: string;
+    domainName: string;
+    visitorName: string;
+    visitorEmail: string;
+    message: string;
+    reportUrl?: string;
+  }): Promise<void> {
+    const notice =
+      `A visitor sent this through the contact form on ${input.domainName}. Zoiko Domains has not checked it. Reply to this email to answer them.` +
+      (input.reportUrl ? ` If it is spam or abuse, report it at ${input.reportUrl}` : '');
+    const html = this.renderZoikoEmailLayout({
+      layout: 'L6',
+      preheader: `New message from ${input.visitorName} on ${input.domainName}`,
+      heading: 'New message from your website',
+      bodyHtml: `<p style="margin:0;white-space:pre-wrap;">${esc(input.message)}</p>`,
+      details: [
+        { label: 'Website', value: input.domainName, mono: true },
+        { label: 'From', value: input.visitorName },
+        { label: 'Reply to', value: input.visitorEmail, mono: true },
+      ],
+      securityNotice: notice,
+    });
+    await this.dispatch({
+      userId: input.userId,
+      to: input.to,
+      eventKey: 'site.contact_message',
+      subject: `New message from your website ${input.domainName}`,
+      html,
+      text: `New message on ${input.domainName}\nFrom: ${input.visitorName} <${input.visitorEmail}>\n\n${input.message}\n\n${notice}`,
+      replyTo: input.visitorEmail,
     });
   }
 

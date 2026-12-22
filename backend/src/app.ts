@@ -2453,7 +2453,10 @@ export function buildApp(
     const pages = requireStarterPages();
     const domainId = uuidParamSchema.parse(req.params.id);
     const body = StarterPageContentSchema.parse(req.body ?? {});
-    const page = await pages.saveDraft(user, domainId, body);
+    // The editor sends the draft version it loaded; a save from an out-of-date screen is refused (409).
+    const ifMatch = req.headers['if-match'];
+    const expected = typeof ifMatch === 'string' && /^\d{1,9}$/.test(ifMatch.trim()) ? Number(ifMatch.trim()) : undefined;
+    const page = await pages.saveDraft(user, domainId, body, expected);
     const { previewHtml, publishedHtml } = await renderStarterPreview(req, user.tenantId, domainId, page);
     return { page, previewHtml, publishedHtml };
   });
@@ -2462,8 +2465,18 @@ export function buildApp(
     const user = await requireSession(req);
     const pages = requireStarterPages();
     const domainId = uuidParamSchema.parse(req.params.id);
-    const body = z.object({ replaceExisting: z.boolean().optional() }).parse(req.body ?? {});
+    const body = z.object({ replaceExisting: z.boolean().optional(), acceptRules: z.boolean().optional() }).parse(req.body ?? {});
     const result = await pages.publish(user, domainId, body);
+    const { previewHtml, publishedHtml } = await renderStarterPreview(req, user.tenantId, domainId, result.page);
+    return { ...result, previewHtml, publishedHtml };
+  });
+
+  app.post<{ Params: { id: string } }>('/v1/domains/:id/starter-page/restore-previous', async (req) => {
+    const user = await requireSession(req);
+    const pages = requireStarterPages();
+    const domainId = uuidParamSchema.parse(req.params.id);
+    const body = z.object({ replaceExisting: z.boolean().optional() }).parse(req.body ?? {});
+    const result = await pages.restorePrevious(user, domainId, body);
     const { previewHtml, publishedHtml } = await renderStarterPreview(req, user.tenantId, domainId, result.page);
     return { ...result, previewHtml, publishedHtml };
   });
