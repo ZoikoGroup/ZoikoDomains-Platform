@@ -2420,6 +2420,16 @@ export class MemoryStore implements Store {
     return false;
   }
 
+  async decrementCouponRedemption(code: string): Promise<void> {
+    const normalized = code.trim().toUpperCase();
+    for (const c of this.coupons.values()) {
+      if (c.code !== normalized) continue;
+      c.redemptionCount = Math.max(0, c.redemptionCount - 1);
+      c.updatedAt = new Date().toISOString();
+      return;
+    }
+  }
+
   async getSiteTicker(): Promise<SiteTickerDto> {
     return { ...this.siteTicker, messages: [...this.siteTicker.messages] };
   }

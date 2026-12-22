@@ -355,4 +355,91 @@ describe('Coupon Code System (Admin + Checkout)', () => {
 
     await app.close();
   });
+
+  it('enforces the redemption cap under concurrent checkouts (no over-redemption race)', async () => {
+    const store = new MemoryStore();
+    await store.ensureAccount({ accountId: 'fake-a', providerId: 'fake', sponsorId: 'fake-sponsor-a', mode: 'SYNTHETIC', environment: 'TEST' });
+    const registrar = new FakeRegistrarAdapter({ priceMinor: 500 });
+    await store.upsertPricingRule({ tld: '*', commissionBps: 10_000, minMarginMinor: 0, roundingMode: 'EXACT', active: true, updatedBy: 'test' });
+    const stripe = new MockStripeGateway();
+    const payments = new PaymentService(store, stripe);
+    const domains = new DomainService(store, registrar, payments, new PricingService(store));
+    const auth = new AuthService(store, { exposeDevPreviewOtp: true });
+    const app = buildApp(domains, auth, { store, registrar, paymentService: payments });
+
+    const admin = await createVerifiedUser(app, 'admin-race@zoikodomains.com', true);
+    await store.updateUser(admin.userId, { role: 'admin', twoFactorEnabled: true, twoFactorMethod: 'authenticator', totpSecret: 'JBSWY3DPEHPK3PXP' });
+    const customer = await createVerifiedUser(app, 'buyer-race@example.com', false);
+
+    // A single-use coupon: only ONE checkout may ever redeem it.
+    const createRes = await app.inject({
+      method: 'POST',
+      url: '/v1/admin/coupons',
+      headers: { cookie: admin.cookie },
+      payload: { code: 'once1', discountType: 'PERCENT', discountValue: 20, maxRedemptions: 1 },
+    });
+    expect(createRes.statusCode).toBe(201);
+
+    // Three separate quotes + intents, each priced with the same single-use coupon.
+    const N = 3;
+    const checkouts = await Promise.all(
+      Array.from({ length: N }, async (_, i) => {
+        const quote = (
+          (
+            await app.inject({
+              method: 'POST',
+              url: '/v1/quotes',
+              headers: { cookie: customer.cookie },
+              payload: { domainName: `race-${i}.com`, operation: 'REGISTER', years: 1 },
+            })
+          ).json() as { quote: { quoteId: string } }
+        ).quote;
+        const pi = (
+          await app.inject({
+            method: 'POST',
+            url: '/v1/payments/intent',
+            headers: { cookie: customer.cookie },
+            payload: { quoteIds: [quote.quoteId], couponCode: 'ONCE1' },
+          })
+        ).json() as { paymentIntentId: string };
+        return { quoteId: quote.quoteId, paymentIntentId: pi.paymentIntentId, key: `race-ord-${i}` };
+      }),
+    );
+
+    // Fire all three checkouts at once, all using the same single-use coupon.
+    const results = await Promise.all(
+      checkouts.map((c) =>
+        app.inject({
+          method: 'POST',
+          url: '/v1/orders',
+          headers: { cookie: customer.cookie, 'idempotency-key': c.key },
+          payload: {
+            quoteId: c.quoteId,
+            acceptedTerms: true,
+            autoRenew: false,
+            paymentIntentId: c.paymentIntentId,
+            couponCode: 'ONCE1',
+          },
+        }),
+      ),
+    );
+
+    const statuses = results.map((r) => r.statusCode);
+    const succeeded = statuses.filter((s) => s === 201).length;
+    // Losers are refused either at the read-time cap (422 COUPON_EXHAUSTED) or, if they slip past it
+    // into the race window, by the atomic claim (409 COUPON_UNAVAILABLE). Both prevent over-redemption.
+    const refused = results.filter(
+      (r) =>
+        (r.statusCode === 409 && r.json().title === 'COUPON_UNAVAILABLE') ||
+        (r.statusCode === 422 && r.json().title === 'COUPON_EXHAUSTED'),
+    ).length;
+
+    // Exactly one checkout may redeem the single-use coupon; the rest are refused, not silently discounted.
+    expect(succeeded).toBe(1);
+    expect(refused).toBe(N - 1);
+    // The stored redemption count never exceeds the cap, no matter the interleaving.
+    expect((await store.getCouponByCode('ONCE1'))!.redemptionCount).toBe(1);
+
+    await app.close();
+  });
 });

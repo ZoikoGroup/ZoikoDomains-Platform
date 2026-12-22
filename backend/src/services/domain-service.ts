@@ -1026,6 +1026,9 @@ export class DomainService {
     let appliedCouponCodes: string[] = requestedCodes;
     let appliedCouponCode: string | null = requestedCodes.length > 0 ? requestedCodes.join(',') : null;
     const isStandaloneCoupon = requestedCodes.length > 0 && input.precomputedDiscountMinor === undefined;
+    // Redemption slots are claimed atomically just before the order is created (below) and released
+    // if the order is abandoned before creation; this is tracked here.
+    let claimedCouponCodes: string[] = [];
     if (isStandaloneCoupon) {
       const coupons = await Promise.all(requestedCodes.map((c) => this.store.getCouponByCode(c)));
       // Margin guard: the discount can never take the order below its cost floor.
@@ -1066,8 +1069,25 @@ export class DomainService {
         : null;
     const orderTax = this.paymentService?.orderTaxFrom(taxRecord, quote.quoteId) ?? { taxMinor: 0, tax: null };
 
+    // Claim the coupon redemption slots atomically, just before the order is created. If a coupon is
+    // already at its cap (a concurrent order took the last slot), refuse this order — releasing any
+    // slot we did claim — rather than applying an over-cap discount.
+    if (isStandaloneCoupon && appliedCouponCodes.length > 0) {
+      const { claimed, rejected } = await this.claimCouponRedemptions(appliedCouponCodes);
+      claimedCouponCodes = claimed;
+      if (rejected.length > 0) {
+        await this.releaseCouponRedemptions(claimed);
+        throw new ProblemError(
+          409,
+          'COUPON_UNAVAILABLE',
+          `Coupon "${rejected.join('", "')}" has reached its redemption limit. Remove it and try again.`,
+        );
+      }
+    }
+
     const consumed = await this.store.consumeQuote(input.tenantId, quote.quoteId);
     if (!consumed) {
+      await this.releaseCouponRedemptions(claimedCouponCodes);
       throw new ProblemError(409, 'QUOTE_EXPIRED', 'Quote could not be claimed; request a new quote.');
     }
 
@@ -1076,38 +1096,42 @@ export class DomainService {
         ? quote.wholesaleUnitMinor * quote.years
         : null;
 
-    const { order } = await this.store.createOrder({
-      tenantId: input.tenantId,
-      userId: input.userId,
-      quoteId: quote.quoteId,
-      idempotencyKey: input.idempotencyKey,
-      domainName: quote.domainName,
-      years: quote.years,
-      totalMinor: finalOrderTotalMinor,
-      addonsTotalMinor: quote.addonsTotalMinor,
-      couponCode: appliedCouponCode,
-      discountMinor,
-      taxMinor: orderTax.taxMinor,
-      tax: orderTax.tax,
-      wholesaleTotalMinor,
-      commissionBps: quote.commissionBps ?? null,
-      currency: quote.currency,
-      autoRenew: input.autoRenew,
-      paymentState: 'AUTHORIZED',
-      fulfillmentState: 'PENDING',
-      stripePaymentIntentId: input.paymentIntentId ?? null,
-      stripePaymentMethodId: verifiedMethodId,
-      consentVersion: CONSENT_VERSION,
-      ...(holdReasons && holdReasons.length > 0 ? { fraudHold: true } : {}),
-    });
+    let order: OrderDto;
+    try {
+      ({ order } = await this.store.createOrder({
+        tenantId: input.tenantId,
+        userId: input.userId,
+        quoteId: quote.quoteId,
+        idempotencyKey: input.idempotencyKey,
+        domainName: quote.domainName,
+        years: quote.years,
+        totalMinor: finalOrderTotalMinor,
+        addonsTotalMinor: quote.addonsTotalMinor,
+        couponCode: appliedCouponCode,
+        discountMinor,
+        taxMinor: orderTax.taxMinor,
+        tax: orderTax.tax,
+        wholesaleTotalMinor,
+        commissionBps: quote.commissionBps ?? null,
+        currency: quote.currency,
+        autoRenew: input.autoRenew,
+        paymentState: 'AUTHORIZED',
+        fulfillmentState: 'PENDING',
+        stripePaymentIntentId: input.paymentIntentId ?? null,
+        stripePaymentMethodId: verifiedMethodId,
+        consentVersion: CONSENT_VERSION,
+        ...(holdReasons && holdReasons.length > 0 ? { fraudHold: true } : {}),
+      }));
+    } catch (err) {
+      // The order did not persist, so give the claimed redemption slots back.
+      await this.releaseCouponRedemptions(claimedCouponCodes);
+      throw err;
+    }
 
     const knownDomain =
       quote.operation === 'REGISTER'
         ? null
         : ((await this.store.listDomains(input.tenantId)).find((d) => d.nameALabel === quote.domainName) ?? null);
-    if (isStandaloneCoupon && appliedCouponCodes.length > 0) {
-      await this.redeemCoupons(input.tenantId, appliedCouponCodes);
-    }
     await this.addonService?.recordOrderAddons(order, quote.addons, knownDomain?.domainId ?? null);
 
     if (quote.operation === 'ADDON') {
@@ -1464,22 +1488,25 @@ export class DomainService {
   }
 
   /**
-   * Record coupon redemptions, honoring the atomic DB cap. `incrementCouponRedemption` only
-   * increments while `redemption_count < max_redemptions`, so the stored count can never exceed
-   * the limit. When it returns false the coupon was already at its cap as this order claimed the
-   * discount (a concurrency window): we log it so over-redemption is visible rather than silent.
+   * Atomically claim a redemption slot for each coupon BEFORE the discount is applied.
+   * `incrementCouponRedemption` increments only while `redemption_count < max_redemptions`, so under
+   * concurrency only up to `max_redemptions` claims can succeed — the rest come back in `rejected`.
+   * The caller must apply the discount only when `rejected` is empty, and must release the claimed
+   * slots (releaseCouponRedemptions) if the order is abandoned before it is created.
    */
-  private async redeemCoupons(tenantId: string, codes: string[]): Promise<void> {
-    const results = await Promise.all(
-      codes.map(async (code) => ({ code, counted: await this.store.incrementCouponRedemption(code) })),
-    );
-    for (const { code, counted } of results) {
-      if (!counted) {
-        console.warn(
-          `[coupons] redemption over cap: "${code}" was already at max_redemptions when tenant ${tenantId} claimed its discount`,
-        );
-      }
+  private async claimCouponRedemptions(codes: string[]): Promise<{ claimed: string[]; rejected: string[] }> {
+    const claimed: string[] = [];
+    const rejected: string[] = [];
+    for (const code of codes) {
+      if (await this.store.incrementCouponRedemption(code)) claimed.push(code);
+      else rejected.push(code);
     }
+    return { claimed, rejected };
+  }
+
+  /** Give back redemption slots claimed by claimCouponRedemptions when the order does not complete. */
+  private async releaseCouponRedemptions(codes: string[]): Promise<void> {
+    await Promise.all(codes.map((c) => this.store.decrementCouponRedemption(c).catch(() => undefined)));
   }
 
   async checkoutBatch(input: BatchCheckoutInput): Promise<{
@@ -1517,6 +1544,8 @@ export class DomainService {
     let appliedCouponCode: string | undefined;
     let perItemDiscounts = quotes.map(() => 0);
     let finalTotalMinor = originalTotalMinor;
+    // Redemption slots claimed up-front for the basket; released below if no order is created.
+    let claimedCouponCodes: string[] = [];
     const requestedCodes = normalizeCouponList(input.couponCode, input.couponCodes);
     if (requestedCodes.length > 0) {
       const coupons = await Promise.all(requestedCodes.map((c) => this.store.getCouponByCode(c)));
@@ -1530,6 +1559,20 @@ export class DomainService {
         undefined,
         headrooms.reduce((s, n) => s + n, 0),
       );
+      if (calc.codes.length > 0) {
+        // Claim each coupon's redemption slot atomically before granting the basket discount; refuse
+        // the checkout (releasing any claimed slot) if a coupon is already at its cap.
+        const { claimed, rejected } = await this.claimCouponRedemptions(calc.codes);
+        claimedCouponCodes = claimed;
+        if (rejected.length > 0) {
+          await this.releaseCouponRedemptions(claimed);
+          throw new ProblemError(
+            409,
+            'COUPON_UNAVAILABLE',
+            `Coupon "${rejected.join('", "')}" has reached its redemption limit. Remove it and try again.`,
+          );
+        }
+      }
       appliedCouponCodes = calc.codes;
       appliedCouponCode = calc.code;
       finalTotalMinor = calc.finalTotalMinor;
@@ -1595,6 +1638,7 @@ export class DomainService {
             if (this.paymentService?.isConfigured() && input.paymentIntentId) {
               await this.paymentService.cancelIntent(input.paymentIntentId);
             }
+            await this.releaseCouponRedemptions(claimedCouponCodes);
             throw err;
           }
         }
@@ -1604,9 +1648,7 @@ export class DomainService {
     if (holdReasons && orders.length > 0) {
       // The whole basket waits for one decision; the card is only authorized until then.
       await this.createFraudReviewFor(orders, holdReasons, input.paymentIntentId, currency, input.userId, input.clientIp);
-      if (appliedCouponCodes.length > 0) {
-        await this.redeemCoupons(input.tenantId, appliedCouponCodes);
-      }
+      // Redemption slots were already claimed up-front; orders exist, so they stay claimed.
       return { orders, operations };
     }
 
@@ -1621,13 +1663,12 @@ export class DomainService {
     }
 
     if (orders.length === 0) {
+      // Nothing was created, so give the claimed redemption slots back.
+      await this.releaseCouponRedemptions(claimedCouponCodes);
       throw new ProblemError(409, 'NOT_AVAILABLE', 'None of the selected domains could be registered');
     }
 
-    if (appliedCouponCodes.length > 0) {
-      await this.redeemCoupons(input.tenantId, appliedCouponCodes);
-    }
-
+    // Redemption slots were already claimed up-front; at least one order exists, so they stay claimed.
     return { orders, operations };
   }
 
