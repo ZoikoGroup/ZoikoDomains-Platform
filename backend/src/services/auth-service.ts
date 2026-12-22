@@ -366,7 +366,7 @@ export class AuthService {
     },
     meta?: { userAgent?: string; ipAddress?: string; location?: string },
   ): Promise<
-    | { requiresTwoFactor: true; challengeToken: string; devPreviewCode?: string }
+    | { requiresTwoFactor: true; challengeToken: string; method: 'totp' | 'email'; devPreviewCode?: string }
     | { requiresTwoFactor?: false; user: AuthUser; rawToken: string; maxAgeSec: number }
   > {
     const parsed = LoginRequestSchema.parse(input);
@@ -414,7 +414,12 @@ export class AuthService {
       if (this.opts.exposeDevPreviewOtp) devPreviewCode = otpCode;
     }
     // Admins always complete a second factor; the session is issued by verifyTwoFactorLogin.
-    return { requiresTwoFactor: true, challengeToken, ...(devPreviewCode ? { devPreviewCode } : {}) };
+    return {
+      requiresTwoFactor: true,
+      challengeToken,
+      method: hasTotp ? 'totp' : 'email',
+      ...(devPreviewCode ? { devPreviewCode } : {}),
+    };
   }
 
   async verifyTwoFactorLogin(

@@ -18,6 +18,7 @@ export default function AdminSignInPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [challengeToken, setChallengeToken] = useState<string | null>(null);
+  const [twoFactorMethod, setTwoFactorMethod] = useState<'totp' | 'email'>('totp');
   const [totpCode, setTotpCode] = useState('');
 
   useEffect(() => {
@@ -37,9 +38,14 @@ export default function AdminSignInPage() {
     e.preventDefault();
     setError(null);
     if (challengeToken) {
+      const isEmail = twoFactorMethod === 'email';
       const clean = totpCode.replace(/\D/g, '');
       if (clean.length !== 6) {
-        setError('Enter the 6-digit code from your authenticator app');
+        setError(
+          isEmail
+            ? 'Enter the 6-digit code we emailed you'
+            : 'Enter the 6-digit code from your authenticator app',
+        );
         return;
       }
       setLoading(true);
@@ -47,7 +53,19 @@ export default function AdminSignInPage() {
         await verifyAdminTwoFactor(challengeToken, clean);
         router.replace('/admin');
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'Invalid authenticator code');
+        const message =
+          err instanceof Error
+            ? err.message
+            : isEmail
+              ? 'Invalid email verification code'
+              : 'Invalid authenticator code';
+        // A consumed/expired challenge can never succeed again — send the user back
+        // to re-enter credentials for a fresh session instead of reusing a dead token.
+        if (/already used|expired|invalid or/i.test(message)) {
+          setChallengeToken(null);
+          setTotpCode('');
+        }
+        setError(message);
       } finally {
         setLoading(false);
       }
@@ -59,6 +77,7 @@ export default function AdminSignInPage() {
       const result = await adminSignIn(email.trim(), password, rememberMe);
       if ('requiresTwoFactor' in result && result.requiresTwoFactor) {
         setChallengeToken(result.challengeToken);
+        setTwoFactorMethod(result.method ?? 'totp');
         setTotpCode('');
         return;
       }
@@ -97,11 +116,21 @@ export default function AdminSignInPage() {
           {challengeToken ? (
             <>
               <div className="rounded-[8px] border border-[#e5e5e5] bg-[#fafafa] px-3.5 py-2.5 text-[12.5px] text-[#525252]">
-                Enter the 6-digit code from your authenticator app for{' '}
-                <span className="font-medium text-[#171717]">{email}</span>.
+                {twoFactorMethod === 'email' ? (
+                  <>
+                    We emailed a 6-digit verification code to{' '}
+                    <span className="font-medium text-[#171717]">{email}</span>. Enter it below
+                    (valid for 10 minutes).
+                  </>
+                ) : (
+                  <>
+                    Enter the 6-digit code from your authenticator app for{' '}
+                    <span className="font-medium text-[#171717]">{email}</span>.
+                  </>
+                )}
               </div>
               <Input
-                label="Authenticator Code"
+                label={twoFactorMethod === 'email' ? 'Email Verification Code' : 'Authenticator Code'}
                 type="text"
                 inputMode="numeric"
                 autoComplete="one-time-code"
