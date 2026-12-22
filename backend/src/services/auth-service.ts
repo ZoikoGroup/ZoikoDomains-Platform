@@ -47,7 +47,7 @@ const STEP_UP_SECRET = process.env.STEP_UP_SECRET || randomBytes(32).toString('h
 export class AuthService {
   constructor(
     private readonly store: Store,
-    private readonly opts: { exposeDevPreviewOtp: boolean },
+    private readonly opts: { exposeDevPreviewOtp: boolean; adminTwoFactorDisabled?: boolean },
     private readonly emailService?: EmailService,
   ) {}
 
@@ -382,6 +382,16 @@ export class AuthService {
     }
     if (!user.emailVerified) {
       throw new ProblemError(403, 'EMAIL_NOT_VERIFIED', 'Verify your email address before signing in');
+    }
+    // BREAK-GLASS: when ADMIN_2FA_DISABLED is set, admin login is password-only (no second
+    // factor). This is an explicit, env-gated operational escape hatch for recovering access
+    // when email delivery is unavailable. It weakens admin security (a leaked password alone
+    // grants access) and should be turned off again once a proper 2FA path is restored.
+    if (this.opts.adminTwoFactorDisabled) {
+      const deviceName = parseDeviceName(meta?.userAgent);
+      const location = await resolveLocationAsync(meta?.ipAddress, meta?.location);
+      const session = await this.issueSession(user.userId, Boolean(parsed.rememberMe), { ...meta, location });
+      return { user: toPublicUser(user), ...session };
     }
     // Admin accounts MUST always clear a second factor; a password alone is never enough.
     // Use the authenticator app if the admin has enrolled one, otherwise force a one-time
@@ -969,6 +979,40 @@ export class AuthService {
    * permission may call this; the route enforces that. The new account is verified and given the
    * requested admin role. It does NOT start a session — the new admin signs in themselves.
    */
+  /**
+   * Idempotent break-glass admin bootstrap from env (ADMIN_BOOTSTRAP_*). Creates the admin if
+   * missing, otherwise resets its password and ensures admin/super_admin + verified email. Safe
+   * to run on every startup. Unlike createAdminAccount, it does not reject an existing admin.
+   */
+  async ensureBootstrapAdmin(input: { email: string; password: string; name: string }): Promise<void> {
+    const email = input.email.trim().toLowerCase();
+    const passwordHash = hashPassword(input.password);
+    const parts = input.name.trim().split(/\s+/).filter(Boolean);
+    const firstName = parts[0] || 'Zoiko';
+    const lastName = parts.slice(1).join(' ') || 'Admin';
+    const existing = await this.store.findUserByEmail(email);
+    let user: StoredUser;
+    if (existing) {
+      user = await this.store.updateUser(existing.userId, { passwordHash, role: 'admin', emailVerified: true });
+    } else {
+      const customerId = await this.generateUniqueCustomerId();
+      user = await this.store.createUser({
+        tenantId: customerId,
+        customerId,
+        email,
+        passwordHash,
+        displayName: input.name.trim() || 'Zoiko Admin',
+        firstName,
+        lastName,
+        emailVerified: true,
+        onboardingCompleted: true,
+        twoFactorEnabled: false,
+        role: 'admin',
+      });
+    }
+    await this.store.setAdminRole(user.userId, 'super_admin');
+  }
+
   async createAdminAccount(input: {
     email: string;
     password: string;

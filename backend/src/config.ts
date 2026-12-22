@@ -40,6 +40,18 @@ const schema = z.object({
   /** Our tax registrations for invoices, e.g. "GB VAT: GB123456789; IN GSTIN: 27AAAAA0000A1Z5". */
   SELLER_TAX_IDS: z.string().optional(),
   RESEND_API_KEY: z.string().optional(),
+  // --- Break-glass admin bootstrap (operational recovery) ---
+  // When ADMIN_BOOTSTRAP_EMAIL + ADMIN_BOOTSTRAP_PASSWORD are set, that admin account is
+  // created/updated (role=admin, super_admin, email pre-verified) on startup from env.
+  ADMIN_BOOTSTRAP_EMAIL: z.string().email().optional(),
+  ADMIN_BOOTSTRAP_PASSWORD: z.string().min(12).optional(),
+  ADMIN_BOOTSTRAP_NAME: z.string().default('Zoiko Admin'),
+  // When true, admin sign-in is password-only (no 2FA). Env-gated recovery escape hatch; turn
+  // off once email/authenticator 2FA is usable again. See loginAdmin() for the security note.
+  ADMIN_2FA_DISABLED: z
+    .string()
+    .optional()
+    .transform((v) => v === 'true' || v === '1'),
   EMAIL_FROM: z.string().default('Zoiko Domains <no-reply@zoikodomains.com>'),
   EMAIL_REPLY_TO: z.string().email().default('support@zoikodomains.com'),
   /** Inbox that receives public abuse reports (ICANN RAA 3.18 abuse contact). */

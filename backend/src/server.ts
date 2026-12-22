@@ -111,9 +111,24 @@ async function main(): Promise<void> {
 
   const authService = new AuthService(
     store,
-    { exposeDevPreviewOtp: isLocalDevelopment },
+    { exposeDevPreviewOtp: isLocalDevelopment, adminTwoFactorDisabled: config.ADMIN_2FA_DISABLED },
     emailService,
   );
+  if (config.ADMIN_2FA_DISABLED) {
+    console.warn('[security] ADMIN_2FA_DISABLED is set: admin sign-in is password-only (no second factor).');
+  }
+  if (config.ADMIN_BOOTSTRAP_EMAIL && config.ADMIN_BOOTSTRAP_PASSWORD) {
+    try {
+      await authService.ensureBootstrapAdmin({
+        email: config.ADMIN_BOOTSTRAP_EMAIL,
+        password: config.ADMIN_BOOTSTRAP_PASSWORD,
+        name: config.ADMIN_BOOTSTRAP_NAME,
+      });
+      console.warn(`[security] Bootstrap admin ensured from env: ${config.ADMIN_BOOTSTRAP_EMAIL}`);
+    } catch (err) {
+      console.error('[security] Failed to ensure bootstrap admin:', err instanceof Error ? err.message : err);
+    }
+  }
   const pricingService = new PricingService(store);
   const domainDnsService = new DomainDnsService(store, registrar, emailService, {
     forwardingIpv4: config.FORWARDING_IPV4,
