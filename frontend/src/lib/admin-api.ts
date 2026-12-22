@@ -74,11 +74,11 @@ export async function adminSignIn(
   password: string,
   rememberMe = false,
 ): Promise<
-  | { requiresTwoFactor: true; challengeToken: string }
+  | { requiresTwoFactor: true; challengeToken: string; method?: 'totp' | 'email' }
   | { requiresTwoFactor?: false; user: AuthUser }
 > {
   return adminFetch<
-    | { requiresTwoFactor: true; challengeToken: string }
+    | { requiresTwoFactor: true; challengeToken: string; method?: 'totp' | 'email' }
     | { requiresTwoFactor?: false; user: AuthUser }
   >(
     '/admin/auth/login',
@@ -924,7 +924,7 @@ export interface RegistrarCall {
 }
 
 export type RegistrarBalanceView =
-  | { available: true; amount: number; currency: string }
+  | { available: true; amount: number; currency: string; reserved?: number }
   | { available: false; reason: string };
 
 export interface RegistrarOverview {

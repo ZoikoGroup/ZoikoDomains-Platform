@@ -1,5 +1,7 @@
 'use client';
 
+import { AdminLivePricesSection } from '@/features/admin/AdminLivePricesSection';
+
 import { Select } from '@/components/ui/ListSelect';
 import dynamic from 'next/dynamic';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -583,6 +585,7 @@ function AdminConsoleContent() {
 
       {tab === 'pricing' && (
         <div className="space-y-6">
+          <AdminLivePricesSection rules={rules} />
           <div className="rounded-[10px] border border-[#e5e5e5] bg-white p-5">
             <h2 className="text-[16px] font-semibold text-[#171717]">Dynamic Per-TLD Commission Rules</h2>
             <p className="mt-1 text-[13px] text-[#525252]">

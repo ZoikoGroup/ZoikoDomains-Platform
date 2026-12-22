@@ -1059,6 +1059,8 @@ export interface Store {
   createCoupon(input: CreateCouponInput & { createdByUserId?: string | null }): Promise<CouponDto>;
   updateCoupon(couponId: string, patch: UpdateCouponInput): Promise<CouponDto | null>;
   incrementCouponRedemption(code: string): Promise<boolean>;
+  /** Give back a redemption slot claimed by incrementCouponRedemption when the order did not complete. */
+  decrementCouponRedemption(code: string): Promise<void>;
 
   // Site ticker
   getSiteTicker(): Promise<SiteTickerDto>;

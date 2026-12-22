@@ -344,20 +344,29 @@ export class ForwardingService {
   }
 
   /**
-   * A site we host is not shown while its owner's account is suspended, or while the domain name
-   * or the owner's email matches the fraud blocklist. Redirects and parked pages are unaffected.
+   * A fraud-blocklist hit on the domain name or the owner's email takes the domain OFF THE WEB
+   * ENTIRELY — no site, redirect or parked page — because redirect rules are a common phishing vector
+   * and must not keep resolving for a domain/owner we have flagged for abuse.
    */
-  private async siteRestricted(domain: DomainRecord): Promise<boolean> {
+  private async blocklisted(domain: DomainRecord): Promise<boolean> {
     const owner = await this.store.findOwnerEmailByTenant(domain.tenantId);
-    if (owner) {
-      const user = await this.store.findUserById(owner.userId);
-      if (user?.suspendedAt) return true;
-    }
     const hit = matchBlocklist(await this.store.listBlocklist(), {
       email: owner?.email ?? null,
       domains: [domain.nameALabel, domain.nameULabel],
     });
     return Boolean(hit);
+  }
+
+  /**
+   * An owner-account suspension hides the hosted SITE (neutral page), but intentionally leaves
+   * redirects and parked pages working — a billing/account suspension should not break a customer's
+   * existing URL forwarding. (Fraud blocklisting, above, is the control that stops redirects.)
+   */
+  private async ownerSuspended(domain: DomainRecord): Promise<boolean> {
+    const owner = await this.store.findOwnerEmailByTenant(domain.tenantId);
+    if (!owner) return false;
+    const user = await this.store.findUserById(owner.userId);
+    return Boolean(user?.suspendedAt);
   }
 
   private async lookup(host: string): Promise<HostRule> {
@@ -370,12 +379,16 @@ export class ForwardingService {
       if (!domain || domain.lifecycleState !== 'ACTIVE') continue;
       // A domain on clientHold / serverHold is off the web entirely: no site, redirect or parked page.
       if (domain.holdType && WEB_BLOCKING_HOLDS.has(domain.holdType)) return { kind: 'unavailable' as const };
+      // A fraud-blocklisted domain/owner is also off the web entirely — this must run before redirects
+      // and parked pages, since a flagged domain's redirect rule is a phishing vector.
+      if (await this.blocklisted(domain)) return { kind: 'unavailable' as const };
       const redirect = (await this.store.listRedirects(domain.tenantId, domain.domainId)).find((r) => r.sourceHost === sub);
       if (redirect) return { kind: 'redirect-rule' as const, redirect };
       if (PARKED_HOSTS.includes(sub) && this.opts.publishedSite) {
         const site = await this.opts.publishedSite(domain);
         if (site) {
-          if ('blocked' in site || (await this.siteRestricted(domain))) return { kind: 'unavailable' as const };
+          // The hosted site is also hidden while the owner account is suspended (redirects above are not).
+          if ('blocked' in site || (await this.ownerSuspended(domain))) return { kind: 'unavailable' as const };
           return { kind: 'site' as const, html: site.html };
         }
       }

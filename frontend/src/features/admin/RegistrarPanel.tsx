@@ -160,9 +160,19 @@ export function RegistrarPanel({
         <div className="rounded-[10px] border border-[#e5e5e5] bg-white p-4">
           <h3 className="text-[14.5px] font-semibold text-[#171717]">Account balance</h3>
           {balance.available ? (
-            <p className={`mt-1 text-[22px] font-semibold ${lowLevel === 'critical' ? 'text-[#b91c1c]' : lowLevel === 'warn' ? 'text-[#92400e]' : 'text-[#171717]'}`}>
-              {balance.amount.toFixed(2)} {balance.currency}
-            </p>
+            <>
+              <p className={`mt-1 text-[22px] font-semibold ${lowLevel === 'critical' ? 'text-[#b91c1c]' : lowLevel === 'warn' ? 'text-[#92400e]' : 'text-[#171717]'}`}>
+                {balance.amount.toFixed(2)} {balance.currency}
+              </p>
+              {balance.reserved !== undefined && (
+                <p className="mt-0.5 text-[12.5px] text-[#737373]">
+                  Reserved {balance.reserved.toFixed(2)} {balance.currency} · Available{' '}
+                  <span className="font-medium text-[#171717]">
+                    {(balance.amount - balance.reserved).toFixed(2)} {balance.currency}
+                  </span>
+                </p>
+              )}
+            </>
           ) : (
             <p className="mt-1 text-[13px] text-[#737373]">Balance unavailable. {balance.reason}</p>
           )}

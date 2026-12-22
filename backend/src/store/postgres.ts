@@ -3341,6 +3341,15 @@ export class PostgresStore implements Store {
     return (r.rowCount ?? 0) > 0;
   }
 
+  async decrementCouponRedemption(code: string): Promise<void> {
+    await this.pool.query(
+      `UPDATE coupons
+       SET redemption_count = GREATEST(redemption_count - 1, 0), updated_at = now()
+       WHERE upper(code) = $1`,
+      [code.trim().toUpperCase()],
+    );
+  }
+
   async getSiteTicker(): Promise<SiteTickerDto> {
     const r = await this.pool.query(
       `SELECT enabled, message, messages, expires_at, updated_at FROM site_ticker WHERE id = 1`,
