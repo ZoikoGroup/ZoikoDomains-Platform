@@ -2,6 +2,7 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
+import { isBuilderHref, openBuilderWindow } from '@/lib/builder-window';
 import {
   AlertTriangle,
   ArrowRight,
@@ -528,6 +529,10 @@ export function SupportChatbot() {
     if (redirectTimerRef.current) {
       window.clearTimeout(redirectTimerRef.current);
       redirectTimerRef.current = null;
+    }
+    if (isBuilderHref(href)) {
+      openBuilderWindow(href);
+      return;
     }
     router.push(href);
   }

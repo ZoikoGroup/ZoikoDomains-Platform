@@ -163,7 +163,7 @@ describe('admin website list and suspend', () => {
     const h = await harness();
     const id = await h.register('fresh-bakes.com');
     await h.pages.saveDraft(h.actor, id, page('Fresh bread'));
-    await h.pages.publish(h.actor, id);
+    await h.pages.publish(h.actor, id, { acceptRules: true });
     expect((await live(h, 'fresh-bakes.com')).body).toContain('Fresh bread');
 
     // Needs a reason, and only abuse-desk admins may do it.
@@ -181,7 +181,7 @@ describe('admin website list and suspend', () => {
     const dto = await h.pages.get(h.actor.tenantId, id);
     expect(dto!.suspended).toBe(true);
     expect(JSON.stringify(dto)).not.toContain('Phishing'); // the reason is never shown to the owner
-    await expect(h.pages.publish(h.actor, id)).rejects.toMatchObject({ status: 403, code: 'SITE_SUSPENDED' });
+    await expect(h.pages.publish(h.actor, id, { acceptRules: true })).rejects.toMatchObject({ status: 403, code: 'SITE_SUSPENDED' });
     await expect(h.pages.remove(h.actor, id)).rejects.toMatchObject({ status: 403, code: 'SITE_SUSPENDED' });
     await h.pages.saveDraft(h.actor, id, page('Fixed wording')); // the owner can still edit the draft
     expect((await post(h, h.adminCookie, `/v1/admin/sites/${id}/suspend`, { reason: 'again please' })).statusCode).toBe(409);
@@ -210,7 +210,7 @@ describe('admin website list and suspend', () => {
     const bad1 = await h.register('bad-one.com');
     for (const id of [live1, bad1]) {
       await h.pages.saveDraft(h.actor, id, page('Hello'));
-      await h.pages.publish(h.actor, id);
+      await h.pages.publish(h.actor, id, { acceptRules: true });
     }
     await h.pages.saveDraft(h.actor, draft1, page('Not yet'));
     await post(h, h.adminCookie, `/v1/admin/sites/${bad1}/suspend`, { reason: 'Brand abuse report' });

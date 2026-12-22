@@ -2,6 +2,7 @@ import {
   StarterPageContentSchema,
   STARTER_PAGE_EXPIRED_KEEP_DAYS,
   STARTER_PAGE_LAUNCH_CATEGORIES,
+  STARTER_RULES_VERSION,
   type AuthUser,
   type SiteConnectionDto,
   type StarterPageContent,
@@ -48,6 +49,10 @@ export function toStarterPageDto(page: StarterPageRecord): StarterPageDto {
     publishedAt: page.publishedAt,
     draftUpdatedAt: page.draftUpdatedAt,
     suspended: Boolean(page.suspendedAt),
+    draftVersion: page.draftVersion,
+    hasPreviousVersion: page.previousPublished !== null,
+    previousPublishedAt: page.previousPublishedAt,
+    rulesAccepted: page.rulesVersion === STARTER_RULES_VERSION,
   };
 }
 
@@ -78,7 +83,11 @@ export class StarterPageService {
   }
 
   /** Save an edit to the draft. Visitors keep seeing the published copy. */
-  async saveDraft(actor: AuthUser, domainId: string, input: unknown): Promise<StarterPageDto> {
+  /**
+   * Save the draft. Pass `expectedVersion` (the `draftVersion` the editor loaded) to refuse a save made
+   * from an out-of-date screen: 409 DRAFT_CHANGED, and nothing is overwritten.
+   */
+  async saveDraft(actor: AuthUser, domainId: string, input: unknown, expectedVersion?: number): Promise<StarterPageDto> {
     const domain = await this.requireDomain(actor.tenantId, domainId);
     const parsed = StarterPageContentSchema.safeParse(input);
     if (!parsed.success) {
@@ -91,7 +100,14 @@ export class StarterPageService {
     }
     const verdict = checkStarterContent(parsed.data, domain.nameULabel);
     if (!verdict.ok) throw refused(verdict.violation!);
-    const saved = await this.store.saveStarterDraft(actor.tenantId, domainId, parsed.data);
+    const saved = await this.store.saveStarterDraft(actor.tenantId, domainId, parsed.data, expectedVersion);
+    if (saved === 'CONFLICT') {
+      throw new ProblemError(
+        409,
+        'DRAFT_CHANGED',
+        'This website was changed in another tab or on another device. Reload to see the latest version, then make your change again.',
+      );
+    }
     if (!saved) throw notFound();
     return toStarterPageDto(saved);
   }
@@ -112,7 +128,7 @@ export class StarterPageService {
   async publish(
     actor: AuthUser,
     domainId: string,
-    opts: { replaceExisting?: boolean } = {},
+    opts: { replaceExisting?: boolean; acceptRules?: boolean } = {},
   ): Promise<{ page: StarterPageDto; connection: SiteConnectionDto }> {
     const domain = await this.requireDomain(actor.tenantId, domainId);
     if (domain.lifecycleState !== 'ACTIVE') {
@@ -127,12 +143,55 @@ export class StarterPageService {
     // Checked again here: the rules may have changed since the draft was saved.
     const verdict = checkStarterContent(current.draft, domain.nameULabel);
     if (!verdict.ok) throw refused(verdict.violation!);
+    // The customer must have agreed to the website rules (once per version of the rules). Checked here,
+    // not only in the screen, so a direct request cannot skip it.
+    const alreadyAccepted = current.rulesVersion === STARTER_RULES_VERSION;
+    if (!alreadyAccepted && !opts.acceptRules) {
+      throw new ProblemError(422, 'RULES_NOT_ACCEPTED', 'Please accept the website rules before publishing.');
+    }
     // DNS first: a conflict (409) stops here with nothing changed and nothing live.
     const connection = await this.forwarding.connectSite(actor, domainId, Boolean(opts.replaceExisting));
-    const saved = await this.store.publishStarterPage(actor.tenantId, domainId);
+    // The version being replaced is kept, unless the new one is identical to it.
+    const keepPrevious = Boolean(current.published) && stableJson(current.draft) !== stableJson(current.published);
+    const saved = await this.store.publishStarterPage(actor.tenantId, domainId, {
+      keepPrevious,
+      rulesVersion: alreadyAccepted ? undefined : STARTER_RULES_VERSION,
+    });
     if (!saved) throw notFound();
     this.forwarding.invalidateHost(domain.nameALabel);
+    if (!alreadyAccepted) await this.log(actor, domainId, 'STARTER_RULES_ACCEPTED', `Website rules accepted for ${domain.nameULabel}`);
     await this.log(actor, domainId, 'STARTER_PAGE_PUBLISHED', `Website published on ${domain.nameULabel}`);
+    return { page: toStarterPageDto(saved), connection };
+  }
+
+  /**
+   * Go back to the version that was live before the current one (or the one taken offline). The two
+   * swap places, so pressing it again undoes it. The draft is not touched.
+   */
+  async restorePrevious(
+    actor: AuthUser,
+    domainId: string,
+    opts: { replaceExisting?: boolean } = {},
+  ): Promise<{ page: StarterPageDto; connection: SiteConnectionDto }> {
+    const domain = await this.requireDomain(actor.tenantId, domainId);
+    if (domain.lifecycleState !== 'ACTIVE') {
+      throw new ProblemError(409, 'DOMAIN_NOT_ACTIVE', 'Only an active domain can have a published website');
+    }
+    const current = await this.store.getStarterPage(actor.tenantId, domainId);
+    if (!current) throw new ProblemError(409, 'NO_DRAFT', 'There is no website on this domain');
+    if (current.suspendedAt) throw suspended();
+    if (domain.holdType === 'CLIENT_HOLD' || domain.holdType === 'SERVER_HOLD') {
+      throw new ProblemError(409, 'DOMAIN_ON_HOLD', 'This domain is on hold, so a website cannot be published. Please contact support.');
+    }
+    if (!current.previousPublished) throw new ProblemError(409, 'NO_PREVIOUS_VERSION', 'There is no earlier version to go back to');
+    // The rules may have changed since that version was live.
+    const verdict = checkStarterContent(current.previousPublished, domain.nameULabel);
+    if (!verdict.ok) throw refused(verdict.violation!);
+    const connection = await this.forwarding.connectSite(actor, domainId, Boolean(opts.replaceExisting));
+    const saved = await this.store.restorePreviousStarterPage(actor.tenantId, domainId);
+    if (!saved) throw new ProblemError(409, 'NO_PREVIOUS_VERSION', 'There is no earlier version to go back to');
+    this.forwarding.invalidateHost(domain.nameALabel);
+    await this.log(actor, domainId, 'STARTER_PAGE_RESTORED_PREVIOUS', `Earlier version of the website restored on ${domain.nameULabel}`);
     return { page: toStarterPageDto(saved), connection };
   }
 
@@ -158,6 +217,20 @@ export class StarterPageService {
     await this.forwarding.disconnectSite(actor, domainId);
     await this.log(actor, domainId, 'STARTER_PAGE_DELETED', `Website deleted for ${domain.nameULabel}`);
     return true;
+  }
+
+  /**
+   * Account closure: deletes every website draft and published page the customer has, and their AI
+   * usage counts, and takes the sites offline at once. Prompts are never stored, so there is no other
+   * AI history. Meant to be called by the account-closing flow.
+   */
+  async eraseForTenant(tenantId: string): Promise<{ pagesRemoved: number; usageRowsRemoved: number }> {
+    const { domainIds, usageRowsRemoved } = await this.store.eraseStarterDataForTenant(tenantId);
+    for (const domainId of domainIds) {
+      const domain = await this.store.getDomain(tenantId, domainId);
+      if (domain) this.forwarding.invalidateHost(domain.nameALabel);
+    }
+    return { pagesRemoved: domainIds.length, usageRowsRemoved };
   }
 
   /**

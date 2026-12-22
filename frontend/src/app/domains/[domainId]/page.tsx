@@ -400,7 +400,7 @@ function DomainDetailContent() {
                 Build and publish a free single-page starter homepage for {domain.nameULabel}.
               </p>
             </div>
-            <Link href={`/domains/${domain.domainId}/builder`}>
+            <Link href={`/website-builder?domainId=${encodeURIComponent(domain.domainId)}`} target="_blank" rel="noopener noreferrer">
               <Button type="button">Open Website Builder</Button>
             </Link>
           </div>

@@ -697,5 +697,14 @@ describe('Support Chatbot (/v1/support/chat)', () => {
     expect(ask('otp').action).toMatchObject({ href: '/account?tab=security' });
     expect(ask('dark mode').reply).toMatch(/Moon\/Sun/i);
     expect(ask('what is my email').reply).toContain('sathvika@zoikogroup.com');
+
+    const aiBuilderRes = ask('ai chat builder means');
+    expect(aiBuilderRes.reply).toContain('Guided Builder');
+    expect(aiBuilderRes.action).toMatchObject({ href: '/builder' });
+
+    const widgetsRes = ask('what widgets are in website builder?');
+    expect(widgetsRes.reply).toContain('drag-and-drop widgets');
+    expect(widgetsRes.reply).not.toMatch(/\bfree\b/i);
+    expect(widgetsRes.action).toMatchObject({ href: '/builder' });
   });
 });

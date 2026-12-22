@@ -258,10 +258,16 @@ export class MemoryStore implements Store {
     return page ? structuredClone(page) : null;
   }
 
-  async saveStarterDraft(tenantId: string, domainId: string, content: StarterPageContent): Promise<StarterPageRecord | null> {
+  async saveStarterDraft(
+    tenantId: string,
+    domainId: string,
+    content: StarterPageContent,
+    expectedVersion?: number,
+  ): Promise<StarterPageRecord | null | 'CONFLICT'> {
     if (!(await this.getDomain(tenantId, domainId))) return null;
     const now = new Date().toISOString();
     const existing = this.starterPages.get(domainId);
+    if (existing && expectedVersion !== undefined && existing.draftVersion !== expectedVersion) return 'CONFLICT';
     const next: StarterPageRecord = {
       domainId,
       tenantId,
@@ -271,6 +277,11 @@ export class MemoryStore implements Store {
       suspendedAt: existing?.suspendedAt ?? null,
       suspendedBy: existing?.suspendedBy ?? null,
       suspendedReason: existing?.suspendedReason ?? null,
+      previousPublished: existing?.previousPublished ?? null,
+      previousPublishedAt: existing?.previousPublishedAt ?? null,
+      rulesAcceptedAt: existing?.rulesAcceptedAt ?? null,
+      rulesVersion: existing?.rulesVersion ?? null,
+      draftVersion: (existing?.draftVersion ?? 0) + 1,
       draftUpdatedAt: now,
       updatedAt: now,
     };
@@ -278,11 +289,25 @@ export class MemoryStore implements Store {
     return structuredClone(next);
   }
 
-  async publishStarterPage(tenantId: string, domainId: string): Promise<StarterPageRecord | null> {
+  async publishStarterPage(
+    tenantId: string,
+    domainId: string,
+    opts: { rulesVersion?: string; keepPrevious?: boolean } = {},
+  ): Promise<StarterPageRecord | null> {
     const page = await this.getStarterPage(tenantId, domainId);
     if (!page) return null;
     const now = new Date().toISOString();
-    const next = { ...page, published: structuredClone(page.draft), publishedAt: now, updatedAt: now };
+    const archive = Boolean(opts.keepPrevious && page.published);
+    const next: StarterPageRecord = {
+      ...page,
+      previousPublished: archive ? page.published : page.previousPublished,
+      previousPublishedAt: archive ? page.publishedAt : page.previousPublishedAt,
+      published: structuredClone(page.draft),
+      publishedAt: now,
+      rulesAcceptedAt: opts.rulesVersion ? now : page.rulesAcceptedAt,
+      rulesVersion: opts.rulesVersion ?? page.rulesVersion,
+      updatedAt: now,
+    };
     this.starterPages.set(domainId, next);
     return structuredClone(next);
   }
@@ -290,7 +315,29 @@ export class MemoryStore implements Store {
   async unpublishStarterPage(tenantId: string, domainId: string): Promise<StarterPageRecord | null> {
     const page = await this.getStarterPage(tenantId, domainId);
     if (!page) return null;
-    const next = { ...page, published: null, publishedAt: null, updatedAt: new Date().toISOString() };
+    const next: StarterPageRecord = {
+      ...page,
+      previousPublished: page.published ?? page.previousPublished,
+      previousPublishedAt: page.published ? page.publishedAt : page.previousPublishedAt,
+      published: null,
+      publishedAt: null,
+      updatedAt: new Date().toISOString(),
+    };
+    this.starterPages.set(domainId, next);
+    return structuredClone(next);
+  }
+
+  async restorePreviousStarterPage(tenantId: string, domainId: string): Promise<StarterPageRecord | null> {
+    const page = await this.getStarterPage(tenantId, domainId);
+    if (!page?.previousPublished) return null;
+    const next: StarterPageRecord = {
+      ...page,
+      published: page.previousPublished,
+      publishedAt: page.previousPublishedAt,
+      previousPublished: page.published,
+      previousPublishedAt: page.publishedAt,
+      updatedAt: new Date().toISOString(),
+    };
     this.starterPages.set(domainId, next);
     return structuredClone(next);
   }
@@ -299,7 +346,7 @@ export class MemoryStore implements Store {
     const page = await this.getStarterPage(tenantId, domainId);
     if (!page?.published) return null;
     const now = new Date().toISOString();
-    const next = { ...page, draft: structuredClone(page.published), draftUpdatedAt: now, updatedAt: now };
+    const next = { ...page, draft: structuredClone(page.published), draftVersion: page.draftVersion + 1, draftUpdatedAt: now, updatedAt: now };
     this.starterPages.set(domainId, next);
     return structuredClone(next);
   }
@@ -381,6 +428,18 @@ export class MemoryStore implements Store {
       });
     }
     return rows.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, q.limit);
+  }
+
+  async eraseStarterDataForTenant(tenantId: string): Promise<{ domainIds: string[]; usageRowsRemoved: number }> {
+    const domainIds: string[] = [];
+    for (const [domainId, page] of [...this.starterPages]) {
+      if (page.tenantId === tenantId) { this.starterPages.delete(domainId); domainIds.push(domainId); }
+    }
+    let usageRowsRemoved = 0;
+    for (const key of [...this.websiteAiUsage.keys()]) {
+      if (key.startsWith(`${tenantId}|`)) { this.websiteAiUsage.delete(key); usageRowsRemoved++; }
+    }
+    return { domainIds, usageRowsRemoved };
   }
 
   async deleteStarterPage(tenantId: string, domainId: string): Promise<boolean> {

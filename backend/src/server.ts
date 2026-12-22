@@ -1,6 +1,7 @@
 import { buildForwardingApp } from './forwarding-app.js';
 import { ForwardingService } from './services/forwarding-service.js';
 import { renderStarterPageHtml } from './services/starter-page-renderer.js';
+import { SiteContactService } from './services/site-contact-form.js';
 import { StarterPageGenerator } from './services/starter-page-generator.js';
 import { makePublishedSiteProvider, StarterPageService } from './services/starter-page-service.js';
 import { createWebsiteAiProvider } from './services/website-ai-provider.js';
@@ -320,7 +321,13 @@ async function main(): Promise<void> {
   await app.listen({ port: config.PORT, host: config.HOST });
 
   // Public server for forwarded / parked domains (own port; Caddy in front for HTTPS).
-  const forwardingApp = config.FORWARDING_PORT ? buildForwardingApp(forwardingService, { logger: true }) : null;
+  // Contact forms on published websites: messages are emailed to the account owner.
+  const siteContact = new SiteContactService(store, forwardingService, emailService, {
+    secret: config.STEP_UP_SECRET,
+    reportUrl: `${config.APP_PUBLIC_URL.replace(/\/$/, '')}/abuse`,
+    log: (msg) => console.warn('[contact-form]', msg),
+  });
+  const forwardingApp = config.FORWARDING_PORT ? buildForwardingApp(forwardingService, { logger: true, contact: siteContact }) : null;
   if (forwardingApp) {
     // Only Caddy on this machine should reach it; the internet talks to Caddy.
     await forwardingApp.listen({ port: config.FORWARDING_PORT!, host: config.FORWARDING_HOST });

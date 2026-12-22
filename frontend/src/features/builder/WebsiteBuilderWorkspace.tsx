@@ -6,11 +6,13 @@ import {
   AlignCenter,
   AlignLeft,
   AlignRight,
+  ArrowRight,
   ArrowUp,
   Bold,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Copy,
   Crop,
   ExternalLink,
   FileText,
@@ -21,13 +23,16 @@ import {
   Maximize2,
   Monitor,
   Palette,
+  Paperclip,
   Plus,
+  Redo2,
   RotateCcw,
   Send,
   Smartphone,
   Sparkles,
   Trash2,
   Underline,
+  Undo2,
   X,
 } from 'lucide-react';
 import type {
@@ -40,23 +45,29 @@ import type {
   StarterPageDto,
   StarterWidgetKind,
 } from '@zoiko/shared';
+import { STARTER_MAX_NESTING, STARTER_RULES_SUMMARY } from '@zoiko/shared';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { Select } from '@/components/ui/ListSelect';
 import { Loader } from '@/components/ui/Loader';
 import { PageBackButton } from '@/components/ui/PageBackButton';
 import { usePortal } from '@/features/portal/PortalShell';
+import { CategoryIcon } from '@/features/builder/CategoryIcon';
 import {
   deleteStarterPage,
   discardStarterPageChanges,
+  isDraftChangedError,
   generateStarterPage,
   getStarterPage,
   listManagedDomains,
   publishStarterPage,
+  restorePreviousStarterPage,
   saveStarterPageDraft,
   unpublishStarterPage,
   type ManagedDomainDto,
 } from '@/lib/domain-api';
+import { ContactFormToggle } from './ContactFormToggle';
+import { BlockEffectsControls, PageEffectsControls } from './EffectsControls';
 import { StarterPagePreview, type BuilderEditTarget } from './StarterPagePreview';
 
 const COLOR_PRESETS = [
@@ -77,20 +88,308 @@ const SECTION_ICONS = [
   'activity', 'anchor', 'aperture', 'archive', 'battery', 'box', 'car', 'clipboard', 'cpu', 'creditCard', 'crown', 'database', 'dollar', 'download', 'droplet', 'eye', 'feather', 'film', 'flag', 'folder', 'gem', 'headphones', 'hourglass', 'inbox', 'link', 'mapPin', 'medal', 'monitor', 'navigation', 'package', 'paperclip', 'percent', 'pieChart', 'plane', 'printer', 'radio', 'rss', 'scissors', 'send', 'server', 'shoppingBag',
 ];
 
+type PageSectionNode = StarterPageContent['sections'][number];
+
+function getSectionAtPath(sections: PageSectionNode[], path: number[]): PageSectionNode | undefined {
+  let cur: PageSectionNode | undefined = sections[path[0] ?? -1];
+  for (let i = 1; i < path.length && cur; i++) {
+    cur = cur.children?.[path[i]!];
+  }
+  return cur;
+}
+
+function updateSectionAtPath(
+  sections: PageSectionNode[],
+  path: number[],
+  updater: (s: PageSectionNode) => PageSectionNode,
+): PageSectionNode[] {
+  if (path.length === 0) return sections;
+  const [head, ...rest] = path;
+  return sections.map((s, i) => {
+    if (i !== head) return s;
+    if (rest.length === 0) return updater(s);
+    return { ...s, children: updateSectionAtPath(s.children ?? [], rest, updater) };
+  });
+}
+
+function deleteSectionAtPath(sections: PageSectionNode[], path: number[]): PageSectionNode[] {
+  if (path.length === 0) return sections;
+  const [head, ...rest] = path;
+  if (rest.length === 0) return sections.filter((_, i) => i !== head);
+  return sections.map((s, i) =>
+    i === head ? { ...s, children: deleteSectionAtPath(s.children ?? [], rest) } : s,
+  );
+}
+
+const NEST_MESSAGE = `Boxes can only be placed ${STARTER_MAX_NESTING} levels deep. Move this one out of the others first.`;
+
+/** How many levels of boxes sit below this block (0 for a block with no children). */
+function sectionHeight(s: PageSectionNode): number {
+  return (s.children ?? []).reduce((max, c) => Math.max(max, 1 + sectionHeight(c)), 0);
+}
+
+/** Whether a block (and everything inside it) can be put inside the box at `parentPath` without going too deep. */
+function fitsNesting(parentPath: number[], moved?: PageSectionNode): boolean {
+  return parentPath.length + (moved ? sectionHeight(moved) : 0) <= STARTER_MAX_NESTING;
+}
+
+function appendChildAtPath(
+  sections: PageSectionNode[],
+  parentPath: number[],
+  child: PageSectionNode,
+): PageSectionNode[] {
+  return updateSectionAtPath(sections, parentPath, (s) => ({
+    ...s,
+    children: [...(s.children ?? []), child],
+  }));
+}
+
+function remapTopLevelCardStyles(
+  styles: StarterPageContent['styles'] | undefined,
+  from: number,
+  to: number,
+  len: number,
+): StarterPageContent['styles'] | undefined {
+  if (!styles) return styles;
+  const order = Array.from({ length: len }, (_, i) => i);
+  const [moved] = order.splice(from, 1);
+  if (moved === undefined) return styles;
+  order.splice(to, 0, moved);
+  const newIndexByOld = new Map<number, number>();
+  order.forEach((oldIdx, newIdx) => newIndexByOld.set(oldIdx, newIdx));
+
+  const next: Record<string, StarterBlockStyle> = {};
+  for (const [k, v] of Object.entries(styles)) {
+    const m = k.match(/^(mobile:)?card-(\d+)(.*)$/);
+    if (m) {
+      const prefix = m[1] ?? '';
+      const oldIdx = Number(m[2]);
+      const mapped = newIndexByOld.get(oldIdx);
+      if (mapped !== undefined) {
+        next[`${prefix}card-${mapped}${m[3] ?? ''}`] = v;
+        continue;
+      }
+    }
+    next[k] = v;
+  }
+  return next;
+}
+
+function cloneSectionDeep(s: PageSectionNode): PageSectionNode {
+  return {
+    ...s,
+    ...(s.children ? { children: s.children.map(cloneSectionDeep) } : {}),
+  };
+}
+
+function duplicateSectionWithStyles(
+  sections: PageSectionNode[],
+  styles: StarterPageContent['styles'] | undefined,
+  path: number[],
+): { sections: PageSectionNode[]; styles: StarterPageContent['styles'] | undefined; newPath: number[] } | null {
+  if (path.length === 0) return null;
+  const parentPath = path.slice(0, -1);
+  const targetIdx = path[path.length - 1]!;
+  const siblings = parentPath.length === 0 ? sections : getSectionAtPath(sections, parentPath)?.children ?? [];
+  const orig = siblings[targetIdx];
+  if (!orig || siblings.length >= 12) return null;
+  const cloned = cloneSectionDeep(orig);
+  const nextSiblings = [...siblings];
+  nextSiblings.splice(targetIdx + 1, 0, cloned);
+
+  const nextSections =
+    parentPath.length === 0
+      ? nextSiblings
+      : updateSectionAtPath(sections, parentPath, (p) => ({ ...p, children: nextSiblings }));
+
+  const prefix = parentPath.length === 0 ? 'card-' : `card-${parentPath.join('-')}-`;
+  let nextStyles = styles;
+  if (styles) {
+    const out: Record<string, StarterBlockStyle> = {};
+    for (const [k, v] of Object.entries(styles)) {
+      if (k.startsWith(prefix)) {
+        const rest = k.slice(prefix.length);
+        const m = rest.match(/^(\d+)(.*)$/);
+        if (m) {
+          const i = Number(m[1]);
+          const suffix = m[2] ?? '';
+          if (i === targetIdx) {
+            out[k] = v;
+            out[`${prefix}${targetIdx + 1}${suffix}`] = { ...v };
+            continue;
+          }
+          if (i > targetIdx) {
+            out[`${prefix}${i + 1}${suffix}`] = v;
+            continue;
+          }
+        }
+      }
+      out[k] = v;
+    }
+    nextStyles = out;
+  }
+
+  return { sections: nextSections, styles: nextStyles, newPath: [...parentPath, targetIdx + 1] };
+}
+
+type PageSingletonKind = 'siteTitle' | 'headline' | 'tagline' | 'cta' | 'media' | 'description' | 'contact';
+
+function elementToExactBlock(
+  draft: StarterPageContent,
+  elKind: PageSingletonKind,
+): { block: PageSectionNode; style?: StarterBlockStyle; defaultIdx: number; placement: 'before_hero' | 'grid' | 'after_contact' } | null {
+  const baseStyle = draft.styles?.[elKind];
+  if (elKind === 'siteTitle') {
+    return {
+      block: { kind: 'heading', title: draft.siteTitle.slice(0, 60) || 'Site Title', body: '', icon: 'layers', placement: 'before_hero' },
+      style: { fontSizePx: 18, bold: true, ...(baseStyle ?? {}) },
+      defaultIdx: 0,
+      placement: 'before_hero',
+    };
+  }
+  if (elKind === 'headline') {
+    return {
+      block: { kind: 'heading', title: draft.headline.slice(0, 60) || 'Headline', body: '', icon: 'layers', placement: 'grid' },
+      style: { fontSizePx: 44, bold: true, ...(baseStyle ?? {}) },
+      defaultIdx: 0,
+      placement: 'grid',
+    };
+  }
+  if (elKind === 'tagline') {
+    return {
+      block: {
+        kind: 'heading',
+        title: draft.tagline.slice(0, 60) || 'Tagline',
+        body: draft.tagline.length > 60 ? draft.tagline.slice(0, 400) : '',
+        icon: 'book',
+        placement: 'grid',
+      },
+      style: { fontSizePx: 20, bold: false, color: '#525252', ...(baseStyle ?? {}) },
+      defaultIdx: 0,
+      placement: 'grid',
+    };
+  }
+  if (elKind === 'cta') {
+    return {
+      block: {
+        kind: 'button',
+        title: draft.ctaLabel.slice(0, 60) || 'Get in touch',
+        body: '',
+        icon: 'send',
+        linkUrl: draft.ctaUrl ?? '#contact',
+        placement: 'grid',
+      },
+      style: {
+        ...(baseStyle ?? {}),
+        bgColor: baseStyle?.bgColor ?? draft.accentColor,
+        color: baseStyle?.color ?? '#ffffff',
+      },
+      defaultIdx: 0,
+      placement: 'grid',
+    };
+  }
+  if (elKind === 'media' && draft.mediaDataUrl) {
+    return {
+      block: {
+        kind: 'image',
+        title: draft.siteTitle.slice(0, 60) || 'Image',
+        body: '',
+        icon: 'camera',
+        imageDataUrl: draft.mediaDataUrl,
+        placement: 'grid',
+      },
+      style: baseStyle ? { ...baseStyle } : undefined,
+      defaultIdx: 0,
+      placement: 'grid',
+    };
+  }
+  if (elKind === 'description') {
+    return {
+      block: {
+        kind: 'text',
+        title: 'About',
+        body: draft.description.slice(0, 400),
+        icon: 'book',
+        placement: 'grid',
+      },
+      style: baseStyle ? { ...baseStyle } : undefined,
+      defaultIdx: 0,
+      placement: 'grid',
+    };
+  }
+  if (elKind === 'contact') {
+    return {
+      block: {
+        kind: 'text',
+        title: 'Get in touch',
+        body: draft.contactEmail ? `Email us at ${draft.contactEmail}` : 'Contact details will be added soon.',
+        icon: 'mail',
+        placement: 'after_contact',
+      },
+      style: baseStyle ? { ...baseStyle } : undefined,
+      defaultIdx: draft.sections.length,
+      placement: 'after_contact',
+    };
+  }
+  return null;
+}
+
+function insertSectionWithStyles(
+  sections: PageSectionNode[],
+  styles: StarterPageContent['styles'] | undefined,
+  idx: number,
+  block: PageSectionNode,
+  blockStyle?: StarterBlockStyle,
+): { sections: PageSectionNode[]; styles: StarterPageContent['styles'] | undefined } {
+  const nextSections = [...sections];
+  nextSections.splice(idx, 0, block);
+  let nextStyles = styles;
+  if (styles || blockStyle) {
+    const out: Record<string, StarterBlockStyle> = {};
+    for (const [k, v] of Object.entries(styles ?? {})) {
+      const m = k.match(/^card-(\d+)(.*)$/);
+      if (m) {
+        const i = Number(m[1]);
+        out[i >= idx ? `card-${i + 1}${m[2] ?? ''}` : k] = v;
+      } else {
+        out[k] = v;
+      }
+    }
+    if (blockStyle) out[`card-${idx}`] = blockStyle;
+    nextStyles = out;
+  }
+  return { sections: nextSections, styles: nextStyles };
+}
+
 const ELEMENTOR_WIDGETS: Array<{
   kind: StarterWidgetKind;
   label: string;
   title: string;
   body: string;
   icon: string;
+  priceLabel?: string;
+  ctaLabel?: string;
 }> = [
-  { kind: 'container', label: 'Container', title: 'Container Section', body: 'Group your content inside this full-width container box.', icon: 'box' },
   { kind: 'heading', label: 'Heading', title: 'Section Heading', body: 'Optional subtitle or intro line', icon: 'layers' },
   { kind: 'text', label: 'Text', title: 'Text Block', body: 'Write your paragraph or story here.', icon: 'book' },
   { kind: 'image', label: 'Image', title: 'Image Caption', body: 'Describe this image', icon: 'camera' },
+  { kind: 'gallery', label: 'Image Gallery', title: 'Photo Gallery', body: 'Explore selected moments side by side.', icon: 'camera' },
+  { kind: 'button', label: 'Button', title: 'Click Here', body: '', icon: 'send' },
+  { kind: 'divider', label: 'Divider', title: 'Divider', body: '', icon: 'sliders' },
+  { kind: 'spacer', label: 'Spacer', title: 'Spacer', body: '', icon: 'box' },
   { kind: 'image_card', label: 'Image Card', title: 'Featured Card', body: 'Add a short description for this card.', icon: 'palette' },
   { kind: 'bullets', label: 'Bullets', title: 'Key Highlights', body: 'First bullet point\nSecond bullet point\nThird bullet point', icon: 'check' },
   { kind: 'points', label: 'Points', title: 'Why Choose Us', body: 'Fast turnaround\nClear communication\nReliable quality', icon: 'spark' },
+  { kind: 'pricing_card', label: 'Pricing Card', title: 'Pro Plan', priceLabel: '$49/mo', ctaLabel: 'Get Started', body: 'Custom domain included\nPriority support\nFast turnaround', icon: 'tag' },
+  { kind: 'quote', label: 'Quote', title: 'Client Name', body: 'Share a customer testimonial or featured quote here.', icon: 'message' },
+  { kind: 'accordion', label: 'Accordion', title: 'Frequently Asked Question', body: 'Write the detailed answer here.', icon: 'bookmark' },
+  {
+    kind: 'social_links',
+    label: 'Social Links',
+    title: 'Follow Us',
+    body: 'instagram|https://instagram.com/yourbrand\nlinkedin|https://linkedin.com/in/yourbrand\nx|https://x.com/yourbrand\nyoutube|https://youtube.com/@yourbrand\nwhatsapp|https://wa.me/15551234567\ngithub|https://github.com/yourbrand',
+    icon: 'globe',
+  },
   { kind: 'card', label: 'Icon Card', title: 'Feature Card', body: 'Describe this feature or service.', icon: 'star' },
 ];
 
@@ -268,12 +567,31 @@ function SectionIconPicker({ value, onChange }: { value: string; onChange: (icon
 interface ChatTurn {
   role: 'user' | 'assistant';
   text: string;
+  snapshot?: StarterPageContent;
 }
 
-const QUICK_REFINEMENTS = [
-  'Make the headline shorter',
-  'Add contact details in get in touch',
-];
+/** Two suggestions, chosen from what this page is actually missing, most useful first. */
+function getQuickRefinements(draft: StarterPageContent | null, chat: ChatTurn[]): string[] {
+  const used = new Set(chat.filter((m) => m.role === 'user').map((m) => m.text.trim().toLowerCase()));
+  const candidates: string[] = [];
+  if (draft) {
+    const kinds = draft.sections.map((s) => s.kind ?? 'card');
+    if (!draft.contactEmail) candidates.push('Add contact details in get in touch');
+    if (draft.headline.trim().length > 36) candidates.push('Make the headline shorter');
+    if (draft.ctaLabel.trim().length > 18) candidates.push('Make the button text shorter');
+    const hasDuplicateTitles = draft.sections.some(
+      (s, i) => draft.sections.findIndex((x) => x.title.trim().toLowerCase() === s.title.trim().toLowerCase()) !== i,
+    );
+    if (hasDuplicateTitles) candidates.push('Remove duplicate sections');
+    if (draft.sections.length < 3) candidates.push('Add 3 feature cards');
+    if (!kinds.includes('social_links')) candidates.push('Add facebook and instagram icons in social links');
+    if (!kinds.includes('accordion')) candidates.push('Add an FAQ accordion section');
+    if (!kinds.includes('quote')) candidates.push('Add a testimonial quote block');
+    if (draft.sections.some((s) => (s.kind ?? 'card') === 'card' && s.direction === 'column')) candidates.push('Arrange cards left to right');
+  }
+  candidates.push('Make the tone warmer');
+  return candidates.filter((c, i) => candidates.indexOf(c) === i && !used.has(c.toLowerCase())).slice(0, 2);
+}
 
 const CATEGORY_PROMPT_EXAMPLES: Record<string, string[]> = {
   business: [
@@ -294,7 +612,23 @@ const CATEGORY_PROMPT_EXAMPLES: Record<string, string[]> = {
   ],
 };
 
-const chatStorageKey = (domainId: string) => `zoiko.builder.chat.${domainId}`;
+// "v2": chats saved before the mix-up fix could hold another domain's messages, so they are not read any more.
+const chatStorageKey = (domainId: string) => `zoiko.builder.chat.v2.${domainId}`;
+const LEGACY_CHAT_KEY_PREFIX = 'zoiko.builder.chat.';
+
+function removeLegacyChats() {
+  if (typeof window === 'undefined') return;
+  try {
+    const old: string[] = [];
+    for (let i = 0; i < window.localStorage.length; i++) {
+      const k = window.localStorage.key(i);
+      if (k && k.startsWith(LEGACY_CHAT_KEY_PREFIX) && !k.startsWith(`${LEGACY_CHAT_KEY_PREFIX}v2.`)) old.push(k);
+    }
+    old.forEach((k) => window.localStorage.removeItem(k));
+  } catch {
+    // Storage unavailable: nothing to clean.
+  }
+}
 
 function loadStoredChat(domainId: string): ChatTurn[] {
   if (typeof window === 'undefined') return [];
@@ -432,7 +766,75 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
   const [loadingPage, setLoadingPage] = useState(false);
 
   const [page, setPage] = useState<StarterPageDto | null>(null);
-  const [draft, setDraft] = useState<StarterPageContent | null>(null);
+  const [draft, setDraftRaw] = useState<StarterPageContent | null>(null);
+  const [undoStack, setUndoStack] = useState<StarterPageContent[]>([]);
+  const [redoStack, setRedoStack] = useState<StarterPageContent[]>([]);
+  const draftRef = useRef<StarterPageContent | null>(null);
+  draftRef.current = draft;
+  const undoRef = useRef<StarterPageContent[]>([]);
+  undoRef.current = undoStack;
+  const redoRef = useRef<StarterPageContent[]>([]);
+  redoRef.current = redoStack;
+
+  const setDraft = useCallback((next: StarterPageContent | null) => {
+    const cur = draftRef.current;
+    if (cur && next && next !== cur) {
+      setUndoStack((prev) => [...prev.slice(-49), cur]);
+      setRedoStack([]);
+    }
+    setDraftRaw(next);
+  }, []);
+
+  const handleUndo = useCallback(() => {
+    const prev = undoRef.current;
+    if (prev.length === 0) return;
+    const target = prev[prev.length - 1]!;
+    const cur = draftRef.current;
+    setUndoStack(prev.slice(0, -1));
+    if (cur) setRedoStack((r) => [...r.slice(-49), cur]);
+    setDraftRaw(target);
+  }, []);
+
+  const handleRedo = useCallback(() => {
+    const nextStack = redoRef.current;
+    if (nextStack.length === 0) return;
+    const target = nextStack[nextStack.length - 1]!;
+    const cur = draftRef.current;
+    setRedoStack(nextStack.slice(0, -1));
+    if (cur) setUndoStack((u) => [...u.slice(-49), cur]);
+    setDraftRaw(target);
+  }, []);
+
+  useEffect(() => {
+    setUndoStack([]);
+    setRedoStack([]);
+  }, [selectedDomainId]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+        if (e.key.toLowerCase() === 'z' && !e.shiftKey) {
+          e.preventDefault();
+          handleUndo();
+        } else if (e.key.toLowerCase() === 'y' || (e.key.toLowerCase() === 'z' && e.shiftKey)) {
+          e.preventDefault();
+          handleRedo();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleUndo, handleRedo]);
   const [previewHtml, setPreviewHtml] = useState<string | null>(null);
   const [publishedHtml, setPublishedHtml] = useState<string | null>(null);
   const [previewMode, setPreviewMode] = useState<'draft' | 'published'>('draft');
@@ -451,6 +853,12 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
   const chatEndRef = useRef<HTMLDivElement | null>(null);
 
   const [leftTab, setLeftTab] = useState<'chat' | 'edit'>('chat');
+  const [editOverviewTab, setEditOverviewTab] = useState<'widgets' | 'navigator'>('widgets');
+  const [widgetSearch, setWidgetSearch] = useState('');
+  const [inspectorTab, setInspectorTab] = useState<'content' | 'style' | 'advanced'>('content');
+  const [cardStyleSubTarget, setCardStyleSubTarget] = useState<'block' | 'title' | 'body'>('block');
+  const [navDragIdx, setNavDragIdx] = useState<number | null>(null);
+  const [navDropIdx, setNavDropIdx] = useState<number | null>(null);
   const [selectedTarget, setSelectedTarget] = useState<BuilderEditTarget | null>(null);
   const [measuredSize, setMeasuredSize] = useState<{ width: number; height: number } | null>(null);
   const [fontSizeInput, setFontSizeInput] = useState('');
@@ -471,6 +879,10 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
   const [description, setDescription] = useState('');
   const [colorPreference, setColorPreference] = useState('#0a7c78');
   const [pendingMediaDataUrl, setPendingMediaDataUrl] = useState<string | null>(null);
+  // Files attached to the next chat message (kept until it is sent).
+  const [chatImage, setChatImage] = useState<{ name: string; dataUrl: string } | null>(null);
+  const [chatDoc, setChatDoc] = useState<{ name: string; text: string } | null>(null);
+  const chatFileRef = useRef<HTMLInputElement | null>(null);
   const [attachedDocName, setAttachedDocName] = useState<string | null>(null);
   const [attachedDocText, setAttachedDocText] = useState<string | null>(null);
   const [dragSectionIdx, setDragSectionIdx] = useState<number | null>(null);
@@ -486,12 +898,21 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
   // Conversational refinement state
   const [instruction, setInstruction] = useState('');
   const [chatHistory, setChatHistory] = useState<ChatTurn[]>([]);
+  // Which domain the chat on screen belongs to, so one domain's chat is never saved under another's name.
+  const chatOwnerRef = useRef('');
+  useEffect(() => {
+    removeLegacyChats();
+  }, []);
+  const loadSeqRef = useRef(0);
 
   // Busy & confirmation states
   const [generating, setGenerating] = useState(false);
   const [saving, setSaving] = useState(false);
   const [publishing, setPublishing] = useState(false);
   const [confirmPublish, setConfirmPublish] = useState(false);
+  const [rulesTicked, setRulesTicked] = useState(false);
+  const [confirmRestore, setConfirmRestore] = useState(false);
+  const [changedElsewhere, setChangedElsewhere] = useState(false);
   const [replaceConflictPrompt, setReplaceConflictPrompt] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -532,12 +953,18 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
 
   const loadDomainPage = useCallback(async (domainId: string, domainName?: string) => {
     if (!domainId) return;
+    const seq = ++loadSeqRef.current;
+    chatOwnerRef.current = '';
+    setChatHistory([]);
+    setChatImage(null);
+    setChatDoc(null);
     setLoadingPage(true);
     setError(null);
     setConfirmPublish(false);
     setReplaceConflictPrompt(null);
     try {
       const data = await getStarterPage(domainId);
+      if (seq !== loadSeqRef.current) return; // the customer already switched to another domain
       setPage(data.page);
       setDraft(data.page?.draft ?? null);
       setPreviewHtml(data.previewHtml);
@@ -546,6 +973,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
       setConnection(data.connection);
       setExpiryNotice(data.expiryNotice);
       setCategories(data.categories);
+      chatOwnerRef.current = domainId;
       setChatHistory(data.page ? loadStoredChat(domainId) : []);
       if (data.page) {
         setCategory(data.page.draft.category);
@@ -564,9 +992,10 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
         setOnboardingStep('category');
       }
     } catch (err) {
+      if (seq !== loadSeqRef.current) return;
       setError(err instanceof Error ? err.message : 'Unable to load website builder');
     } finally {
-      setLoadingPage(false);
+      if (seq === loadSeqRef.current) setLoadingPage(false);
     }
   }, []);
 
@@ -586,15 +1015,21 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
   }, [chatHistory]);
 
   useEffect(() => {
-    if (!selectedDomainId || typeof window === 'undefined') return;
+    const owner = chatOwnerRef.current;
+    if (!owner || typeof window === 'undefined') return;
     try {
       if (chatHistory.length > 0) {
-        window.localStorage.setItem(chatStorageKey(selectedDomainId), JSON.stringify(chatHistory.slice(-40)));
+        try {
+          window.localStorage.setItem(chatStorageKey(owner), JSON.stringify(chatHistory.slice(-15)));
+        } catch {
+          const compact = chatHistory.slice(-40).map((t) => ({ role: t.role, text: t.text }));
+          window.localStorage.setItem(chatStorageKey(owner), JSON.stringify(compact));
+        }
       }
     } catch {
       // Ignore storage quota errors
     }
-  }, [selectedDomainId, chatHistory]);
+  }, [chatHistory]);
 
   useEffect(() => {
     if (selectedDomainId) {
@@ -602,22 +1037,94 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
     }
   }, [selectedDomainId, selectedDomain?.nameULabel, loadDomainPage]);
 
+  /** An image sent on its own in the chat: it becomes the page's main picture, with no rewrite of the text. */
+  async function applyChatImageOnly(image: { name: string; dataUrl: string }, asBackground = false, userText = '') {
+    if (!selectedDomainId || !draft) return;
+    setGenerating(true);
+    setError(null);
+    const snap = JSON.parse(JSON.stringify(draft)) as StarterPageContent;
+    setChatHistory((prev) => [...prev, { role: 'user', text: [userText, `📎 ${image.name}`].filter(Boolean).join('\n'), snapshot: snap }]);
+    setChatImage(null);
+    if (asBackground) setInstruction('');
+    try {
+      const saved = await saveStarterPageDraft(
+        selectedDomainId,
+        asBackground ? { ...draft, backgroundImageDataUrl: image.dataUrl } : { ...draft, mediaDataUrl: image.dataUrl },
+      );
+      setPage(saved.page);
+      setDraft(saved.page.draft);
+      setPreviewHtml(saved.previewHtml);
+      setPreviewMode('draft');
+      setPendingMediaDataUrl(saved.page.draft.mediaDataUrl ?? null);
+      setChatHistory((prev) => [
+        ...prev,
+        {
+          role: 'assistant',
+          text: asBackground
+            ? 'Added your image as the page background. Use Page effects in Edit Fields to make it lighter or darker, or remove it.'
+            : 'Added your image as the main picture on the page. Use Edit Fields to add more photos or move it.',
+        },
+      ]);
+      notify({ type: 'success', message: 'Image added to your draft' });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not add the image';
+      setChatImage(image);
+      setError(msg);
+      setChatHistory((prev) => [...prev, { role: 'assistant', text: msg }]);
+      notify({ type: 'error', message: msg });
+    } finally {
+      setGenerating(false);
+    }
+  }
+
+  async function handleChatFile(file: File) {
+    setError(null);
+    try {
+      if (['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
+        setChatImage({ name: file.name, dataUrl: await compressImageToDataUrl(file) });
+      } else {
+        const text = (await extractDocumentText(file)).slice(0, 600);
+        setChatDoc({ name: file.name, text });
+      }
+    } catch (err) {
+      notify({ type: 'error', message: err instanceof Error ? err.message : 'Unable to read that file' });
+    }
+  }
+
   async function handleGenerate(customInstruction?: string) {
     if (!selectedDomainId) return;
     const trimmedTitle = (siteTitle || selectedDomain?.nameULabel || 'My Website').trim();
-    const nextInstruction = (customInstruction ?? instruction).trim();
+    const imageForChat = customInstruction === undefined ? chatImage : null;
+    const docForChat = customInstruction === undefined ? chatDoc : null;
+    let nextInstruction = (customInstruction ?? instruction).trim();
+    if (!nextInstruction && docForChat) nextInstruction = 'Use the attached document to update my page content.';
+    if (!nextInstruction && imageForChat) {
+      await applyChatImageOnly(imageForChat);
+      return;
+    }
+    if (imageForChat && /\b(background|backdrop|wallpaper)\b/i.test(nextInstruction)) {
+      await applyChatImageOnly(imageForChat, true, nextInstruction);
+      return;
+    }
 
     setGenerating(true);
     setError(null);
 
     if (nextInstruction) {
-      setChatHistory((prev) => [...prev, { role: 'user', text: nextInstruction }]);
+      const snap = draft ? (JSON.parse(JSON.stringify(draft)) as StarterPageContent) : undefined;
+      const shown = [nextInstruction, imageForChat ? `📎 ${imageForChat.name}` : '', docForChat ? `📎 ${docForChat.name}` : ''].filter(Boolean).join('\n');
+      setChatHistory((prev) => [...prev, { role: 'user', text: shown, ...(snap ? { snapshot: snap } : {}) }]);
       if (!customInstruction) setInstruction('');
+      if (imageForChat) setChatImage(null);
+      if (docForChat) setChatDoc(null);
     }
 
-    const combinedDescription = attachedDocText
-      ? `${description.trim() ? `${description.trim()} — ` : ''}${attachedDocText}`.slice(0, 600)
+    const baseDescription = docForChat
+      ? `${description.trim() ? `${description.trim()} — ` : ''}${docForChat.text}`.slice(0, 600)
       : description.trim();
+    const combinedDescription = attachedDocText
+      ? `${baseDescription ? `${baseDescription} — ` : ''}${attachedDocText}`.slice(0, 600)
+      : baseDescription;
 
     try {
       const res = await generateStarterPage(selectedDomainId, {
@@ -626,9 +1133,17 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
         description: combinedDescription,
         colorPreference: colorPreference.trim(),
         instruction: nextInstruction,
+        ...(chatHistory.length > 0
+          ? { recentChat: chatHistory.slice(-4).map((t) => ({ role: t.role, text: t.text.slice(0, 300) })) }
+          : {}),
       });
       let activePage = res.page;
       let activeHtml = res.previewHtml;
+      if (imageForChat) {
+        const savedWithImage = await saveStarterPageDraft(selectedDomainId, { ...activePage.draft, mediaDataUrl: imageForChat.dataUrl });
+        activePage = savedWithImage.page;
+        activeHtml = savedWithImage.previewHtml;
+      }
       if (pendingMediaDataUrl && !activePage.draft.mediaDataUrl) {
         const savedWithMedia = await saveStarterPageDraft(selectedDomainId, {
           ...activePage.draft,
@@ -649,10 +1164,11 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
       setPendingMediaDataUrl(activePage.draft.mediaDataUrl ?? null);
 
       const replyText =
-        res.message ??
+        (res.message ??
         (nextInstruction
           ? 'Updated your draft preview on the right. Let me know if you want any other tweaks, or click Publish Live when ready.'
-          : 'Your starter homepage draft is ready! Ask me for any changes on the left or switch to Edit Fields to fine-tune.');
+          : 'Your starter homepage draft is ready! Ask me for any changes on the left or switch to Edit Fields to fine-tune.')) +
+        (imageForChat ? ' Your image is now the main picture.' : '');
       setChatHistory((prev) => [...prev, { role: 'assistant', text: replyText }]);
       if (res.source === 'unchanged') {
         notify({ type: 'info', message: replyText });
@@ -665,6 +1181,8 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
       if (nextInstruction) {
         setChatHistory((prev) => [...prev, { role: 'assistant', text: msg }]);
       }
+      if (imageForChat) setChatImage(imageForChat);
+      if (docForChat) setChatDoc(docForChat);
       notify({ type: 'error', message: msg });
     } finally {
       setGenerating(false);
@@ -681,8 +1199,13 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
       setDraft(res.page.draft);
       setPreviewHtml(res.previewHtml);
       setPublishedHtml(res.publishedHtml ?? null);
+      setChangedElsewhere(false);
       notify({ type: 'success', message: 'Draft saved' });
     } catch (err) {
+      if (isDraftChangedError(err)) {
+        setChangedElsewhere(true);
+        return;
+      }
       const msg = err instanceof Error ? err.message : 'Unable to save draft';
       setError(msg);
       notify({ type: 'error', message: msg });
@@ -699,7 +1222,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
       if (draft) {
         await saveStarterPageDraft(selectedDomainId, draft);
       }
-      const res = await publishStarterPage(selectedDomainId, replaceExisting);
+      const res = await publishStarterPage(selectedDomainId, replaceExisting, rulesTicked || Boolean(page?.rulesAccepted));
       setPage(res.page);
       setDraft(res.page.draft);
       setPreviewHtml(res.previewHtml);
@@ -709,6 +1232,11 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
       setReplaceConflictPrompt(null);
       notify({ type: 'success', message: 'Website published live!' });
     } catch (err) {
+      if (isDraftChangedError(err)) {
+        setChangedElsewhere(true);
+        setConfirmPublish(false);
+        return;
+      }
       const msg = err instanceof Error ? err.message : 'Unable to publish website';
       if (msg.toLowerCase().includes('already') || msg.toLowerCase().includes('replace') || msg.toLowerCase().includes('record')) {
         setReplaceConflictPrompt(msg);
@@ -716,6 +1244,27 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
         setError(msg);
         notify({ type: 'error', message: msg });
       }
+    } finally {
+      setPublishing(false);
+    }
+  }
+
+  async function handleRestorePrevious() {
+    if (!selectedDomainId) return;
+    setPublishing(true);
+    setError(null);
+    try {
+      const res = await restorePreviousStarterPage(selectedDomainId);
+      setPage(res.page);
+      setPreviewHtml(res.previewHtml);
+      setPublishedHtml(res.publishedHtml ?? null);
+      setConnection(res.connection);
+      setConfirmRestore(false);
+      notify({ type: 'success', message: 'Previous version is live again. Your draft was not changed.' });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to restore the previous version';
+      setError(msg);
+      notify({ type: 'error', message: msg });
     } finally {
       setPublishing(false);
     }
@@ -836,15 +1385,59 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
     }
   }
 
-  const selectedStyleKey =
-    selectedTarget?.kind === 'card'
-      ? `card-${selectedTarget.index}`
-      : selectedTarget?.kind ?? null;
+  const activeCardPath =
+    selectedTarget?.kind === 'card' ? [selectedTarget.index, ...(selectedTarget.childPath ?? [])] : null;
+  const activeCardSection =
+    activeCardPath && draft ? getSectionAtPath(draft.sections, activeCardPath) : undefined;
+  const baseSelectedStyleKey = activeCardPath
+    ? `card-${activeCardPath.join('-')}`
+    : selectedTarget?.kind ?? null;
+  const hasTitleBodyStyleSplit =
+    selectedTarget?.kind === 'card' &&
+    !['divider', 'spacer', 'button'].includes(activeCardSection?.kind ?? 'card');
+  const desktopStyleKey =
+    baseSelectedStyleKey && hasTitleBodyStyleSplit && cardStyleSubTarget !== 'block'
+      ? `${baseSelectedStyleKey}-${cardStyleSubTarget}`
+      : baseSelectedStyleKey;
+  const selectedStyleKey = desktopStyleKey
+    ? device === 'mobile'
+      ? `mobile:${desktopStyleKey}`
+      : desktopStyleKey
+    : null;
   const activeElementStyle: StarterBlockStyle =
-    (selectedStyleKey && draft?.styles?.[selectedStyleKey]) || {};
+    device === 'mobile' && desktopStyleKey
+      ? { ...(draft?.styles?.[desktopStyleKey] ?? {}), ...(draft?.styles?.[`mobile:${desktopStyleKey}`] ?? {}) }
+      : (selectedStyleKey && draft?.styles?.[selectedStyleKey]) || {};
+
+  const defaultFontSizePx = (() => {
+    const k = selectedTarget?.kind;
+    if (k === 'siteTitle') return 18;
+    if (k === 'headline') return 48;
+    if (k === 'tagline') return 20;
+    if (k === 'description') return 18;
+    if (k === 'cta' || k === 'contact') return 15;
+    if (k === 'card') {
+      const sk = activeCardSection?.kind ?? 'card';
+      if (cardStyleSubTarget === 'title') {
+        if (sk === 'heading') return 26;
+        if (sk === 'quote') return 13;
+        if (sk === 'accordion') return 16;
+        if (sk === 'image') return 14;
+        return 18;
+      }
+      if (sk === 'quote') return 17;
+      if (sk === 'accordion' || sk === 'image') return 14;
+      return 15;
+    }
+    return 16;
+  })();
 
   useEffect(() => {
-    setFontSizeInput(activeElementStyle.fontSizePx ? String(activeElementStyle.fontSizePx) : '');
+    setCardStyleSubTarget('block');
+  }, [baseSelectedStyleKey]);
+
+  useEffect(() => {
+    setFontSizeInput(String(activeElementStyle.fontSizePx ?? defaultFontSizePx));
     setImgWidthInput(
       activeElementStyle.imageWidthPx
         ? String(activeElementStyle.imageWidthPx)
@@ -881,6 +1474,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
     selectedTarget?.kind,
     measuredSize,
     activeElementStyle.fontSizePx,
+    defaultFontSizePx,
     activeElementStyle.imageWidthPx,
     activeElementStyle.imageHeightPx,
     activeElementStyle.boxWidthPx,
@@ -936,7 +1530,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
         <Globe className="mx-auto mb-3 h-10 w-10 text-[#0a7c78]" />
         <h1 className="text-xl font-semibold text-neutral-900 dark:text-neutral-100">No domains in your account yet</h1>
         <p className="mt-2 text-sm text-neutral-600 dark:text-neutral-400">
-          Register a domain first and you can build and publish a free starter homepage for it right here.
+          Register a domain first and you can build and publish a starter homepage for it right here.
         </p>
         <div className="mt-5 flex justify-center">
           <Link href="/domains/search">
@@ -987,7 +1581,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
               )}
             </div>
             <p className="text-xs text-neutral-500 dark:text-neutral-400">
-              Build and publish a fast, single-page starter homepage included free with your Zoiko domain.
+              Build and publish a fast, single-page starter homepage for your Zoiko domain.
             </p>
           </div>
         </div>
@@ -1031,6 +1625,25 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
       {error && (
         <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
           {error}
+        </div>
+      )}
+
+      {changedElsewhere && (
+        <div className="flex flex-wrap items-center gap-3 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+          <span className="min-w-0 flex-1">
+            This website was changed in another tab or on another device. Your last change was not saved, so nothing was
+            overwritten. Reload to see the latest version, then make your change again.
+          </span>
+          <Button
+            type="button"
+            onClick={async () => {
+              if (!selectedDomainId) return;
+              await loadDomainPage(selectedDomainId, selectedDomain?.nameULabel);
+              setChangedElsewhere(false);
+            }}
+          >
+            Reload latest version
+          </Button>
         </div>
       )}
 
@@ -1082,7 +1695,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                 Choose a category first so we can tailor your starter homepage layout.
               </p>
 
-              <div className="mt-8 grid grid-cols-1 gap-3 text-left sm:grid-cols-2">
+              <div className="mt-9 grid grid-cols-1 gap-4 text-left sm:grid-cols-2">
                 {categories.map((cat) => {
                   const active = category === cat.id;
                   return (
@@ -1093,19 +1706,18 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                         setCategory(cat.id);
                         setOnboardingStep('prompt');
                       }}
-                      className={`group rounded-2xl border bg-white/90 p-4 shadow-sm transition hover:-translate-y-0.5 hover:border-[#D8EC36] hover:bg-[#D8EC36]/15 hover:shadow-md dark:bg-[#161616]/90 dark:hover:border-[#D8EC36] dark:hover:bg-[#D8EC36]/10 ${
-                        active
-                          ? 'border-[#D8EC36] ring-2 ring-[#D8EC36]/40 dark:border-[#D8EC36] dark:ring-[#D8EC36]/25'
-                          : 'border-neutral-200 dark:border-neutral-800'
+                      className={`group flex h-full items-start gap-4 rounded-2xl border bg-white p-5 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-[#D8EC36] hover:shadow-md focus:outline-none focus-visible:ring-2 focus-visible:ring-[#D8EC36] dark:bg-[#161616] ${
+                        active ? 'border-[#D8EC36] ring-2 ring-[#D8EC36]/40' : 'border-neutral-200 dark:border-neutral-800'
                       }`}
                     >
-                      <div className="flex items-center justify-between">
-                        <span className="text-sm font-semibold text-neutral-900 dark:text-neutral-100">{cat.label}</span>
-                        <span className="rounded-full bg-[#D8EC36] px-2 py-0.5 text-[11px] font-semibold text-[#171717] opacity-0 transition group-hover:opacity-100">
-                          Select →
-                        </span>
-                      </div>
-                      <p className="mt-1 text-xs text-neutral-500 dark:text-neutral-400">{cat.description}</p>
+                      <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#D8EC36]/30 text-[#2f3a00] transition group-hover:bg-[#D8EC36] dark:text-[#D8EC36] dark:group-hover:text-[#171717]">
+                        <CategoryIcon id={cat.id} />
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block text-[15px] font-semibold text-neutral-900 dark:text-neutral-100">{cat.label}</span>
+                        <span className="mt-1 block text-[13px] leading-5 text-neutral-500 dark:text-neutral-400">{cat.description}</span>
+                      </span>
+                      <ArrowRight className="mt-1 h-4 w-4 shrink-0 text-neutral-300 transition group-hover:translate-x-0.5 group-hover:text-neutral-900 dark:group-hover:text-white" />
                     </button>
                   );
                 })}
@@ -1293,14 +1905,14 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
         </div>
       ) : (
         /* Step 3: Split-Screen Editor & Live Preview */
-        <div className="grid grid-cols-1 gap-5 lg:h-[calc(100vh-11.5rem)] lg:grid-cols-12">
+        <div className="grid grid-cols-1 gap-5 lg:h-[calc(100vh-17rem)] lg:grid-cols-12">
           {/* Left Pane: Guided Chat & Manual Editor */}
           <div
-            className={`flex flex-col rounded-xl border border-neutral-200 bg-white p-4 dark:border-neutral-800 dark:bg-[#141414] lg:col-span-5 lg:h-full ${
+            className={`flex min-h-0 flex-col rounded-xl border border-neutral-200 bg-white p-4 dark:border-neutral-800 dark:bg-[#141414] lg:col-span-5 lg:h-full ${
               leftTab === 'chat' ? 'lg:overflow-hidden' : 'lg:overflow-y-auto'
             }`}
           >
-            <div className="mb-4 flex items-center gap-1 rounded-lg bg-neutral-100 p-1 dark:bg-neutral-900">
+            <div className="mb-3 flex shrink-0 items-center gap-1 rounded-lg bg-neutral-100 p-1 dark:bg-neutral-900">
               <button
                 type="button"
                 onClick={() => setLeftTab('chat')}
@@ -1343,13 +1955,78 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                     chatHistory.map((turn, idx) => (
                       <div
                         key={idx}
-                        className={`rounded-lg px-2.5 py-1.5 text-xs ${
-                          turn.role === 'user'
-                            ? 'ml-6 bg-[#D8EC36] font-medium text-[#171717]'
-                            : 'mr-6 bg-white text-neutral-800 dark:bg-neutral-800 dark:text-neutral-200'
-                        }`}
+                        className={`group flex flex-col ${turn.role === 'user' ? 'ml-6 items-end' : 'mr-6 items-start'}`}
                       >
-                        {turn.text}
+                        <div
+                          className={`w-full rounded-lg px-2.5 py-1.5 text-xs ${
+                            turn.role === 'user'
+                              ? 'bg-[#D8EC36] font-medium text-[#171717]'
+                              : 'bg-white text-neutral-800 dark:bg-neutral-800 dark:text-neutral-200'
+                          }`}
+                        >
+                          <div className="whitespace-pre-wrap break-words">{turn.text}</div>
+                        </div>
+                        {turn.role === 'user' && (
+                          <div className="mt-1 flex items-center justify-end gap-1 opacity-70 transition group-hover:opacity-100">
+                            <button
+                              type="button"
+                              title="Copy message"
+                              aria-label="Copy message"
+                              onClick={async () => {
+                                try {
+                                  await navigator.clipboard.writeText(turn.text);
+                                  notify({ type: 'success', message: 'Message copied.' });
+                                } catch {
+                                  notify({ type: 'error', message: 'Unable to copy message.' });
+                                }
+                              }}
+                              className="rounded p-1 text-neutral-500 hover:bg-neutral-200/70 hover:text-neutral-800 dark:text-neutral-400 dark:hover:bg-neutral-700 dark:hover:text-neutral-200"
+                            >
+                              <Copy className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              title="Reset website and chat to before this message"
+                              aria-label="Reset to before this message"
+                              disabled={generating || saving}
+                              onClick={async () => {
+                                const fallbackSnap =
+                                  turn.snapshot ??
+                                  chatHistory
+                                    .slice(0, idx)
+                                    .reverse()
+                                    .find((t) => t.snapshot)?.snapshot ??
+                                  page?.draft ??
+                                  draft;
+                                if (!fallbackSnap) return;
+                                setDraft(fallbackSnap);
+                                setSiteTitle(fallbackSnap.siteTitle);
+                                setDescription(fallbackSnap.description);
+                                setColorPreference(fallbackSnap.accentColor);
+                                setChatHistory((prev) => prev.slice(0, idx));
+                                setInstruction(turn.text);
+                                setSelectedTarget(null);
+                                if (selectedDomainId) {
+                                  setSaving(true);
+                                  try {
+                                    const saved = await saveStarterPageDraft(selectedDomainId, fallbackSnap);
+                                    setPage(saved.page);
+                                    setPreviewHtml(saved.previewHtml);
+                                    setDraft(saved.page.draft);
+                                    notify({ type: 'success', message: 'Reset to before this message.' });
+                                  } catch {
+                                    notify({ type: 'error', message: 'Restored preview, but could not save right now.' });
+                                  } finally {
+                                    setSaving(false);
+                                  }
+                                }
+                              }}
+                              className="rounded p-1 text-neutral-500 hover:bg-neutral-200/70 hover:text-neutral-800 disabled:opacity-40 dark:text-neutral-400 dark:hover:bg-neutral-700 dark:hover:text-neutral-200"
+                            >
+                              <Undo2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        )}
                       </div>
                     ))
                   )}
@@ -1358,7 +2035,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
 
                 <div className="shrink-0 space-y-2">
                   <div className="flex flex-wrap gap-1.5">
-                    {QUICK_REFINEMENTS.map((prompt) => (
+                    {getQuickRefinements(draft, chatHistory).map((prompt) => (
                       <button
                         key={prompt}
                         type="button"
@@ -1370,22 +2047,81 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                       </button>
                     ))}
                   </div>
+                  {(chatImage || chatDoc) && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {chatImage && (
+                        <span className="inline-flex items-center gap-1.5 rounded-full border border-neutral-200 bg-neutral-50 py-1 pl-1 pr-2 text-[11px] text-neutral-700 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200">
+                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                          <img src={chatImage.dataUrl} alt="" className="h-6 w-6 rounded-full object-cover" />
+                          <span className="max-w-[160px] truncate">{chatImage.name}</span>
+                          <button type="button" onClick={() => setChatImage(null)} aria-label="Remove image" className="text-neutral-400 hover:text-red-500">
+                            <X className="h-3 w-3" />
+                          </button>
+                        </span>
+                      )}
+                      {chatDoc && (
+                        <span className="inline-flex items-center gap-1.5 rounded-full border border-neutral-200 bg-neutral-50 px-2.5 py-1 text-[11px] text-neutral-700 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200">
+                          <FileText className="h-3.5 w-3.5 text-[#0a7c78]" />
+                          <span className="max-w-[160px] truncate">{chatDoc.name}</span>
+                          <button type="button" onClick={() => setChatDoc(null)} aria-label="Remove document" className="text-neutral-400 hover:text-red-500">
+                            <X className="h-3 w-3" />
+                          </button>
+                        </span>
+                      )}
+                    </div>
+                  )}
                   <form
                     onSubmit={(e) => {
                       e.preventDefault();
-                      if (instruction.trim()) handleGenerate();
+                      if (instruction.trim() || chatImage || chatDoc) handleGenerate();
+                    }}
+                    onDragOver={(e) => e.preventDefault()}
+                    onDrop={(e) => {
+                      const f = e.dataTransfer.files?.[0];
+                      if (f) {
+                        e.preventDefault();
+                        void handleChatFile(f);
+                      }
                     }}
                     className="flex gap-2"
                   >
                     <input
+                      ref={chatFileRef}
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp,.txt,.md,.csv,.json,.docx,.pdf"
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        e.target.value = '';
+                        if (f) void handleChatFile(f);
+                      }}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => chatFileRef.current?.click()}
+                      disabled={generating || Boolean(page?.suspended)}
+                      title="Attach an image or document (.docx, .pdf, .txt, .md)"
+                      aria-label="Attach an image or document"
+                      className="flex w-10 shrink-0 items-center justify-center rounded-lg border border-neutral-200 bg-white text-neutral-600 hover:bg-neutral-50 disabled:opacity-50 dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                    >
+                      <Paperclip className="h-4 w-4" />
+                    </button>
+                    <input
                       value={instruction}
                       onChange={(e) => setInstruction(e.target.value)}
-                      placeholder="e.g. Change the headline to..."
+                      onPaste={(e) => {
+                        const f = Array.from(e.clipboardData.files ?? []).find((x) => x.type.startsWith('image/'));
+                        if (f) {
+                          e.preventDefault();
+                          void handleChatFile(f);
+                        }
+                      }}
+                      placeholder={chatImage || chatDoc ? 'Add a message about it (optional)...' : 'e.g. Change the headline to...'}
                       disabled={generating || Boolean(page?.suspended)}
                       maxLength={300}
-                      className="flex-1 rounded-lg border border-neutral-200 bg-white px-3 py-2 text-sm text-neutral-900 placeholder:text-neutral-400 focus:border-[#0a7c78] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
+                      className="flex-1 rounded-lg border border-neutral-200 bg-white px-3 py-2 text-sm text-neutral-900 placeholder:text-neutral-400 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
                     />
-                    <Button type="submit" disabled={generating || !instruction.trim() || Boolean(page?.suspended)}>
+                    <Button type="submit" disabled={generating || (!instruction.trim() && !chatImage && !chatDoc) || Boolean(page?.suspended)}>
                       <Send className="h-4 w-4" />
                     </Button>
                   </form>
@@ -1396,14 +2132,122 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                 <div className="space-y-3">
                   {selectedTarget ? (
                     <div className="space-y-3">
-                      <button
-                        type="button"
-                        onClick={() => setSelectedTarget(null)}
-                        className="inline-flex items-center gap-1 text-xs font-medium text-[#0a7c78] hover:underline dark:text-[#D8EC36]"
-                      >
-                        ← All Blocks &amp; Settings
-                      </button>
+                      <div className="flex items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedTarget(null)}
+                          className="inline-flex items-center gap-1 text-xs font-medium text-neutral-800 hover:text-[#171717] hover:underline dark:text-[#D8EC36]"
+                        >
+                          ← All Blocks &amp; Settings
+                        </button>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const saved = page?.draft;
+                              const nextStyles = { ...(draft.styles ?? {}) };
+                              if (baseSelectedStyleKey) {
+                                const prefix = device === 'mobile' ? 'mobile:' : '';
+                                for (const k of [
+                                  `${prefix}${baseSelectedStyleKey}`,
+                                  `${prefix}${baseSelectedStyleKey}-title`,
+                                  `${prefix}${baseSelectedStyleKey}-body`,
+                                ]) {
+                                  const savedSt = saved?.styles?.[k];
+                                  if (savedSt) nextStyles[k] = { ...savedSt };
+                                  else delete nextStyles[k];
+                                }
+                              }
+                              if (selectedTarget.kind === 'siteTitle') {
+                                setDraft({ ...draft, siteTitle: saved?.siteTitle ?? '', styles: nextStyles });
+                              } else if (selectedTarget.kind === 'headline') {
+                                setDraft({ ...draft, headline: saved?.headline ?? '', styles: nextStyles });
+                              } else if (selectedTarget.kind === 'tagline') {
+                                setDraft({ ...draft, tagline: saved?.tagline ?? '', styles: nextStyles });
+                              } else if (selectedTarget.kind === 'description') {
+                                setDraft({ ...draft, description: saved?.description ?? '', styles: nextStyles });
+                              } else if (selectedTarget.kind === 'cta') {
+                                setDraft({ ...draft, ctaLabel: saved?.ctaLabel ?? 'Get in touch', ctaUrl: saved?.ctaUrl ?? '#contact', styles: nextStyles });
+                              } else if (selectedTarget.kind === 'media') {
+                                setDraft({ ...draft, mediaDataUrl: saved?.mediaDataUrl ?? null, styles: nextStyles });
+                              } else if (selectedTarget.kind === 'contact') {
+                                setDraft({ ...draft, contactEmail: saved?.contactEmail ?? null, styles: nextStyles });
+                              } else if (selectedTarget.kind === 'card' && activeCardPath) {
+                                const savedSec = saved ? getSectionAtPath(saved.sections, activeCardPath) : undefined;
+                                const curSec = getSectionAtPath(draft.sections, activeCardPath);
+                                const preset = ELEMENTOR_WIDGETS.find((w) => w.kind === (curSec?.kind ?? 'card'));
+                                setDraft({
+                                  ...draft,
+                                  sections: updateSectionAtPath(draft.sections, activeCardPath, (cur) =>
+                                    savedSec
+                                      ? cloneSectionDeep(savedSec)
+                                      : {
+                                          ...cur,
+                                          title: preset?.title ?? 'New Block',
+                                          body: preset?.body ?? '',
+                                          icon: preset?.icon ?? 'star',
+                                          linkUrl: null,
+                                          imageDataUrl: null,
+                                        },
+                                  ),
+                                  styles: nextStyles,
+                                });
+                              }
+                              notify({ type: 'success', message: 'Field reset.' });
+                            }}
+                            className="inline-flex items-center gap-1 rounded border border-neutral-200 px-2 py-1 text-[11px] font-medium text-neutral-600 hover:bg-neutral-50 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                            title="Reset this field's content and styles"
+                          >
+                            <RotateCcw className="h-3 w-3" /> Reset Field
+                          </button>
+                        {selectedTarget.kind !== 'card' && draft.sections.length < 12 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const built = elementToExactBlock(draft, selectedTarget.kind as PageSingletonKind);
+                              if (!built) return;
+                              const res = insertSectionWithStyles(
+                                draft.sections,
+                                draft.styles,
+                                built.defaultIdx,
+                                built.block,
+                                built.style,
+                              );
+                              setDraft({
+                                ...draft,
+                                sections: res.sections,
+                                ...(res.styles ? { styles: res.styles } : {}),
+                              });
+                              setSelectedTarget({ kind: 'card', index: built.defaultIdx });
+                            }}
+                            className="inline-flex items-center gap-1 rounded border border-neutral-200 px-2 py-1 text-[11px] font-medium text-neutral-800 hover:border-[#D8EC36] hover:bg-[#D8EC36]/25 dark:border-neutral-700 dark:text-[#D8EC36]"
+                            title="Duplicate this element as a new block"
+                          >
+                            <Copy className="h-3 w-3" /> Duplicate
+                          </button>
+                        )}
+                        </div>
+                      </div>
 
+                      <div className="grid grid-cols-3 rounded-lg border border-neutral-200 bg-neutral-100 p-0.5 text-[11px] font-semibold dark:border-neutral-800 dark:bg-neutral-900">
+                        {(['content', 'style', 'advanced'] as const).map((tab) => (
+                          <button
+                            key={tab}
+                            type="button"
+                            onClick={() => setInspectorTab(tab)}
+                            className={`rounded-md py-1.5 capitalize transition ${
+                              inspectorTab === tab
+                                ? 'bg-[#D8EC36] text-[#171717] shadow-sm dark:bg-[#D8EC36] dark:text-[#171717]'
+                                : 'text-neutral-600 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-200'
+                            }`}
+                          >
+                            {tab}
+                          </button>
+                        ))}
+                      </div>
+
+                      {inspectorTab === 'content' && (
+                        <>
                       {selectedTarget.kind === 'siteTitle' && (
                         <Input
                           label="Site Title"
@@ -1441,7 +2285,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                             onChange={(e) => setDraft({ ...draft, description: e.target.value })}
                             rows={5}
                             maxLength={1000}
-                            className="w-full rounded-lg border border-neutral-200 bg-white px-3 py-2 text-sm text-neutral-900 focus:border-[#0a7c78] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
+                            className="w-full rounded-lg border border-neutral-200 bg-white px-3 py-2 text-sm text-neutral-900 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
                           />
                         </div>
                       )}
@@ -1470,6 +2314,14 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                           value={draft.contactEmail ?? ''}
                           onChange={(e) => setDraft({ ...draft, contactEmail: e.target.value || null })}
                           placeholder="hello@yourdomain.com"
+                        />
+                      )}
+
+                      {selectedTarget.kind === 'contact' && (
+                        <ContactFormToggle
+                          enabled={Boolean(draft.contactForm)}
+                          onChange={(on) => setDraft({ ...draft, contactForm: on })}
+                          disabled={Boolean(page?.suspended)}
                         />
                       )}
 
@@ -1519,52 +2371,263 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                         </div>
                       )}
 
-                      {selectedTarget.kind === 'card' && draft.sections[selectedTarget.index] && (() => {
-                        const idx = selectedTarget.index;
-                        const sec = draft.sections[idx]!;
+                      {selectedTarget.kind === 'card' && activeCardPath && activeCardSection && (() => {
+                        const sec = activeCardSection;
+                        const pathLabel = activeCardPath.map((n) => n + 1).join('.');
                         return (
                           <div className="space-y-2 rounded-lg border border-neutral-200 p-3 dark:border-neutral-800">
                             <div className="flex items-center justify-between text-xs font-medium text-neutral-700 dark:text-neutral-300">
-                              <span>Edit Block #{idx + 1}</span>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const next = draft.sections.filter((_, i) => i !== idx);
-                                  setDraft({ ...draft, sections: next });
-                                  setSelectedTarget(null);
-                                }}
-                                className="inline-flex items-center gap-1 text-red-600 hover:underline"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" /> Delete
-                              </button>
+                              <div className="flex items-center gap-2">
+                                {activeCardPath.length > 1 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const parent = activeCardPath.slice(0, -1);
+                                      setSelectedTarget({
+                                        kind: 'card',
+                                        index: parent[0]!,
+                                        ...(parent.length > 1 ? { childPath: parent.slice(1) } : {}),
+                                      });
+                                    }}
+                                    className="rounded border border-neutral-200 px-1.5 py-0.5 text-[11px] text-neutral-800 hover:border-[#D8EC36] hover:bg-[#D8EC36]/25 dark:border-neutral-700"
+                                  >
+                                    ← Parent
+                                  </button>
+                                )}
+                                <span>Edit Block #{pathLabel}</span>
+                              </div>
+                              <div className="flex items-center gap-2">
+                                {activeCardPath.length === 1 && (
+                                  <div className="inline-flex items-center gap-1">
+                                    <button
+                                      type="button"
+                                      disabled={activeCardPath[0]! === 0}
+                                      onClick={() => {
+                                        const from = activeCardPath[0]!;
+                                        if (from <= 0) return;
+                                        const next = [...draft.sections];
+                                        const [moved] = next.splice(from, 1);
+                                        if (!moved) return;
+                                        next.splice(from - 1, 0, moved);
+                                        const nextStyles = remapTopLevelCardStyles(draft.styles, from, from - 1, draft.sections.length);
+                                        setDraft({ ...draft, sections: next, ...(nextStyles ? { styles: nextStyles } : {}) });
+                                        setSelectedTarget({ kind: 'card', index: from - 1 });
+                                      }}
+                                      title="Move block up"
+                                      className="rounded border border-neutral-200 px-1.5 py-0.5 text-[11px] font-semibold text-neutral-700 hover:bg-neutral-100 disabled:opacity-40 dark:border-neutral-700 dark:text-neutral-300"
+                                    >
+                                      ↑
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={activeCardPath[0]! >= draft.sections.length - 1}
+                                      onClick={() => {
+                                        const from = activeCardPath[0]!;
+                                        if (from >= draft.sections.length - 1) return;
+                                        const next = [...draft.sections];
+                                        const [moved] = next.splice(from, 1);
+                                        if (!moved) return;
+                                        next.splice(from + 1, 0, moved);
+                                        const nextStyles = remapTopLevelCardStyles(draft.styles, from, from + 1, draft.sections.length);
+                                        setDraft({ ...draft, sections: next, ...(nextStyles ? { styles: nextStyles } : {}) });
+                                        setSelectedTarget({ kind: 'card', index: from + 1 });
+                                      }}
+                                      title="Move block down"
+                                      className="rounded border border-neutral-200 px-1.5 py-0.5 text-[11px] font-semibold text-neutral-700 hover:bg-neutral-100 disabled:opacity-40 dark:border-neutral-700 dark:text-neutral-300"
+                                    >
+                                      ↓
+                                    </button>
+                                  </div>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const res = duplicateSectionWithStyles(draft.sections, draft.styles, activeCardPath);
+                                    if (!res) {
+                                      notify({ type: 'error', message: 'Maximum 12 blocks reached in this section.' });
+                                      return;
+                                    }
+                                    setDraft({ ...draft, sections: res.sections, ...(res.styles ? { styles: res.styles } : {}) });
+                                    setSelectedTarget({
+                                      kind: 'card',
+                                      index: res.newPath[0]!,
+                                      ...(res.newPath.length > 1 ? { childPath: res.newPath.slice(1) } : {}),
+                                    });
+                                  }}
+                                  className="inline-flex items-center gap-1 text-neutral-800 hover:text-[#171717] hover:underline dark:text-[#D8EC36]"
+                                  title="Duplicate block"
+                                >
+                                  <Copy className="h-3.5 w-3.5" /> Duplicate
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setDraft({ ...draft, sections: deleteSectionAtPath(draft.sections, activeCardPath) });
+                                    setSelectedTarget(null);
+                                  }}
+                                  className="inline-flex items-center gap-1 text-red-600 hover:underline"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" /> Delete
+                                </button>
+                              </div>
                             </div>
                             <div className="flex items-center gap-2">
                               <input
                                 value={sec.title}
                                 onChange={(e) => {
-                                  const next = [...draft.sections];
-                                  next[idx] = { ...sec, title: e.target.value };
-                                  setDraft({ ...draft, sections: next });
+                                  setDraft({
+                                    ...draft,
+                                    sections: updateSectionAtPath(draft.sections, activeCardPath, (cur) => ({
+                                      ...cur,
+                                      title: e.target.value,
+                                    })),
+                                  });
                                 }}
                                 placeholder="Card title"
                                 maxLength={60}
-                                className="flex-1 rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-sm text-neutral-900 focus:border-[#0a7c78] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
+                                className="flex-1 rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-sm text-neutral-900 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
                               />
                               <SectionIconPicker
                                 value={sec.icon}
                                 onChange={(ic) => {
-                                  const next = [...draft.sections];
-                                  next[idx] = { ...sec, icon: ic };
-                                  setDraft({ ...draft, sections: next });
+                                  setDraft({
+                                    ...draft,
+                                    sections: updateSectionAtPath(draft.sections, activeCardPath, (cur) => ({
+                                      ...cur,
+                                      icon: ic,
+                                    })),
+                                  });
                                 }}
                               />
                             </div>
+                            {sec.kind === 'pricing_card' && (
+                              <div className="grid grid-cols-2 gap-2">
+                                <input
+                                  value={sec.priceLabel ?? ''}
+                                  onChange={(e) => {
+                                    const val = e.target.value;
+                                    setDraft({
+                                      ...draft,
+                                      sections: updateSectionAtPath(draft.sections, activeCardPath, (cur) => ({
+                                        ...cur,
+                                        priceLabel: val,
+                                      })),
+                                    });
+                                  }}
+                                  placeholder="Price (e.g. $49/mo)"
+                                  maxLength={30}
+                                  className="w-full rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs text-neutral-900 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
+                                />
+                                <input
+                                  value={sec.ctaLabel ?? ''}
+                                  onChange={(e) => {
+                                    const val = e.target.value;
+                                    setDraft({
+                                      ...draft,
+                                      sections: updateSectionAtPath(draft.sections, activeCardPath, (cur) => ({
+                                        ...cur,
+                                        ctaLabel: val,
+                                      })),
+                                    });
+                                  }}
+                                  placeholder="Button text (e.g. Get Started)"
+                                  maxLength={30}
+                                  className="w-full rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs text-neutral-900 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
+                                />
+                                <input
+                                  value={sec.linkUrl ?? ''}
+                                  onChange={(e) => {
+                                    const val = e.target.value;
+                                    setDraft({
+                                      ...draft,
+                                      sections: updateSectionAtPath(draft.sections, activeCardPath, (cur) => ({
+                                        ...cur,
+                                        linkUrl: val || null,
+                                      })),
+                                    });
+                                  }}
+                                  placeholder="Button Link (#contact or https://...)"
+                                  maxLength={500}
+                                  className="col-span-2 w-full rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs text-neutral-900 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
+                                />
+                              </div>
+                            )}
+                            {sec.kind === 'button' && (
+                              <input
+                                value={sec.linkUrl ?? ''}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setDraft({
+                                    ...draft,
+                                    sections: updateSectionAtPath(draft.sections, activeCardPath, (cur) => ({
+                                      ...cur,
+                                      linkUrl: val || null,
+                                    })),
+                                  });
+                                }}
+                                placeholder="Button Link (#contact or https://...)"
+                                maxLength={500}
+                                className="w-full rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs text-neutral-900 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
+                              />
+                            )}
+                            {sec.kind === 'social_links' && (
+                              <div className="space-y-2 rounded-lg border border-neutral-200 bg-neutral-50/70 p-2.5 dark:border-neutral-800 dark:bg-neutral-900/40">
+                                <div className="text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
+                                  Social Profiles (leave blank to hide an icon)
+                                </div>
+                                {(
+                                  [
+                                    ['instagram', 'Instagram', 'https://instagram.com/...'],
+                                    ['facebook', 'Facebook', 'https://facebook.com/...'],
+                                    ['email', 'Email', 'you@example.com'],
+                                    ['linkedin', 'LinkedIn', 'https://linkedin.com/in/...'],
+                                    ['x', 'X (Twitter)', 'https://x.com/...'],
+                                    ['youtube', 'YouTube', 'https://youtube.com/@...'],
+                                    ['whatsapp', 'WhatsApp', 'https://wa.me/15551234567'],
+                                    ['github', 'GitHub', 'https://github.com/...'],
+                                  ] as const
+                                ).map(([plat, label, ph]) => {
+                                  const lines = sec.body.split(/\r?\n/).filter(Boolean);
+                                  const curLine = lines.find((l) => l.toLowerCase().startsWith(`${plat}|`));
+                                  const curVal = curLine ? curLine.slice(plat.length + 1) : '';
+                                  return (
+                                    <div key={plat} className="flex items-center gap-2">
+                                      <span className="w-20 shrink-0 text-[11px] font-medium text-neutral-700 dark:text-neutral-300">
+                                        {label}
+                                      </span>
+                                      <input
+                                        value={curVal}
+                                        placeholder={ph}
+                                        onChange={(e) => {
+                                          const val = e.target.value.trim();
+                                          const nextLines = lines.filter((l) => !l.toLowerCase().startsWith(`${plat}|`));
+                                          if (val) nextLines.push(`${plat}|${val}`);
+                                          setDraft({
+                                            ...draft,
+                                            sections: updateSectionAtPath(draft.sections, activeCardPath, (cur) => ({
+                                              ...cur,
+                                              body: nextLines.join('\n').slice(0, 400),
+                                            })),
+                                          });
+                                        }}
+                                        className="w-full rounded-md border border-neutral-200 bg-white px-2 py-1 text-xs text-neutral-900 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
+                                      />
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            )}
+                            {sec.kind !== 'button' && sec.kind !== 'divider' && sec.kind !== 'spacer' && sec.kind !== 'social_links' && (
                             <textarea
                               value={sec.body}
                               onChange={(e) => {
-                                const next = [...draft.sections];
-                                next[idx] = { ...sec, body: e.target.value };
-                                setDraft({ ...draft, sections: next });
+                                setDraft({
+                                  ...draft,
+                                  sections: updateSectionAtPath(draft.sections, activeCardPath, (cur) => ({
+                                    ...cur,
+                                    body: e.target.value,
+                                  })),
+                                });
                               }}
                               rows={sec.kind === 'bullets' || sec.kind === 'points' ? 4 : 3}
                               maxLength={400}
@@ -1573,8 +2636,155 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                   ? 'One item per line...'
                                   : 'Block text'
                               }
-                              className="w-full rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs text-neutral-900 focus:border-[#0a7c78] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
+                              className="w-full rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs text-neutral-900 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
                             />
+                            )}
+                            {sec.kind === 'gallery' && (
+                              <div className="space-y-2.5 rounded-lg border border-neutral-200 bg-neutral-50/70 p-2.5 dark:border-neutral-800 dark:bg-neutral-900/40">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
+                                    Columns on Desktop
+                                  </span>
+                                  <div className="grid grid-cols-3 gap-1 rounded-md border border-neutral-200 bg-white p-0.5 dark:border-neutral-700 dark:bg-neutral-950">
+                                    {([2, 3, 4] as const).map((cols) => {
+                                      const active = (sec.galleryColumns ?? 3) === cols;
+                                      return (
+                                        <button
+                                          key={cols}
+                                          type="button"
+                                          onClick={() => {
+                                            setDraft({
+                                              ...draft,
+                                              sections: updateSectionAtPath(draft.sections, activeCardPath, (cur) => ({
+                                                ...cur,
+                                                galleryColumns: cols,
+                                              })),
+                                            });
+                                          }}
+                                          className={`rounded px-2 py-0.5 text-[11px] font-medium transition ${
+                                            active
+                                              ? 'bg-[#D8EC36] text-[#171717]'
+                                              : 'text-neutral-600 hover:text-neutral-900 dark:text-neutral-400'
+                                          }`}
+                                        >
+                                          {cols}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+                                <div className="space-y-2">
+                                  {(sec.galleryImages ?? []).map((imgItem, imgIdx) => (
+                                    <div key={imgIdx} className="flex items-center gap-2 rounded-md border border-neutral-200 bg-white p-1.5 dark:border-neutral-700 dark:bg-neutral-950">
+                                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                                      <img
+                                        src={imgItem.imageDataUrl}
+                                        alt={imgItem.caption || `Photo ${imgIdx + 1}`}
+                                        className="h-10 w-10 shrink-0 rounded object-cover"
+                                      />
+                                      <input
+                                        value={imgItem.caption ?? ''}
+                                        placeholder={`Caption ${imgIdx + 1} (optional)`}
+                                        maxLength={80}
+                                        onChange={(e) => {
+                                          const cap = e.target.value;
+                                          setDraft({
+                                            ...draft,
+                                            sections: updateSectionAtPath(draft.sections, activeCardPath, (cur) => {
+                                              const nextImgs = [...(cur.galleryImages ?? [])];
+                                              if (nextImgs[imgIdx]) nextImgs[imgIdx] = { ...nextImgs[imgIdx]!, caption: cap };
+                                              return { ...cur, galleryImages: nextImgs };
+                                            }),
+                                          });
+                                        }}
+                                        className="min-w-0 flex-1 rounded border border-neutral-200 bg-transparent px-2 py-1 text-xs focus:border-[#D8EC36] focus:outline-none dark:border-neutral-700"
+                                      />
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setDraft({
+                                            ...draft,
+                                            sections: updateSectionAtPath(draft.sections, activeCardPath, (cur) => ({
+                                              ...cur,
+                                              galleryImages: (cur.galleryImages ?? []).filter((_, i) => i !== imgIdx),
+                                            })),
+                                          });
+                                        }}
+                                        className="rounded px-1.5 py-0.5 text-xs text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30"
+                                        aria-label={`Remove photo ${imgIdx + 1}`}
+                                      >
+                                        ✕
+                                      </button>
+                                    </div>
+                                  ))}
+                                  {(sec.galleryImages?.length ?? 0) < 4 && (
+                                    <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-dashed border-neutral-300 bg-white px-2.5 py-1.5 text-xs font-medium text-neutral-700 hover:border-[#D8EC36] hover:bg-[#D8EC36]/10 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-200">
+                                      <ImagePlus className="h-3.5 w-3.5" /> Add Photo ({sec.galleryImages?.length ?? 0}/4)
+                                      <input
+                                        type="file"
+                                        accept="image/png,image/jpeg,image/webp"
+                                        className="hidden"
+                                        onChange={async (e) => {
+                                          const f = e.target.files?.[0];
+                                          e.target.value = '';
+                                          if (!f) return;
+                                          try {
+                                            const url = await compressImageToDataUrl(f);
+                                            setDraft({
+                                              ...draft,
+                                              sections: updateSectionAtPath(draft.sections, activeCardPath, (cur) => ({
+                                                ...cur,
+                                                galleryImages: [...(cur.galleryImages ?? []), { imageDataUrl: url }].slice(0, 4),
+                                              })),
+                                            });
+                                          } catch (err) {
+                                            notify({ type: 'error', message: err instanceof Error ? err.message : 'Unable to process image' });
+                                          }
+                                        }}
+                                      />
+                                    </label>
+                                  )}
+                                </div>
+                              </div>
+                            )}
+                            {sec.kind !== 'gallery' && (
+                            <div>
+                              <label className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
+                                Layout
+                              </label>
+                              <div className="grid grid-cols-2 gap-1.5">
+                                {([
+                                  ['row', '→ Left to Right'],
+                                  ['column', '↓ Top to Bottom'],
+                                ] as const).map(([dirVal, dirLabel]) => {
+                                  const defaultDir = ['card', 'image_card', 'bullets', 'points'].includes(sec.kind ?? 'card') ? 'row' : 'column';
+                                  const active = (sec.direction ?? defaultDir) === dirVal;
+                                  return (
+                                    <button
+                                      key={dirVal}
+                                      type="button"
+                                      onClick={() => {
+                                        setDraft({
+                                          ...draft,
+                                          sections: updateSectionAtPath(draft.sections, activeCardPath, (cur) => ({
+                                            ...cur,
+                                            direction: dirVal,
+                                          })),
+                                        });
+                                      }}
+                                      className={`rounded-lg border px-2 py-1.5 text-[11px] font-medium transition ${
+                                        active
+                                          ? 'border-[#D8EC36] bg-[#D8EC36]/35 text-neutral-900 dark:text-neutral-100'
+                                          : 'border-neutral-200 bg-white text-neutral-600 hover:bg-neutral-50 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-300'
+                                      }`}
+                                    >
+                                      {dirLabel}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                            )}
                             {(!sec.kind || sec.kind === 'card' || sec.kind === 'image' || sec.kind === 'image_card' || sec.kind === 'bullets' || sec.kind === 'points') && (
                               <div className="flex flex-wrap items-center gap-2 pt-1">
                                 <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs font-medium text-neutral-700 hover:bg-neutral-50 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-200">
@@ -1594,9 +2804,13 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                       if (!f) return;
                                       try {
                                         const url = await compressImageToDataUrl(f);
-                                        const next = [...draft.sections];
-                                        next[idx] = { ...sec, imageDataUrl: url };
-                                        setDraft({ ...draft, sections: next });
+                                        setDraft({
+                                          ...draft,
+                                          sections: updateSectionAtPath(draft.sections, activeCardPath, (cur) => ({
+                                            ...cur,
+                                            imageDataUrl: url,
+                                          })),
+                                        });
                                       } catch (err) {
                                         notify({ type: 'error', message: err instanceof Error ? err.message : 'Unable to process image' });
                                       }
@@ -1607,9 +2821,13 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                   <button
                                     type="button"
                                     onClick={() => {
-                                      const next = [...draft.sections];
-                                      next[idx] = { ...sec, imageDataUrl: null };
-                                      setDraft({ ...draft, sections: next });
+                                      setDraft({
+                                        ...draft,
+                                        sections: updateSectionAtPath(draft.sections, activeCardPath, (cur) => ({
+                                          ...cur,
+                                          imageDataUrl: null,
+                                        })),
+                                      });
                                     }}
                                     className="text-xs text-red-600 hover:underline"
                                   >
@@ -1621,12 +2839,73 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                           </div>
                         );
                       })()}
+                        </>
+                      )}
 
-                      {(selectedTarget.kind === 'media' ||
+                      {inspectorTab === 'style' && (
+                        <>
+                      {device === 'mobile' && (
+                        <div className="rounded-lg border border-amber-200 bg-amber-50/80 px-2.5 py-1.5 text-[11px] font-medium text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200">
+                          Mobile View — style changes here apply only to mobile and will not affect desktop.
+                        </div>
+                      )}
+                      {hasTitleBodyStyleSplit && (
+                        <div className="flex items-center justify-between gap-2 rounded-lg border border-neutral-200 bg-neutral-50/70 p-2 dark:border-neutral-800 dark:bg-neutral-900/50">
+                          <span className="text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
+                            Style Target
+                          </span>
+                          <div className="grid grid-cols-3 gap-1 rounded-md border border-neutral-200 bg-white p-0.5 dark:border-neutral-700 dark:bg-neutral-950">
+                            {(
+                              [
+                                { id: 'block', label: 'Box' },
+                                { id: 'title', label: 'Title' },
+                                { id: 'body', label: 'Description' },
+                              ] as const
+                            ).map((t) => (
+                              <button
+                                key={t.id}
+                                type="button"
+                                onClick={() => setCardStyleSubTarget(t.id)}
+                                className={`rounded px-2 py-1 text-[11px] font-medium transition ${
+                                  cardStyleSubTarget === t.id
+                                    ? 'bg-[#D8EC36] text-[#171717]'
+                                    : 'text-neutral-600 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-100'
+                                }`}
+                              >
+                                {t.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {cardStyleSubTarget === 'block' &&
+                        (selectedTarget.kind === 'media' ||
+                          (selectedTarget.kind === 'card' &&
+                            (activeCardSection?.kind === 'image' ||
+                              activeCardSection?.kind === 'image_card' ||
+                              activeCardSection?.kind === 'gallery' ||
+                              Boolean(activeCardSection?.imageDataUrl)))) && (
+                        <div className="space-y-2 rounded-lg border border-neutral-200 bg-neutral-50/70 p-3 dark:border-neutral-800 dark:bg-neutral-900/50">
+                          <span className="text-xs font-semibold text-neutral-800 dark:text-neutral-200">Animation</span>
+                          <BlockEffectsControls
+                            showBackground={false}
+                            style={activeElementStyle}
+                            pageAnimation={draft.animation}
+                            onChange={updateElementStyle}
+                            pickImage={compressImageToDataUrl}
+                            onError={(m) => notify({ type: 'error', message: m })}
+                          />
+                        </div>
+                      )}
+
+                      {cardStyleSubTarget === 'block' &&
+                        (selectedTarget.kind === 'media' ||
                         (selectedTarget.kind === 'card' &&
-                          (draft.sections[selectedTarget.index]?.kind === 'image' ||
-                            draft.sections[selectedTarget.index]?.kind === 'image_card' ||
-                            Boolean(draft.sections[selectedTarget.index]?.imageDataUrl)))) && (
+                          (activeCardSection?.kind === 'image' ||
+                            activeCardSection?.kind === 'image_card' ||
+                            activeCardSection?.kind === 'gallery' ||
+                            Boolean(activeCardSection?.imageDataUrl)))) && (
                         <div className="space-y-3 rounded-lg border border-neutral-200 bg-neutral-50/70 p-3 dark:border-neutral-800 dark:bg-neutral-900/50">
                           <div className="flex items-center justify-between">
                             <span className="text-xs font-semibold text-neutral-800 dark:text-neutral-200">
@@ -1648,7 +2927,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                               <label className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
                                 Width (px)
                               </label>
-                              <div className="flex items-center overflow-hidden rounded-lg border border-neutral-200 bg-white focus-within:border-[#0a7c78] dark:border-neutral-700 dark:bg-neutral-950">
+                              <div className="flex items-center overflow-hidden rounded-lg border border-neutral-200 bg-white focus-within:border-[#D8EC36] dark:border-neutral-700 dark:bg-neutral-950">
                                 <input
                                   type="text"
                                   inputMode="numeric"
@@ -1706,7 +2985,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                               <label className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
                                 Height (px)
                               </label>
-                              <div className="flex items-center overflow-hidden rounded-lg border border-neutral-200 bg-white focus-within:border-[#0a7c78] dark:border-neutral-700 dark:bg-neutral-950">
+                              <div className="flex items-center overflow-hidden rounded-lg border border-neutral-200 bg-white focus-within:border-[#D8EC36] dark:border-neutral-700 dark:bg-neutral-950">
                                 <input
                                   type="text"
                                   inputMode="numeric"
@@ -1778,7 +3057,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                               <label className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
                                 Border Radius (px)
                               </label>
-                              <div className="flex items-center overflow-hidden rounded-lg border border-neutral-200 bg-white focus-within:border-[#0a7c78] dark:border-neutral-700 dark:bg-neutral-950">
+                              <div className="flex items-center overflow-hidden rounded-lg border border-neutral-200 bg-white focus-within:border-[#D8EC36] dark:border-neutral-700 dark:bg-neutral-950">
                                 <input
                                   type="text"
                                   inputMode="numeric"
@@ -1840,7 +3119,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                     }}
                                     className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${
                                       activeElementStyle.borderRadiusPx === r.v
-                                        ? 'border-[#0a7c78] bg-[#0a7c78]/10 text-[#0a7c78] dark:border-[#D8EC36] dark:text-[#D8EC36]'
+                                        ? 'border-[#D8EC36] bg-[#D8EC36]/30 text-[#171717] dark:border-[#D8EC36] dark:bg-[#D8EC36]/20 dark:text-[#D8EC36]'
                                         : 'border-neutral-200 text-neutral-600 dark:border-neutral-700 dark:text-neutral-300'
                                     }`}
                                   >
@@ -1881,7 +3160,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                 type="checkbox"
                                 checked={Boolean(activeElementStyle.shadow)}
                                 onChange={(e) => updateElementStyle({ shadow: e.target.checked })}
-                                className="accent-[#0a7c78]"
+                                className="accent-[#D8EC36]"
                               />
                               Drop Shadow
                             </label>
@@ -1892,12 +3171,19 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                       {selectedTarget.kind !== 'media' && (() => {
                         const isCardBox =
                           selectedTarget.kind === 'card' &&
-                          !['heading', 'text'].includes(draft.sections[selectedTarget.index]?.kind ?? 'card');
+                          cardStyleSubTarget === 'block' &&
+                          !['heading', 'text'].includes(activeCardSection?.kind ?? 'card');
                         return (
                         <div className="space-y-3 rounded-lg border border-neutral-200 bg-neutral-50/70 p-3 dark:border-neutral-800 dark:bg-neutral-900/50">
                           <div className="flex items-center justify-between">
                             <span className="text-xs font-semibold text-neutral-800 dark:text-neutral-200">
-                              {isCardBox ? 'Box Size & Style' : 'Typography & Spacing'}
+                              {isCardBox
+                                ? 'Box Size & Style'
+                                : cardStyleSubTarget === 'title'
+                                  ? 'Title Typography & Color'
+                                  : cardStyleSubTarget === 'body'
+                                    ? 'Description Typography & Color'
+                                    : 'Typography & Spacing'}
                             </span>
                             {selectedStyleKey && draft.styles?.[selectedStyleKey] && (
                               <button
@@ -1916,7 +3202,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                 <label className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
                                   Box Width (px)
                                 </label>
-                                <div className="flex items-center overflow-hidden rounded-lg border border-neutral-200 bg-white focus-within:border-[#0a7c78] dark:border-neutral-700 dark:bg-neutral-950">
+                                <div className="flex items-center overflow-hidden rounded-lg border border-neutral-200 bg-white focus-within:border-[#D8EC36] dark:border-neutral-700 dark:bg-neutral-950">
                                   <input
                                     type="text"
                                     inputMode="numeric"
@@ -1974,7 +3260,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                 <label className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
                                   Box Height (px)
                                 </label>
-                                <div className="flex items-center overflow-hidden rounded-lg border border-neutral-200 bg-white focus-within:border-[#0a7c78] dark:border-neutral-700 dark:bg-neutral-950">
+                                <div className="flex items-center overflow-hidden rounded-lg border border-neutral-200 bg-white focus-within:border-[#D8EC36] dark:border-neutral-700 dark:bg-neutral-950">
                                   <input
                                     type="text"
                                     inputMode="numeric"
@@ -2036,12 +3322,12 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                               <label className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
                                 Size (px)
                               </label>
-                              <div className="flex items-center overflow-hidden rounded-lg border border-neutral-200 bg-white focus-within:border-[#0a7c78] dark:border-neutral-700 dark:bg-neutral-950">
+                              <div className="flex items-center overflow-hidden rounded-lg border border-neutral-200 bg-white focus-within:border-[#D8EC36] dark:border-neutral-700 dark:bg-neutral-950">
                                 <input
                                   type="text"
                                   inputMode="numeric"
                                   value={fontSizeInput}
-                                  placeholder="Auto"
+                                  placeholder={String(defaultFontSizePx)}
                                   aria-label="Font size in pixels"
                                   onChange={(e) => {
                                     const digits = e.target.value.replace(/[^\d]/g, '').slice(0, 2);
@@ -2056,8 +3342,11 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                     }
                                   }}
                                   onBlur={() => {
-                                    if (fontSizeInput === '') return;
-                                    const clamped = Math.min(72, Math.max(12, Number(fontSizeInput) || 12));
+                                    if (fontSizeInput === '') {
+                                      setFontSizeInput(String(defaultFontSizePx));
+                                      return;
+                                    }
+                                    const clamped = Math.min(72, Math.max(12, Number(fontSizeInput) || defaultFontSizePx));
                                     setFontSizeInput(String(clamped));
                                     updateElementStyle({ fontSizePx: clamped });
                                   }}
@@ -2068,7 +3357,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                     type="button"
                                     aria-label="Increase font size"
                                     onClick={() => {
-                                      const next = Math.min(72, (activeElementStyle.fontSizePx ?? 16) + 1);
+                                      const next = Math.min(72, (activeElementStyle.fontSizePx ?? defaultFontSizePx) + 1);
                                       setFontSizeInput(String(next));
                                       updateElementStyle({ fontSizePx: next });
                                     }}
@@ -2080,7 +3369,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                     type="button"
                                     aria-label="Decrease font size"
                                     onClick={() => {
-                                      const next = Math.max(12, (activeElementStyle.fontSizePx ?? 16) - 1);
+                                      const next = Math.max(12, (activeElementStyle.fontSizePx ?? defaultFontSizePx) - 1);
                                       setFontSizeInput(String(next));
                                       updateElementStyle({ fontSizePx: next });
                                     }}
@@ -2267,12 +3556,20 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                             </div>
                           </div>
 
+                          <BlockEffectsControls
+                            style={activeElementStyle}
+                            pageAnimation={draft.animation}
+                            onChange={updateElementStyle}
+                            pickImage={compressImageToDataUrl}
+                            onError={(m) => notify({ type: 'error', message: m })}
+                          />
+
                           {selectedTarget.kind === 'cta' && (
                             <div>
                               <label className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
                                 Border Radius (px)
                               </label>
-                              <div className="flex items-center overflow-hidden rounded-lg border border-neutral-200 bg-white focus-within:border-[#0a7c78] dark:border-neutral-700 dark:bg-neutral-950">
+                              <div className="flex items-center overflow-hidden rounded-lg border border-neutral-200 bg-white focus-within:border-[#D8EC36] dark:border-neutral-700 dark:bg-neutral-950">
                                 <input
                                   type="text"
                                   inputMode="numeric"
@@ -2332,7 +3629,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                     }}
                                     className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${
                                       activeElementStyle.borderRadiusPx === r.v
-                                        ? 'border-[#0a7c78] bg-[#0a7c78]/10 text-[#0a7c78] dark:border-[#D8EC36] dark:text-[#D8EC36]'
+                                        ? 'border-[#D8EC36] bg-[#D8EC36]/30 text-[#171717] dark:border-[#D8EC36] dark:bg-[#D8EC36]/20 dark:text-[#D8EC36]'
                                         : 'border-neutral-200 text-neutral-600 dark:border-neutral-700 dark:text-neutral-300'
                                     }`}
                                   >
@@ -2345,6 +3642,30 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                         </div>
                         );
                       })()}
+                        </>
+                      )}
+
+                      {inspectorTab === 'advanced' && (
+                        <div className="space-y-3 rounded-lg border border-neutral-200 bg-neutral-50/70 p-3 dark:border-neutral-800 dark:bg-neutral-900/50">
+                          {device === 'mobile' && (
+                            <div className="rounded-md border border-amber-200 bg-amber-50/80 px-2 py-1 text-[10.5px] font-medium text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200">
+                              Mobile View — spacing applies only to mobile.
+                            </div>
+                          )}
+                          <div className="flex items-center justify-between">
+                            <span className="text-xs font-semibold text-neutral-800 dark:text-neutral-200">
+                              Advanced Spacing (Padding &amp; Margin)
+                            </span>
+                            {selectedStyleKey && draft.styles?.[selectedStyleKey] && (
+                              <button
+                                type="button"
+                                onClick={resetElementStyle}
+                                className="text-[11px] font-medium text-neutral-500 hover:text-neutral-800 dark:hover:text-neutral-200"
+                              >
+                                Reset
+                              </button>
+                            )}
+                          </div>
 
                           {/* Padding Top / Bottom / Left / Right */}
                           <div>
@@ -2366,7 +3687,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                     <span className="mb-0.5 block text-center text-[10px] text-neutral-500 dark:text-neutral-400">
                                       {label}
                                     </span>
-                                    <div className="flex items-center overflow-hidden rounded-lg border border-neutral-200 bg-white focus-within:border-[#0a7c78] dark:border-neutral-700 dark:bg-neutral-950">
+                                    <div className="flex items-center overflow-hidden rounded-lg border border-neutral-200 bg-white focus-within:border-[#D8EC36] dark:border-neutral-700 dark:bg-neutral-950">
                                       <input
                                         type="text"
                                         inputMode="numeric"
@@ -2429,7 +3750,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                     <span className="mb-0.5 block text-center text-[10px] text-neutral-500 dark:text-neutral-400">
                                       {label}
                                     </span>
-                                    <div className="flex items-center overflow-hidden rounded-lg border border-neutral-200 bg-white focus-within:border-[#0a7c78] dark:border-neutral-700 dark:bg-neutral-950">
+                                    <div className="flex items-center overflow-hidden rounded-lg border border-neutral-200 bg-white focus-within:border-[#D8EC36] dark:border-neutral-700 dark:bg-neutral-950">
                                       <input
                                         type="text"
                                         inputMode="numeric"
@@ -2471,11 +3792,185 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                               })}
                             </div>
                           </div>
+                        </div>
+                      )}
                     </div>
                   ) : (
                     <>
+                      <div className="grid grid-cols-2 rounded-lg border border-neutral-200 bg-neutral-100 p-0.5 text-[11px] font-semibold dark:border-neutral-800 dark:bg-neutral-900">
+                        <button
+                          type="button"
+                          onClick={() => setEditOverviewTab('widgets')}
+                          className={`rounded-md py-1.5 transition ${
+                            editOverviewTab === 'widgets'
+                              ? 'bg-[#D8EC36] text-[#171717] shadow-sm dark:bg-[#D8EC36] dark:text-[#171717]'
+                              : 'text-neutral-600 hover:text-neutral-900 dark:text-neutral-400'
+                          }`}
+                        >
+                          Widgets &amp; Blocks
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditOverviewTab('navigator')}
+                          className={`rounded-md py-1.5 transition ${
+                            editOverviewTab === 'navigator'
+                              ? 'bg-[#D8EC36] text-[#171717] shadow-sm dark:bg-[#D8EC36] dark:text-[#171717]'
+                              : 'text-neutral-600 hover:text-neutral-900 dark:text-neutral-400'
+                          }`}
+                        >
+                          Navigator ({draft.sections.length})
+                        </button>
+                      </div>
+
+                      {editOverviewTab === 'navigator' ? (
+                        <div className="space-y-1.5 rounded-lg border border-neutral-200 bg-neutral-50/70 p-2.5 text-xs dark:border-neutral-800 dark:bg-neutral-900/50">
+                          <div className="text-[11px] font-semibold text-neutral-700 dark:text-neutral-300">
+                            Page Structure (Drag to reorder · Click to edit)
+                          </div>
+                          {(
+                            [
+                              ['siteTitle', 'Header / Site Title'],
+                              ['headline', 'Hero Headline'],
+                              ['tagline', 'Hero Tagline'],
+                              ['cta', 'Hero Button'],
+                              ['description', 'About / Description'],
+                            ] as const
+                          ).map(([k, lbl]) => (
+                            <button
+                              key={k}
+                              type="button"
+                              onClick={() => setSelectedTarget({ kind: k })}
+                              className="flex w-full items-center justify-between rounded-md border border-neutral-200 bg-white px-2.5 py-1.5 text-left text-[11px] font-medium text-neutral-700 hover:border-[#D8EC36] hover:bg-[#D8EC36]/10 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-200"
+                            >
+                              <span>{lbl}</span>
+                              <span className="text-[10px] text-neutral-400">Edit</span>
+                            </button>
+                          ))}
+                          {(() => {
+                            const moveNavSection = (from: number, to: number) => {
+                              if (from === to || from < 0 || to < 0 || from >= draft.sections.length || to >= draft.sections.length) return;
+                              const next = [...draft.sections];
+                              const [moved] = next.splice(from, 1);
+                              if (!moved) return;
+                              next.splice(to, 0, moved);
+                              const nextStyles = remapTopLevelCardStyles(draft.styles, from, to, draft.sections.length);
+                              setDraft({ ...draft, sections: next, ...(nextStyles ? { styles: nextStyles } : {}) });
+                            };
+                            const renderNavNode = (node: PageSectionNode, path: number[], depth = 0): React.ReactNode => {
+                              const topIdx = path[0]!;
+                              const isTop = depth === 0;
+                              return (
+                                <div key={path.join('-')} className="space-y-1">
+                                  <div
+                                    style={{ marginLeft: `${depth * 12}px` }}
+                                    draggable={isTop}
+                                    onDragStart={(e) => {
+                                      if (!isTop) return;
+                                      setNavDragIdx(topIdx);
+                                      e.dataTransfer.effectAllowed = 'move';
+                                      e.dataTransfer.setData('text/plain', String(topIdx));
+                                    }}
+                                    onDragOver={(e) => {
+                                      if (!isTop) return;
+                                      e.preventDefault();
+                                      e.dataTransfer.dropEffect = 'move';
+                                      if (navDropIdx !== topIdx) setNavDropIdx(topIdx);
+                                    }}
+                                    onDragLeave={() => {
+                                      if (navDropIdx === topIdx) setNavDropIdx(null);
+                                    }}
+                                    onDrop={(e) => {
+                                      if (!isTop) return;
+                                      e.preventDefault();
+                                      const raw = e.dataTransfer.getData('text/plain');
+                                      const from = navDragIdx ?? (raw !== '' ? Number(raw) : NaN);
+                                      setNavDragIdx(null);
+                                      setNavDropIdx(null);
+                                      if (!Number.isNaN(from)) moveNavSection(from, topIdx);
+                                    }}
+                                    onDragEnd={() => {
+                                      setNavDragIdx(null);
+                                      setNavDropIdx(null);
+                                    }}
+                                    className={`flex items-center justify-between gap-1 rounded-md border bg-white px-2 py-1 text-[11px] transition dark:bg-neutral-950 ${
+                                      isTop ? 'cursor-grab active:cursor-grabbing' : ''
+                                    } ${
+                                      navDropIdx === topIdx && isTop
+                                        ? 'border-[#0a7c78] ring-2 ring-[#D8EC36] bg-[#D8EC36]/10'
+                                        : 'border-neutral-200 dark:border-neutral-700'
+                                    } ${navDragIdx === topIdx && isTop ? 'opacity-50' : ''}`}
+                                  >
+                                    <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                                      {isTop && (
+                                        <GripVertical
+                                          className="h-3.5 w-3.5 shrink-0 text-neutral-400"
+                                          aria-hidden="true"
+                                        />
+                                      )}
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setSelectedTarget({
+                                            kind: 'card',
+                                            index: topIdx,
+                                            ...(path.length > 1 ? { childPath: path.slice(1) } : {}),
+                                          })
+                                        }
+                                        className="truncate text-left font-medium text-neutral-800 hover:text-[#0a7c78] dark:text-neutral-200"
+                                      >
+                                        {node.kind === 'container' ? '📦 ' : '• '}
+                                        {node.title}
+                                      </button>
+                                    </div>
+                                    <div className="flex shrink-0 items-center gap-1">
+                                      <span className="text-[10px] uppercase text-neutral-400">
+                                        {node.kind ?? 'card'}
+                                      </span>
+                                      {isTop && (
+                                        <>
+                                          <button
+                                            type="button"
+                                            title="Move up"
+                                            aria-label={`Move ${node.title} up`}
+                                            disabled={topIdx === 0}
+                                            onClick={() => moveNavSection(topIdx, topIdx - 1)}
+                                            className="rounded px-1 text-[10px] text-neutral-500 hover:bg-neutral-100 disabled:opacity-30 dark:hover:bg-neutral-800"
+                                          >
+                                            ↑
+                                          </button>
+                                          <button
+                                            type="button"
+                                            title="Move down"
+                                            aria-label={`Move ${node.title} down`}
+                                            disabled={topIdx === draft.sections.length - 1}
+                                            onClick={() => moveNavSection(topIdx, topIdx + 1)}
+                                            className="rounded px-1 text-[10px] text-neutral-500 hover:bg-neutral-100 disabled:opacity-30 dark:hover:bg-neutral-800"
+                                          >
+                                            ↓
+                                          </button>
+                                        </>
+                                      )}
+                                    </div>
+                                  </div>
+                                  {node.children?.map((ch, ci) => renderNavNode(ch, [...path, ci], depth + 1))}
+                                </div>
+                              );
+                            };
+                            return draft.sections.map((sec, i) => renderNavNode(sec, [i]));
+                          })()}
+                          <button
+                            type="button"
+                            onClick={() => setSelectedTarget({ kind: 'contact' })}
+                            className="flex w-full items-center justify-between rounded-md border border-neutral-200 bg-white px-2.5 py-1.5 text-left text-[11px] font-medium text-neutral-700 hover:border-[#D8EC36] hover:bg-[#D8EC36]/10 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-200"
+                          >
+                            <span>Footer / Contact</span>
+                            <span className="text-[10px] text-neutral-400">Edit</span>
+                          </button>
+                        </div>
+                      ) : (
+                        <>
                       <div className="rounded-lg border border-[#0a7c78]/25 bg-[#0a7c78]/5 px-3 py-2 text-xs text-neutral-700 dark:border-[#D8EC36]/25 dark:bg-[#D8EC36]/5 dark:text-neutral-300">
-                        Click any title, headline, button, description, card, or contact section on the right preview to edit it here.
+                        Click any element on the right to edit it, or double-click text to type directly on the page.
                       </div>
 
                       <div className="grid grid-cols-1 gap-2">
@@ -2499,7 +3994,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                               }}
                               maxLength={7}
                               aria-label="Accent color hex"
-                              className="w-full rounded-lg border border-neutral-200 bg-white px-2.5 py-2 text-sm text-neutral-900 focus:border-[#0a7c78] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
+                              className="w-full rounded-lg border border-neutral-200 bg-white px-2.5 py-2 text-sm text-neutral-900 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
                             />
                           </div>
                         </div>
@@ -2567,6 +4062,13 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                         </div>
                       </div>
 
+                      <PageEffectsControls
+                        draft={draft}
+                        onChange={setDraft}
+                        pickImage={compressImageToDataUrl}
+                        onError={(m) => notify({ type: 'error', message: m })}
+                      />
+
                       {/* WordPress-Style Draggable Blocks & Section Cards */}
                       <div className="space-y-2.5 border-t border-neutral-200 pt-3 dark:border-neutral-800">
                         <div className="flex items-center justify-between">
@@ -2582,7 +4084,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                   sections: [...draft.sections, { title: 'New Block', body: 'Describe this section.', icon: 'star' }],
                                 })
                               }
-                              className="inline-flex items-center gap-1 text-xs font-medium text-[#0a7c78] hover:underline dark:text-[#D8EC36]"
+                              className="inline-flex items-center gap-1 text-xs font-medium text-neutral-800 hover:text-[#171717] hover:underline dark:text-[#D8EC36]"
                             >
                               <Plus className="h-3.5 w-3.5" /> Add block
                             </button>
@@ -2590,23 +4092,34 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                         </div>
                         {draft.sections.length < 12 && (
                           <div className="rounded-lg border border-dashed border-neutral-200 bg-neutral-50/80 p-2.5 dark:border-neutral-800 dark:bg-neutral-900/50">
+                            <input
+                              value={widgetSearch}
+                              onChange={(e) => setWidgetSearch(e.target.value)}
+                              placeholder="Search Widget..."
+                              className="mb-2 w-full rounded-md border border-neutral-200 bg-white px-2.5 py-1 text-xs text-neutral-900 placeholder:text-neutral-400 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
+                            />
                             <div className="mb-2 text-[11px] font-medium text-neutral-500 dark:text-neutral-400">
-                              Widgets — drag onto a block below or click to add:
+                              Widgets — drag onto the page or click to add:
                             </div>
                             <div className="grid grid-cols-3 gap-1.5">
-                              {ELEMENTOR_WIDGETS.map((widget) => (
+                              {ELEMENTOR_WIDGETS.filter(
+                                (w) =>
+                                  !widgetSearch.trim() ||
+                                  w.label.toLowerCase().includes(widgetSearch.trim().toLowerCase()),
+                              ).map((widget) => (
                                 <button
                                   key={widget.kind}
                                   type="button"
                                   draggable
                                   onDragStart={(e) => {
+                                    e.dataTransfer.setData('text/plain', `widget:${widget.kind}`);
+                                    e.dataTransfer.effectAllowed = 'copyMove';
                                     setDragBlockPreset({
                                       kind: widget.kind,
                                       title: widget.title,
                                       body: widget.body,
                                       icon: widget.icon,
                                     });
-                                    e.dataTransfer.effectAllowed = 'copy';
                                   }}
                                   onDragEnd={() => {
                                     setDragBlockPreset(null);
@@ -2635,8 +4148,9 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                             key={idx}
                             draggable
                             onDragStart={(e) => {
+                              e.dataTransfer.setData('text/plain', `section:${idx}`);
+                              e.dataTransfer.effectAllowed = 'copyMove';
                               setDragSectionIdx(idx);
-                              e.dataTransfer.effectAllowed = 'move';
                             }}
                             onDragOver={(e) => {
                               e.preventDefault();
@@ -2685,7 +4199,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                 }}
                                 placeholder="Card title"
                                 maxLength={60}
-                                className="flex-1 rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-sm text-neutral-900 focus:border-[#0a7c78] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
+                                className="flex-1 rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-sm text-neutral-900 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
                               />
                               <SectionIconPicker
                                 value={sec.icon}
@@ -2698,6 +4212,22 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                               <button
                                 type="button"
                                 onClick={() => {
+                                  const res = duplicateSectionWithStyles(draft.sections, draft.styles, [idx]);
+                                  if (!res) {
+                                    notify({ type: 'error', message: 'Maximum 12 blocks reached.' });
+                                    return;
+                                  }
+                                  setDraft({ ...draft, sections: res.sections, ...(res.styles ? { styles: res.styles } : {}) });
+                                }}
+                                className="text-neutral-400 hover:text-[#0a7c78] dark:hover:text-[#D8EC36]"
+                                aria-label="Duplicate section"
+                                title="Duplicate block"
+                              >
+                                <Copy className="h-4 w-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
                                   const next = draft.sections.filter((_, i) => i !== idx);
                                   setDraft({ ...draft, sections: next });
                                 }}
@@ -2707,6 +4237,124 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                 <Trash2 className="h-4 w-4" />
                               </button>
                             </div>
+                            {sec.kind === 'pricing_card' && (
+                              <div className="grid grid-cols-2 gap-2">
+                                <input
+                                  value={sec.priceLabel ?? ''}
+                                  onChange={(e) => {
+                                    const val = e.target.value;
+                                    setDraft({
+                                      ...draft,
+                                      sections: updateSectionAtPath(draft.sections, [idx], (cur) => ({
+                                        ...cur,
+                                        priceLabel: val,
+                                      })),
+                                    });
+                                  }}
+                                  placeholder="Price (e.g. $49/mo)"
+                                  maxLength={30}
+                                  className="w-full rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs text-neutral-900 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
+                                />
+                                <input
+                                  value={sec.ctaLabel ?? ''}
+                                  onChange={(e) => {
+                                    const val = e.target.value;
+                                    setDraft({
+                                      ...draft,
+                                      sections: updateSectionAtPath(draft.sections, [idx], (cur) => ({
+                                        ...cur,
+                                        ctaLabel: val,
+                                      })),
+                                    });
+                                  }}
+                                  placeholder="Button text (e.g. Get Started)"
+                                  maxLength={30}
+                                  className="w-full rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs text-neutral-900 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
+                                />
+                                <input
+                                  value={sec.linkUrl ?? ''}
+                                  onChange={(e) => {
+                                    const val = e.target.value;
+                                    setDraft({
+                                      ...draft,
+                                      sections: updateSectionAtPath(draft.sections, [idx], (cur) => ({
+                                        ...cur,
+                                        linkUrl: val || null,
+                                      })),
+                                    });
+                                  }}
+                                  placeholder="Button Link (#contact or https://...)"
+                                  maxLength={500}
+                                  className="col-span-2 w-full rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs text-neutral-900 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
+                                />
+                              </div>
+                            )}
+                            {sec.kind === 'button' && (
+                              <input
+                                value={sec.linkUrl ?? ''}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setDraft({
+                                    ...draft,
+                                    sections: updateSectionAtPath(draft.sections, [idx], (cur) => ({
+                                      ...cur,
+                                      linkUrl: val || null,
+                                    })),
+                                  });
+                                }}
+                                placeholder="Button Link (#contact or https://...)"
+                                maxLength={500}
+                                className="w-full rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs text-neutral-900 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
+                              />
+                            )}
+                            {sec.kind === 'social_links' && (
+                              <div className="space-y-2 rounded-lg border border-neutral-200 bg-neutral-50/70 p-2.5 dark:border-neutral-800 dark:bg-neutral-900/40">
+                                <div className="text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
+                                  Social Profiles (leave blank to hide an icon)
+                                </div>
+                                {(
+                                  [
+                                    ['instagram', 'Instagram', 'https://instagram.com/...'],
+                                    ['facebook', 'Facebook', 'https://facebook.com/...'],
+                                    ['email', 'Email', 'you@example.com'],
+                                    ['linkedin', 'LinkedIn', 'https://linkedin.com/in/...'],
+                                    ['x', 'X (Twitter)', 'https://x.com/...'],
+                                    ['youtube', 'YouTube', 'https://youtube.com/@...'],
+                                    ['whatsapp', 'WhatsApp', 'https://wa.me/15551234567'],
+                                    ['github', 'GitHub', 'https://github.com/...'],
+                                  ] as const
+                                ).map(([plat, label, ph]) => {
+                                  const lines = sec.body.split(/\r?\n/).filter(Boolean);
+                                  const curLine = lines.find((l) => l.toLowerCase().startsWith(`${plat}|`));
+                                  const curVal = curLine ? curLine.slice(plat.length + 1) : '';
+                                  return (
+                                    <div key={plat} className="flex items-center gap-2">
+                                      <span className="w-20 shrink-0 text-[11px] font-medium text-neutral-700 dark:text-neutral-300">
+                                        {label}
+                                      </span>
+                                      <input
+                                        value={curVal}
+                                        placeholder={ph}
+                                        onChange={(e) => {
+                                          const val = e.target.value.trim();
+                                          const nextLines = lines.filter((l) => !l.toLowerCase().startsWith(`${plat}|`));
+                                          if (val) nextLines.push(`${plat}|${val}`);
+                                          setDraft({
+                                            ...draft,
+                                            sections: updateSectionAtPath(draft.sections, [idx], (cur) => ({
+                                              ...cur,
+                                              body: nextLines.join('\n').slice(0, 400),
+                                            })),
+                                          });
+                                        }}
+                                        className="w-full rounded-md border border-neutral-200 bg-white px-2 py-1 text-xs text-neutral-900 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
+                                      />
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            )}
+                            {sec.kind !== 'button' && sec.kind !== 'divider' && sec.kind !== 'spacer' && sec.kind !== 'social_links' && (
                             <textarea
                               value={sec.body}
                               onChange={(e) => {
@@ -2717,11 +4365,14 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                               rows={2}
                               maxLength={400}
                               placeholder="Card text"
-                              className="w-full rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs text-neutral-900 focus:border-[#0a7c78] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
+                              className="w-full rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs text-neutral-900 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
                             />
+                            )}
                           </div>
                         ))}
                       </div>
+                        </>
+                      )}
                     </>
                   )}
 
@@ -2742,21 +4393,57 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
 
           {/* Right Pane: Instant Live Preview + Publish Controls */}
           <div className="flex flex-col rounded-xl border border-neutral-200 bg-white p-4 dark:border-neutral-800 dark:bg-[#141414] lg:col-span-7 lg:h-full lg:overflow-hidden">
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-2">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-1.5 lg:flex-nowrap lg:overflow-x-auto lg:whitespace-nowrap">
+              <div className="flex flex-wrap items-center gap-1.5 lg:shrink-0 lg:flex-nowrap">
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={handleUndo}
+                    disabled={undoStack.length === 0}
+                    title="Undo (Ctrl+Z)"
+                    aria-label="Undo"
+                    className="inline-flex items-center rounded-lg border border-neutral-200 px-1.5 py-1.5 text-xs font-medium text-neutral-700 hover:bg-neutral-50 disabled:cursor-not-allowed disabled:opacity-40 dark:border-neutral-700 dark:text-neutral-200 dark:hover:bg-neutral-800"
+                  >
+                    <Undo2 className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleRedo}
+                    disabled={redoStack.length === 0}
+                    title="Redo (Ctrl+Y)"
+                    aria-label="Redo"
+                    className="inline-flex items-center rounded-lg border border-neutral-200 px-1.5 py-1.5 text-xs font-medium text-neutral-700 hover:bg-neutral-50 disabled:cursor-not-allowed disabled:opacity-40 dark:border-neutral-700 dark:text-neutral-200 dark:hover:bg-neutral-800"
+                  >
+                    <Redo2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
                 <button
                   type="button"
-                  onClick={() => setFullPreviewOpen(true)}
+                  onClick={async () => {
+                    // The full preview is drawn by the server from the saved draft, so save unsaved edits first.
+                    if (selectedDomainId && draft && page && previewMode !== 'published' && JSON.stringify(draft) !== JSON.stringify(page.draft)) {
+                      try {
+                        const saved = await saveStarterPageDraft(selectedDomainId, draft);
+                        setPage(saved.page);
+                        setPreviewHtml(saved.previewHtml);
+                      } catch (err) {
+                        if (isDraftChangedError(err)) setChangedElsewhere(true);
+                        else notify({ type: 'error', message: err instanceof Error ? err.message : 'Could not refresh the preview' });
+                        return;
+                      }
+                    }
+                    setFullPreviewOpen(true);
+                  }}
                   title="Open full-screen preview"
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-neutral-200 px-2.5 py-1.5 text-xs font-medium text-neutral-700 hover:bg-neutral-50 dark:border-neutral-700 dark:text-neutral-200 dark:hover:bg-neutral-800"
+                  className="inline-flex items-center gap-1 rounded-lg border border-neutral-200 px-2 py-1.5 text-xs font-medium text-neutral-700 hover:bg-neutral-50 dark:border-neutral-700 dark:text-neutral-200 dark:hover:bg-neutral-800"
                 >
                   <Maximize2 className="h-3.5 w-3.5" /> Full Preview
                 </button>
-                <div className="flex items-center gap-1 rounded-lg bg-neutral-100 p-1 dark:bg-neutral-900">
+                <div className="flex items-center gap-0.5 rounded-lg bg-neutral-100 p-0.5 dark:bg-neutral-900">
                   <button
                     type="button"
                     onClick={() => setDevice('desktop')}
-                    className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium ${
+                    className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium ${
                       device === 'desktop'
                         ? 'bg-white text-neutral-900 shadow-sm dark:bg-neutral-800 dark:text-white'
                         : 'text-neutral-600 dark:text-neutral-400'
@@ -2767,7 +4454,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                   <button
                     type="button"
                     onClick={() => setDevice('mobile')}
-                    className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium ${
+                    className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium ${
                       device === 'mobile'
                         ? 'bg-white text-neutral-900 shadow-sm dark:bg-neutral-800 dark:text-white'
                         : 'text-neutral-600 dark:text-neutral-400'
@@ -2806,17 +4493,29 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
               </div>
 
               {draft && (
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button type="button" variant="secondary" onClick={handleSaveDraft} disabled={saving || Boolean(page?.suspended)}>
+                <div className="flex flex-wrap items-center gap-1.5 lg:shrink-0 lg:flex-nowrap">
+                  <Button type="button" variant="secondary" className="!px-2.5 !py-1.5 !text-xs" onClick={handleSaveDraft} disabled={saving || Boolean(page?.suspended)}>
                     {saving ? 'Saving...' : 'Save Draft'}
                   </Button>
+                  {page?.hasPreviousVersion && (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      className="!px-2.5 !py-1.5 !text-xs"
+                      onClick={() => setConfirmRestore(true)}
+                      disabled={publishing || Boolean(page?.suspended)}
+                    >
+                      Restore previous version
+                    </Button>
+                  )}
                   {page?.status === 'PUBLISHED' && (
-                    <Button type="button" variant="secondary" onClick={handleUnpublish} disabled={publishing}>
+                    <Button type="button" variant="secondary" className="!px-2.5 !py-1.5 !text-xs" onClick={handleUnpublish} disabled={publishing}>
                       Unpublish
                     </Button>
                   )}
                   <Button
                     type="button"
+                    className="!px-2.5 !py-1.5 !text-xs"
                     onClick={() => setConfirmPublish(true)}
                     disabled={publishing || Boolean(page?.suspended)}
                   >
@@ -2841,11 +4540,56 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                   Publish your starter homepage live on {selectedDomain?.nameULabel}?
                 </p>
                 {expiryNotice && <p className="mt-1 text-neutral-600 dark:text-neutral-400">{expiryNotice}</p>}
+                {!page?.rulesAccepted && (
+                  <div className="mt-2.5 rounded-md border border-neutral-200 bg-white p-2.5 dark:border-neutral-700 dark:bg-neutral-900">
+                    <p className="font-medium text-neutral-900 dark:text-neutral-100">Website rules</p>
+                    <ul className="mt-1 list-disc space-y-0.5 pl-4 text-neutral-600 dark:text-neutral-400">
+                      {STARTER_RULES_SUMMARY.map((rule) => (
+                        <li key={rule}>{rule}</li>
+                      ))}
+                    </ul>
+                    <label className="mt-2 flex cursor-pointer items-start gap-2 text-neutral-900 dark:text-neutral-100">
+                      <input
+                        type="checkbox"
+                        className="mt-0.5"
+                        checked={rulesTicked}
+                        onChange={(e) => setRulesTicked(e.target.checked)}
+                      />
+                      <span>
+                        I accept these rules and the{' '}
+                        <Link href="/terms" target="_blank" className="underline">
+                          Terms
+                        </Link>
+                        .
+                      </span>
+                    </label>
+                  </div>
+                )}
                 <div className="mt-2.5 flex gap-2">
-                  <Button type="button" onClick={() => handlePublish(false)} disabled={publishing}>
+                  <Button type="button" onClick={() => handlePublish(false)} disabled={publishing || (!page?.rulesAccepted && !rulesTicked)}>
                     {publishing ? 'Publishing...' : 'Confirm & Publish'}
                   </Button>
                   <Button type="button" variant="secondary" onClick={() => setConfirmPublish(false)}>
+                    Cancel
+                  </Button>
+                </div>
+              </div>
+            )}
+
+            {confirmRestore && (
+              <div className="mb-3 rounded-lg border border-[#0a7c78]/30 bg-[#0a7c78]/5 p-3 text-xs dark:border-[#D8EC36]/30 dark:bg-[#D8EC36]/5">
+                <p className="font-medium text-neutral-900 dark:text-neutral-100">
+                  Go back to the version that was live before?
+                  {page?.previousPublishedAt ? ` (published on ${new Date(page.previousPublishedAt).toLocaleDateString()})` : ''}
+                </p>
+                <p className="mt-1 text-neutral-600 dark:text-neutral-400">
+                  It goes live straight away. The version live now is kept, so you can switch back. Your draft is not changed.
+                </p>
+                <div className="mt-2.5 flex gap-2">
+                  <Button type="button" onClick={handleRestorePrevious} disabled={publishing}>
+                    {publishing ? 'Restoring...' : 'Restore previous version'}
+                  </Button>
+                  <Button type="button" variant="secondary" onClick={() => setConfirmRestore(false)}>
                     Cancel
                   </Button>
                 </div>
@@ -2889,16 +4633,151 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                     },
                   });
                 }}
-                onDropWidget={(insertIndex) => {
+                onDropWidget={(insertIndex, placement) => {
                   if (!draft || !dragBlockPreset || draft.sections.length >= 12) return;
                   const next = [...draft.sections];
                   const idx = typeof insertIndex === 'number' ? insertIndex : next.length;
-                  next.splice(idx, 0, { ...dragBlockPreset });
+                  next.splice(idx, 0, { ...dragBlockPreset, ...(placement ? { placement } : {}) });
                   setDraft({ ...draft, sections: next });
                   setSelectedTarget({ kind: 'card', index: idx });
                   setLeftTab('edit');
                   setDragBlockPreset(null);
                   setDragOverSectionIdx(null);
+                }}
+                onReorderSections={(from, to, placement) => {
+                  if (!draft || from < 0 || to < 0 || from >= draft.sections.length || to >= draft.sections.length) return;
+                  if (from === to && !placement) return;
+                  const next = [...draft.sections];
+                  const [moved] = next.splice(from, 1);
+                  if (!moved) return;
+                  next.splice(to, 0, placement ? { ...moved, placement } : moved);
+                  const nextStyles = remapTopLevelCardStyles(draft.styles, from, to, draft.sections.length);
+                  setDraft({ ...draft, sections: next, ...(nextStyles ? { styles: nextStyles } : {}) });
+                  setSelectedTarget({ kind: 'card', index: to });
+                }}
+                onDropIntoContainer={(parentPath) => {
+                  if (!draft || !dragBlockPreset) return;
+                  const parent = getSectionAtPath(draft.sections, parentPath);
+                  if (!parent || (parent.children?.length ?? 0) >= 12) return;
+                  if (!fitsNesting(parentPath, dragBlockPreset as PageSectionNode)) {
+                    notify({ type: 'error', message: NEST_MESSAGE });
+                    return;
+                  }
+                  const newIdx = parent.children?.length ?? 0;
+                  const nextSections = appendChildAtPath(draft.sections, parentPath, { ...dragBlockPreset });
+                  setDraft({ ...draft, sections: nextSections });
+                  const nextPath = [...parentPath, newIdx];
+                  setSelectedTarget({
+                    kind: 'card',
+                    index: nextPath[0]!,
+                    childPath: nextPath.slice(1),
+                  });
+                  setLeftTab('edit');
+                  setDragBlockPreset(null);
+                  setDragOverSectionIdx(null);
+                }}
+                onMoveSectionIntoContainer={(fromIdx, parentPath) => {
+                  if (!draft || fromIdx < 0 || fromIdx >= draft.sections.length || fromIdx === parentPath[0]) return;
+                  const moved = draft.sections[fromIdx];
+                  if (!moved) return;
+                  const remaining = draft.sections.filter((_, i) => i !== fromIdx);
+                  const adjParentPath = [
+                    fromIdx < parentPath[0]! ? parentPath[0]! - 1 : parentPath[0]!,
+                    ...parentPath.slice(1),
+                  ];
+                  const parent = getSectionAtPath(remaining, adjParentPath);
+                  if (!parent || (parent.children?.length ?? 0) >= 12) return;
+                  if (!fitsNesting(adjParentPath, moved)) {
+                    notify({ type: 'error', message: NEST_MESSAGE });
+                    return;
+                  }
+                  const newIdx = parent.children?.length ?? 0;
+                  const nextSections = appendChildAtPath(remaining, adjParentPath, moved);
+                  setDraft({ ...draft, sections: nextSections });
+                  const nextPath = [...adjParentPath, newIdx];
+                  setSelectedTarget({
+                    kind: 'card',
+                    index: nextPath[0]!,
+                    childPath: nextPath.slice(1),
+                  });
+                  setLeftTab('edit');
+                }}
+                onDuplicateSection={(path) => {
+                  if (!draft) return;
+                  const res = duplicateSectionWithStyles(draft.sections, draft.styles, path);
+                  if (!res) {
+                    notify({ type: 'error', message: 'Maximum 12 blocks reached in this section.' });
+                    return;
+                  }
+                  setDraft({ ...draft, sections: res.sections, ...(res.styles ? { styles: res.styles } : {}) });
+                  setSelectedTarget({
+                    kind: 'card',
+                    index: res.newPath[0]!,
+                    ...(res.newPath.length > 1 ? { childPath: res.newPath.slice(1) } : {}),
+                  });
+                  setLeftTab('edit');
+                }}
+                onDeleteSection={(path) => {
+                  if (!draft) return;
+                  setDraft({ ...draft, sections: deleteSectionAtPath(draft.sections, path) });
+                  setSelectedTarget(null);
+                }}
+                onInlineEdit={({ field, path, prop, value }) => {
+                  if (!draft) return;
+                  if (field) {
+                    setDraft({ ...draft, [field]: value });
+                    return;
+                  }
+                  if (path && prop) {
+                    setDraft({
+                      ...draft,
+                      sections: updateSectionAtPath(draft.sections, path, (cur) => ({
+                        ...cur,
+                        [prop]: prop === 'title' ? value.slice(0, 60) : value.slice(0, 400),
+                      })),
+                    });
+                  }
+                }}
+                onDropElement={(elKind, dest) => {
+                  if (!draft) return;
+                  const built = elementToExactBlock(draft, elKind);
+                  if (!built) return;
+                  if (dest.containerPath) {
+                    const parent = getSectionAtPath(draft.sections, dest.containerPath);
+                    if (!parent || (parent.children?.length ?? 0) >= 12) return;
+                    if (!fitsNesting(dest.containerPath, built.block)) {
+                      notify({ type: 'error', message: NEST_MESSAGE });
+                      return;
+                    }
+                    const cIdx = parent.children?.length ?? 0;
+                    const nextSections = appendChildAtPath(draft.sections, dest.containerPath, built.block);
+                    const nextPath = [...dest.containerPath, cIdx];
+                    const styleKey = `card-${nextPath.join('-')}`;
+                    setDraft({
+                      ...draft,
+                      sections: nextSections,
+                      ...(built.style ? { styles: { ...(draft.styles ?? {}), [styleKey]: built.style } } : {}),
+                    });
+                    setSelectedTarget({ kind: 'card', index: nextPath[0]!, childPath: nextPath.slice(1) });
+                    setLeftTab('edit');
+                    return;
+                  }
+                  if (draft.sections.length >= 12) return;
+                  const idx = typeof dest.insertIndex === 'number' ? Math.min(dest.insertIndex, draft.sections.length) : draft.sections.length;
+                  const res = insertSectionWithStyles(
+                    draft.sections,
+                    draft.styles,
+                    idx,
+                    { ...built.block, ...(dest.placement ? { placement: dest.placement } : {}) },
+                    built.style,
+                  );
+                  setDraft({
+                    ...draft,
+                    sections: res.sections,
+                    ...(res.styles ? { styles: res.styles } : {}),
+                  });
+                  setSelectedTarget({ kind: 'card', index: idx });
+                  setLeftTab('edit');
                 }}
               />
             )}
@@ -2949,7 +4828,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                     const x = Number(e.target.value);
                     setCropBox((b) => ({ ...b, xPct: x, wPct: Math.min(b.wPct, 100 - x) }));
                   }}
-                  className="w-full accent-[#0a7c78]"
+                  className="w-full accent-[#D8EC36]"
                 />
               </div>
               <div>
@@ -2966,7 +4845,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                     const y = Number(e.target.value);
                     setCropBox((b) => ({ ...b, yPct: y, hPct: Math.min(b.hPct, 100 - y) }));
                   }}
-                  className="w-full accent-[#0a7c78]"
+                  className="w-full accent-[#D8EC36]"
                 />
               </div>
               <div>
@@ -2980,7 +4859,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                   max={100 - cropBox.xPct}
                   value={cropBox.wPct}
                   onChange={(e) => setCropBox((b) => ({ ...b, wPct: Number(e.target.value) }))}
-                  className="w-full accent-[#0a7c78]"
+                  className="w-full accent-[#D8EC36]"
                 />
               </div>
               <div>
@@ -2994,7 +4873,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                   max={100 - cropBox.yPct}
                   value={cropBox.hPct}
                   onChange={(e) => setCropBox((b) => ({ ...b, hPct: Number(e.target.value) }))}
-                  className="w-full accent-[#0a7c78]"
+                  className="w-full accent-[#D8EC36]"
                 />
               </div>
             </div>

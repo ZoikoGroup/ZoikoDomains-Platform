@@ -49,7 +49,7 @@ export default function PrivacyPage() {
               Privacy Policy
             </h1>
             <p className="mt-1 text-[13px] text-[#737373]">
-              Effective Date: December 1, 2026 · Last updated: December 18, 2026 · Zoiko Tech Inc. (d/b/a Zoiko Domains)
+              Effective Date: December 1, 2026 · Last updated: December 22, 2026 · Zoiko Tech Inc. (d/b/a Zoiko Domains)
             </p>
           </div>
 
@@ -69,6 +69,13 @@ export default function PrivacyPage() {
                 address, payment details or account information with them, so please do not type passwords, card
                 numbers or other personal or confidential information into these fields. The services handle the text
                 under their own terms. The number of drafts you can request each day is limited.
+              </p>
+              <p className="mt-2">
+                <strong>Contact forms on websites.</strong> If the owner of a website built with Zoiko switches on its
+                contact form, the name, email address and message a visitor types are sent by email to the email address
+                of the website owner's Zoiko account. We do not keep a copy, except briefly if sending has to be
+                retried. We also use the visitor's network address for a short time to limit how many messages one
+                person can send. The website owner decides how the message is used.
               </p>
             </section>
 

@@ -55,7 +55,7 @@ async function harness() {
     });
     const id = operation.domainId!;
     await pages.saveDraft(actor, id, { category: 'business', siteTitle: 'Fresh Bakes', headline: 'Fresh bread', ctaLabel: 'Book now' });
-    await pages.publish(actor, id);
+    await pages.publish(actor, id, { acceptRules: true });
     return id;
   };
   const visit = (host: string) => web.inject({ method: 'GET', url: '/', headers: { host } });
@@ -175,6 +175,6 @@ describe('serving holds, suspensions and fraud controls', () => {
     expect(pageA.body).toBe(pageB.body);
 
     await h.pages.saveDraft(h.actor, a, { category: 'business', siteTitle: 'T', headline: 'New', ctaLabel: 'Go' });
-    await expect(h.pages.publish(h.actor, a)).rejects.toMatchObject({ status: 409, code: 'DOMAIN_ON_HOLD' });
+    await expect(h.pages.publish(h.actor, a, { acceptRules: true })).rejects.toMatchObject({ status: 409, code: 'DOMAIN_ON_HOLD' });
   });
 });

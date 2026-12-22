@@ -67,7 +67,7 @@ describe('how quickly changes reach visitors', () => {
   it('reuses the 30 second host cache: a change made behind its back shows after 30 seconds, not before', async () => {
     const h = await harness();
     await h.pages.saveDraft(h.actor, h.domainId, content('First'));
-    await h.pages.publish(h.actor, h.domainId);
+    await h.pages.publish(h.actor, h.domainId, { acceptRules: true });
     expect((await h.visit()).body).toContain('First');
 
     // Change the stored page without going through the service, so nothing clears the cache.
@@ -87,13 +87,13 @@ describe('how quickly changes reach visitors', () => {
     await h.pages.saveDraft(h.actor, h.domainId, content('One'));
     expect((await h.visit()).statusCode).toBe(404); // cached as "nothing here"
 
-    await h.pages.publish(h.actor, h.domainId);
+    await h.pages.publish(h.actor, h.domainId, { acceptRules: true });
     expect((await h.visit()).body).toContain('One');
 
     // An edit changes only the draft, so the cached live page is correct and is left alone.
     await h.pages.saveDraft(h.actor, h.domainId, content('Two'));
     expect((await h.visit()).body).toContain('One');
-    await h.pages.publish(h.actor, h.domainId);
+    await h.pages.publish(h.actor, h.domainId, { acceptRules: true });
     expect((await h.visit()).body).toContain('Two');
 
     await h.pages.suspend('admin@example.com', h.domainId, 'Report 1');
@@ -103,7 +103,7 @@ describe('how quickly changes reach visitors', () => {
 
     await h.pages.unpublish(h.actor, h.domainId);
     expect((await h.visit()).statusCode).toBe(404);
-    await h.pages.publish(h.actor, h.domainId);
+    await h.pages.publish(h.actor, h.domainId, { acceptRules: true });
     expect((await h.visit()).body).toContain('Two');
     await h.pages.remove(h.actor, h.domainId);
     expect((await h.visit()).statusCode).toBe(404);
@@ -112,7 +112,7 @@ describe('how quickly changes reach visitors', () => {
   it('shows an admin hold, a blocklist entry and an account suspension at once', async () => {
     const h = await harness();
     await h.pages.saveDraft(h.actor, h.domainId, content('Live'));
-    await h.pages.publish(h.actor, h.domainId);
+    await h.pages.publish(h.actor, h.domainId, { acceptRules: true });
     expect((await h.visit()).body).toContain('Live');
 
     expect((await h.adminPost(`/v1/admin/icann/domains/${h.domainId}/hold`, { holdType: 'CLIENT_HOLD', reason: 'Court order 12' })).statusCode).toBe(200);
@@ -132,12 +132,32 @@ describe('how quickly changes reach visitors', () => {
   it('tells browsers to keep a live site for 1 minute, and never keeps the neutral page', async () => {
     const h = await harness();
     await h.pages.saveDraft(h.actor, h.domainId, content('Live'));
-    await h.pages.publish(h.actor, h.domainId);
+    await h.pages.publish(h.actor, h.domainId, { acceptRules: true });
     const live = await h.visit();
     expect(live.headers['cache-control']).toBe('public, max-age=60');
     expect(live.headers.vary).toBe('Host');
 
     await h.pages.suspend('admin@example.com', h.domainId, 'Report 2');
     expect((await h.visit()).headers['cache-control']).toBe('no-store');
+  });
+});
+
+describe('closing an account', () => {
+  it('deletes the website drafts, live pages and AI counts, and the site goes offline at once', async () => {
+    const h = await harness();
+    await h.pages.saveDraft(h.actor, h.domainId, content('Gone soon'));
+    await h.pages.publish(h.actor, h.domainId, { acceptRules: true });
+    expect((await h.visit()).body).toContain('Gone soon');
+    await h.store.reserveWebsiteAiGeneration(h.actor.tenantId, '2026-12-18', 10);
+    h.store.websiteAiUsage.set('someone-else|2026-12-18', { generations: 3, costMicros: 5 });
+
+    const result = await h.pages.eraseForTenant(h.actor.tenantId);
+
+    expect(result).toEqual({ pagesRemoved: 1, usageRowsRemoved: 1 });
+    expect(await h.store.getStarterPage(h.actor.tenantId, h.domainId)).toBeNull();
+    expect(await h.store.getWebsiteAiUsed(h.actor.tenantId, '2026-12-18')).toBe(0);
+    expect((await h.visit()).statusCode).toBe(404); // no waiting for the 30 second cache
+    expect(h.store.websiteAiUsage.get('someone-else|2026-12-18')?.generations).toBe(3); // other customers untouched
+    expect(await h.pages.eraseForTenant(h.actor.tenantId)).toEqual({ pagesRemoved: 0, usageRowsRemoved: 0 });
   });
 });

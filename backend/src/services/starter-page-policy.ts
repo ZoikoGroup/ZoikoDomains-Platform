@@ -143,12 +143,24 @@ export function checkText(texts: Array<string | null | undefined>, domainName?: 
 }
 
 /** Screen a whole page: every visible text field, and the domain it is going on. */
+function collectSectionStrings(sections: StarterPageContent['sections']): (string | null | undefined)[] {
+  return sections.flatMap((s) => [
+    s.title,
+    s.body,
+    s.priceLabel,
+    s.ctaLabel,
+    s.linkUrl,
+    ...(s.galleryImages ? s.galleryImages.map((g) => g.caption) : []),
+    ...(s.children ? collectSectionStrings(s.children) : []),
+  ]);
+}
+
 export function checkStarterContent(content: StarterPageContent, domainName?: string): PolicyResult {
   return checkText(
     [
       content.siteTitle, content.headline, content.tagline, content.description, content.ctaLabel,
       content.ctaUrl, content.contactEmail,
-      ...content.sections.flatMap((s) => [s.title, s.body]),
+      ...collectSectionStrings(content.sections),
     ],
     domainName,
   );

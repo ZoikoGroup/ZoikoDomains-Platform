@@ -90,6 +90,26 @@ async function readErrorMessage(res: Response, fallback: string): Promise<string
   }
 }
 
+/** An API error that keeps the HTTP status and the error code, so a screen can react to a specific one. */
+export class ApiRequestError extends Error {
+  constructor(message: string, readonly status: number, readonly code: string | null) {
+    super(message);
+    this.name = 'ApiRequestError';
+  }
+}
+
+/** True when a save was refused because the website was changed in another tab or on another device. */
+export function isDraftChangedError(err: unknown): boolean {
+  return err instanceof ApiRequestError && err.status === 409 && err.code === 'DRAFT_CHANGED';
+}
+
+/**
+ * The draft version this tab last saw, per domain. Every website response that carries a page updates
+ * it, and a save sends it back, so a tab that missed another tab's changes is refused instead of
+ * silently replacing them.
+ */
+const knownDraftVersion = new Map<string, number>();
+
 async function apiFetch<T>(path: string, init: RequestInit = {}, fallbackError = 'Request failed'): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, {
     ...init,
@@ -97,9 +117,19 @@ async function apiFetch<T>(path: string, init: RequestInit = {}, fallbackError =
     cache: 'no-store',
   });
   if (!res.ok) {
-    throw new Error(await readErrorMessage(res, fallbackError));
+    let code: string | null = null;
+    try {
+      code = ((await res.clone().json()) as { title?: string }).title ?? null;
+    } catch {
+      code = null;
+    }
+    throw new ApiRequestError(await readErrorMessage(res, fallbackError), res.status, code);
   }
-  return (await res.json()) as T;
+  const data = (await res.json()) as T;
+  const starter = path.match(/^\/domains\/([^/]+)\/starter-page/);
+  const version = (data as { page?: { draftVersion?: number } | null } | null)?.page?.draftVersion;
+  if (starter && typeof version === 'number') knownDraftVersion.set(decodeURIComponent(starter[1]!), version);
+  return data;
 }
 
 let cachedCatalog: { rows: CatalogExtensionDto[]; expiresAt: number } | null = null;
@@ -603,6 +633,7 @@ export async function generateStarterPage(
     description?: string;
     colorPreference?: string;
     instruction?: string;
+    recentChat?: Array<{ role: 'user' | 'assistant'; text: string }>;
   },
 ): Promise<StarterPageGenerateResponse> {
   return apiFetch<StarterPageGenerateResponse>(
@@ -616,9 +647,14 @@ export async function saveStarterPageDraft(
   domainId: string,
   content: StarterPageContent,
 ): Promise<{ page: StarterPageDto; previewHtml: string | null; publishedHtml: string | null }> {
+  const version = knownDraftVersion.get(domainId);
   return apiFetch<{ page: StarterPageDto; previewHtml: string | null; publishedHtml: string | null }>(
     `/domains/${encodeURIComponent(domainId)}/starter-page`,
-    { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(content) },
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', ...(version === undefined ? {} : { 'If-Match': String(version) }) },
+      body: JSON.stringify(content),
+    },
     'Unable to save draft',
   );
 }
@@ -626,11 +662,23 @@ export async function saveStarterPageDraft(
 export async function publishStarterPage(
   domainId: string,
   replaceExisting = false,
+  acceptRules = false,
 ): Promise<{ page: StarterPageDto; connection: SiteConnectionDto; previewHtml: string | null; publishedHtml: string | null }> {
   return apiFetch<{ page: StarterPageDto; connection: SiteConnectionDto; previewHtml: string | null; publishedHtml: string | null }>(
     `/domains/${encodeURIComponent(domainId)}/starter-page/publish`,
-    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ replaceExisting }) },
+    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ replaceExisting, acceptRules }) },
     'Unable to publish starter website',
+  );
+}
+
+export async function restorePreviousStarterPage(
+  domainId: string,
+  replaceExisting = false,
+): Promise<{ page: StarterPageDto; connection: SiteConnectionDto; previewHtml: string | null; publishedHtml: string | null }> {
+  return apiFetch<{ page: StarterPageDto; connection: SiteConnectionDto; previewHtml: string | null; publishedHtml: string | null }>(
+    `/domains/${encodeURIComponent(domainId)}/starter-page/restore-previous`,
+    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ replaceExisting }) },
+    'Unable to restore the previous version',
   );
 }
 
