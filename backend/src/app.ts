@@ -2648,6 +2648,7 @@ export function buildApp(
       return {
         requiresTwoFactor: true,
         challengeToken: result.challengeToken,
+        method: result.method,
         ...(result.devPreviewCode ? { devPreviewCode: result.devPreviewCode } : {}),
       };
     }
