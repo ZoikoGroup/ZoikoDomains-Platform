@@ -616,3 +616,127 @@ describe('social link icons', () => {
     expect(provider).toHaveBeenCalled();
   });
 });
+
+describe('follow-up refinements and truthful no-op replies', () => {
+  it('does not echo a stale reply when a returned style mutation changes nothing on the draft', async () => {
+    let n = 0;
+    const h = await harness({
+      provider: async () => {
+        n++;
+        if (n === 1) return reply();
+        return {
+          text: JSON.stringify({ styles: { headline: { color: '#0a7c78' } }, reply: 'Made all headings blue.' }),
+          inputTokens: 100,
+          outputTokens: 50,
+        };
+      },
+    });
+    const { actor, domainId } = await h.owner('followup-noop@example.com');
+    await h.generator.generate(actor, domainId, { category: 'business', siteTitle: 'Acme Bakery', description: 'Local artisan sourdough and pastries.' });
+    await h.generator.generate(actor, domainId, {
+      category: 'business',
+      siteTitle: 'Acme Bakery',
+      description: 'Local artisan sourdough and pastries.',
+      instruction: 'apply brand tone to headline',
+    });
+    const third = await h.generator.generate(actor, domainId, {
+      category: 'business',
+      siteTitle: 'Acme Bakery',
+      description: 'Local artisan sourdough and pastries.',
+      instruction: 'Sunday 12PM-8PM',
+    });
+    expect(third.source).toBe('unchanged');
+    expect(third.message).toMatch(/could not find anything to change/i);
+    expect(third.message).not.toContain('Made all headings blue');
+  });
+
+  it('passes recentChat and instructs the AI to refine the immediately preceding exchange on short follow-ups', async () => {
+    let capturedSystem = '';
+    let capturedUser = '';
+    let n = 0;
+    const h = await harness({
+      provider: async ({ system, user }) => {
+        n++;
+        if (n === 1) return reply();
+        capturedSystem = system;
+        capturedUser = user;
+        return {
+          text: JSON.stringify({
+            patchSections: [{ index: 1, body: 'We are open Monday to Saturday 10 am - 10 pm, and Sunday 12 pm - 8 pm.' }],
+            reply: 'Updated Sunday opening hours to 12 PM - 8 PM.',
+          }),
+          inputTokens: 100,
+          outputTokens: 60,
+        };
+      },
+    });
+    const { actor, domainId } = await h.owner('followup-hours@example.com');
+    await h.generator.generate(actor, domainId, { category: 'business', siteTitle: 'Acme Bakery', description: 'Local artisan sourdough and pastries.' });
+    const recentChat = [
+      { role: 'assistant' as const, text: 'Made all other headings blue.' },
+      { role: 'user' as const, text: 'change opening hours in accordion from 10AM to 10PM' },
+      { role: 'assistant' as const, text: 'Updated the opening hours in the accordion to 10 am - 10 pm.' },
+    ];
+    const res = await h.generator.generate(actor, domainId, {
+      category: 'business',
+      siteTitle: 'Acme Bakery',
+      description: 'Local artisan sourdough and pastries.',
+      instruction: 'Sunday 12PM-8PM',
+      recentChat,
+    });
+    expect(capturedSystem).toContain('IMMEDIATELY PRECEDING user/assistant exchange');
+    expect(JSON.parse(capturedUser).recentChat).toEqual(recentChat);
+    expect(res.source).toBe('ai');
+    expect(res.message).toBe('Updated Sunday opening hours to 12 PM - 8 PM.');
+    expect(res.page.draft.sections[1]!.body).toContain('Sunday 12 pm - 8 pm');
+  });
+
+  it('understands "alignment should be last" as right-aligning the recently discussed block', async () => {
+    const provider = vi.fn(async () => reply());
+    const h = await harness({ provider });
+    const { actor, domainId } = await h.owner('align-last@example.com');
+    await h.generator.generate(actor, domainId, { category: 'business', siteTitle: 'Acme Bakery', description: 'Local artisan sourdough and pastries.' });
+    await h.generator.generate(actor, domainId, {
+      category: 'business',
+      siteTitle: 'Acme Bakery',
+      description: 'Local artisan sourdough and pastries.',
+      instruction: 'add facebook and instagram icons in social links',
+    });
+    provider.mockClear();
+    const res = await h.generator.generate(actor, domainId, {
+      category: 'business',
+      siteTitle: 'Acme Bakery',
+      description: 'Local artisan sourdough and pastries.',
+      instruction: 'alignment should be last',
+      recentChat: [
+        { role: 'user', text: 'i need it in last' },
+        { role: 'assistant', text: 'Moved the social links block to the last position after contact.' },
+      ],
+    });
+    expect(provider).not.toHaveBeenCalled();
+    expect(res.source).toBe('ai');
+    expect(res.message).toMatch(/right-aligned/i);
+    const socialIdx = res.page.draft.sections.findIndex((s) => s.kind === 'social_links');
+    expect(res.page.draft.styles?.[`card-${socialIdx}`]?.align).toBe('right');
+  });
+
+  it('inserts a divider directly above the named section instead of appending at the bottom', async () => {
+    const provider = vi.fn(async () => reply());
+    const h = await harness({ provider });
+    const { actor, domainId } = await h.owner('div-above@example.com');
+    await h.generator.generate(actor, domainId, { category: 'business', siteTitle: 'Acme Bakery', description: 'Local artisan sourdough and pastries.' });
+    provider.mockClear();
+    const res = await h.generator.generate(actor, domainId, {
+      category: 'business',
+      siteTitle: 'Acme Bakery',
+      description: 'Local artisan sourdough and pastries.',
+      instruction: 'add a divider above Opening hours and treat is as seperate section',
+    });
+    expect(provider).not.toHaveBeenCalled();
+    expect(res.source).toBe('ai');
+    const divIdx = res.page.draft.sections.findIndex((s) => s.kind === 'divider');
+    const hoursIdx = res.page.draft.sections.findIndex((s) => s.title === 'Opening hours');
+    expect(divIdx).toBeGreaterThanOrEqual(0);
+    expect(hoursIdx).toBe(divIdx + 1);
+  });
+});

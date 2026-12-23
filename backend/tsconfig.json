@@ -6,5 +6,7 @@
     "outDir": "dist",
     "rootDir": "."
   },
-  "include": ["src", "tests", "scripts"]
+  "include": ["src", "tests", "scripts"],
+  // Tests the customer-screen wording in the frontend. Run by vitest; kept out of the backend build because it reads frontend files.
+  "exclude": ["tests/zalfie-screens-logic.test.ts"]
 }

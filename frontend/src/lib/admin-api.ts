@@ -837,6 +837,9 @@ export type JobStep =
   | 'website-cleanup'
   | 'settle-payments'
   | 'mail-billing'
+  | 'zalfie-credits'
+  | 'zalfie-billing'
+  | 'zalfie-controls'
   | 'own-domains'
   | 'invoices'
   | 'email-outbox';

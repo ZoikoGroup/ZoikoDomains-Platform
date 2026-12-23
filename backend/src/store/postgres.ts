@@ -2145,8 +2145,9 @@ export class PostgresStore implements Store {
     try {
       await client.query('BEGIN');
       const mailChargeId = input.mailChargeId ?? null;
-      const sourceCol = mailChargeId ? 'mail_charge_id' : 'order_id';
-      const sourceId = mailChargeId ?? input.orderId;
+      const zalfieChargeId = input.zalfieChargeId ?? null;
+      const sourceCol = zalfieChargeId ? 'zalfie_charge_id' : mailChargeId ? 'mail_charge_id' : 'order_id';
+      const sourceId = zalfieChargeId ?? mailChargeId ?? input.orderId;
       const existing = await client.query(`SELECT * FROM invoices WHERE ${sourceCol} = $1 AND kind = $2`, [sourceId, input.kind]);
       if (existing.rows[0]) {
         await client.query('COMMIT');
@@ -2162,9 +2163,9 @@ export class PostgresStore implements Store {
       );
       const number = formatInvoiceNumber(input.kind, year, Number(counter.rows[0].last_number));
       const r = await client.query(
-        `INSERT INTO invoices (tenant_id, order_id, mail_charge_id, kind, number, currency, subtotal_minor, tax_minor, total_minor, snapshot)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb) RETURNING *`,
-        [input.tenantId, mailChargeId ? null : input.orderId, mailChargeId, input.kind, number, input.currency,
+        `INSERT INTO invoices (tenant_id, order_id, mail_charge_id, zalfie_charge_id, kind, number, currency, subtotal_minor, tax_minor, total_minor, snapshot)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb) RETURNING *`,
+        [input.tenantId, mailChargeId || zalfieChargeId ? null : input.orderId, mailChargeId, zalfieChargeId, input.kind, number, input.currency,
           input.subtotalMinor, input.taxMinor, input.totalMinor, JSON.stringify(input.snapshot)],
       );
       await client.query('COMMIT');
@@ -2173,9 +2174,9 @@ export class PostgresStore implements Store {
       await client.query('ROLLBACK').catch(() => undefined);
       // A concurrent request issued it first: return that one.
       if ((err as { code?: string }).code === '23505') {
-        const col = input.mailChargeId ? 'mail_charge_id' : 'order_id';
+        const col = input.zalfieChargeId ? 'zalfie_charge_id' : input.mailChargeId ? 'mail_charge_id' : 'order_id';
         const again = await this.pool.query(`SELECT * FROM invoices WHERE ${col} = $1 AND kind = $2`, [
-          input.mailChargeId ?? input.orderId,
+          input.zalfieChargeId ?? input.mailChargeId ?? input.orderId,
           input.kind,
         ]);
         if (again.rows[0]) return mapInvoice(again.rows[0]);
@@ -2202,6 +2203,21 @@ export class PostgresStore implements Store {
       kind,
     ]);
     return r.rows[0] ? mapInvoice(r.rows[0]) : null;
+  }
+
+  async getZalfieChargeInvoice(tenantId: string, zalfieChargeId: string, kind: InvoiceKind): Promise<InvoiceDto | null> {
+    const r = await this.pool.query(`SELECT * FROM invoices WHERE tenant_id = $1 AND zalfie_charge_id = $2 AND kind = $3`, [
+      tenantId,
+      zalfieChargeId,
+      kind,
+    ]);
+    return r.rows[0] ? mapInvoice(r.rows[0]) : null;
+  }
+
+  async listInvoicesForZalfieCharges(ids: string[]): Promise<Array<InvoiceDto & { zalfieChargeId: string }>> {
+    if (ids.length === 0) return [];
+    const r = await this.pool.query(`SELECT * FROM invoices WHERE zalfie_charge_id = ANY($1::uuid[]) ORDER BY issued_at`, [ids]);
+    return r.rows.map((row: Record<string, unknown>) => ({ ...mapInvoice(row), zalfieChargeId: String(row.zalfie_charge_id) }));
   }
 
   async listInvoicesForMailCharges(ids: string[]): Promise<InvoiceDto[]> {

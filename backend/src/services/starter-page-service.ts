@@ -20,11 +20,17 @@ export type RenderStarterPage = (content: StarterPageContent, domainName: string
  * What the public server serves: only the PUBLISHED copy, never the draft. Pass the result as
  * `publishedSite` when building the ForwardingService.
  */
-export function makePublishedSiteProvider(store: Store, render: RenderStarterPage): PublishedSiteProvider {
+export function makePublishedSiteProvider(
+  store: Store,
+  render: RenderStarterPage,
+  /** Optional plan check: return false when the site's plan is not active, and visitors see the neutral page. */
+  isSiteLive?: (domain: DomainRecord) => Promise<boolean>,
+): PublishedSiteProvider {
   return async (domain: DomainRecord) => {
     const page = await store.getStarterPage(domain.tenantId, domain.domainId);
     if (!page?.published) return null;
     if (page.suspendedAt) return { blocked: true }; // suspended: shown as the neutral page, not as nothing
+    if (isSiteLive && !(await isSiteLive(domain))) return { blocked: true }; // plan ended: offline, not deleted
     return { html: render(page.published, domain.nameULabel) };
   };
 }

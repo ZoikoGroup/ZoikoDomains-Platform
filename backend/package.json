@@ -10,7 +10,9 @@
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
-    "sandbox:smoke": "tsx scripts/sandbox-smoke.ts"
+    "sandbox:smoke": "tsx scripts/sandbox-smoke.ts",
+    "seed:zalfie": "tsx scripts/seed-zalfie-nonprod.ts",
+    "backfill:zalfie-legacy": "tsx scripts/backfill-zalfie-legacy.ts"
   },
   "engines": {
     "node": ">=20"

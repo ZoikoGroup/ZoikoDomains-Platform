@@ -30,6 +30,21 @@ import { ExternalMailDomains } from './mail/external-domains.js';
 import { MailService } from './mail/mail-service.js';
 import { MailBillingService } from './mail/mail-billing.js';
 import { PostgresMailStore } from './mail/store-postgres.js';
+import { ZalfieCatalogService } from './zalfie/catalog.js';
+import { PostgresZalfieCatalogStore } from './zalfie/store-postgres.js';
+import { ZalfieEntitlementService } from './zalfie/entitlements.js';
+import { PostgresZalfieEntitlementStore } from './zalfie/entitlement-store-postgres.js';
+import { PostgresZalfieCreditStore } from './zalfie/credit-store-postgres.js';
+import { ZalfieMetering } from './zalfie/metering.js';
+import { ZalfieCreditJobs } from './zalfie/credit-jobs.js';
+import { ZalfieBillingService } from './zalfie/billing.js';
+import { PostgresZalfieChargeStore } from './zalfie/billing-store-postgres.js';
+import { ZalfieControls } from './zalfie/controls.js';
+import { PostgresZalfieControlsStore } from './zalfie/controls-store-postgres.js';
+import { ZalfieDisputes } from './zalfie/disputes.js';
+import { ZalfieReports } from './zalfie/reports.js';
+import { SavePlanSchema } from './zalfie/routes.js';
+import { CreditCostSchema } from './zalfie/controls-routes.js';
 import { WebmailLoginChallenges, WebmailTwoFactor } from './webmail/two-factor.js';
 import { checkTransferReadiness } from './domain/transfer-check.js';
 import { lookupCurrentNameservers } from './domain/current-nameservers.js';
@@ -134,20 +149,99 @@ async function main(): Promise<void> {
   const domainDnsService = new DomainDnsService(store, registrar, emailService, {
     forwardingIpv4: config.FORWARDING_IPV4,
   });
+  // Whether a published site's plan is active. Filled in below, once the Zalfie services exist (they need the stores built after this).
+  const zalfieSiteGate: { isLive?: (tenantId: string, domainId: string) => Promise<boolean> } = {};
   const forwardingService = new ForwardingService(store, domainDnsService, {
     forwardingIpv4: config.FORWARDING_IPV4,
     appUrl: config.APP_PUBLIC_URL,
     publishedSite: makePublishedSiteProvider(store, (content, domainName) =>
       renderStarterPageHtml(content, domainName, { reportUrl: `${config.APP_PUBLIC_URL.replace(/\/$/, '')}/abuse` }),
+      // A site whose plan ended is offline (not deleted). Only checked once free-preview rules are on.
+      async (domain) => (zalfieSiteGate.isLive ? zalfieSiteGate.isLive(domain.tenantId, domain.domainId) : true),
     ),
   });
   const starterPageService = new StarterPageService(store, forwardingService);
-  const starterPageGenerator = new StarterPageGenerator(store, starterPageService, createWebsiteAiProvider(), {
-    dailyLimit: config.WEBSITE_AI_DAILY_LIMIT,
-    monthlyCapUsd: config.WEBSITE_AI_MONTHLY_CAP_USD,
-    priceInPerMtokUsd: config.WEBSITE_AI_PRICE_IN_PER_MTOK_USD,
-    priceOutPerMtokUsd: config.WEBSITE_AI_PRICE_OUT_PER_MTOK_USD,
+  // Zalfie: plan catalog, per-domain access rules and the credit ledger. Credits only apply when ZALFIE_METERING_ENABLED=true.
+  const zalfieCatalogStore = new PostgresZalfieCatalogStore(pool);
+  const zalfieEntitlementStore = new PostgresZalfieEntitlementStore(pool);
+  const zalfieCreditStore = new PostgresZalfieCreditStore(pool);
+  if (config.ZALFIE_TRIALS_ENABLED) {
+    // Once free-preview rules are on, only paid and grandfathered sites may publish. A site that is live today but not yet
+    // marked as grandfathered would be switched off, so refuse to start until the marking has been done.
+    const unmarked = await zalfieEntitlementStore.countPublishedSitesWithoutEntitlement();
+    if (unmarked > 0) {
+      throw new Error(
+        `Refusing to start with ZALFIE_TRIALS_ENABLED=true: ${unmarked} published website(s) are not yet marked as free legacy sites. ` +
+          'Run "npm run backfill:zalfie-legacy -w backend" first, then start again.',
+      );
+    }
+  }
+  const zalfieEntitlements = new ZalfieEntitlementService(zalfieEntitlementStore, store, {
+    trialDays: config.ZALFIE_TRIAL_DAYS,
+    graceDays: config.ZALFIE_GRACE_DAYS,
+    exportDays: config.ZALFIE_EXPORT_DAYS,
   });
+  if (config.ZALFIE_TRIALS_ENABLED) {
+    zalfieSiteGate.isLive = async (tenantId, domainId) => (await zalfieEntitlements.getEffective(tenantId, domainId)).access.siteLive;
+  }
+  const zalfieChargeStore = new PostgresZalfieChargeStore(pool);
+  const zalfieCreditJobs = new ZalfieCreditJobs(zalfieCreditStore, zalfieEntitlementStore, zalfieCatalogStore, { log: (m) => console.warn(m) });
+  const zalfieCatalogService = new ZalfieCatalogService(zalfieCatalogStore, {
+    openGates: config.ZALFIE_OPEN_GATES,
+    paidEnabled: config.ZALFIE_PAID_ENABLED,
+    packsEnabled: config.ZALFIE_PACKS_ENABLED,
+  });
+
+  const sendAdminAlert = async (subject: string, text: string): Promise<void> => {
+    if (config.ALERT_EMAIL) await emailService.sendSystemAlert({ to: config.ALERT_EMAIL, subject: `Zoiko Domains: ${subject}`, detail: text });
+    else console.warn(`[zalfie] ${subject}: ${text}`);
+  };
+  const zalfieControlsStore = new PostgresZalfieControlsStore(pool);
+  const zalfieControls = new ZalfieControls(zalfieControlsStore, zalfieCreditStore, {
+    log: (m) => console.warn(m),
+    alert: sendAdminAlert,
+    paidEnabled: config.ZALFIE_PAID_ENABLED,
+    appliers: {
+      plan: async (payload, approver) => {
+        await zalfieCatalogService.savePlan(approver, SavePlanSchema.parse(payload));
+      },
+      credit_cost: async (payload, approver) => {
+        await zalfieCatalogStore.upsertCreditCost({ ...CreditCostSchema.parse(payload), updatedBy: approver });
+      },
+    },
+    purge: {
+      retentionDays: config.ZALFIE_DRAFT_RETENTION_DAYS,
+      trials: zalfieEntitlementStore,
+      deleteDraft: async (tenantId, domainId) => {
+        await store.deleteStarterPage(tenantId, domainId);
+      },
+    },
+  });
+  const zalfieMetering = new ZalfieMetering(zalfieEntitlements, zalfieCreditStore, zalfieCatalogStore, {
+    controls: zalfieControls,
+    enabled: config.ZALFIE_METERING_ENABLED,
+    trials: {
+      enabled: config.ZALFIE_TRIALS_ENABLED,
+      edits: config.ZALFIE_TRIAL_EDITS,
+      costCapMicros: Math.round(config.ZALFIE_TRIAL_COST_CAP_USD * 1_000_000),
+      startsPerIpPerDay: config.ZALFIE_TRIAL_STARTS_PER_IP_PER_DAY,
+      ipSalt: config.ZALFIE_IP_SALT,
+    },
+    log: (m) => console.warn(m),
+    jobCostAlertMicros: 250_000, // alert on any single AI job costing more than $0.25
+  });
+  const starterPageGenerator = new StarterPageGenerator(
+    store,
+    starterPageService,
+    createWebsiteAiProvider(),
+    {
+      dailyLimit: config.WEBSITE_AI_DAILY_LIMIT,
+      monthlyCapUsd: config.WEBSITE_AI_MONTHLY_CAP_USD,
+      priceInPerMtokUsd: config.WEBSITE_AI_PRICE_IN_PER_MTOK_USD,
+      priceOutPerMtokUsd: config.WEBSITE_AI_PRICE_OUT_PER_MTOK_USD,
+    },
+    { meter: zalfieMetering, log: (m) => console.warn(m) },
+  );
   const addonService = new AddonService(store, domainDnsService);
   const domainService = new DomainService(
     store,
@@ -168,6 +262,31 @@ async function main(): Promise<void> {
     taxIds: (config.SELLER_TAX_IDS ?? '').split(';').map((s) => s.trim()).filter(Boolean),
   };
   const invoiceService = new InvoiceService(store, seller);
+  const zalfieBilling = new ZalfieBillingService(
+    {
+      catalog: zalfieCatalogService,
+      entitlementService: zalfieEntitlements,
+      entitlements: zalfieEntitlementStore,
+      charges: zalfieChargeStore,
+      credits: zalfieCreditStore,
+      creditJobs: zalfieCreditJobs,
+      costs: zalfieCatalogStore,
+      payments: paymentService,
+      store,
+      invoices: invoiceService,
+      notices: {
+        send: async (tenantId, heading, summary) => {
+          const owner = await store.findOwnerEmailByTenant(tenantId);
+          if (owner) await emailService.sendZalfieNoticeEmail({ userId: owner.userId, to: owner.email, name: owner.displayName, heading, summary });
+        },
+      },
+    },
+    { graceDays: config.ZALFIE_GRACE_DAYS, exportDays: config.ZALFIE_EXPORT_DAYS, logger: { error: (m) => console.error(m) } },
+  );
+  paymentService.setZalfieDisputeHandler(
+    new ZalfieDisputes(zalfieChargeStore, zalfieControlsStore, zalfieBilling, zalfieControls, sendAdminAlert, (m) => console.warn(m)),
+  );
+  const zalfieReports = new ZalfieReports(zalfieChargeStore, zalfieEntitlementStore, zalfieCreditStore, { graceDays: config.ZALFIE_GRACE_DAYS });
   const monitoringService = new MonitoringService(
     {
       checkDb: async () => {
@@ -284,6 +403,12 @@ async function main(): Promise<void> {
     mailService,
     mailBilling,
     externalMailDomains,
+    zalfieCatalog: zalfieCatalogService,
+    zalfieBilling,
+    zalfieControls: { controls: zalfieControls, store: zalfieControlsStore, costs: zalfieCatalogStore, reports: zalfieReports },
+    zalfieEntitlements,
+    zalfieMeter: zalfieMetering,
+    zalfiePublishGate: config.ZALFIE_TRIALS_ENABLED ? zalfieEntitlements : undefined,
     // Webmail reads/sends through the reseller's mail servers (local: GreenMail test server).
     webmail: {
       connector: webmailConnector,
@@ -350,6 +475,9 @@ async function main(): Promise<void> {
     jobs.starterPages = starterPageService;
     jobs.invoices = invoiceService;
     jobs.mailBilling = mailBilling;
+    jobs.zalfieCredits = zalfieCreditJobs;
+    jobs.zalfieBilling = zalfieBilling;
+    jobs.zalfieControls = zalfieControls;
     jobs.externalMailDomains = externalMailDomains;
     scheduler = new LifecycleJobScheduler(
       jobs,

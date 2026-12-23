@@ -1654,11 +1654,18 @@ export class MemoryStore implements Store {
 
   async issueInvoice(input: NewInvoiceInput): Promise<InvoiceDto> {
     const mailChargeId = input.mailChargeId ?? null;
+    const zalfieChargeId = input.zalfieChargeId ?? null;
+    type Stored = InvoiceDto & { tenantId: string; zalfieChargeId?: string | null };
     const existing = this.invoices.find((i) =>
-      i.kind === input.kind && (mailChargeId ? i.mailChargeId === mailChargeId : i.orderId === input.orderId),
+      i.kind === input.kind &&
+      (zalfieChargeId
+        ? (i as Stored).zalfieChargeId === zalfieChargeId
+        : mailChargeId
+          ? i.mailChargeId === mailChargeId
+          : i.orderId === input.orderId && !(i as Stored).zalfieChargeId),
     );
     if (existing) {
-      const { tenantId: _t, ...rest } = existing as InvoiceDto & { tenantId: string };
+      const { tenantId: _t, zalfieChargeId: _z, ...rest } = existing as Stored;
       return structuredClone(rest);
     }
     const now = new Date();
@@ -1668,7 +1675,7 @@ export class MemoryStore implements Store {
     this.invoiceCounters.set(key, next);
     const inv: InvoiceDto = {
       invoiceId: randomUUID(),
-      orderId: mailChargeId ? null : input.orderId,
+      orderId: mailChargeId || zalfieChargeId ? null : input.orderId,
       mailChargeId,
       kind: input.kind,
       number: formatInvoiceNumber(input.kind, year, next),
@@ -1679,8 +1686,26 @@ export class MemoryStore implements Store {
       totalMinor: input.totalMinor,
       snapshot: structuredClone(input.snapshot),
     };
-    this.invoices.push({ ...inv, tenantId: input.tenantId } as InvoiceDto & { tenantId: string });
+    this.invoices.push({ ...inv, tenantId: input.tenantId, zalfieChargeId } as Stored);
     return structuredClone(inv);
+  }
+
+  async getZalfieChargeInvoice(tenantId: string, zalfieChargeId: string, kind: InvoiceKind): Promise<InvoiceDto | null> {
+    type Stored = InvoiceDto & { tenantId: string; zalfieChargeId?: string | null };
+    const inv = this.invoices.find((i) => (i as Stored).zalfieChargeId === zalfieChargeId && i.kind === kind && (i as Stored).tenantId === tenantId);
+    if (!inv) return null;
+    const { tenantId: _t, zalfieChargeId: _z, ...rest } = inv as Stored;
+    return structuredClone(rest);
+  }
+
+  async listInvoicesForZalfieCharges(ids: string[]): Promise<Array<InvoiceDto & { zalfieChargeId: string }>> {
+    type Stored = InvoiceDto & { tenantId: string; zalfieChargeId?: string | null };
+    return this.invoices
+      .filter((i) => (i as Stored).zalfieChargeId && ids.includes((i as Stored).zalfieChargeId!))
+      .map((i) => {
+        const { tenantId: _t, zalfieChargeId, ...rest } = i as Stored;
+        return structuredClone({ ...rest, zalfieChargeId: zalfieChargeId! });
+      });
   }
 
   async getInvoice(tenantId: string, orderId: string, kind: InvoiceKind): Promise<InvoiceDto | null> {

@@ -76,7 +76,10 @@ function toReactStyle(st?: StarterBlockStyle, extra?: React.CSSProperties): Reac
   if (typeof st?.marginBottomPx === 'number') out.marginBottom = `${st.marginBottomPx}px`;
   if (typeof st?.marginLeftPx === 'number') out.marginLeft = `${st.marginLeftPx}px`;
   if (st?.color) out.color = st.color;
-  if (st?.bgColor) out.backgroundColor = st.bgColor;
+  if (st?.bgColor) {
+    if (st.bgColor.trim().toLowerCase().startsWith('linear-gradient(')) out.backgroundImage = st.bgColor;
+    else out.backgroundColor = st.bgColor;
+  }
   if (st?.bgImageDataUrl && isSafeStarterMediaDataUrl(st.bgImageDataUrl)) {
     out.backgroundImage = `url("${st.bgImageDataUrl}")`;
     out.backgroundSize = 'cover';
@@ -125,6 +128,8 @@ function toImageReactStyle(st?: StarterBlockStyle): React.CSSProperties | undefi
   return out;
 }
 
+export type OuterSectionKind = 'heroSection' | 'descriptionSection' | 'gridSection' | 'contactSection';
+
 export type BuilderEditTarget =
   | { kind: 'siteTitle' }
   | { kind: 'headline' }
@@ -133,7 +138,11 @@ export type BuilderEditTarget =
   | { kind: 'media' }
   | { kind: 'description' }
   | { kind: 'card'; index: number; childPath?: number[] }
-  | { kind: 'contact' };
+  | { kind: 'contact' }
+  | { kind: 'heroSection' }
+  | { kind: 'descriptionSection' }
+  | { kind: 'gridSection'; part?: number }
+  | { kind: 'contactSection' };
 
 const ICON_PATHS: Record<string, string> = {
   star: '<path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z"/>',
@@ -261,6 +270,9 @@ function sameTarget(a: BuilderEditTarget | null | undefined, b: BuilderEditTarge
     const ap = a.childPath ?? [];
     const bp = b.childPath ?? [];
     return a.index === b.index && ap.length === bp.length && ap.every((v, i) => v === bp[i]);
+  }
+  if (a.kind === 'gridSection' && b.kind === 'gridSection') {
+    return (a.part ?? 0) === (b.part ?? 0);
   }
   return true;
 }
@@ -442,6 +454,11 @@ export function StarterPagePreview({
         sameTarget(selectedTarget, t) ? 'outline outline-2 outline-[#D8EC36] bg-[#D8EC36]/5' : ''
       }`;
 
+    const sectionRingClass = (t: Extract<BuilderEditTarget, { kind: OuterSectionKind }>) =>
+      `cursor-pointer transition hover:ring-2 hover:ring-inset hover:ring-[#D8EC36]/75 ${
+        sameTarget(selectedTarget, t) ? 'ring-2 ring-inset ring-[#D8EC36] bg-[#D8EC36]/5' : ''
+      }`;
+
     const renderTopSection = (s: StarterPageSection, path: number[], inRow = false): React.ReactNode => {
       const isTop = path.length === 1;
       const idx = path[0]!;
@@ -449,6 +466,10 @@ export function StarterPagePreview({
       const target = targetFromPath(path);
       const kind = s.kind ?? 'card';
       const blockStyle = toReactStyle(styleFor(styleKey), inRow ? { flex: '1 1 200px' } : undefined);
+      const iconStyle = styleFor(`${styleKey}-icon`);
+      const iconAlign = iconStyle?.align ?? styleFor(styleKey)?.align ?? 'left';
+      const iconJustify = iconAlign === 'center' ? 'justify-center' : iconAlign === 'right' ? 'justify-end' : 'justify-start';
+      const iconColor = iconStyle?.color ?? accent;
       const titleStyle = toReactStyle(styleFor(`${styleKey}-title`));
       const bodyStyle = toReactStyle(styleFor(`${styleKey}-body`));
       const cardImg = s.imageDataUrl && isSafeStarterMediaDataUrl(s.imageDataUrl) ? s.imageDataUrl : null;
@@ -919,6 +940,7 @@ export function StarterPagePreview({
                   href={item.url}
                   target="_blank"
                   rel="noopener noreferrer nofollow"
+                  draggable={false}
                   onClick={(e) => e.preventDefault()}
                   aria-label={item.platform}
                   title={`${item.platform}: ${item.url}`}
@@ -1148,6 +1170,7 @@ export function StarterPagePreview({
             className={`${spanClass} group/blk relative rounded-[12px] border border-[#e5e5e5] bg-[#f6f7f6] p-[22px] ${dragClass} ${dropHighlight} ${isDraggingThis} ${ringClass(target)}`}
           >
             {dupBadge}
+            <div className={`flex ${iconJustify}`}>
             {cardImg ? (
               // eslint-disable-next-line @next/next/no-img-element
               <img
@@ -1157,8 +1180,9 @@ export function StarterPagePreview({
                 className="block h-10 w-10 rounded-lg object-cover"
               />
             ) : (
-              <PreviewIcon name={s.icon} color={accent} />
+              <PreviewIcon name={s.icon} color={iconColor} />
             )}
+            </div>
             <h3 className="mb-2 mt-3 text-[18px] font-semibold" style={titleStyle}>{s.title}</h3>
             <ul className="m-0 list-disc space-y-1 pl-5 text-[15px] text-[#525252]" style={{ color: blockStyle?.color, ...bodyStyle }}>
               {items.map((item, i) => (
@@ -1185,6 +1209,7 @@ export function StarterPagePreview({
             className={`${spanClass} group/blk relative rounded-[12px] border border-[#e5e5e5] bg-[#f6f7f6] p-[22px] ${dragClass} ${dropHighlight} ${isDraggingThis} ${ringClass(target)}`}
           >
             {dupBadge}
+            <div className={`flex ${iconJustify}`}>
             {cardImg ? (
               // eslint-disable-next-line @next/next/no-img-element
               <img
@@ -1194,8 +1219,9 @@ export function StarterPagePreview({
                 className="block h-10 w-10 rounded-lg object-cover"
               />
             ) : (
-              <PreviewIcon name={s.icon} color={accent} />
+              <PreviewIcon name={s.icon} color={iconColor} />
             )}
+            </div>
             <h3 className="mb-2 mt-3 text-[18px] font-semibold" style={titleStyle}>{s.title}</h3>
             <ul className="m-0 list-none space-y-1.5 p-0 text-[15px] text-[#525252]" style={{ color: blockStyle?.color, ...bodyStyle }}>
               {items.map((item, i) => (
@@ -1268,7 +1294,7 @@ export function StarterPagePreview({
         >
           {dupBadge}
           <div className={s.direction === 'row' ? 'flex items-start gap-3.5' : ''}>
-            <div className="shrink-0">
+            <div className={`shrink-0 flex ${iconJustify}`}>
               {cardImg ? (
                 // eslint-disable-next-line @next/next/no-img-element
                 <img
@@ -1278,7 +1304,7 @@ export function StarterPagePreview({
                   className="block h-10 w-10 rounded-lg object-cover"
                 />
               ) : (
-                <PreviewIcon name={s.icon} color={accent} />
+                <PreviewIcon name={s.icon} color={iconColor} />
               )}
             </div>
             <div className="min-w-0 flex-1">
@@ -1389,7 +1415,15 @@ export function StarterPagePreview({
               }
             }}
           >
-            <div className="mx-auto flex min-h-[64px] max-w-[960px] items-center px-6">
+            <div
+              className={`mx-auto flex min-h-[64px] max-w-[960px] items-center px-6 ${
+                styleFor('siteTitle')?.align === 'center'
+                  ? 'justify-center'
+                  : styleFor('siteTitle')?.align === 'right'
+                    ? 'justify-end'
+                    : 'justify-start'
+              }`}
+            >
               <button
                 type="button"
                 {...elementDragProps('siteTitle')}
@@ -1414,7 +1448,13 @@ export function StarterPagePreview({
               </section>
             )}
             <section
-              className={`py-14 transition ${dropTargetIdx === 0 ? 'ring-2 ring-inset ring-[#D8EC36] bg-[#D8EC36]/5' : ''}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onSelectTarget({ kind: 'heroSection' });
+              }}
+              title="Click to edit outer Hero section (background, color, padding)"
+              style={toReactStyle(styleFor('heroSection'))}
+              className={`py-14 transition ${beforeHeroItems.length > 0 ? 'border-t border-[#e5e5e5]' : ''} ${sectionRingClass({ kind: 'heroSection' })} ${dropTargetIdx === 0 ? 'ring-2 ring-inset ring-[#D8EC36] bg-[#D8EC36]/5' : ''}`}
               onDragOver={(e) => {
                 if (onDropWidget || dragFromIdxRef.current !== null) {
                   e.preventDefault();
@@ -1448,7 +1488,10 @@ export function StarterPagePreview({
               <div className="mx-auto max-w-[960px] px-6">
                 <h1
                   {...elementDragProps('headline')}
-                  onClick={() => onSelectTarget({ kind: 'headline' })}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onSelectTarget({ kind: 'headline' });
+                  }}
                   title="Click to edit Headline or drag into a container"
                   style={toReactStyle(styleFor('headline'))}
                   className={`select-none cursor-grab active:cursor-grabbing mb-4 px-1.5 py-1 text-3xl font-bold leading-[1.1] tracking-tight sm:text-5xl ${ringClass({ kind: 'headline' })}`}
@@ -1459,7 +1502,10 @@ export function StarterPagePreview({
                 {draft.tagline ? (
                   <p
                     {...elementDragProps('tagline')}
-                    onClick={() => onSelectTarget({ kind: 'tagline' })}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onSelectTarget({ kind: 'tagline' });
+                    }}
                     title="Click to edit Tagline or drag into a container"
                     style={toReactStyle(styleFor('tagline'))}
                     className={`select-none cursor-grab active:cursor-grabbing mb-7 max-w-[640px] px-1.5 py-1 text-[20px] text-[#525252] ${ringClass({ kind: 'tagline' })}`}
@@ -1469,7 +1515,10 @@ export function StarterPagePreview({
                 ) : (
                   <p
                     {...elementDragProps('tagline')}
-                    onClick={() => onSelectTarget({ kind: 'tagline' })}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onSelectTarget({ kind: 'tagline' });
+                    }}
                     style={toReactStyle(styleFor('tagline'))}
                     className={`select-none cursor-grab active:cursor-grabbing mb-7 max-w-[640px] px-1.5 py-1 text-sm italic text-neutral-400 ${ringClass({ kind: 'tagline' })}`}
                   >
@@ -1482,7 +1531,10 @@ export function StarterPagePreview({
                     <button
                       type="button"
                       {...elementDragProps('cta')}
-                      onClick={() => onSelectTarget({ kind: 'cta' })}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onSelectTarget({ kind: 'cta' });
+                      }}
                       title="Click to edit Button or drag into a container"
                       className={`select-none cursor-grab active:cursor-grabbing inline-block rounded-[8px] px-6 py-3 text-[15px] font-semibold text-white transition ${
                         sameTarget(selectedTarget, { kind: 'cta' }) ? 'ring-4 ring-[#D8EC36]' : 'hover:opacity-90'
@@ -1498,7 +1550,10 @@ export function StarterPagePreview({
                   <div className="mt-7" style={{ textAlign: styleFor('media')?.align ?? 'left' }}>
                     <div
                       {...elementDragProps('media')}
-                      onClick={(e) => selectWithSize({ kind: 'media' }, e.currentTarget.querySelector('img'))}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        selectWithSize({ kind: 'media' }, e.currentTarget.querySelector('img'));
+                      }}
                       title="Click to edit Hero Image or drag into a container"
                       style={toReactStyle(styleFor('media'))}
                       className={`select-none cursor-grab active:cursor-grabbing relative inline-block max-w-full rounded-[14px] ${ringClass({ kind: 'media' })}`}
@@ -1557,7 +1612,13 @@ export function StarterPagePreview({
             </section>
 
             <section
-              className={`mx-auto max-w-[960px] px-6 pb-10 pt-2 transition ${
+              onClick={(e) => {
+                e.stopPropagation();
+                onSelectTarget({ kind: 'descriptionSection' });
+              }}
+              title="Click to edit outer Description section (background, color, padding)"
+              style={toReactStyle(styleFor('descriptionSection'))}
+              className={`border-t border-[#e5e5e5] py-10 transition ${sectionRingClass({ kind: 'descriptionSection' })} ${
                 dropTargetIdx === 0 ? 'ring-2 ring-inset ring-[#D8EC36] bg-[#D8EC36]/5' : ''
               }`}
               onDragOver={(e) => {
@@ -1590,64 +1651,117 @@ export function StarterPagePreview({
                 }
               }}
             >
+              <div className="mx-auto max-w-[960px] px-6">
               <div
                 {...elementDragProps('description')}
-                onClick={() => onSelectTarget({ kind: 'description' })}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onSelectTarget({ kind: 'description' });
+                }}
                 title="Click to edit Description or drag into a container"
                 style={toReactStyle(styleFor('description'))}
                 className={`select-none cursor-grab active:cursor-grabbing max-w-[720px] p-1.5 text-[18px] leading-[1.6] text-[#525252] ${ringClass({ kind: 'description' })}`}
               >
                 {draft.description || 'Click to add a description...'}
               </div>
+              </div>
             </section>
 
-            {gridItems.length > 0 && (
-              <section
-                onDragOver={(e) => {
-                  if (onDropWidget || dragFromIdxRef.current !== null || dragElementRef.current !== null) {
-                    e.preventDefault();
-                    e.dataTransfer.dropEffect = dragFromIdxRef.current !== null ? 'move' : 'copy';
-                  }
-                }}
-                onDrop={(e) => {
-                  const endGridIdx = Math.max(0, gridItems[gridItems.length - 1]!.idx);
-                  const from = dragFromIdxRef.current;
-                  if (from !== null) {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    dragFromIdxRef.current = null;
-                    setDragFromIdx(null);
-                    setDropActive(false);
-                    setDropTargetIdx(null);
-                    onReorderSections?.(from, endGridIdx, 'grid');
-                    return;
-                  }
-                  if (onDropWidget) {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    setDropActive(false);
-                    setDropTargetIdx(null);
-                    onDropWidget(endGridIdx + 1, 'grid');
-                  }
-                }}
-                className={`mx-auto grid max-w-[960px] gap-4 px-6 pb-14 ${
-                  device === 'mobile'
-                    ? 'grid-cols-1'
-                    : draft.gridColumns === 4
-                      ? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-4'
-                      : draft.gridColumns === 3
-                        ? 'grid-cols-1 sm:grid-cols-3'
-                        : draft.gridColumns === 1
-                          ? 'grid-cols-1'
-                          : 'grid-cols-1 sm:grid-cols-2'
-                }`}
-              >
-                {gridItems.map(({ s, idx }) => renderTopSection(s, [idx]))}
-              </section>
-            )}
+            {(() => {
+              const groups: Array<Array<{ s: StarterPageSection; idx: number }>> = [[]];
+              for (const entry of gridItems) {
+                if ((entry.s.kind ?? 'card') === 'divider') {
+                  if (groups[groups.length - 1]!.length > 0) groups.push([]);
+                } else {
+                  groups[groups.length - 1]!.push(entry);
+                }
+              }
+              return groups
+                .filter((g) => g.length > 0)
+                .map((group, gIdx) => {
+                  const styleKey = gIdx === 0 ? 'gridSection' : `gridSection-${gIdx}`;
+                  const target: BuilderEditTarget = gIdx === 0 ? { kind: 'gridSection' } : { kind: 'gridSection', part: gIdx };
+                  return (
+                    <section
+                      key={styleKey}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onSelectTarget(target);
+                      }}
+                      title="Click to edit outer Content section (background, color, padding, margin)"
+                      style={toReactStyle(styleFor(styleKey))}
+                      onDragOver={(e) => {
+                        if (onDropWidget || dragFromIdxRef.current !== null || dragElementRef.current !== null) {
+                          e.preventDefault();
+                          e.dataTransfer.dropEffect = dragFromIdxRef.current !== null ? 'move' : 'copy';
+                        }
+                      }}
+                      onDrop={(e) => {
+                        const endGridIdx = Math.max(0, group[group.length - 1]!.idx);
+                        const dt = e.dataTransfer.getData('text/plain');
+                        const elKind = dragElementRef.current ?? (dt.startsWith('element:') ? (dt.slice(8) as Parameters<NonNullable<typeof onDropElement>>[0]) : null);
+                        if (elKind) {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          dragElementRef.current = null;
+                          setDropActive(false);
+                          setDropTargetIdx(null);
+                          onDropElement?.(elKind, { insertIndex: endGridIdx + 1, placement: 'grid' });
+                          return;
+                        }
+                        const from = dragFromIdxRef.current;
+                        if (from !== null) {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          dragFromIdxRef.current = null;
+                          setDragFromIdx(null);
+                          setDropActive(false);
+                          setDropTargetIdx(null);
+                          onReorderSections?.(from, endGridIdx, 'grid');
+                          return;
+                        }
+                        if (onDropWidget) {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setDropActive(false);
+                          setDropTargetIdx(null);
+                          onDropWidget(endGridIdx + 1, 'grid');
+                        }
+                      }}
+                      className={`border-t border-[#e5e5e5] py-12 ${sectionRingClass(target)}`}
+                    >
+                      <div
+                        className={`mx-auto grid max-w-[960px] gap-4 px-6 ${
+                          device === 'mobile'
+                            ? 'grid-cols-1'
+                            : draft.gridColumns === 4
+                              ? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-4'
+                              : draft.gridColumns === 3
+                                ? 'grid-cols-1 sm:grid-cols-3'
+                                : draft.gridColumns === 1
+                                  ? 'grid-cols-1'
+                                  : 'grid-cols-1 sm:grid-cols-2'
+                        }`}
+                      >
+                        {group.map(({ s, idx }) => renderTopSection(s, [idx]))}
+                      </div>
+                    </section>
+                  );
+                });
+            })()}
 
+            {(() => {
+              const contactSectionSt = styleFor('contactSection');
+              const contactSectionStyle = toReactStyle(contactSectionSt);
+              return (
             <section
-              className={`border-t border-[#e5e5e5] ${afterContactItems.length > 0 ? 'pt-10 pb-0' : 'py-10'} transition ${
+              onClick={(e) => {
+                e.stopPropagation();
+                onSelectTarget({ kind: 'contactSection' });
+              }}
+              title="Click to edit outer Contact section (background, color, padding)"
+              style={contactSectionStyle}
+              className={`border-t border-[#e5e5e5] py-10 ${sectionRingClass({ kind: 'contactSection' })} ${
                 dropTargetIdx === draft.sections.length ? 'ring-2 ring-inset ring-[#D8EC36] bg-[#D8EC36]/5' : ''
               }`}
               onDragOver={(e) => {
@@ -1684,8 +1798,11 @@ export function StarterPagePreview({
               <div className="mx-auto max-w-[960px] px-6">
                 <div
                   {...elementDragProps('contact')}
-                  onClick={() => onSelectTarget({ kind: 'contact' })}
-                  title="Click to edit Contact Email or drag into a container"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onSelectTarget({ kind: 'contact' });
+                  }}
+                  title="Click to edit Get in touch or drag into a container"
                   style={toReactStyle(styleFor('contact'))}
                   className={`select-none cursor-grab active:cursor-grabbing p-2 ${ringClass({ kind: 'contact' })}`}
                 >
@@ -1703,17 +1820,18 @@ export function StarterPagePreview({
                   {draft.contactForm && <ContactFormPreview accent={accent} />}
                 </div>
               </div>
+              {afterContactItems.length > 0 && (
+                <div
+                  className={`mx-auto mt-4 grid max-w-[960px] gap-4 px-6 ${
+                    device === 'mobile' ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'
+                  }`}
+                >
+                  {afterContactItems.map(({ s, idx }) => renderTopSection(s, [idx]))}
+                </div>
+              )}
             </section>
-
-            {afterContactItems.length > 0 && (
-              <section
-                className={`mx-auto grid max-w-[960px] gap-4 px-6 pb-10 pt-0 ${
-                  device === 'mobile' ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'
-                }`}
-              >
-                {afterContactItems.map(({ s, idx }) => renderTopSection(s, [idx]))}
-              </section>
-            )}
+              );
+            })()}
           </main>
 
           <footer
