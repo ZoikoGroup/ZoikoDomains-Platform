@@ -1305,6 +1305,12 @@ function AdminConsoleContent() {
         </div>
       )}
 
+      {tab === 'overview' && (
+        <div className="mt-6">
+          <RegistrarPanel onError={setError} onNotice={setNotice} refreshTrigger={refreshNonce} />
+        </div>
+      )}
+
       {tab === 'orders' && (
         <div className="rounded-[10px] border border-[#e5e5e5] bg-white p-5">
           <h2 className="text-[16px] font-semibold text-[#171717]">All Orders & Stripe Payments</h2>
