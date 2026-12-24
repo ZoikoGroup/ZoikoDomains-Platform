@@ -17,7 +17,7 @@ import type {
   UpdateNameserversInput,
 } from '@zoiko/shared';
 import { promises as dnsPromises } from 'node:dns';
-import type { RegistrarAdapter } from '../registrar/types.js';
+import type { RegistrarAdapter, RegistrantVerification } from '../registrar/types.js';
 import type { DomainRecord, Store } from '../store/types.js';
 import type { EmailService } from './email-service.js';
 import { ProblemError } from './errors.js';
@@ -62,6 +62,8 @@ function buildDefaultRecords(domainName: string, forwardingIpv4?: string): Array
 }
 
 const MANAGEMENT_SYNC_TTL_MS = 60_000;
+/** How long the account-wide registrant-verification snapshot is reused before re-paging the registrar. */
+const VERIFICATION_SNAPSHOT_TTL_MS = 10 * 60_000;
 
 export class DomainDnsService {
   private readonly managementSyncCache = new Map<
@@ -69,9 +71,51 @@ export class DomainDnsService {
     { syncedAt: number; contactVerificationStatus?: string; privacyAllowed?: boolean }
   >();
   private readonly inFlightSyncs = new Set<string>();
+  /** Account-wide registrant-verification snapshot, cached to avoid paging the whole account per request. */
+  private verificationSnapshot?: { at: number; byName: Map<string, RegistrantVerification> };
 
   invalidateManagementCache(tenantId: string, domainId: string): void {
     this.managementSyncCache.delete(`${tenantId}:${domainId}`);
+  }
+
+  /** Cached map of domainName (a-label, lowercased) -> registrant verification state across the account. */
+  private async getVerificationSnapshot(forceFresh = false): Promise<Map<string, RegistrantVerification>> {
+    if (!this.registrar.listRegistrantVerifications) return new Map();
+    const fresh =
+      !forceFresh && this.verificationSnapshot && Date.now() - this.verificationSnapshot.at < VERIFICATION_SNAPSHOT_TTL_MS;
+    if (fresh && this.verificationSnapshot) return this.verificationSnapshot.byName;
+    const list = await this.registrar.listRegistrantVerifications();
+    const byName = new Map(list.map((v) => [v.domainName.toLowerCase(), v] as const));
+    this.verificationSnapshot = { at: Date.now(), byName };
+    return byName;
+  }
+
+  /** Domains the given tenant owns whose registrant email is not yet verified (PENDING or FAILED). */
+  async listPendingVerifications(
+    tenantId: string,
+  ): Promise<Array<{ domainId: string; domainName: string; status: 'PENDING' | 'FAILED'; deadline: string | null }>> {
+    const byName = await this.getVerificationSnapshot();
+    if (byName.size === 0) return [];
+    const domains = await this.store.listDomains(tenantId);
+    const out: Array<{ domainId: string; domainName: string; status: 'PENDING' | 'FAILED'; deadline: string | null }> = [];
+    for (const d of domains) {
+      if (d.lifecycleState !== 'ACTIVE') continue;
+      const v = byName.get(d.nameALabel.toLowerCase());
+      if (v && v.status !== 'VERIFIED') {
+        out.push({ domainId: d.domainId, domainName: d.nameULabel, status: v.status, deadline: v.deadline });
+      }
+    }
+    return out;
+  }
+
+  /** Re-send the registry verification email for one of the tenant's domains. Throttled by the caller. */
+  async resendRegistrantVerification(tenantId: string, domainId: string): Promise<{ sentTo: string; domainName: string }> {
+    const domain = await this.store.getDomain(tenantId, domainId);
+    if (!domain) throw new Error('DOMAIN_NOT_FOUND');
+    if (!this.registrar.restartRegistrantVerification) throw new Error('RESEND_UNSUPPORTED');
+    const res = await this.registrar.restartRegistrantVerification(domain.nameALabel);
+    this.verificationSnapshot = undefined; // force a fresh read next time
+    return { sentTo: res.sentTo, domainName: domain.nameULabel };
   }
 
   private syncDomainInBackground(tenantId: string, domainId: string, nameALabel: string): void {

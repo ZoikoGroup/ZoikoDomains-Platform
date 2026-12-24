@@ -5,7 +5,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import type { DomainContactDto } from '@zoiko/shared';
-import { ShieldCheck } from 'lucide-react';
+import { AlertTriangle, ShieldCheck } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
 import { Loader } from '@/components/ui/Loader';
 import { Input } from '@/components/ui/Input';
@@ -20,6 +20,7 @@ import {
   getDomainAuthCode,
   getDefaultNameservers,
   getDomainManagementBundle,
+  resendRegistrantVerification,
   restoreManagedDomain,
   updateDomainContacts,
   type DomainManagementBundleDto,
@@ -148,7 +149,8 @@ function ToggleSwitch({
 function DomainDetailContent() {
   const params = useParams<{ domainId: string }>();
   const router = useRouter();
-  const { user, refreshNotifications, notify } = usePortal();
+  const { user, refreshNotifications, notify, pendingVerifications, refreshVerifications } = usePortal();
+  const [resendingVerification, setResendingVerification] = useState(false);
   const { ensureStepUp, stepUpModal } = useStepUp(user);
 
   const [bundle, setBundle] = useState<DomainManagementBundleDto | null>(null);
@@ -241,8 +243,72 @@ function DomainDetailContent() {
     ? Math.max(0, Math.ceil((new Date(domain.expiresAt).getTime() - Date.now()) / (1000 * 60 * 60 * 24)))
     : null;
 
+  const verification = pendingVerifications.find((p) => p.domainId === domain.domainId);
+  async function handleResendVerification() {
+    setResendingVerification(true);
+    try {
+      const res = await resendRegistrantVerification(domain.domainId);
+      notify({
+        type: 'success',
+        message: `Verification email sent to ${res.sentTo}. Ask them to click the link inside (check spam).`,
+      });
+      await refreshVerifications();
+    } catch (err) {
+      notify({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Unable to resend the verification email.',
+      });
+    } finally {
+      setResendingVerification(false);
+    }
+  }
+
   return (
     <div className="space-y-5">
+      {verification && (
+        <div
+          className={`rounded-[12px] border px-4 py-3.5 ${
+            verification.status === 'FAILED'
+              ? 'border-[#f5c2c2] bg-[#fef2f2]'
+              : 'border-[#fcd9a8] bg-[#fff7ed]'
+          }`}
+        >
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="flex items-start gap-2">
+              <AlertTriangle
+                className={`mt-0.5 h-4 w-4 flex-shrink-0 ${
+                  verification.status === 'FAILED' ? 'text-[#b91c1c]' : 'text-[#c2410c]'
+                }`}
+              />
+              <div>
+                <p
+                  className={`text-[13.5px] font-semibold ${
+                    verification.status === 'FAILED' ? 'text-[#b91c1c]' : 'text-[#9a3412]'
+                  }`}
+                >
+                  {verification.status === 'FAILED'
+                    ? 'Contact email not verified — this domain may be suspended'
+                    : 'Verify your contact email to keep this domain active'}
+                </p>
+                <p className="mt-0.5 text-[12.5px] text-[#737373]">
+                  ICANN requires the registrant email to be confirmed
+                  {verification.deadline ? ` by ${new Date(verification.deadline).toDateString()}` : ''}. Click the
+                  link in the verification email (check spam), or resend it below.
+                </p>
+              </div>
+            </div>
+            <Button
+              type="button"
+              variant="secondary"
+              loading={resendingVerification}
+              loadingText="Sending..."
+              onClick={() => void handleResendVerification()}
+            >
+              Resend verification email
+            </Button>
+          </div>
+        </div>
+      )}
       <div className="grid gap-6 lg:grid-cols-[340px_1fr]">
         {/* Left column: Expiration ring + Auto-renewal + Lifecycle */}
         <div className="space-y-4">

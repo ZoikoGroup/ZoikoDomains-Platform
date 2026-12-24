@@ -351,6 +351,32 @@ export class OpenproviderAdapter implements RegistrarAdapter {
     return out;
   }
 
+  /**
+   * Ask the registry to (re)send the ICANN registrant email-verification message to the domain's
+   * owner contact. Uses Openprovider's "restart email verification" endpoint. Returns the address
+   * the verification link was sent to.
+   */
+  async restartRegistrantVerification(domainName: string): Promise<{ sentTo: string }> {
+    const raw = (await this.findRawDomain(domainName)) as (OpDomain & { owner_handle?: string }) | null;
+    if (!raw?.owner_handle) {
+      throw new RegistrarError('REJECTED', `${domainName} was not found at the registrar`, 404);
+    }
+    const customer = await this.call<{ email?: string }>(
+      'GET',
+      `/customers/${encodeURIComponent(raw.owner_handle)}`,
+    );
+    const email = customer.email?.trim();
+    if (!email) {
+      throw new RegistrarError('REJECTED', 'No owner email is on file at the registrar for this domain.', 422);
+    }
+    await this.call('POST', '/customers/verifications/emails/restart', {
+      email,
+      handle: raw.owner_handle,
+      language: 'en',
+    });
+    return { sentTo: email };
+  }
+
   setCallObserver(observer: (entry: RegistrarCallLog) => void): void {
     this.observer = observer;
   }

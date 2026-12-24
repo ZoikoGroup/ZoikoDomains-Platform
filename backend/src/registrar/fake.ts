@@ -130,6 +130,10 @@ export class FakeRegistrarAdapter implements RegistrarAdapter {
     return [...this.unverified].map(([domainName, v]) => ({ domainName, ...v }));
   }
 
+  async restartRegistrantVerification(domainName: string): Promise<{ sentTo: string }> {
+    return { sentTo: `owner@${domainName}` };
+  }
+
   async getTransferPrice(_domainName: string): Promise<Money | null> {
     return this.transferPriceMinor === null ? null : { amountMinor: this.transferPriceMinor, currency: 'USD' };
   }

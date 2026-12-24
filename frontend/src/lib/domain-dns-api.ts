@@ -82,6 +82,32 @@ export function getDomainManagementBundle(domainId: string): Promise<DomainManag
   );
 }
 
+export interface PendingRegistrantVerification {
+  domainId: string;
+  domainName: string;
+  status: 'PENDING' | 'FAILED';
+  deadline: string | null;
+}
+
+/** Domains the signed-in customer owns whose ICANN registrant email is not yet verified. */
+export async function listPendingRegistrantVerifications(): Promise<PendingRegistrantVerification[]> {
+  const data = await dnsFetch<{ pending: PendingRegistrantVerification[] }>(
+    '/domains/registrant-verifications',
+    {},
+    'Unable to load verification status',
+  );
+  return data.pending ?? [];
+}
+
+/** Ask the registry to re-send the registrant email-verification link for a domain. */
+export async function resendRegistrantVerification(domainId: string): Promise<{ sentTo: string }> {
+  return dnsFetch<{ ok: true; sentTo: string }>(
+    `/domains/${encodeURIComponent(domainId)}/resend-registrant-verification`,
+    { method: 'POST' },
+    'Unable to resend the verification email',
+  );
+}
+
 export async function updateDomainNameservers(
   domainId: string,
   input: UpdateNameserversInput,

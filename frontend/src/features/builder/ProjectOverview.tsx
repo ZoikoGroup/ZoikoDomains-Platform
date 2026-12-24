@@ -999,6 +999,8 @@ export function BuilderWindowEditor() {
           refreshNotifications: async () => { },
           refreshUser: async () => { },
           notify,
+          pendingVerifications: [],
+          refreshVerifications: async () => { },
         }
         : null,
     [loaded, notify],
