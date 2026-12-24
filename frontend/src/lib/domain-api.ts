@@ -634,6 +634,9 @@ export async function generateStarterPage(
     colorPreference?: string;
     instruction?: string;
     recentChat?: Array<{ role: 'user' | 'assistant'; text: string }>;
+    /** Credits (when switched on): one key per user action, and the most the customer was shown and agreed to. */
+    idempotencyKey?: string;
+    confirmedMaxUnits?: number;
   },
 ): Promise<StarterPageGenerateResponse> {
   return apiFetch<StarterPageGenerateResponse>(

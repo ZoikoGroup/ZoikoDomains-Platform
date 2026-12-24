@@ -346,6 +346,13 @@ export class PaymentService {
     } = {},
   ) {}
 
+  private zalfieDisputes: { handle(paymentIntentId: string, dispute: NonNullable<StripeWebhookEvent['dispute']>): Promise<boolean> } | null = null;
+
+  /** Hand disputes on Zalfie payments to the Zalfie handler. Set after construction because it needs this service. */
+  setZalfieDisputeHandler(h: { handle(paymentIntentId: string, dispute: NonNullable<StripeWebhookEvent['dispute']>): Promise<boolean> }): void {
+    this.zalfieDisputes = h;
+  }
+
   /**
    * A chargeback was opened: keep the domain with us until it is settled (no auth code, no unlock),
    * record it, and tell the admin so evidence can be submitted before Stripe's deadline.
@@ -778,6 +785,17 @@ export class PaymentService {
     return pi.paymentMethodId;
   }
 
+  /** What the payment provider says about one of this workspace's payments. For reconciling an unclear outcome. */
+  async chargeIntentStatus(
+    paymentIntentId: string,
+    tenantId: string,
+  ): Promise<{ status: string; amountMinor: number; currency: string; chargeRef: string | null }> {
+    if (!this.gateway) throw new ProblemError(503, 'PAYMENTS_NOT_CONFIGURED', 'Card payments are not configured');
+    const pi = await this.gateway.retrievePaymentIntent(paymentIntentId);
+    if (pi.metadata.tenantId !== tenantId) throw new ProblemError(403, 'PAYMENT_MISMATCH', 'Payment does not belong to this account.');
+    return { status: pi.status, amountMinor: pi.amount, currency: pi.currency, chargeRef: pi.metadata.chargeRef ?? null };
+  }
+
   /** Tax recorded with an authorization (subtotal + tax), if any. */
   async chargeTax(paymentIntentId: string): Promise<{ subtotalMinor: number; taxMinor: number } | null> {
     const rec = await this.store.getPaymentTax(paymentIntentId);
@@ -993,6 +1011,11 @@ export class PaymentService {
   private async applyWebhookEvent(event: StripeWebhookEvent): Promise<void> {
     if (event.paymentIntentId) {
       const orders = await this.store.findOrdersByPaymentIntent(event.paymentIntentId);
+      // A payment for Zalfie (not a domain order) has its own dispute handling.
+      if (event.dispute && orders.length === 0 && this.zalfieDisputes) {
+        await this.zalfieDisputes.handle(event.paymentIntentId, event.dispute);
+        return;
+      }
       if (event.dispute && orders[0]) {
         // Keep every chargeback (opened, updated, won or lost) so the admin panel can list and track it.
         await this.store.upsertPaymentDispute({

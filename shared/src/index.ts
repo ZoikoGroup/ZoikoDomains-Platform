@@ -2719,6 +2719,14 @@ export const STARTER_ANIMATIONS = [
 export const STARTER_LOOPING_ANIMATIONS: readonly string[] = ['pulse', 'float', 'bounce', 'fade-pulse'];
 export type StarterAnimation = (typeof STARTER_ANIMATIONS)[number];
 
+export const SAFE_STARTER_GRADIENT_RE =
+  /^linear-gradient\(\s*(?:\d{1,3}deg|to\s+(?:top|bottom|left|right)(?:\s+(?:left|right))?)\s*,\s*#[0-9a-fA-F]{6}(?:\s+\d{1,3}%)?(?:\s*,\s*#[0-9a-fA-F]{6}(?:\s+\d{1,3}%)?){1,3}\s*\)$/i;
+
+export function isSafeStarterBgColor(v: string): boolean {
+  const s = v.trim();
+  return /^#[0-9a-fA-F]{6}$/.test(s) || SAFE_STARTER_GRADIENT_RE.test(s);
+}
+
 export const StarterBlockStyleSchema = z.object({
   /** Entrance animation for this block. Overrides the page-wide animation; 'none' turns it off. */
   animation: z.enum(STARTER_ANIMATIONS).optional(),
@@ -2740,7 +2748,7 @@ export const StarterBlockStyleSchema = z.object({
   marginBottomPx: z.number().int().min(0).max(120).optional(),
   marginLeftPx: z.number().int().min(0).max(120).optional(),
   color: z.string().trim().regex(/^#[0-9a-fA-F]{6}$/).optional(),
-  bgColor: z.string().trim().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+  bgColor: z.string().trim().max(240).refine(isSafeStarterBgColor, 'Use a #RRGGBB color or linear-gradient(...)').optional(),
   imageWidthPct: z.number().int().min(20).max(100).optional(),
   imageWidthPx: z.number().int().min(40).max(960).optional(),
   imageHeightPx: z.number().int().min(40).max(800).optional(),

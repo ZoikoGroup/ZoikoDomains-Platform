@@ -33,6 +33,7 @@ export type EmailEventKey =
   | 'billing.invoice_copy'
   | 'billing.autorenew_payment_failed'
   | 'billing.mail_plan_notice'
+  | 'billing.zalfie_notice'
   | 'domain.registered'
   | 'domain.expiring_reminder'
   | 'domain.registrant_verification'
@@ -67,6 +68,7 @@ const MANDATORY_EVENTS = new Set<EmailEventKey>([
   'billing.invoice_copy',
   'billing.autorenew_payment_failed',
   'billing.mail_plan_notice',
+  'billing.zalfie_notice',
   'domain.expiring_reminder',
   'domain.registrant_verification',
   'domain.transfer_initiated',
@@ -1299,6 +1301,29 @@ export class EmailService {
       subject: input.heading,
       html,
       text: `${input.heading}\n\n${input.summary}\n\n${this.appUrl}/email?tab=billing`,
+    });
+  }
+
+  /** A payment or plan notice for Zalfie: receipt, failed renewal, plan offline, refund. */
+  async sendZalfieNoticeEmail(input: { userId: string; to: string; name: string; heading: string; summary: string }): Promise<void> {
+    const bodyHtml = `<p style="margin:0 0 12px;">Hi ${esc(input.name || 'there')},</p>
+      <p style="margin:0;">${esc(input.summary)}</p>`;
+    const html = this.renderZoikoEmailLayout({
+      layout: 'L2',
+      preheader: input.summary,
+      heading: input.heading,
+      bodyHtml,
+      ctaLabel: 'View billing',
+      ctaUrl: `${this.appUrl}/zalfie/billing`,
+      isOptional: false,
+    });
+    await this.dispatch({
+      userId: input.userId,
+      to: input.to,
+      eventKey: 'billing.zalfie_notice',
+      subject: input.heading,
+      html,
+      text: `${input.heading}\n\n${input.summary}\n\n${this.appUrl}/zalfie/billing`,
     });
   }
 

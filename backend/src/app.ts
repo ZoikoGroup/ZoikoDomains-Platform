@@ -111,6 +111,16 @@ import type { RegistrarDiagnostics } from './services/registrar-diagnostics.js';
 import { LIFECYCLE_STEPS, type LifecycleJobs, type LifecycleJobScheduler } from './services/lifecycle-jobs.js';
 import type { MailBillingService } from './mail/mail-billing.js';
 import { registerMailRoutes } from './mail/routes.js';
+import type { ZalfieCatalogService } from './zalfie/catalog.js';
+import type { ZalfieEntitlementService } from './zalfie/entitlements.js';
+import type { GenerationMeter } from './zalfie/metering.js';
+import type { ZalfieBillingService } from './zalfie/billing.js';
+import { registerZalfieRoutes } from './zalfie/routes.js';
+import { registerZalfieControlRoutes } from './zalfie/controls-routes.js';
+import type { ZalfieControls } from './zalfie/controls.js';
+import type { ZalfieControlsStore } from './zalfie/controls-store.js';
+import type { ZalfieReports } from './zalfie/reports.js';
+import type { ZalfieCatalogStore } from './zalfie/store.js';
 import type { ExternalMailDomains } from './mail/external-domains.js';
 import { registerWebmailRoutes, type WebmailRouteDeps } from './webmail/routes.js';
 import { ProblemError } from './services/errors.js';
@@ -281,6 +291,18 @@ export function buildApp(
     /** Zoiko Mail (email for domains). */
     mailService?: MailService;
     mailBilling?: MailBillingService;
+    /** Zalfie plan catalog (prices, credits, limits). */
+    zalfieCatalog?: ZalfieCatalogService;
+    /** Zalfie per-domain access rules (trial, paid, grandfathered). */
+    zalfieEntitlements?: ZalfieEntitlementService;
+    /** Zalfie credit quotes ("this will use up to N credits"). */
+    zalfieMeter?: GenerationMeter;
+    /** Zalfie paid plans: checkout, renewals, plan changes, refunds. */
+    zalfieBilling?: ZalfieBillingService;
+    /** Zalfie admin controls: free-preview pause, abuse flags and blocks, second approver, credit costs, chargebacks, reports. */
+    zalfieControls?: { controls: ZalfieControls; store: ZalfieControlsStore; costs: Pick<ZalfieCatalogStore, 'listCreditCosts' | 'upsertCreditCost'>; reports?: ZalfieReports };
+    /** When set, only paid, grace-period and grandfathered sites may publish. A free preview stays private. */
+    zalfiePublishGate?: Pick<ZalfieEntitlementService, 'assertCanPublish'>;
     externalMailDomains?: ExternalMailDomains;
     /** Zoiko webmail (mail.zoikodomains.com) backed by the reseller's IMAP/SMTP servers. */
     webmail?: Omit<WebmailRouteDeps, 'isProd'>;
@@ -2470,12 +2492,35 @@ export function buildApp(
     };
   });
 
+  // Download the website as one HTML file (the published version, or the draft if nothing is published). Once plans are
+  // enforced: for paid, grace and grandfathered sites, and for a plan that ended, until its export period runs out.
+  app.get<{ Params: { id: string } }>('/v1/domains/:id/starter-page/export', async (req, reply) => {
+    const user = await requireSession(req);
+    const pages = requireStarterPages();
+    const domainId = uuidParamSchema.parse(req.params.id);
+    if (opts.zalfiePublishGate && opts.zalfieEntitlements) {
+      const e = await opts.zalfieEntitlements.getEffective(user.tenantId, domainId);
+      if (!e.canExport) {
+        throw new ProblemError(403, 'ZALFIE_EXPORT_NOT_ALLOWED', 'Exporting your website needs an active plan, or a plan that ended recently. Your draft is saved.', { state: e.state });
+      }
+    }
+    const page = await pages.get(user.tenantId, domainId);
+    const domain = opts.store ? await opts.store.getDomain(user.tenantId, domainId) : null;
+    if (!page || !domain) throw new ProblemError(404, 'STARTER_PAGE_NOT_FOUND', 'There is no website to export on this domain yet');
+    const html = renderStarterPageHtml(page.published ?? page.draft, domain.nameULabel, { reportUrl: `${resolveFrontendOrigin(req)}/abuse` });
+    return reply
+      .header('Content-Type', 'text/html; charset=utf-8')
+      .header('Content-Disposition', `attachment; filename="${domain.nameALabel.replace(/[^a-z0-9.-]/gi, '_')}-website.html"`)
+      .header('Cache-Control', 'private, no-store')
+      .send(html);
+  });
+
   app.post<{ Params: { id: string } }>('/v1/domains/:id/starter-page/generate', async (req) => {
     const user = await requireSession(req);
     const generator = requireStarterGenerator();
     const domainId = uuidParamSchema.parse(req.params.id);
     const body = GenerateInputSchema.parse(req.body ?? {});
-    const result = await generator.generate(user, domainId, body);
+    const result = await generator.generate(user, domainId, body, { ip: req.ip });
     const { previewHtml, publishedHtml } = await renderStarterPreview(req, user.tenantId, domainId, result.page);
     return { ...result, previewHtml, publishedHtml };
   });
@@ -2498,6 +2543,7 @@ export function buildApp(
     const pages = requireStarterPages();
     const domainId = uuidParamSchema.parse(req.params.id);
     const body = z.object({ replaceExisting: z.boolean().optional(), acceptRules: z.boolean().optional() }).parse(req.body ?? {});
+    await opts.zalfiePublishGate?.assertCanPublish(user.tenantId, domainId); // free previews and lapsed plans cannot publish
     const result = await pages.publish(user, domainId, body);
     const { previewHtml, publishedHtml } = await renderStarterPreview(req, user.tenantId, domainId, result.page);
     return { ...result, previewHtml, publishedHtml };
@@ -2508,6 +2554,7 @@ export function buildApp(
     const pages = requireStarterPages();
     const domainId = uuidParamSchema.parse(req.params.id);
     const body = z.object({ replaceExisting: z.boolean().optional() }).parse(req.body ?? {});
+    await opts.zalfiePublishGate?.assertCanPublish(user.tenantId, domainId); // bringing an old version back is publishing
     const result = await pages.restorePrevious(user, domainId, body);
     const { previewHtml, publishedHtml } = await renderStarterPreview(req, user.tenantId, domainId, result.page);
     return { ...result, previewHtml, publishedHtml };
@@ -5011,6 +5058,36 @@ export function buildApp(
         await adminStore?.createAuditLog({ actorUserId: admin.userId, actorEmail: admin.email, action, target, detail });
       },
     });
+  }
+
+  if (opts.zalfieCatalog) {
+    registerZalfieRoutes(app, {
+      catalog: opts.zalfieCatalog,
+      entitlements: opts.zalfieEntitlements,
+      meter: opts.zalfieMeter,
+      billing: opts.zalfieBilling,
+      requireIdempotencyKey,
+      requireBillingAdmin: (r) => requireAdmin(r, 'billing.manage'),
+      hasDraft: async (tenantId, domainId) => Boolean(await opts.starterPageService?.get(tenantId, domainId)),
+      requireSession: (r) => requireSession(r),
+      requireAdmin: (r) => requireAdmin(r, 'pricing'),
+      controls: opts.zalfieControls?.controls,
+      audit: async (admin, action, target, detail) => {
+        await adminStore?.createAuditLog({ actorUserId: admin.userId, actorEmail: admin.email, action, target, detail });
+      },
+    });
+    if (opts.zalfieControls) {
+      registerZalfieControlRoutes(app, {
+        controls: opts.zalfieControls.controls,
+        controlsStore: opts.zalfieControls.store,
+        costs: opts.zalfieControls.costs,
+        reports: opts.zalfieControls.reports,
+        requireAdmin: (r, permission) => requireAdmin(r, permission),
+        audit: async (admin, action, target, detail) => {
+          await adminStore?.createAuditLog({ actorUserId: admin.userId, actorEmail: admin.email, action, target, detail });
+        },
+      });
+    }
   }
 
   if (opts.webmail) {

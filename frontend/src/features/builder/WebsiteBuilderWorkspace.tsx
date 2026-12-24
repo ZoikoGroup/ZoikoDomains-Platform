@@ -45,7 +45,7 @@ import type {
   StarterPageDto,
   StarterWidgetKind,
 } from '@zoiko/shared';
-import { STARTER_MAX_NESTING, STARTER_RULES_SUMMARY } from '@zoiko/shared';
+import { isSafeStarterBgColor, STARTER_MAX_NESTING, STARTER_RULES_SUMMARY } from '@zoiko/shared';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { Select } from '@/components/ui/ListSelect';
@@ -66,6 +66,10 @@ import {
   unpublishStarterPage,
   type ManagedDomainDto,
 } from '@/lib/domain-api';
+import { ZalfieStatusBanner } from '@/features/zalfie/ZalfieStatusBanner';
+import { describeCredits, isPlanError, needsConfirmation } from '@/features/zalfie/status';
+import { errorCode, newRequestKey, zalfieApi } from '@/lib/zalfie-api';
+import type { ZalfieCreditQuote } from '@/lib/zalfie-types';
 import { ContactFormToggle } from './ContactFormToggle';
 import { BlockEffectsControls, PageEffectsControls } from './EffectsControls';
 import { StarterPagePreview, type BuilderEditTarget } from './StarterPagePreview';
@@ -370,28 +374,28 @@ const ELEMENTOR_WIDGETS: Array<{
   priceLabel?: string;
   ctaLabel?: string;
 }> = [
-  { kind: 'heading', label: 'Heading', title: 'Section Heading', body: 'Optional subtitle or intro line', icon: 'layers' },
-  { kind: 'text', label: 'Text', title: 'Text Block', body: 'Write your paragraph or story here.', icon: 'book' },
-  { kind: 'image', label: 'Image', title: 'Image Caption', body: 'Describe this image', icon: 'camera' },
-  { kind: 'gallery', label: 'Image Gallery', title: 'Photo Gallery', body: 'Explore selected moments side by side.', icon: 'camera' },
-  { kind: 'button', label: 'Button', title: 'Click Here', body: '', icon: 'send' },
-  { kind: 'divider', label: 'Divider', title: 'Divider', body: '', icon: 'sliders' },
-  { kind: 'spacer', label: 'Spacer', title: 'Spacer', body: '', icon: 'box' },
-  { kind: 'image_card', label: 'Image Card', title: 'Featured Card', body: 'Add a short description for this card.', icon: 'palette' },
-  { kind: 'bullets', label: 'Bullets', title: 'Key Highlights', body: 'First bullet point\nSecond bullet point\nThird bullet point', icon: 'check' },
-  { kind: 'points', label: 'Points', title: 'Why Choose Us', body: 'Fast turnaround\nClear communication\nReliable quality', icon: 'spark' },
-  { kind: 'pricing_card', label: 'Pricing Card', title: 'Pro Plan', priceLabel: '$49/mo', ctaLabel: 'Get Started', body: 'Custom domain included\nPriority support\nFast turnaround', icon: 'tag' },
-  { kind: 'quote', label: 'Quote', title: 'Client Name', body: 'Share a customer testimonial or featured quote here.', icon: 'message' },
-  { kind: 'accordion', label: 'Accordion', title: 'Frequently Asked Question', body: 'Write the detailed answer here.', icon: 'bookmark' },
-  {
-    kind: 'social_links',
-    label: 'Social Links',
-    title: 'Follow Us',
-    body: 'instagram|https://instagram.com/yourbrand\nlinkedin|https://linkedin.com/in/yourbrand\nx|https://x.com/yourbrand\nyoutube|https://youtube.com/@yourbrand\nwhatsapp|https://wa.me/15551234567\ngithub|https://github.com/yourbrand',
-    icon: 'globe',
-  },
-  { kind: 'card', label: 'Icon Card', title: 'Feature Card', body: 'Describe this feature or service.', icon: 'star' },
-];
+    { kind: 'heading', label: 'Heading', title: 'Section Heading', body: 'Optional subtitle or intro line', icon: 'layers' },
+    { kind: 'text', label: 'Text', title: 'Text Block', body: 'Write your paragraph or story here.', icon: 'book' },
+    { kind: 'image', label: 'Image', title: 'Image Caption', body: 'Describe this image', icon: 'camera' },
+    { kind: 'gallery', label: 'Image Gallery', title: 'Photo Gallery', body: 'Explore selected moments side by side.', icon: 'camera' },
+    { kind: 'button', label: 'Button', title: 'Click Here', body: '', icon: 'send' },
+    { kind: 'divider', label: 'Divider', title: 'Divider', body: '', icon: 'sliders' },
+    { kind: 'spacer', label: 'Spacer', title: 'Spacer', body: '', icon: 'box' },
+    { kind: 'image_card', label: 'Image Card', title: 'Featured Card', body: 'Add a short description for this card.', icon: 'palette' },
+    { kind: 'bullets', label: 'Bullets', title: 'Key Highlights', body: 'First bullet point\nSecond bullet point\nThird bullet point', icon: 'check' },
+    { kind: 'points', label: 'Points', title: 'Why Choose Us', body: 'Fast turnaround\nClear communication\nReliable quality', icon: 'spark' },
+    { kind: 'pricing_card', label: 'Pricing Card', title: 'Pro Plan', priceLabel: '$49/mo', ctaLabel: 'Get Started', body: 'Custom domain included\nPriority support\nFast turnaround', icon: 'tag' },
+    { kind: 'quote', label: 'Quote', title: 'Client Name', body: 'Share a customer testimonial or featured quote here.', icon: 'message' },
+    { kind: 'accordion', label: 'Accordion', title: 'Frequently Asked Question', body: 'Write the detailed answer here.', icon: 'bookmark' },
+    {
+      kind: 'social_links',
+      label: 'Social Links',
+      title: 'Follow Us',
+      body: 'instagram|https://instagram.com/yourbrand\nlinkedin|https://linkedin.com/in/yourbrand\nx|https://x.com/yourbrand\nyoutube|https://youtube.com/@yourbrand\nwhatsapp|https://wa.me/15551234567\ngithub|https://github.com/yourbrand',
+      icon: 'globe',
+    },
+    { kind: 'card', label: 'Icon Card', title: 'Feature Card', body: 'Describe this feature or service.', icon: 'star' },
+  ];
 
 const SECTION_ICON_PATHS: Record<string, string> = {
   star: '<path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z"/>',
@@ -549,11 +553,10 @@ function SectionIconPicker({ value, onChange }: { value: string; onChange: (icon
                 onChange(ic);
                 setOpen(false);
               }}
-              className={`flex h-8 w-8 items-center justify-center rounded-lg transition ${
-                value === ic
-                  ? 'bg-[#D8EC36] text-[#171717]'
-                  : 'text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800'
-              }`}
+              className={`flex h-8 w-8 items-center justify-center rounded-lg transition ${value === ic
+                ? 'bg-[#D8EC36] text-[#171717]'
+                : 'text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800'
+                }`}
             >
               <SectionIconGlyph name={ic} />
             </button>
@@ -856,7 +859,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
   const [editOverviewTab, setEditOverviewTab] = useState<'widgets' | 'navigator'>('widgets');
   const [widgetSearch, setWidgetSearch] = useState('');
   const [inspectorTab, setInspectorTab] = useState<'content' | 'style' | 'advanced'>('content');
-  const [cardStyleSubTarget, setCardStyleSubTarget] = useState<'block' | 'title' | 'body'>('block');
+  const [cardStyleSubTarget, setCardStyleSubTarget] = useState<'block' | 'icon' | 'title' | 'body'>('block');
   const [navDragIdx, setNavDragIdx] = useState<number | null>(null);
   const [navDropIdx, setNavDropIdx] = useState<number | null>(null);
   const [selectedTarget, setSelectedTarget] = useState<BuilderEditTarget | null>(null);
@@ -915,6 +918,13 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
   const [changedElsewhere, setChangedElsewhere] = useState(false);
   const [replaceConflictPrompt, setReplaceConflictPrompt] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  // Zalfie plan and credits. All of this stays quiet unless credits or plans are switched on for the account.
+  const [creditQuote, setCreditQuote] = useState<ZalfieCreditQuote | null>(null);
+  const [creditConfirm, setCreditConfirm] = useState<ZalfieCreditQuote | null>(null);
+  const creditResolver = useRef<((ok: boolean) => void) | null>(null);
+  const [planSignal, setPlanSignal] = useState(0); // opens the plan chooser
+  const [planRefresh, setPlanRefresh] = useState(0); // re-reads the plan after something changed
 
   const selectedDomain = useMemo(
     () => domains.find((d) => d.domainId === selectedDomainId) ?? null,
@@ -1091,6 +1101,55 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
     }
   }
 
+  /**
+   * Before an AI action: find out what it costs. Returns the proof of agreement to send with the request, null when
+   * nothing is charged, or 'stop' when the customer cannot or does not want to go ahead.
+   */
+  async function agreeCredits(text: string): Promise<{ idempotencyKey: string; confirmedMaxUnits: number } | null | 'stop'> {
+    if (!selectedDomainId) return 'stop';
+    let q: ZalfieCreditQuote;
+    try {
+      q = await zalfieApi.creditQuote(selectedDomainId, text);
+    } catch {
+      return null; // the server decides; if a quote was needed it will say so
+    }
+    setCreditQuote(q);
+    if (!q.metered) return null;
+    if (!q.canGenerate) {
+      const msg = q.trialsPaused
+        ? 'Free previews are paused for a short while. Please try again later, or choose a plan to start now.'
+        : 'You cannot make changes right now. Choose a plan to keep going.';
+      setError(msg);
+      notify({ type: 'error', message: msg });
+      setPlanSignal((n) => n + 1);
+      return 'stop';
+    }
+    if (needsConfirmation(q)) {
+      setCreditConfirm(q);
+      const ok = await new Promise<boolean>((resolve) => {
+        creditResolver.current = resolve;
+      });
+      setCreditConfirm(null);
+      if (!ok) return 'stop';
+    }
+    return { idempotencyKey: newRequestKey(), confirmedMaxUnits: q.maxUnits };
+  }
+
+  // The cost shown beside the chat: what the next change would use, and what is left.
+  const hasDraftForQuote = Boolean(draft);
+  const typingForQuote = instruction.trim() !== '';
+  useEffect(() => {
+    if (!selectedDomainId) return;
+    let live = true;
+    zalfieApi
+      .creditQuote(selectedDomainId, typingForQuote && hasDraftForQuote ? 'x' : '')
+      .then((q) => live && setCreditQuote(q))
+      .catch(() => live && setCreditQuote(null));
+    return () => {
+      live = false;
+    };
+  }, [selectedDomainId, hasDraftForQuote, typingForQuote, planRefresh]);
+
   async function handleGenerate(customInstruction?: string) {
     if (!selectedDomainId) return;
     const trimmedTitle = (siteTitle || selectedDomain?.nameULabel || 'My Website').trim();
@@ -1106,6 +1165,9 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
       await applyChatImageOnly(imageForChat, true, nextInstruction);
       return;
     }
+
+    const meter = await agreeCredits(nextInstruction);
+    if (meter === 'stop') return;
 
     setGenerating(true);
     setError(null);
@@ -1133,6 +1195,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
         description: combinedDescription,
         colorPreference: colorPreference.trim(),
         instruction: nextInstruction,
+        ...(meter ?? {}),
         ...(chatHistory.length > 0
           ? { recentChat: chatHistory.slice(-4).map((t) => ({ role: t.role, text: t.text.slice(0, 300) })) }
           : {}),
@@ -1158,6 +1221,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
       setPublishedHtml(res.publishedHtml ?? null);
       setPreviewMode('draft');
       setForceOnboarding(false);
+      setPlanRefresh((n) => n + 1); // credits were used and a free preview may have just started
       setSiteTitle(activePage.draft.siteTitle);
       setDescription(activePage.draft.description);
       setColorPreference(activePage.draft.accentColor);
@@ -1165,9 +1229,9 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
 
       const replyText =
         (res.message ??
-        (nextInstruction
-          ? 'Updated your draft preview on the right. Let me know if you want any other tweaks, or click Publish Live when ready.'
-          : 'Your starter homepage draft is ready! Ask me for any changes on the left or switch to Edit Fields to fine-tune.')) +
+          (nextInstruction
+            ? 'Updated your draft preview on the right. Let me know if you want any other tweaks, or click Publish Live when ready.'
+            : 'Your starter homepage draft is ready! Ask me for any changes on the left or switch to Edit Fields to fine-tune.')) +
         (imageForChat ? ' Your image is now the main picture.' : '');
       setChatHistory((prev) => [...prev, { role: 'assistant', text: replyText }]);
       if (res.source === 'unchanged') {
@@ -1177,6 +1241,8 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Could not generate starter page';
+      if (isPlanError(errorCode(err))) setPlanSignal((n) => n + 1);
+      setPlanRefresh((n) => n + 1);
       setError(msg);
       if (nextInstruction) {
         setChatHistory((prev) => [...prev, { role: 'assistant', text: msg }]);
@@ -1238,6 +1304,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
         return;
       }
       const msg = err instanceof Error ? err.message : 'Unable to publish website';
+      if (isPlanError(errorCode(err))) setPlanSignal((n) => n + 1); // a free preview cannot publish: offer the plans
       if (msg.toLowerCase().includes('already') || msg.toLowerCase().includes('replace') || msg.toLowerCase().includes('record')) {
         setReplaceConflictPrompt(msg);
       } else {
@@ -1391,10 +1458,15 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
     activeCardPath && draft ? getSectionAtPath(draft.sections, activeCardPath) : undefined;
   const baseSelectedStyleKey = activeCardPath
     ? `card-${activeCardPath.join('-')}`
-    : selectedTarget?.kind ?? null;
+    : selectedTarget?.kind === 'gridSection' && selectedTarget.part
+      ? `gridSection-${selectedTarget.part}`
+      : selectedTarget?.kind ?? null;
   const hasTitleBodyStyleSplit =
     selectedTarget?.kind === 'card' &&
     !['divider', 'spacer', 'button'].includes(activeCardSection?.kind ?? 'card');
+  const hasIconStyleSplit =
+    selectedTarget?.kind === 'card' &&
+    ['card', 'bullets', 'points', 'image_card'].includes(activeCardSection?.kind ?? 'card');
   const desktopStyleKey =
     baseSelectedStyleKey && hasTitleBodyStyleSplit && cardStyleSubTarget !== 'block'
       ? `${baseSelectedStyleKey}-${cardStyleSubTarget}`
@@ -1622,6 +1694,36 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
         </div>
       </div>
 
+      {selectedDomainId && selectedDomain && (
+        <ZalfieStatusBanner
+          domainId={selectedDomainId}
+          domainName={selectedDomain.nameULabel}
+          refreshKey={planRefresh}
+          openCheckoutSignal={planSignal}
+          onChanged={() => setPlanRefresh((n) => n + 1)}
+        />
+      )}
+
+      {creditQuote && describeCredits(creditQuote) && (
+        <p className="text-xs text-neutral-600 dark:text-neutral-300">{describeCredits(creditQuote)}</p>
+      )}
+
+      {creditConfirm && (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/40 px-4" role="dialog" aria-modal="true" aria-label="Confirm credits">
+          <div className="w-full max-w-[420px] rounded-xl bg-white p-5 shadow-xl dark:bg-neutral-900">
+            <h3 className="text-base font-semibold text-neutral-900 dark:text-neutral-100">
+              {creditConfirm.action === 'full_generation' ? 'Build your website?' : 'Make this change?'}
+            </h3>
+            <p className="mt-2 text-sm text-neutral-700 dark:text-neutral-300">{describeCredits(creditConfirm)}</p>
+            <p className="mt-1 text-xs text-neutral-500">If the AI cannot finish, you are not charged.</p>
+            <div className="mt-4 flex justify-end gap-2">
+              <Button type="button" variant="secondary" onClick={() => creditResolver.current?.(false)}>Cancel</Button>
+              <Button type="button" onClick={() => creditResolver.current?.(true)}>Continue</Button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {error && (
         <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
           {error}
@@ -1706,9 +1808,8 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                         setCategory(cat.id);
                         setOnboardingStep('prompt');
                       }}
-                      className={`group flex h-full items-start gap-4 rounded-2xl border bg-white p-5 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-[#D8EC36] hover:shadow-md focus:outline-none focus-visible:ring-2 focus-visible:ring-[#D8EC36] dark:bg-[#161616] ${
-                        active ? 'border-[#D8EC36] ring-2 ring-[#D8EC36]/40' : 'border-neutral-200 dark:border-neutral-800'
-                      }`}
+                      className={`group flex h-full items-start gap-4 rounded-2xl border bg-white p-5 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-[#D8EC36] hover:shadow-md focus:outline-none focus-visible:ring-2 focus-visible:ring-[#D8EC36] dark:bg-[#161616] ${active ? 'border-[#D8EC36] ring-2 ring-[#D8EC36]/40' : 'border-neutral-200 dark:border-neutral-800'
+                        }`}
                     >
                       <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#D8EC36]/30 text-[#2f3a00] transition group-hover:bg-[#D8EC36] dark:text-[#D8EC36] dark:group-hover:text-[#171717]">
                         <CategoryIcon id={cat.id} />
@@ -1730,52 +1831,51 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                 Step 2 of 2 · {activeCategoryInfo?.label ?? 'Category'}
               </span>
               <h2 className="mt-3 text-2xl font-bold tracking-tight text-neutral-900 dark:text-white sm:text-4xl">
-                  Build something for {selectedDomain?.nameULabel}
-                </h2>
-                <p className="mt-2 text-sm text-neutral-600 dark:text-neutral-400">
-                  Describe your {activeCategoryInfo?.label.toLowerCase() ?? 'starter'} website, pick your colors, and launch in seconds.
-                </p>
+                Build something for {selectedDomain?.nameULabel}
+              </h2>
+              <p className="mt-2 text-sm text-neutral-600 dark:text-neutral-400">
+                Describe your {activeCategoryInfo?.label.toLowerCase() ?? 'starter'} website, pick your colors, and launch in seconds.
+              </p>
 
-                {/* Centered Lovable-style Prompt Box */}
-                <div
-                  onDragOver={(e) => {
-                    if (e.dataTransfer.types.includes('Files')) {
-                      e.preventDefault();
-                      setPromptDropActive(true);
-                    }
-                  }}
-                  onDragLeave={() => setPromptDropActive(false)}
-                  onDrop={(e) => {
+              {/* Centered Lovable-style Prompt Box */}
+              <div
+                onDragOver={(e) => {
+                  if (e.dataTransfer.types.includes('Files')) {
                     e.preventDefault();
-                    setPromptDropActive(false);
-                    const file = e.dataTransfer.files?.[0];
-                    if (file) void handleFileSelected(file, 'onboarding');
-                  }}
-                  className={`mt-5 rounded-3xl border bg-white p-4 text-left shadow-xl shadow-black/5 transition dark:bg-[#161616] ${
-                    promptDropActive
-                      ? 'border-[#D8EC36] ring-2 ring-[#D8EC36]/50'
-                      : 'border-neutral-200 dark:border-neutral-800'
+                    setPromptDropActive(true);
+                  }
+                }}
+                onDragLeave={() => setPromptDropActive(false)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setPromptDropActive(false);
+                  const file = e.dataTransfer.files?.[0];
+                  if (file) void handleFileSelected(file, 'onboarding');
+                }}
+                className={`mt-5 rounded-3xl border bg-white p-4 text-left shadow-xl shadow-black/5 transition dark:bg-[#161616] ${promptDropActive
+                  ? 'border-[#D8EC36] ring-2 ring-[#D8EC36]/50'
+                  : 'border-neutral-200 dark:border-neutral-800'
                   }`}
-                >
-                  <div className="mb-2 flex flex-wrap items-center gap-2 border-b border-neutral-100 pb-2 dark:border-neutral-800">
-                    <span className="text-xs font-medium text-neutral-500 dark:text-neutral-400">Site name:</span>
-                    <input
-                      value={siteTitle}
-                      onChange={(e) => setSiteTitle(e.target.value)}
-                      placeholder="e.g. Fresh Bakes Studio"
-                      maxLength={80}
-                      className="flex-1 bg-transparent text-sm font-medium text-neutral-900 placeholder:text-neutral-400 focus:outline-none dark:text-white"
-                    />
-                  </div>
-
-                  <textarea
-                    value={description}
-                    onChange={(e) => setDescription(e.target.value)}
-                    rows={2}
-                    maxLength={600}
-                    placeholder={`Ask Zoiko Builder to create a ${activeCategoryInfo?.label.toLowerCase() ?? 'starter'} homepage for...`}
-                    className="w-full resize-none bg-transparent text-sm text-neutral-900 placeholder:text-neutral-400 focus:outline-none dark:text-neutral-100 sm:text-base"
+              >
+                <div className="mb-2 flex flex-wrap items-center gap-2 border-b border-neutral-100 pb-2 dark:border-neutral-800">
+                  <span className="text-xs font-medium text-neutral-500 dark:text-neutral-400">Site name:</span>
+                  <input
+                    value={siteTitle}
+                    onChange={(e) => setSiteTitle(e.target.value)}
+                    placeholder="e.g. Fresh Bakes Studio"
+                    maxLength={80}
+                    className="flex-1 bg-transparent text-sm font-medium text-neutral-900 placeholder:text-neutral-400 focus:outline-none dark:text-white"
                   />
+                </div>
+
+                <textarea
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                  rows={2}
+                  maxLength={600}
+                  placeholder={`Ask Zoiko Builder to create a ${activeCategoryInfo?.label.toLowerCase() ?? 'starter'} homepage for...`}
+                  className="w-full resize-none bg-transparent text-sm text-neutral-900 placeholder:text-neutral-400 focus:outline-none dark:text-neutral-100 sm:text-base"
+                />
 
                 {/* Bottom Controls Inside Prompt Box */}
                 <div className="mt-3 flex flex-wrap items-center justify-between gap-2 pt-1">
@@ -1854,11 +1954,10 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                               setShowColorMenu(false);
                             }}
                             title={preset.label}
-                            className={`flex items-center gap-1 rounded-full border px-2 py-1 text-[11px] ${
-                              colorPreference.toLowerCase() === preset.hex
-                                ? 'border-neutral-900 font-semibold dark:border-white'
-                                : 'border-neutral-200 dark:border-neutral-700'
-                            }`}
+                            className={`flex items-center gap-1 rounded-full border px-2 py-1 text-[11px] ${colorPreference.toLowerCase() === preset.hex
+                              ? 'border-neutral-900 font-semibold dark:border-white'
+                              : 'border-neutral-200 dark:border-neutral-700'
+                              }`}
                           >
                             <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: preset.hex }} />
                             <span>{preset.label}</span>
@@ -1908,19 +2007,17 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
         <div className="grid grid-cols-1 gap-5 lg:h-[calc(100vh-17rem)] lg:grid-cols-12">
           {/* Left Pane: Guided Chat & Manual Editor */}
           <div
-            className={`flex min-h-0 flex-col rounded-xl border border-neutral-200 bg-white p-4 dark:border-neutral-800 dark:bg-[#141414] lg:col-span-5 lg:h-full ${
-              leftTab === 'chat' ? 'lg:overflow-hidden' : 'lg:overflow-y-auto'
-            }`}
+            className={`flex min-h-0 flex-col rounded-xl border border-neutral-200 bg-white p-4 dark:border-neutral-800 dark:bg-[#141414] lg:col-span-5 lg:h-full ${leftTab === 'chat' ? 'lg:overflow-hidden' : 'lg:overflow-y-auto'
+              }`}
           >
             <div className="mb-3 flex shrink-0 items-center gap-1 rounded-lg bg-neutral-100 p-1 dark:bg-neutral-900">
               <button
                 type="button"
                 onClick={() => setLeftTab('chat')}
-                className={`flex-1 rounded-md px-3 py-1.5 text-xs font-medium transition ${
-                  leftTab === 'chat'
-                    ? 'bg-white text-neutral-900 shadow-sm dark:bg-neutral-800 dark:text-white'
-                    : 'text-neutral-600 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-white'
-                }`}
+                className={`flex-1 rounded-md px-3 py-1.5 text-xs font-medium transition ${leftTab === 'chat'
+                  ? 'bg-white text-neutral-900 shadow-sm dark:bg-neutral-800 dark:text-white'
+                  : 'text-neutral-600 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-white'
+                  }`}
               >
                 Guided Builder
               </button>
@@ -1928,11 +2025,10 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                 type="button"
                 onClick={() => setLeftTab('edit')}
                 disabled={!draft}
-                className={`flex-1 rounded-md px-3 py-1.5 text-xs font-medium transition disabled:opacity-40 ${
-                  leftTab === 'edit'
-                    ? 'bg-white text-neutral-900 shadow-sm dark:bg-neutral-800 dark:text-white'
-                    : 'text-neutral-600 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-white'
-                }`}
+                className={`flex-1 rounded-md px-3 py-1.5 text-xs font-medium transition disabled:opacity-40 ${leftTab === 'edit'
+                  ? 'bg-white text-neutral-900 shadow-sm dark:bg-neutral-800 dark:text-white'
+                  : 'text-neutral-600 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-white'
+                  }`}
               >
                 Edit Fields
               </button>
@@ -1958,11 +2054,10 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                         className={`group flex flex-col ${turn.role === 'user' ? 'ml-6 items-end' : 'mr-6 items-start'}`}
                       >
                         <div
-                          className={`w-full rounded-lg px-2.5 py-1.5 text-xs ${
-                            turn.role === 'user'
-                              ? 'bg-[#D8EC36] font-medium text-[#171717]'
-                              : 'bg-white text-neutral-800 dark:bg-neutral-800 dark:text-neutral-200'
-                          }`}
+                          className={`w-full rounded-lg px-2.5 py-1.5 text-xs ${turn.role === 'user'
+                            ? 'bg-[#D8EC36] font-medium text-[#171717]'
+                            : 'bg-white text-neutral-800 dark:bg-neutral-800 dark:text-neutral-200'
+                            }`}
                         >
                           <div className="whitespace-pre-wrap break-words">{turn.text}</div>
                         </div>
@@ -2150,6 +2245,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                 const prefix = device === 'mobile' ? 'mobile:' : '';
                                 for (const k of [
                                   `${prefix}${baseSelectedStyleKey}`,
+                                  `${prefix}${baseSelectedStyleKey}-icon`,
                                   `${prefix}${baseSelectedStyleKey}-title`,
                                   `${prefix}${baseSelectedStyleKey}-body`,
                                 ]) {
@@ -2182,13 +2278,13 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                     savedSec
                                       ? cloneSectionDeep(savedSec)
                                       : {
-                                          ...cur,
-                                          title: preset?.title ?? 'New Block',
-                                          body: preset?.body ?? '',
-                                          icon: preset?.icon ?? 'star',
-                                          linkUrl: null,
-                                          imageDataUrl: null,
-                                        },
+                                        ...cur,
+                                        title: preset?.title ?? 'New Block',
+                                        body: preset?.body ?? '',
+                                        icon: preset?.icon ?? 'star',
+                                        linkUrl: null,
+                                        imageDataUrl: null,
+                                      },
                                   ),
                                   styles: nextStyles,
                                 });
@@ -2200,32 +2296,32 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                           >
                             <RotateCcw className="h-3 w-3" /> Reset Field
                           </button>
-                        {selectedTarget.kind !== 'card' && draft.sections.length < 12 && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const built = elementToExactBlock(draft, selectedTarget.kind as PageSingletonKind);
-                              if (!built) return;
-                              const res = insertSectionWithStyles(
-                                draft.sections,
-                                draft.styles,
-                                built.defaultIdx,
-                                built.block,
-                                built.style,
-                              );
-                              setDraft({
-                                ...draft,
-                                sections: res.sections,
-                                ...(res.styles ? { styles: res.styles } : {}),
-                              });
-                              setSelectedTarget({ kind: 'card', index: built.defaultIdx });
-                            }}
-                            className="inline-flex items-center gap-1 rounded border border-neutral-200 px-2 py-1 text-[11px] font-medium text-neutral-800 hover:border-[#D8EC36] hover:bg-[#D8EC36]/25 dark:border-neutral-700 dark:text-[#D8EC36]"
-                            title="Duplicate this element as a new block"
-                          >
-                            <Copy className="h-3 w-3" /> Duplicate
-                          </button>
-                        )}
+                          {selectedTarget.kind !== 'card' && draft.sections.length < 12 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const built = elementToExactBlock(draft, selectedTarget.kind as PageSingletonKind);
+                                if (!built) return;
+                                const res = insertSectionWithStyles(
+                                  draft.sections,
+                                  draft.styles,
+                                  built.defaultIdx,
+                                  built.block,
+                                  built.style,
+                                );
+                                setDraft({
+                                  ...draft,
+                                  sections: res.sections,
+                                  ...(res.styles ? { styles: res.styles } : {}),
+                                });
+                                setSelectedTarget({ kind: 'card', index: built.defaultIdx });
+                              }}
+                              className="inline-flex items-center gap-1 rounded border border-neutral-200 px-2 py-1 text-[11px] font-medium text-neutral-800 hover:border-[#D8EC36] hover:bg-[#D8EC36]/25 dark:border-neutral-700 dark:text-[#D8EC36]"
+                              title="Duplicate this element as a new block"
+                            >
+                              <Copy className="h-3 w-3" /> Duplicate
+                            </button>
+                          )}
                         </div>
                       </div>
 
@@ -2235,11 +2331,10 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                             key={tab}
                             type="button"
                             onClick={() => setInspectorTab(tab)}
-                            className={`rounded-md py-1.5 capitalize transition ${
-                              inspectorTab === tab
-                                ? 'bg-[#D8EC36] text-[#171717] shadow-sm dark:bg-[#D8EC36] dark:text-[#171717]'
-                                : 'text-neutral-600 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-200'
-                            }`}
+                            className={`rounded-md py-1.5 capitalize transition ${inspectorTab === tab
+                              ? 'bg-[#D8EC36] text-[#171717] shadow-sm dark:bg-[#D8EC36] dark:text-[#171717]'
+                              : 'text-neutral-600 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-200'
+                              }`}
                           >
                             {tab}
                           </button>
@@ -2248,478 +2343,586 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
 
                       {inspectorTab === 'content' && (
                         <>
-                      {selectedTarget.kind === 'siteTitle' && (
-                        <Input
-                          label="Site Title"
-                          value={draft.siteTitle}
-                          onChange={(e) => setDraft({ ...draft, siteTitle: e.target.value })}
-                          maxLength={80}
-                        />
-                      )}
+                          {selectedTarget.kind === 'siteTitle' && (
+                            <Input
+                              label="Site Title"
+                              value={draft.siteTitle}
+                              onChange={(e) => setDraft({ ...draft, siteTitle: e.target.value })}
+                              maxLength={80}
+                            />
+                          )}
 
-                      {selectedTarget.kind === 'headline' && (
-                        <Input
-                          label="Headline"
-                          value={draft.headline}
-                          onChange={(e) => setDraft({ ...draft, headline: e.target.value })}
-                          maxLength={120}
-                        />
-                      )}
+                          {selectedTarget.kind === 'headline' && (
+                            <Input
+                              label="Headline"
+                              value={draft.headline}
+                              onChange={(e) => setDraft({ ...draft, headline: e.target.value })}
+                              maxLength={120}
+                            />
+                          )}
 
-                      {selectedTarget.kind === 'tagline' && (
-                        <Input
-                          label="Tagline"
-                          value={draft.tagline}
-                          onChange={(e) => setDraft({ ...draft, tagline: e.target.value })}
-                          maxLength={200}
-                        />
-                      )}
+                          {selectedTarget.kind === 'tagline' && (
+                            <Input
+                              label="Tagline"
+                              value={draft.tagline}
+                              onChange={(e) => setDraft({ ...draft, tagline: e.target.value })}
+                              maxLength={200}
+                            />
+                          )}
 
-                      {selectedTarget.kind === 'description' && (
-                        <div>
-                          <label className="mb-1 block text-xs font-medium text-neutral-700 dark:text-neutral-300">
-                            Description
-                          </label>
-                          <textarea
-                            value={draft.description}
-                            onChange={(e) => setDraft({ ...draft, description: e.target.value })}
-                            rows={5}
-                            maxLength={1000}
-                            className="w-full rounded-lg border border-neutral-200 bg-white px-3 py-2 text-sm text-neutral-900 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
-                          />
-                        </div>
-                      )}
+                          {selectedTarget.kind === 'description' && (
+                            <div>
+                              <label className="mb-1 block text-xs font-medium text-neutral-700 dark:text-neutral-300">
+                                Description
+                              </label>
+                              <textarea
+                                value={draft.description}
+                                onChange={(e) => setDraft({ ...draft, description: e.target.value })}
+                                rows={5}
+                                maxLength={1000}
+                                className="w-full rounded-lg border border-neutral-200 bg-white px-3 py-2 text-sm text-neutral-900 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
+                              />
+                            </div>
+                          )}
 
-                      {selectedTarget.kind === 'cta' && (
-                        <div className="space-y-2.5">
-                          <Input
-                            label="Button Text"
-                            value={draft.ctaLabel}
-                            onChange={(e) => setDraft({ ...draft, ctaLabel: e.target.value })}
-                            maxLength={40}
-                          />
-                          <Input
-                            label="Button Link"
-                            value={draft.ctaUrl ?? ''}
-                            onChange={(e) => setDraft({ ...draft, ctaUrl: e.target.value || null })}
-                            placeholder="#contact or https://..."
-                          />
-                        </div>
-                      )}
+                          {selectedTarget.kind === 'cta' && (
+                            <div className="space-y-2.5">
+                              <Input
+                                label="Button Text"
+                                value={draft.ctaLabel}
+                                onChange={(e) => setDraft({ ...draft, ctaLabel: e.target.value })}
+                                maxLength={40}
+                              />
+                              <Input
+                                label="Button Link"
+                                value={draft.ctaUrl ?? ''}
+                                onChange={(e) => setDraft({ ...draft, ctaUrl: e.target.value || null })}
+                                placeholder="#contact or https://..."
+                              />
+                            </div>
+                          )}
 
-                      {selectedTarget.kind === 'contact' && (
-                        <Input
-                          label="Contact Email"
-                          type="email"
-                          value={draft.contactEmail ?? ''}
-                          onChange={(e) => setDraft({ ...draft, contactEmail: e.target.value || null })}
-                          placeholder="hello@yourdomain.com"
-                        />
-                      )}
-
-                      {selectedTarget.kind === 'contact' && (
-                        <ContactFormToggle
-                          enabled={Boolean(draft.contactForm)}
-                          onChange={(on) => setDraft({ ...draft, contactForm: on })}
-                          disabled={Boolean(page?.suspended)}
-                        />
-                      )}
-
-                      {selectedTarget.kind === 'media' && (
-                        <div className="space-y-2">
-                          <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300">
-                            Hero Image
-                          </label>
-                          <input
-                            ref={editorFileRef}
-                            type="file"
-                            accept="image/png,image/jpeg,image/webp"
-                            className="hidden"
-                            onChange={(e) => handleMediaUpload(e, 'editor')}
-                          />
-                          <div className="flex flex-wrap items-center gap-2">
-                            <Button type="button" variant="secondary" onClick={() => editorFileRef.current?.click()}>
-                              <ImagePlus className="mr-1.5 h-3.5 w-3.5" />
-                              {draft.mediaDataUrl ? 'Replace Image' : 'Upload Image'}
-                            </Button>
-                            {draft.mediaDataUrl && (
-                              <>
-                                <Button
-                                  type="button"
-                                  variant="secondary"
-                                  onClick={() => {
-                                    setCropBox({ xPct: 10, yPct: 10, wPct: 80, hPct: 80 });
-                                    setCropModalOpen(true);
-                                  }}
-                                >
-                                  <Crop className="mr-1.5 h-3.5 w-3.5" /> Crop
-                                </Button>
-                                <Button
-                                  type="button"
-                                  variant="secondary"
-                                  onClick={() => {
-                                    setDraft({ ...draft, mediaDataUrl: null });
-                                    setPendingMediaDataUrl(null);
-                                    setSelectedTarget(null);
-                                  }}
-                                >
-                                  Remove
-                                </Button>
-                              </>
+                      {(selectedTarget.kind === 'heroSection' ||
+                        selectedTarget.kind === 'descriptionSection' ||
+                        selectedTarget.kind === 'gridSection' ||
+                        selectedTarget.kind === 'contactSection') && (
+                        <div className="space-y-2 rounded-lg border border-neutral-200 bg-neutral-50/70 p-3 dark:border-neutral-800 dark:bg-neutral-900/50">
+                          <p className="text-xs font-medium text-neutral-700 dark:text-neutral-300">
+                            {selectedTarget.kind === 'heroSection'
+                              ? 'Outer Hero Section'
+                              : selectedTarget.kind === 'descriptionSection'
+                                ? 'Outer Description Section'
+                                : selectedTarget.kind === 'gridSection'
+                                  ? 'Outer Content Grid Section'
+                                  : 'Outer Contact Section'}{' '}
+                            selected. Use the Style tab to set Background Color, Background Picture, and Section Padding.
+                          </p>
+                          <div className="flex flex-wrap gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setInspectorTab('style')}
+                              className="rounded-lg bg-[#D8EC36] px-3 py-1.5 text-xs font-semibold text-[#171717] hover:brightness-95"
+                            >
+                              Open Style &amp; Padding
+                            </button>
+                            {selectedTarget.kind === 'contactSection' && (
+                              <button
+                                type="button"
+                                onClick={() => setSelectedTarget({ kind: 'contact' })}
+                                className="rounded-lg border border-neutral-200 bg-white px-3 py-1.5 text-xs font-medium text-neutral-700 hover:bg-neutral-50 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-200"
+                              >
+                                Edit Get in touch
+                              </button>
                             )}
                           </div>
                         </div>
                       )}
 
-                      {selectedTarget.kind === 'card' && activeCardPath && activeCardSection && (() => {
-                        const sec = activeCardSection;
-                        const pathLabel = activeCardPath.map((n) => n + 1).join('.');
-                        return (
-                          <div className="space-y-2 rounded-lg border border-neutral-200 p-3 dark:border-neutral-800">
-                            <div className="flex items-center justify-between text-xs font-medium text-neutral-700 dark:text-neutral-300">
-                              <div className="flex items-center gap-2">
-                                {activeCardPath.length > 1 && (
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      const parent = activeCardPath.slice(0, -1);
-                                      setSelectedTarget({
-                                        kind: 'card',
-                                        index: parent[0]!,
-                                        ...(parent.length > 1 ? { childPath: parent.slice(1) } : {}),
-                                      });
-                                    }}
-                                    className="rounded border border-neutral-200 px-1.5 py-0.5 text-[11px] text-neutral-800 hover:border-[#D8EC36] hover:bg-[#D8EC36]/25 dark:border-neutral-700"
-                                  >
-                                    ← Parent
-                                  </button>
-                                )}
-                                <span>Edit Block #{pathLabel}</span>
-                              </div>
-                              <div className="flex items-center gap-2">
-                                {activeCardPath.length === 1 && (
-                                  <div className="inline-flex items-center gap-1">
-                                    <button
-                                      type="button"
-                                      disabled={activeCardPath[0]! === 0}
-                                      onClick={() => {
-                                        const from = activeCardPath[0]!;
-                                        if (from <= 0) return;
-                                        const next = [...draft.sections];
-                                        const [moved] = next.splice(from, 1);
-                                        if (!moved) return;
-                                        next.splice(from - 1, 0, moved);
-                                        const nextStyles = remapTopLevelCardStyles(draft.styles, from, from - 1, draft.sections.length);
-                                        setDraft({ ...draft, sections: next, ...(nextStyles ? { styles: nextStyles } : {}) });
-                                        setSelectedTarget({ kind: 'card', index: from - 1 });
-                                      }}
-                                      title="Move block up"
-                                      className="rounded border border-neutral-200 px-1.5 py-0.5 text-[11px] font-semibold text-neutral-700 hover:bg-neutral-100 disabled:opacity-40 dark:border-neutral-700 dark:text-neutral-300"
-                                    >
-                                      ↑
-                                    </button>
-                                    <button
-                                      type="button"
-                                      disabled={activeCardPath[0]! >= draft.sections.length - 1}
-                                      onClick={() => {
-                                        const from = activeCardPath[0]!;
-                                        if (from >= draft.sections.length - 1) return;
-                                        const next = [...draft.sections];
-                                        const [moved] = next.splice(from, 1);
-                                        if (!moved) return;
-                                        next.splice(from + 1, 0, moved);
-                                        const nextStyles = remapTopLevelCardStyles(draft.styles, from, from + 1, draft.sections.length);
-                                        setDraft({ ...draft, sections: next, ...(nextStyles ? { styles: nextStyles } : {}) });
-                                        setSelectedTarget({ kind: 'card', index: from + 1 });
-                                      }}
-                                      title="Move block down"
-                                      className="rounded border border-neutral-200 px-1.5 py-0.5 text-[11px] font-semibold text-neutral-700 hover:bg-neutral-100 disabled:opacity-40 dark:border-neutral-700 dark:text-neutral-300"
-                                    >
-                                      ↓
-                                    </button>
-                                  </div>
-                                )}
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    const res = duplicateSectionWithStyles(draft.sections, draft.styles, activeCardPath);
-                                    if (!res) {
-                                      notify({ type: 'error', message: 'Maximum 12 blocks reached in this section.' });
-                                      return;
-                                    }
-                                    setDraft({ ...draft, sections: res.sections, ...(res.styles ? { styles: res.styles } : {}) });
-                                    setSelectedTarget({
-                                      kind: 'card',
-                                      index: res.newPath[0]!,
-                                      ...(res.newPath.length > 1 ? { childPath: res.newPath.slice(1) } : {}),
-                                    });
-                                  }}
-                                  className="inline-flex items-center gap-1 text-neutral-800 hover:text-[#171717] hover:underline dark:text-[#D8EC36]"
-                                  title="Duplicate block"
-                                >
-                                  <Copy className="h-3.5 w-3.5" /> Duplicate
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setDraft({ ...draft, sections: deleteSectionAtPath(draft.sections, activeCardPath) });
-                                    setSelectedTarget(null);
-                                  }}
-                                  className="inline-flex items-center gap-1 text-red-600 hover:underline"
-                                >
-                                  <Trash2 className="h-3.5 w-3.5" /> Delete
-                                </button>
-                              </div>
-                            </div>
-                            <div className="flex items-center gap-2">
-                              <input
-                                value={sec.title}
-                                onChange={(e) => {
-                                  setDraft({
-                                    ...draft,
-                                    sections: updateSectionAtPath(draft.sections, activeCardPath, (cur) => ({
-                                      ...cur,
-                                      title: e.target.value,
-                                    })),
-                                  });
-                                }}
-                                placeholder="Card title"
-                                maxLength={60}
-                                className="flex-1 rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-sm text-neutral-900 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
-                              />
-                              <SectionIconPicker
-                                value={sec.icon}
-                                onChange={(ic) => {
-                                  setDraft({
-                                    ...draft,
-                                    sections: updateSectionAtPath(draft.sections, activeCardPath, (cur) => ({
-                                      ...cur,
-                                      icon: ic,
-                                    })),
-                                  });
-                                }}
-                              />
-                            </div>
-                            {sec.kind === 'pricing_card' && (
-                              <div className="grid grid-cols-2 gap-2">
-                                <input
-                                  value={sec.priceLabel ?? ''}
-                                  onChange={(e) => {
-                                    const val = e.target.value;
-                                    setDraft({
-                                      ...draft,
-                                      sections: updateSectionAtPath(draft.sections, activeCardPath, (cur) => ({
-                                        ...cur,
-                                        priceLabel: val,
-                                      })),
-                                    });
-                                  }}
-                                  placeholder="Price (e.g. $49/mo)"
-                                  maxLength={30}
-                                  className="w-full rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs text-neutral-900 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
-                                />
-                                <input
-                                  value={sec.ctaLabel ?? ''}
-                                  onChange={(e) => {
-                                    const val = e.target.value;
-                                    setDraft({
-                                      ...draft,
-                                      sections: updateSectionAtPath(draft.sections, activeCardPath, (cur) => ({
-                                        ...cur,
-                                        ctaLabel: val,
-                                      })),
-                                    });
-                                  }}
-                                  placeholder="Button text (e.g. Get Started)"
-                                  maxLength={30}
-                                  className="w-full rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs text-neutral-900 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
-                                />
-                                <input
-                                  value={sec.linkUrl ?? ''}
-                                  onChange={(e) => {
-                                    const val = e.target.value;
-                                    setDraft({
-                                      ...draft,
-                                      sections: updateSectionAtPath(draft.sections, activeCardPath, (cur) => ({
-                                        ...cur,
-                                        linkUrl: val || null,
-                                      })),
-                                    });
-                                  }}
-                                  placeholder="Button Link (#contact or https://...)"
-                                  maxLength={500}
-                                  className="col-span-2 w-full rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs text-neutral-900 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
-                                />
-                              </div>
-                            )}
-                            {sec.kind === 'button' && (
-                              <input
-                                value={sec.linkUrl ?? ''}
-                                onChange={(e) => {
-                                  const val = e.target.value;
-                                  setDraft({
-                                    ...draft,
-                                    sections: updateSectionAtPath(draft.sections, activeCardPath, (cur) => ({
-                                      ...cur,
-                                      linkUrl: val || null,
-                                    })),
-                                  });
-                                }}
-                                placeholder="Button Link (#contact or https://...)"
-                                maxLength={500}
-                                className="w-full rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs text-neutral-900 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
-                              />
-                            )}
-                            {sec.kind === 'social_links' && (
-                              <div className="space-y-2 rounded-lg border border-neutral-200 bg-neutral-50/70 p-2.5 dark:border-neutral-800 dark:bg-neutral-900/40">
-                                <div className="text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
-                                  Social Profiles (leave blank to hide an icon)
-                                </div>
-                                {(
-                                  [
-                                    ['instagram', 'Instagram', 'https://instagram.com/...'],
-                                    ['facebook', 'Facebook', 'https://facebook.com/...'],
-                                    ['email', 'Email', 'you@example.com'],
-                                    ['linkedin', 'LinkedIn', 'https://linkedin.com/in/...'],
-                                    ['x', 'X (Twitter)', 'https://x.com/...'],
-                                    ['youtube', 'YouTube', 'https://youtube.com/@...'],
-                                    ['whatsapp', 'WhatsApp', 'https://wa.me/15551234567'],
-                                    ['github', 'GitHub', 'https://github.com/...'],
-                                  ] as const
-                                ).map(([plat, label, ph]) => {
-                                  const lines = sec.body.split(/\r?\n/).filter(Boolean);
-                                  const curLine = lines.find((l) => l.toLowerCase().startsWith(`${plat}|`));
-                                  const curVal = curLine ? curLine.slice(plat.length + 1) : '';
-                                  return (
-                                    <div key={plat} className="flex items-center gap-2">
-                                      <span className="w-20 shrink-0 text-[11px] font-medium text-neutral-700 dark:text-neutral-300">
-                                        {label}
-                                      </span>
-                                      <input
-                                        value={curVal}
-                                        placeholder={ph}
-                                        onChange={(e) => {
-                                          const val = e.target.value.trim();
-                                          const nextLines = lines.filter((l) => !l.toLowerCase().startsWith(`${plat}|`));
-                                          if (val) nextLines.push(`${plat}|${val}`);
-                                          setDraft({
-                                            ...draft,
-                                            sections: updateSectionAtPath(draft.sections, activeCardPath, (cur) => ({
-                                              ...cur,
-                                              body: nextLines.join('\n').slice(0, 400),
-                                            })),
-                                          });
-                                        }}
-                                        className="w-full rounded-md border border-neutral-200 bg-white px-2 py-1 text-xs text-neutral-900 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
-                                      />
-                                    </div>
-                                  );
-                                })}
-                              </div>
-                            )}
-                            {sec.kind !== 'button' && sec.kind !== 'divider' && sec.kind !== 'spacer' && sec.kind !== 'social_links' && (
-                            <textarea
-                              value={sec.body}
-                              onChange={(e) => {
-                                setDraft({
-                                  ...draft,
-                                  sections: updateSectionAtPath(draft.sections, activeCardPath, (cur) => ({
-                                    ...cur,
-                                    body: e.target.value,
-                                  })),
-                                });
-                              }}
-                              rows={sec.kind === 'bullets' || sec.kind === 'points' ? 4 : 3}
-                              maxLength={400}
-                              placeholder={
-                                sec.kind === 'bullets' || sec.kind === 'points'
-                                  ? 'One item per line...'
-                                  : 'Block text'
-                              }
-                              className="w-full rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs text-neutral-900 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
+                          {selectedTarget.kind === 'contact' && (
+                            <Input
+                              label="Contact Email"
+                              type="email"
+                              value={draft.contactEmail ?? ''}
+                              onChange={(e) => setDraft({ ...draft, contactEmail: e.target.value || null })}
+                              placeholder="hello@yourdomain.com"
                             />
-                            )}
-                            {sec.kind === 'gallery' && (
-                              <div className="space-y-2.5 rounded-lg border border-neutral-200 bg-neutral-50/70 p-2.5 dark:border-neutral-800 dark:bg-neutral-900/40">
-                                <div className="flex items-center justify-between gap-2">
-                                  <span className="text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
-                                    Columns on Desktop
-                                  </span>
-                                  <div className="grid grid-cols-3 gap-1 rounded-md border border-neutral-200 bg-white p-0.5 dark:border-neutral-700 dark:bg-neutral-950">
-                                    {([2, 3, 4] as const).map((cols) => {
-                                      const active = (sec.galleryColumns ?? 3) === cols;
-                                      return (
-                                        <button
-                                          key={cols}
-                                          type="button"
-                                          onClick={() => {
-                                            setDraft({
-                                              ...draft,
-                                              sections: updateSectionAtPath(draft.sections, activeCardPath, (cur) => ({
-                                                ...cur,
-                                                galleryColumns: cols,
-                                              })),
-                                            });
-                                          }}
-                                          className={`rounded px-2 py-0.5 text-[11px] font-medium transition ${
-                                            active
-                                              ? 'bg-[#D8EC36] text-[#171717]'
-                                              : 'text-neutral-600 hover:text-neutral-900 dark:text-neutral-400'
-                                          }`}
-                                        >
-                                          {cols}
-                                        </button>
-                                      );
-                                    })}
-                                  </div>
-                                </div>
-                                <div className="space-y-2">
-                                  {(sec.galleryImages ?? []).map((imgItem, imgIdx) => (
-                                    <div key={imgIdx} className="flex items-center gap-2 rounded-md border border-neutral-200 bg-white p-1.5 dark:border-neutral-700 dark:bg-neutral-950">
-                                      {/* eslint-disable-next-line @next/next/no-img-element */}
-                                      <img
-                                        src={imgItem.imageDataUrl}
-                                        alt={imgItem.caption || `Photo ${imgIdx + 1}`}
-                                        className="h-10 w-10 shrink-0 rounded object-cover"
-                                      />
-                                      <input
-                                        value={imgItem.caption ?? ''}
-                                        placeholder={`Caption ${imgIdx + 1} (optional)`}
-                                        maxLength={80}
-                                        onChange={(e) => {
-                                          const cap = e.target.value;
-                                          setDraft({
-                                            ...draft,
-                                            sections: updateSectionAtPath(draft.sections, activeCardPath, (cur) => {
-                                              const nextImgs = [...(cur.galleryImages ?? [])];
-                                              if (nextImgs[imgIdx]) nextImgs[imgIdx] = { ...nextImgs[imgIdx]!, caption: cap };
-                                              return { ...cur, galleryImages: nextImgs };
-                                            }),
-                                          });
-                                        }}
-                                        className="min-w-0 flex-1 rounded border border-neutral-200 bg-transparent px-2 py-1 text-xs focus:border-[#D8EC36] focus:outline-none dark:border-neutral-700"
-                                      />
+                          )}
+
+                          {selectedTarget.kind === 'contact' && (
+                            <ContactFormToggle
+                              enabled={Boolean(draft.contactForm)}
+                              onChange={(on) => setDraft({ ...draft, contactForm: on })}
+                              disabled={Boolean(page?.suspended)}
+                            />
+                          )}
+
+                          {selectedTarget.kind === 'media' && (
+                            <div className="space-y-2">
+                              <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300">
+                                Hero Image
+                              </label>
+                              <input
+                                ref={editorFileRef}
+                                type="file"
+                                accept="image/png,image/jpeg,image/webp"
+                                className="hidden"
+                                onChange={(e) => handleMediaUpload(e, 'editor')}
+                              />
+                              <div className="flex flex-wrap items-center gap-2">
+                                <Button type="button" variant="secondary" onClick={() => editorFileRef.current?.click()}>
+                                  <ImagePlus className="mr-1.5 h-3.5 w-3.5" />
+                                  {draft.mediaDataUrl ? 'Replace Image' : 'Upload Image'}
+                                </Button>
+                                {draft.mediaDataUrl && (
+                                  <>
+                                    <Button
+                                      type="button"
+                                      variant="secondary"
+                                      onClick={() => {
+                                        setCropBox({ xPct: 10, yPct: 10, wPct: 80, hPct: 80 });
+                                        setCropModalOpen(true);
+                                      }}
+                                    >
+                                      <Crop className="mr-1.5 h-3.5 w-3.5" /> Crop
+                                    </Button>
+                                    <Button
+                                      type="button"
+                                      variant="secondary"
+                                      onClick={() => {
+                                        setDraft({ ...draft, mediaDataUrl: null });
+                                        setPendingMediaDataUrl(null);
+                                        setSelectedTarget(null);
+                                      }}
+                                    >
+                                      Remove
+                                    </Button>
+                                  </>
+                                )}
+                              </div>
+                            </div>
+                          )}
+
+                          {selectedTarget.kind === 'card' && activeCardPath && activeCardSection && (() => {
+                            const sec = activeCardSection;
+                            const pathLabel = activeCardPath.map((n) => n + 1).join('.');
+                            return (
+                              <div className="space-y-2 rounded-lg border border-neutral-200 p-3 dark:border-neutral-800">
+                                <div className="flex items-center justify-between text-xs font-medium text-neutral-700 dark:text-neutral-300">
+                                  <div className="flex items-center gap-2">
+                                    {activeCardPath.length > 1 && (
                                       <button
                                         type="button"
                                         onClick={() => {
-                                          setDraft({
-                                            ...draft,
-                                            sections: updateSectionAtPath(draft.sections, activeCardPath, (cur) => ({
-                                              ...cur,
-                                              galleryImages: (cur.galleryImages ?? []).filter((_, i) => i !== imgIdx),
-                                            })),
+                                          const parent = activeCardPath.slice(0, -1);
+                                          setSelectedTarget({
+                                            kind: 'card',
+                                            index: parent[0]!,
+                                            ...(parent.length > 1 ? { childPath: parent.slice(1) } : {}),
                                           });
                                         }}
-                                        className="rounded px-1.5 py-0.5 text-xs text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30"
-                                        aria-label={`Remove photo ${imgIdx + 1}`}
+                                        className="rounded border border-neutral-200 px-1.5 py-0.5 text-[11px] text-neutral-800 hover:border-[#D8EC36] hover:bg-[#D8EC36]/25 dark:border-neutral-700"
                                       >
-                                        ✕
+                                        ← Parent
                                       </button>
+                                    )}
+                                    <span>Edit Block #{pathLabel}</span>
+                                  </div>
+                                  <div className="flex items-center gap-2">
+                                    {activeCardPath.length === 1 && (
+                                      <div className="inline-flex items-center gap-1">
+                                        <button
+                                          type="button"
+                                          disabled={activeCardPath[0]! === 0}
+                                          onClick={() => {
+                                            const from = activeCardPath[0]!;
+                                            if (from <= 0) return;
+                                            const next = [...draft.sections];
+                                            const [moved] = next.splice(from, 1);
+                                            if (!moved) return;
+                                            next.splice(from - 1, 0, moved);
+                                            const nextStyles = remapTopLevelCardStyles(draft.styles, from, from - 1, draft.sections.length);
+                                            setDraft({ ...draft, sections: next, ...(nextStyles ? { styles: nextStyles } : {}) });
+                                            setSelectedTarget({ kind: 'card', index: from - 1 });
+                                          }}
+                                          title="Move block up"
+                                          className="rounded border border-neutral-200 px-1.5 py-0.5 text-[11px] font-semibold text-neutral-700 hover:bg-neutral-100 disabled:opacity-40 dark:border-neutral-700 dark:text-neutral-300"
+                                        >
+                                          ↑
+                                        </button>
+                                        <button
+                                          type="button"
+                                          disabled={activeCardPath[0]! >= draft.sections.length - 1}
+                                          onClick={() => {
+                                            const from = activeCardPath[0]!;
+                                            if (from >= draft.sections.length - 1) return;
+                                            const next = [...draft.sections];
+                                            const [moved] = next.splice(from, 1);
+                                            if (!moved) return;
+                                            next.splice(from + 1, 0, moved);
+                                            const nextStyles = remapTopLevelCardStyles(draft.styles, from, from + 1, draft.sections.length);
+                                            setDraft({ ...draft, sections: next, ...(nextStyles ? { styles: nextStyles } : {}) });
+                                            setSelectedTarget({ kind: 'card', index: from + 1 });
+                                          }}
+                                          title="Move block down"
+                                          className="rounded border border-neutral-200 px-1.5 py-0.5 text-[11px] font-semibold text-neutral-700 hover:bg-neutral-100 disabled:opacity-40 dark:border-neutral-700 dark:text-neutral-300"
+                                        >
+                                          ↓
+                                        </button>
+                                      </div>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        const res = duplicateSectionWithStyles(draft.sections, draft.styles, activeCardPath);
+                                        if (!res) {
+                                          notify({ type: 'error', message: 'Maximum 12 blocks reached in this section.' });
+                                          return;
+                                        }
+                                        setDraft({ ...draft, sections: res.sections, ...(res.styles ? { styles: res.styles } : {}) });
+                                        setSelectedTarget({
+                                          kind: 'card',
+                                          index: res.newPath[0]!,
+                                          ...(res.newPath.length > 1 ? { childPath: res.newPath.slice(1) } : {}),
+                                        });
+                                      }}
+                                      className="inline-flex items-center gap-1 text-neutral-800 hover:text-[#171717] hover:underline dark:text-[#D8EC36]"
+                                      title="Duplicate block"
+                                    >
+                                      <Copy className="h-3.5 w-3.5" /> Duplicate
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setDraft({ ...draft, sections: deleteSectionAtPath(draft.sections, activeCardPath) });
+                                        setSelectedTarget(null);
+                                      }}
+                                      className="inline-flex items-center gap-1 text-red-600 hover:underline"
+                                    >
+                                      <Trash2 className="h-3.5 w-3.5" /> Delete
+                                    </button>
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-2">
+                                  <input
+                                    value={sec.title}
+                                    onChange={(e) => {
+                                      setDraft({
+                                        ...draft,
+                                        sections: updateSectionAtPath(draft.sections, activeCardPath, (cur) => ({
+                                          ...cur,
+                                          title: e.target.value,
+                                        })),
+                                      });
+                                    }}
+                                    placeholder="Card title"
+                                    maxLength={60}
+                                    className="flex-1 rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-sm text-neutral-900 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
+                                  />
+                                  <SectionIconPicker
+                                    value={sec.icon}
+                                    onChange={(ic) => {
+                                      setDraft({
+                                        ...draft,
+                                        sections: updateSectionAtPath(draft.sections, activeCardPath, (cur) => ({
+                                          ...cur,
+                                          icon: ic,
+                                        })),
+                                      });
+                                    }}
+                                  />
+                                </div>
+                                {sec.kind === 'pricing_card' && (
+                                  <div className="grid grid-cols-2 gap-2">
+                                    <input
+                                      value={sec.priceLabel ?? ''}
+                                      onChange={(e) => {
+                                        const val = e.target.value;
+                                        setDraft({
+                                          ...draft,
+                                          sections: updateSectionAtPath(draft.sections, activeCardPath, (cur) => ({
+                                            ...cur,
+                                            priceLabel: val,
+                                          })),
+                                        });
+                                      }}
+                                      placeholder="Price (e.g. $49/mo)"
+                                      maxLength={30}
+                                      className="w-full rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs text-neutral-900 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
+                                    />
+                                    <input
+                                      value={sec.ctaLabel ?? ''}
+                                      onChange={(e) => {
+                                        const val = e.target.value;
+                                        setDraft({
+                                          ...draft,
+                                          sections: updateSectionAtPath(draft.sections, activeCardPath, (cur) => ({
+                                            ...cur,
+                                            ctaLabel: val,
+                                          })),
+                                        });
+                                      }}
+                                      placeholder="Button text (e.g. Get Started)"
+                                      maxLength={30}
+                                      className="w-full rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs text-neutral-900 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
+                                    />
+                                    <input
+                                      value={sec.linkUrl ?? ''}
+                                      onChange={(e) => {
+                                        const val = e.target.value;
+                                        setDraft({
+                                          ...draft,
+                                          sections: updateSectionAtPath(draft.sections, activeCardPath, (cur) => ({
+                                            ...cur,
+                                            linkUrl: val || null,
+                                          })),
+                                        });
+                                      }}
+                                      placeholder="Button Link (#contact or https://...)"
+                                      maxLength={500}
+                                      className="col-span-2 w-full rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs text-neutral-900 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
+                                    />
+                                  </div>
+                                )}
+                                {sec.kind === 'button' && (
+                                  <input
+                                    value={sec.linkUrl ?? ''}
+                                    onChange={(e) => {
+                                      const val = e.target.value;
+                                      setDraft({
+                                        ...draft,
+                                        sections: updateSectionAtPath(draft.sections, activeCardPath, (cur) => ({
+                                          ...cur,
+                                          linkUrl: val || null,
+                                        })),
+                                      });
+                                    }}
+                                    placeholder="Button Link (#contact or https://...)"
+                                    maxLength={500}
+                                    className="w-full rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs text-neutral-900 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
+                                  />
+                                )}
+                                {sec.kind === 'social_links' && (
+                                  <div className="space-y-2 rounded-lg border border-neutral-200 bg-neutral-50/70 p-2.5 dark:border-neutral-800 dark:bg-neutral-900/40">
+                                    <div className="text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
+                                      Social Profiles (leave blank to hide an icon)
                                     </div>
-                                  ))}
-                                  {(sec.galleryImages?.length ?? 0) < 4 && (
-                                    <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-dashed border-neutral-300 bg-white px-2.5 py-1.5 text-xs font-medium text-neutral-700 hover:border-[#D8EC36] hover:bg-[#D8EC36]/10 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-200">
-                                      <ImagePlus className="h-3.5 w-3.5" /> Add Photo ({sec.galleryImages?.length ?? 0}/4)
+                                    {(
+                                      [
+                                        ['instagram', 'Instagram', 'https://instagram.com/...'],
+                                        ['facebook', 'Facebook', 'https://facebook.com/...'],
+                                        ['email', 'Email', 'you@example.com'],
+                                        ['linkedin', 'LinkedIn', 'https://linkedin.com/in/...'],
+                                        ['x', 'X (Twitter)', 'https://x.com/...'],
+                                        ['youtube', 'YouTube', 'https://youtube.com/@...'],
+                                        ['whatsapp', 'WhatsApp', 'https://wa.me/15551234567'],
+                                        ['github', 'GitHub', 'https://github.com/...'],
+                                      ] as const
+                                    ).map(([plat, label, ph]) => {
+                                      const lines = sec.body.split(/\r?\n/).filter(Boolean);
+                                      const curLine = lines.find((l) => l.toLowerCase().startsWith(`${plat}|`));
+                                      const curVal = curLine ? curLine.slice(plat.length + 1) : '';
+                                      return (
+                                        <div key={plat} className="flex items-center gap-2">
+                                          <span className="w-20 shrink-0 text-[11px] font-medium text-neutral-700 dark:text-neutral-300">
+                                            {label}
+                                          </span>
+                                          <input
+                                            value={curVal}
+                                            placeholder={ph}
+                                            onChange={(e) => {
+                                              const val = e.target.value.trim();
+                                              const nextLines = lines.filter((l) => !l.toLowerCase().startsWith(`${plat}|`));
+                                              if (val) nextLines.push(`${plat}|${val}`);
+                                              setDraft({
+                                                ...draft,
+                                                sections: updateSectionAtPath(draft.sections, activeCardPath, (cur) => ({
+                                                  ...cur,
+                                                  body: nextLines.join('\n').slice(0, 400),
+                                                })),
+                                              });
+                                            }}
+                                            className="w-full rounded-md border border-neutral-200 bg-white px-2 py-1 text-xs text-neutral-900 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
+                                          />
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                )}
+                                {sec.kind !== 'button' && sec.kind !== 'divider' && sec.kind !== 'spacer' && sec.kind !== 'social_links' && (
+                                  <textarea
+                                    value={sec.body}
+                                    onChange={(e) => {
+                                      setDraft({
+                                        ...draft,
+                                        sections: updateSectionAtPath(draft.sections, activeCardPath, (cur) => ({
+                                          ...cur,
+                                          body: e.target.value,
+                                        })),
+                                      });
+                                    }}
+                                    rows={sec.kind === 'bullets' || sec.kind === 'points' ? 4 : 3}
+                                    maxLength={400}
+                                    placeholder={
+                                      sec.kind === 'bullets' || sec.kind === 'points'
+                                        ? 'One item per line...'
+                                        : 'Block text'
+                                    }
+                                    className="w-full rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs text-neutral-900 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
+                                  />
+                                )}
+                                {sec.kind === 'gallery' && (
+                                  <div className="space-y-2.5 rounded-lg border border-neutral-200 bg-neutral-50/70 p-2.5 dark:border-neutral-800 dark:bg-neutral-900/40">
+                                    <div className="flex items-center justify-between gap-2">
+                                      <span className="text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
+                                        Columns on Desktop
+                                      </span>
+                                      <div className="grid grid-cols-3 gap-1 rounded-md border border-neutral-200 bg-white p-0.5 dark:border-neutral-700 dark:bg-neutral-950">
+                                        {([2, 3, 4] as const).map((cols) => {
+                                          const active = (sec.galleryColumns ?? 3) === cols;
+                                          return (
+                                            <button
+                                              key={cols}
+                                              type="button"
+                                              onClick={() => {
+                                                setDraft({
+                                                  ...draft,
+                                                  sections: updateSectionAtPath(draft.sections, activeCardPath, (cur) => ({
+                                                    ...cur,
+                                                    galleryColumns: cols,
+                                                  })),
+                                                });
+                                              }}
+                                              className={`rounded px-2 py-0.5 text-[11px] font-medium transition ${active
+                                                ? 'bg-[#D8EC36] text-[#171717]'
+                                                : 'text-neutral-600 hover:text-neutral-900 dark:text-neutral-400'
+                                                }`}
+                                            >
+                                              {cols}
+                                            </button>
+                                          );
+                                        })}
+                                      </div>
+                                    </div>
+                                    <div className="space-y-2">
+                                      {(sec.galleryImages ?? []).map((imgItem, imgIdx) => (
+                                        <div key={imgIdx} className="flex items-center gap-2 rounded-md border border-neutral-200 bg-white p-1.5 dark:border-neutral-700 dark:bg-neutral-950">
+                                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                                          <img
+                                            src={imgItem.imageDataUrl}
+                                            alt={imgItem.caption || `Photo ${imgIdx + 1}`}
+                                            className="h-10 w-10 shrink-0 rounded object-cover"
+                                          />
+                                          <input
+                                            value={imgItem.caption ?? ''}
+                                            placeholder={`Caption ${imgIdx + 1} (optional)`}
+                                            maxLength={80}
+                                            onChange={(e) => {
+                                              const cap = e.target.value;
+                                              setDraft({
+                                                ...draft,
+                                                sections: updateSectionAtPath(draft.sections, activeCardPath, (cur) => {
+                                                  const nextImgs = [...(cur.galleryImages ?? [])];
+                                                  if (nextImgs[imgIdx]) nextImgs[imgIdx] = { ...nextImgs[imgIdx]!, caption: cap };
+                                                  return { ...cur, galleryImages: nextImgs };
+                                                }),
+                                              });
+                                            }}
+                                            className="min-w-0 flex-1 rounded border border-neutral-200 bg-transparent px-2 py-1 text-xs focus:border-[#D8EC36] focus:outline-none dark:border-neutral-700"
+                                          />
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              setDraft({
+                                                ...draft,
+                                                sections: updateSectionAtPath(draft.sections, activeCardPath, (cur) => ({
+                                                  ...cur,
+                                                  galleryImages: (cur.galleryImages ?? []).filter((_, i) => i !== imgIdx),
+                                                })),
+                                              });
+                                            }}
+                                            className="rounded px-1.5 py-0.5 text-xs text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30"
+                                            aria-label={`Remove photo ${imgIdx + 1}`}
+                                          >
+                                            ✕
+                                          </button>
+                                        </div>
+                                      ))}
+                                      {(sec.galleryImages?.length ?? 0) < 4 && (
+                                        <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-dashed border-neutral-300 bg-white px-2.5 py-1.5 text-xs font-medium text-neutral-700 hover:border-[#D8EC36] hover:bg-[#D8EC36]/10 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-200">
+                                          <ImagePlus className="h-3.5 w-3.5" /> Add Photo ({sec.galleryImages?.length ?? 0}/4)
+                                          <input
+                                            type="file"
+                                            accept="image/png,image/jpeg,image/webp"
+                                            className="hidden"
+                                            onChange={async (e) => {
+                                              const f = e.target.files?.[0];
+                                              e.target.value = '';
+                                              if (!f) return;
+                                              try {
+                                                const url = await compressImageToDataUrl(f);
+                                                setDraft({
+                                                  ...draft,
+                                                  sections: updateSectionAtPath(draft.sections, activeCardPath, (cur) => ({
+                                                    ...cur,
+                                                    galleryImages: [...(cur.galleryImages ?? []), { imageDataUrl: url }].slice(0, 4),
+                                                  })),
+                                                });
+                                              } catch (err) {
+                                                notify({ type: 'error', message: err instanceof Error ? err.message : 'Unable to process image' });
+                                              }
+                                            }}
+                                          />
+                                        </label>
+                                      )}
+                                    </div>
+                                  </div>
+                                )}
+                                {sec.kind !== 'gallery' && (
+                                  <div>
+                                    <label className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
+                                      Layout
+                                    </label>
+                                    <div className="grid grid-cols-2 gap-1.5">
+                                      {([
+                                        ['row', '→ Left to Right'],
+                                        ['column', '↓ Top to Bottom'],
+                                      ] as const).map(([dirVal, dirLabel]) => {
+                                        const defaultDir = ['card', 'image_card', 'bullets', 'points'].includes(sec.kind ?? 'card') ? 'row' : 'column';
+                                        const active = (sec.direction ?? defaultDir) === dirVal;
+                                        return (
+                                          <button
+                                            key={dirVal}
+                                            type="button"
+                                            onClick={() => {
+                                              setDraft({
+                                                ...draft,
+                                                sections: updateSectionAtPath(draft.sections, activeCardPath, (cur) => ({
+                                                  ...cur,
+                                                  direction: dirVal,
+                                                })),
+                                              });
+                                            }}
+                                            className={`rounded-lg border px-2 py-1.5 text-[11px] font-medium transition ${active
+                                              ? 'border-[#D8EC36] bg-[#D8EC36]/35 text-neutral-900 dark:text-neutral-100'
+                                              : 'border-neutral-200 bg-white text-neutral-600 hover:bg-neutral-50 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-300'
+                                              }`}
+                                          >
+                                            {dirLabel}
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+                                  </div>
+                                )}
+                                {(!sec.kind || sec.kind === 'card' || sec.kind === 'image' || sec.kind === 'image_card' || sec.kind === 'bullets' || sec.kind === 'points') && (
+                                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                                    <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs font-medium text-neutral-700 hover:bg-neutral-50 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-200">
+                                      <ImagePlus className="h-3.5 w-3.5" />
+                                      <span>
+                                        {sec.kind === 'image' || sec.kind === 'image_card'
+                                          ? sec.imageDataUrl ? 'Replace Image' : 'Upload Image'
+                                          : sec.imageDataUrl ? 'Replace Icon / Image' : 'Upload Icon / Image'}
+                                      </span>
                                       <input
                                         type="file"
                                         accept="image/png,image/jpeg,image/webp"
@@ -2734,7 +2937,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                               ...draft,
                                               sections: updateSectionAtPath(draft.sections, activeCardPath, (cur) => ({
                                                 ...cur,
-                                                galleryImages: [...(cur.galleryImages ?? []), { imageDataUrl: url }].slice(0, 4),
+                                                imageDataUrl: url,
                                               })),
                                             });
                                           } catch (err) {
@@ -2743,905 +2946,1056 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                         }}
                                       />
                                     </label>
-                                  )}
-                                </div>
-                              </div>
-                            )}
-                            {sec.kind !== 'gallery' && (
-                            <div>
-                              <label className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
-                                Layout
-                              </label>
-                              <div className="grid grid-cols-2 gap-1.5">
-                                {([
-                                  ['row', '→ Left to Right'],
-                                  ['column', '↓ Top to Bottom'],
-                                ] as const).map(([dirVal, dirLabel]) => {
-                                  const defaultDir = ['card', 'image_card', 'bullets', 'points'].includes(sec.kind ?? 'card') ? 'row' : 'column';
-                                  const active = (sec.direction ?? defaultDir) === dirVal;
-                                  return (
-                                    <button
-                                      key={dirVal}
-                                      type="button"
-                                      onClick={() => {
-                                        setDraft({
-                                          ...draft,
-                                          sections: updateSectionAtPath(draft.sections, activeCardPath, (cur) => ({
-                                            ...cur,
-                                            direction: dirVal,
-                                          })),
-                                        });
-                                      }}
-                                      className={`rounded-lg border px-2 py-1.5 text-[11px] font-medium transition ${
-                                        active
-                                          ? 'border-[#D8EC36] bg-[#D8EC36]/35 text-neutral-900 dark:text-neutral-100'
-                                          : 'border-neutral-200 bg-white text-neutral-600 hover:bg-neutral-50 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-300'
-                                      }`}
-                                    >
-                                      {dirLabel}
-                                    </button>
-                                  );
-                                })}
-                              </div>
-                            </div>
-                            )}
-                            {(!sec.kind || sec.kind === 'card' || sec.kind === 'image' || sec.kind === 'image_card' || sec.kind === 'bullets' || sec.kind === 'points') && (
-                              <div className="flex flex-wrap items-center gap-2 pt-1">
-                                <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs font-medium text-neutral-700 hover:bg-neutral-50 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-200">
-                                  <ImagePlus className="h-3.5 w-3.5" />
-                                  <span>
-                                    {sec.kind === 'image' || sec.kind === 'image_card'
-                                      ? sec.imageDataUrl ? 'Replace Image' : 'Upload Image'
-                                      : sec.imageDataUrl ? 'Replace Icon / Image' : 'Upload Icon / Image'}
-                                  </span>
-                                  <input
-                                    type="file"
-                                    accept="image/png,image/jpeg,image/webp"
-                                    className="hidden"
-                                    onChange={async (e) => {
-                                      const f = e.target.files?.[0];
-                                      e.target.value = '';
-                                      if (!f) return;
-                                      try {
-                                        const url = await compressImageToDataUrl(f);
-                                        setDraft({
-                                          ...draft,
-                                          sections: updateSectionAtPath(draft.sections, activeCardPath, (cur) => ({
-                                            ...cur,
-                                            imageDataUrl: url,
-                                          })),
-                                        });
-                                      } catch (err) {
-                                        notify({ type: 'error', message: err instanceof Error ? err.message : 'Unable to process image' });
-                                      }
-                                    }}
-                                  />
-                                </label>
-                                {sec.imageDataUrl && (
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setDraft({
-                                        ...draft,
-                                        sections: updateSectionAtPath(draft.sections, activeCardPath, (cur) => ({
-                                          ...cur,
-                                          imageDataUrl: null,
-                                        })),
-                                      });
-                                    }}
-                                    className="text-xs text-red-600 hover:underline"
-                                  >
-                                    Remove image
-                                  </button>
+                                    {sec.imageDataUrl && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setDraft({
+                                            ...draft,
+                                            sections: updateSectionAtPath(draft.sections, activeCardPath, (cur) => ({
+                                              ...cur,
+                                              imageDataUrl: null,
+                                            })),
+                                          });
+                                        }}
+                                        className="text-xs text-red-600 hover:underline"
+                                      >
+                                        Remove image
+                                      </button>
+                                    )}
+                                  </div>
                                 )}
                               </div>
-                            )}
-                          </div>
-                        );
-                      })()}
+                            );
+                          })()}
                         </>
                       )}
 
                       {inspectorTab === 'style' && (
                         <>
-                      {device === 'mobile' && (
-                        <div className="rounded-lg border border-amber-200 bg-amber-50/80 px-2.5 py-1.5 text-[11px] font-medium text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200">
-                          Mobile View — style changes here apply only to mobile and will not affect desktop.
-                        </div>
-                      )}
-                      {hasTitleBodyStyleSplit && (
-                        <div className="flex items-center justify-between gap-2 rounded-lg border border-neutral-200 bg-neutral-50/70 p-2 dark:border-neutral-800 dark:bg-neutral-900/50">
-                          <span className="text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
-                            Style Target
-                          </span>
-                          <div className="grid grid-cols-3 gap-1 rounded-md border border-neutral-200 bg-white p-0.5 dark:border-neutral-700 dark:bg-neutral-950">
-                            {(
-                              [
-                                { id: 'block', label: 'Box' },
-                                { id: 'title', label: 'Title' },
-                                { id: 'body', label: 'Description' },
-                              ] as const
-                            ).map((t) => (
-                              <button
-                                key={t.id}
-                                type="button"
-                                onClick={() => setCardStyleSubTarget(t.id)}
-                                className={`rounded px-2 py-1 text-[11px] font-medium transition ${
-                                  cardStyleSubTarget === t.id
-                                    ? 'bg-[#D8EC36] text-[#171717]'
-                                    : 'text-neutral-600 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-100'
-                                }`}
-                              >
-                                {t.label}
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-
-                      {cardStyleSubTarget === 'block' &&
-                        (selectedTarget.kind === 'media' ||
-                          (selectedTarget.kind === 'card' &&
-                            (activeCardSection?.kind === 'image' ||
-                              activeCardSection?.kind === 'image_card' ||
-                              activeCardSection?.kind === 'gallery' ||
-                              Boolean(activeCardSection?.imageDataUrl)))) && (
-                        <div className="space-y-2 rounded-lg border border-neutral-200 bg-neutral-50/70 p-3 dark:border-neutral-800 dark:bg-neutral-900/50">
-                          <span className="text-xs font-semibold text-neutral-800 dark:text-neutral-200">Animation</span>
-                          <BlockEffectsControls
-                            showBackground={false}
-                            style={activeElementStyle}
-                            pageAnimation={draft.animation}
-                            onChange={updateElementStyle}
-                            pickImage={compressImageToDataUrl}
-                            onError={(m) => notify({ type: 'error', message: m })}
-                          />
-                        </div>
-                      )}
-
-                      {cardStyleSubTarget === 'block' &&
-                        (selectedTarget.kind === 'media' ||
-                        (selectedTarget.kind === 'card' &&
-                          (activeCardSection?.kind === 'image' ||
-                            activeCardSection?.kind === 'image_card' ||
-                            activeCardSection?.kind === 'gallery' ||
-                            Boolean(activeCardSection?.imageDataUrl)))) && (
-                        <div className="space-y-3 rounded-lg border border-neutral-200 bg-neutral-50/70 p-3 dark:border-neutral-800 dark:bg-neutral-900/50">
-                          <div className="flex items-center justify-between">
-                            <span className="text-xs font-semibold text-neutral-800 dark:text-neutral-200">
-                              Image Style &amp; Layout
-                            </span>
-                            {selectedStyleKey && draft.styles?.[selectedStyleKey] && (
-                              <button
-                                type="button"
-                                onClick={resetElementStyle}
-                                className="text-[11px] font-medium text-neutral-500 hover:text-neutral-800 dark:hover:text-neutral-200"
-                              >
-                                Reset
-                              </button>
-                            )}
-                          </div>
-
-                          <div className="grid grid-cols-2 gap-2">
-                            <div>
-                              <label className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
-                                Width (px)
-                              </label>
-                              <div className="flex items-center overflow-hidden rounded-lg border border-neutral-200 bg-white focus-within:border-[#D8EC36] dark:border-neutral-700 dark:bg-neutral-950">
-                                <input
-                                  type="text"
-                                  inputMode="numeric"
-                                  value={imgWidthInput}
-                                  placeholder="Auto"
-                                  aria-label="Image width in pixels"
-                                  onChange={(e) => {
-                                    const digits = e.target.value.replace(/[^\d]/g, '').slice(0, 3);
-                                    setImgWidthInput(digits);
-                                    if (digits === '') {
-                                      updateElementStyle({ imageWidthPx: undefined });
-                                      return;
-                                    }
-                                    const n = Number(digits);
-                                    if (n >= 40 && n <= 960) updateElementStyle({ imageWidthPx: n });
-                                  }}
-                                  onBlur={() => {
-                                    if (!imgWidthInput) return;
-                                    const clamped = Math.min(960, Math.max(40, Number(imgWidthInput) || 40));
-                                    setImgWidthInput(String(clamped));
-                                    updateElementStyle({ imageWidthPx: clamped });
-                                  }}
-                                  className="w-full min-w-0 bg-transparent px-2.5 py-1.5 text-xs font-medium text-neutral-900 placeholder:text-neutral-400 focus:outline-none dark:text-neutral-100"
-                                />
-                                <div className="flex flex-col border-l border-neutral-200 dark:border-neutral-700">
-                                  <button
-                                    type="button"
-                                    aria-label="Increase image width"
-                                    onClick={() => {
-                                      const next = Math.min(960, (activeElementStyle.imageWidthPx ?? 400) + 20);
-                                      setImgWidthInput(String(next));
-                                      updateElementStyle({ imageWidthPx: next });
-                                    }}
-                                    className="px-1.5 py-0.5 text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
-                                  >
-                                    <ChevronUp className="h-3 w-3" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    aria-label="Decrease image width"
-                                    onClick={() => {
-                                      const next = Math.max(40, (activeElementStyle.imageWidthPx ?? 400) - 20);
-                                      setImgWidthInput(String(next));
-                                      updateElementStyle({ imageWidthPx: next });
-                                    }}
-                                    className="border-t border-neutral-200 px-1.5 py-0.5 text-neutral-600 hover:bg-neutral-100 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800"
-                                  >
-                                    <ChevronDown className="h-3 w-3" />
-                                  </button>
-                                </div>
-                              </div>
+                          {device === 'mobile' && (
+                            <div className="rounded-lg border border-amber-200 bg-amber-50/80 px-2.5 py-1.5 text-[11px] font-medium text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200">
+                              Mobile View — style changes here apply only to mobile and will not affect desktop.
                             </div>
-
-                            <div>
-                              <label className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
-                                Height (px)
-                              </label>
-                              <div className="flex items-center overflow-hidden rounded-lg border border-neutral-200 bg-white focus-within:border-[#D8EC36] dark:border-neutral-700 dark:bg-neutral-950">
-                                <input
-                                  type="text"
-                                  inputMode="numeric"
-                                  value={imgHeightInput}
-                                  placeholder="360"
-                                  aria-label="Image height in pixels"
-                                  onChange={(e) => {
-                                    const digits = e.target.value.replace(/[^\d]/g, '').slice(0, 3);
-                                    setImgHeightInput(digits);
-                                    if (digits === '') {
-                                      updateElementStyle({ imageHeightPx: undefined });
-                                      return;
-                                    }
-                                    const n = Number(digits);
-                                    if (n >= 40 && n <= 800) updateElementStyle({ imageHeightPx: n });
-                                  }}
-                                  onBlur={() => {
-                                    if (!imgHeightInput) return;
-                                    const clamped = Math.min(800, Math.max(40, Number(imgHeightInput) || 40));
-                                    setImgHeightInput(String(clamped));
-                                    updateElementStyle({ imageHeightPx: clamped });
-                                  }}
-                                  className="w-full min-w-0 bg-transparent px-2.5 py-1.5 text-xs font-medium text-neutral-900 placeholder:text-neutral-400 focus:outline-none dark:text-neutral-100"
-                                />
-                                <div className="flex flex-col border-l border-neutral-200 dark:border-neutral-700">
-                                  <button
-                                    type="button"
-                                    aria-label="Increase image height"
-                                    onClick={() => {
-                                      const next = Math.min(800, (activeElementStyle.imageHeightPx ?? 360) + 20);
-                                      setImgHeightInput(String(next));
-                                      updateElementStyle({ imageHeightPx: next });
-                                    }}
-                                    className="px-1.5 py-0.5 text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
-                                  >
-                                    <ChevronUp className="h-3 w-3" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    aria-label="Decrease image height"
-                                    onClick={() => {
-                                      const next = Math.max(40, (activeElementStyle.imageHeightPx ?? 360) - 20);
-                                      setImgHeightInput(String(next));
-                                      updateElementStyle({ imageHeightPx: next });
-                                    }}
-                                    className="border-t border-neutral-200 px-1.5 py-0.5 text-neutral-600 hover:bg-neutral-100 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800"
-                                  >
-                                    <ChevronDown className="h-3 w-3" />
-                                  </button>
-                                </div>
-                              </div>
-                            </div>
-                          </div>
-
-                          <div className="grid grid-cols-2 gap-2">
-                            <div>
-                              <label className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
-                                Image Fit
-                              </label>
-                              <Select
-                                value={activeElementStyle.imageFit ?? 'cover'}
-                                onChange={(e) => updateElementStyle({ imageFit: e.target.value as 'cover' | 'contain' })}
-                              >
-                                <option value="cover">Cover (Crop to fill)</option>
-                                <option value="contain">Contain (Full image)</option>
-                              </Select>
-                            </div>
-                            <div>
-                              <label className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
-                                Border Radius (px)
-                              </label>
-                              <div className="flex items-center overflow-hidden rounded-lg border border-neutral-200 bg-white focus-within:border-[#D8EC36] dark:border-neutral-700 dark:bg-neutral-950">
-                                <input
-                                  type="text"
-                                  inputMode="numeric"
-                                  value={radiusInput}
-                                  placeholder="14"
-                                  aria-label="Image border radius in pixels"
-                                  onChange={(e) => {
-                                    const digits = e.target.value.replace(/[^\d]/g, '').slice(0, 3);
-                                    setRadiusInput(digits);
-                                    if (digits === '') {
-                                      updateElementStyle({ borderRadiusPx: undefined });
-                                      return;
-                                    }
-                                    const n = Math.min(500, Math.max(0, Number(digits)));
-                                    updateElementStyle({ borderRadiusPx: n });
-                                  }}
-                                  className="w-full min-w-0 bg-transparent px-2.5 py-1.5 text-xs font-medium text-neutral-900 placeholder:text-neutral-400 focus:outline-none dark:text-neutral-100"
-                                />
-                                <div className="flex flex-col border-l border-neutral-200 dark:border-neutral-700">
-                                  <button
-                                    type="button"
-                                    aria-label="Increase border radius"
-                                    onClick={() => {
-                                      const next = Math.min(500, (activeElementStyle.borderRadiusPx ?? 14) + 4);
-                                      setRadiusInput(String(next));
-                                      updateElementStyle({ borderRadiusPx: next });
-                                    }}
-                                    className="px-1.5 py-0.5 text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
-                                  >
-                                    <ChevronUp className="h-3 w-3" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    aria-label="Decrease border radius"
-                                    onClick={() => {
-                                      const next = Math.max(0, (activeElementStyle.borderRadiusPx ?? 14) - 4);
-                                      setRadiusInput(String(next));
-                                      updateElementStyle({ borderRadiusPx: next });
-                                    }}
-                                    className="border-t border-neutral-200 px-1.5 py-0.5 text-neutral-600 hover:bg-neutral-100 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800"
-                                  >
-                                    <ChevronDown className="h-3 w-3" />
-                                  </button>
-                                </div>
-                              </div>
-                              <div className="mt-1.5 flex flex-wrap gap-1">
-                                {[
-                                  { label: 'Square', v: 0 },
-                                  { label: 'Rounded', v: 20 },
-                                  { label: 'Pill', v: 48 },
-                                  { label: 'Circle', v: 500 },
-                                ].map((r) => (
-                                  <button
-                                    key={r.label}
-                                    type="button"
-                                    onClick={() => {
-                                      setRadiusInput(String(r.v));
-                                      updateElementStyle({ borderRadiusPx: r.v });
-                                    }}
-                                    className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${
-                                      activeElementStyle.borderRadiusPx === r.v
-                                        ? 'border-[#D8EC36] bg-[#D8EC36]/30 text-[#171717] dark:border-[#D8EC36] dark:bg-[#D8EC36]/20 dark:text-[#D8EC36]'
-                                        : 'border-neutral-200 text-neutral-600 dark:border-neutral-700 dark:text-neutral-300'
-                                    }`}
-                                  >
-                                    {r.label}
-                                  </button>
-                                ))}
-                              </div>
-                            </div>
-                          </div>
-
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div className="flex items-center gap-1 rounded-lg border border-neutral-200 bg-white p-0.5 dark:border-neutral-700 dark:bg-neutral-950">
-                              {(
-                                [
-                                  { id: 'left', icon: AlignLeft, label: 'Align left' },
-                                  { id: 'center', icon: AlignCenter, label: 'Align center' },
-                                  { id: 'right', icon: AlignRight, label: 'Align right' },
-                                ] as const
-                              ).map(({ id, icon: Icon, label }) => (
-                                <button
-                                  key={id}
-                                  type="button"
-                                  title={label}
-                                  onClick={() => updateElementStyle({ align: id })}
-                                  className={`rounded-md p-1.5 ${
-                                    activeElementStyle.align === id
-                                      ? 'bg-[#D8EC36] text-[#171717]'
-                                      : 'text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800'
-                                  }`}
-                                >
-                                  <Icon className="h-3.5 w-3.5" />
-                                </button>
-                              ))}
-                            </div>
-
-                            <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium text-neutral-700 dark:text-neutral-300">
-                              <input
-                                type="checkbox"
-                                checked={Boolean(activeElementStyle.shadow)}
-                                onChange={(e) => updateElementStyle({ shadow: e.target.checked })}
-                                className="accent-[#D8EC36]"
-                              />
-                              Drop Shadow
-                            </label>
-                          </div>
-                        </div>
-                      )}
-
-                      {selectedTarget.kind !== 'media' && (() => {
-                        const isCardBox =
-                          selectedTarget.kind === 'card' &&
-                          cardStyleSubTarget === 'block' &&
-                          !['heading', 'text'].includes(activeCardSection?.kind ?? 'card');
-                        return (
-                        <div className="space-y-3 rounded-lg border border-neutral-200 bg-neutral-50/70 p-3 dark:border-neutral-800 dark:bg-neutral-900/50">
-                          <div className="flex items-center justify-between">
-                            <span className="text-xs font-semibold text-neutral-800 dark:text-neutral-200">
-                              {isCardBox
-                                ? 'Box Size & Style'
-                                : cardStyleSubTarget === 'title'
-                                  ? 'Title Typography & Color'
-                                  : cardStyleSubTarget === 'body'
-                                    ? 'Description Typography & Color'
-                                    : 'Typography & Spacing'}
-                            </span>
-                            {selectedStyleKey && draft.styles?.[selectedStyleKey] && (
-                              <button
-                                type="button"
-                                onClick={resetElementStyle}
-                                className="text-[11px] font-medium text-neutral-500 hover:text-neutral-800 dark:hover:text-neutral-200"
-                              >
-                                Reset
-                              </button>
-                            )}
-                          </div>
-
-                          {isCardBox ? (
-                            <div className="grid grid-cols-2 gap-2">
-                              <div>
-                                <label className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
-                                  Box Width (px)
-                                </label>
-                                <div className="flex items-center overflow-hidden rounded-lg border border-neutral-200 bg-white focus-within:border-[#D8EC36] dark:border-neutral-700 dark:bg-neutral-950">
-                                  <input
-                                    type="text"
-                                    inputMode="numeric"
-                                    value={boxWidthInput}
-                                    placeholder="Auto"
-                                    aria-label="Box width in pixels"
-                                    onChange={(e) => {
-                                      const digits = e.target.value.replace(/[^\d]/g, '').slice(0, 3);
-                                      setBoxWidthInput(digits);
-                                      if (digits === '') {
-                                        updateElementStyle({ boxWidthPx: undefined });
-                                        return;
-                                      }
-                                      const n = Number(digits);
-                                      if (n >= 120 && n <= 960) updateElementStyle({ boxWidthPx: n });
-                                    }}
-                                    onBlur={() => {
-                                      if (!boxWidthInput) return;
-                                      const clamped = Math.min(960, Math.max(120, Number(boxWidthInput) || 120));
-                                      setBoxWidthInput(String(clamped));
-                                      updateElementStyle({ boxWidthPx: clamped });
-                                    }}
-                                    className="w-full min-w-0 bg-transparent px-2.5 py-1.5 text-xs font-medium text-neutral-900 placeholder:text-neutral-400 focus:outline-none dark:text-neutral-100"
-                                  />
-                                  <div className="flex flex-col border-l border-neutral-200 dark:border-neutral-700">
-                                    <button
-                                      type="button"
-                                      aria-label="Increase box width"
-                                      onClick={() => {
-                                        const next = Math.min(960, (activeElementStyle.boxWidthPx ?? 320) + 20);
-                                        setBoxWidthInput(String(next));
-                                        updateElementStyle({ boxWidthPx: next });
-                                      }}
-                                      className="px-1.5 py-0.5 text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
-                                    >
-                                      <ChevronUp className="h-3 w-3" />
-                                    </button>
-                                    <button
-                                      type="button"
-                                      aria-label="Decrease box width"
-                                      onClick={() => {
-                                        const next = Math.max(120, (activeElementStyle.boxWidthPx ?? 320) - 20);
-                                        setBoxWidthInput(String(next));
-                                        updateElementStyle({ boxWidthPx: next });
-                                      }}
-                                      className="border-t border-neutral-200 px-1.5 py-0.5 text-neutral-600 hover:bg-neutral-100 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800"
-                                    >
-                                      <ChevronDown className="h-3 w-3" />
-                                    </button>
-                                  </div>
-                                </div>
-                              </div>
-
-                              <div>
-                                <label className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
-                                  Box Height (px)
-                                </label>
-                                <div className="flex items-center overflow-hidden rounded-lg border border-neutral-200 bg-white focus-within:border-[#D8EC36] dark:border-neutral-700 dark:bg-neutral-950">
-                                  <input
-                                    type="text"
-                                    inputMode="numeric"
-                                    value={boxHeightInput}
-                                    placeholder="Auto"
-                                    aria-label="Box height in pixels"
-                                    onChange={(e) => {
-                                      const digits = e.target.value.replace(/[^\d]/g, '').slice(0, 3);
-                                      setBoxHeightInput(digits);
-                                      if (digits === '') {
-                                        updateElementStyle({ boxHeightPx: undefined });
-                                        return;
-                                      }
-                                      const n = Number(digits);
-                                      if (n >= 80 && n <= 800) updateElementStyle({ boxHeightPx: n });
-                                    }}
-                                    onBlur={() => {
-                                      if (!boxHeightInput) return;
-                                      const clamped = Math.min(800, Math.max(80, Number(boxHeightInput) || 80));
-                                      setBoxHeightInput(String(clamped));
-                                      updateElementStyle({ boxHeightPx: clamped });
-                                    }}
-                                    className="w-full min-w-0 bg-transparent px-2.5 py-1.5 text-xs font-medium text-neutral-900 placeholder:text-neutral-400 focus:outline-none dark:text-neutral-100"
-                                  />
-                                  <div className="flex flex-col border-l border-neutral-200 dark:border-neutral-700">
-                                    <button
-                                      type="button"
-                                      aria-label="Increase box height"
-                                      onClick={() => {
-                                        const next = Math.min(800, (activeElementStyle.boxHeightPx ?? 180) + 20);
-                                        setBoxHeightInput(String(next));
-                                        updateElementStyle({ boxHeightPx: next });
-                                      }}
-                                      className="px-1.5 py-0.5 text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
-                                    >
-                                      <ChevronUp className="h-3 w-3" />
-                                    </button>
-                                    <button
-                                      type="button"
-                                      aria-label="Decrease box height"
-                                      onClick={() => {
-                                        const next = Math.max(80, (activeElementStyle.boxHeightPx ?? 180) - 20);
-                                        setBoxHeightInput(String(next));
-                                        updateElementStyle({ boxHeightPx: next });
-                                      }}
-                                      className="border-t border-neutral-200 px-1.5 py-0.5 text-neutral-600 hover:bg-neutral-100 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800"
-                                    >
-                                      <ChevronDown className="h-3 w-3" />
-                                    </button>
-                                  </div>
-                                </div>
-                              </div>
-                            </div>
-                          ) : (
-                            <>
-                              {/* Font Size + / - & Font Family */}
-                              <div className="grid grid-cols-2 gap-2">
-                            <div>
-                              <label className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
-                                Size (px)
-                              </label>
-                              <div className="flex items-center overflow-hidden rounded-lg border border-neutral-200 bg-white focus-within:border-[#D8EC36] dark:border-neutral-700 dark:bg-neutral-950">
-                                <input
-                                  type="text"
-                                  inputMode="numeric"
-                                  value={fontSizeInput}
-                                  placeholder={String(defaultFontSizePx)}
-                                  aria-label="Font size in pixels"
-                                  onChange={(e) => {
-                                    const digits = e.target.value.replace(/[^\d]/g, '').slice(0, 2);
-                                    setFontSizeInput(digits);
-                                    if (digits === '') {
-                                      updateElementStyle({ fontSizePx: undefined });
-                                      return;
-                                    }
-                                    const n = Number(digits);
-                                    if (n >= 12 && n <= 72) {
-                                      updateElementStyle({ fontSizePx: n });
-                                    }
-                                  }}
-                                  onBlur={() => {
-                                    if (fontSizeInput === '') {
-                                      setFontSizeInput(String(defaultFontSizePx));
-                                      return;
-                                    }
-                                    const clamped = Math.min(72, Math.max(12, Number(fontSizeInput) || defaultFontSizePx));
-                                    setFontSizeInput(String(clamped));
-                                    updateElementStyle({ fontSizePx: clamped });
-                                  }}
-                                  className="w-full min-w-0 bg-transparent px-2.5 py-1.5 text-xs font-medium text-neutral-900 placeholder:text-neutral-400 focus:outline-none dark:text-neutral-100"
-                                />
-                                <div className="flex flex-col border-l border-neutral-200 dark:border-neutral-700">
-                                  <button
-                                    type="button"
-                                    aria-label="Increase font size"
-                                    onClick={() => {
-                                      const next = Math.min(72, (activeElementStyle.fontSizePx ?? defaultFontSizePx) + 1);
-                                      setFontSizeInput(String(next));
-                                      updateElementStyle({ fontSizePx: next });
-                                    }}
-                                    className="px-1.5 py-0.5 text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
-                                  >
-                                    <ChevronUp className="h-3 w-3" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    aria-label="Decrease font size"
-                                    onClick={() => {
-                                      const next = Math.max(12, (activeElementStyle.fontSizePx ?? defaultFontSizePx) - 1);
-                                      setFontSizeInput(String(next));
-                                      updateElementStyle({ fontSizePx: next });
-                                    }}
-                                    className="border-t border-neutral-200 px-1.5 py-0.5 text-neutral-600 hover:bg-neutral-100 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800"
-                                  >
-                                    <ChevronDown className="h-3 w-3" />
-                                  </button>
-                                </div>
-                              </div>
-                            </div>
-
-                            <div>
-                              <label className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
-                                Font
-                              </label>
-                              <Select
-                                value={activeElementStyle.fontFamily ?? 'sans'}
-                                onChange={(e) => updateElementStyle({ fontFamily: e.target.value as StarterFontFamily })}
-                              >
-                                <option value="sans">Modern Sans</option>
-                                <option value="inter">Clean UI (Inter)</option>
-                                <option value="poppins">Poppins</option>
-                                <option value="montserrat">Montserrat</option>
-                                <option value="lato">Lato</option>
-                                <option value="opensans">Open Sans</option>
-                                <option value="raleway">Raleway</option>
-                                <option value="geometric">Geometric</option>
-                                <option value="humanist">Humanist</option>
-                                <option value="grotesk">Grotesk</option>
-                                <option value="rounded">Rounded</option>
-                                <option value="serif">Classic Serif</option>
-                                <option value="playfair">Playfair Display</option>
-                                <option value="merriweather">Merriweather</option>
-                                <option value="lora">Lora</option>
-                                <option value="editorial">Editorial</option>
-                                <option value="times">Traditional Serif</option>
-                                <option value="baskerville">Literary Serif</option>
-                                <option value="slab">Slab Serif</option>
-                                <option value="mono">Monospace</option>
-                                <option value="firacode">Fira Code</option>
-                                <option value="typewriter">Typewriter</option>
-                                <option value="display">Display Bold</option>
-                                <option value="casual">Casual Script</option>
-                              </Select>
-                            </div>
-                          </div>
-
-                          {/* Style (B / I / U) + Alignment (L / C / R) */}
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div className="flex items-center gap-1 rounded-lg border border-neutral-200 bg-white p-0.5 dark:border-neutral-700 dark:bg-neutral-950">
-                              <button
-                                type="button"
-                                title="Bold"
-                                onClick={() => updateElementStyle({ bold: !activeElementStyle.bold })}
-                                className={`rounded-md p-1.5 ${
-                                  activeElementStyle.bold
-                                    ? 'bg-[#D8EC36] text-[#171717]'
-                                    : 'text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800'
-                                }`}
-                              >
-                                <Bold className="h-3.5 w-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                title="Italic"
-                                onClick={() => updateElementStyle({ italic: !activeElementStyle.italic })}
-                                className={`rounded-md p-1.5 ${
-                                  activeElementStyle.italic
-                                    ? 'bg-[#D8EC36] text-[#171717]'
-                                    : 'text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800'
-                                }`}
-                              >
-                                <Italic className="h-3.5 w-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                title="Underline"
-                                onClick={() => updateElementStyle({ underline: !activeElementStyle.underline })}
-                                className={`rounded-md p-1.5 ${
-                                  activeElementStyle.underline
-                                    ? 'bg-[#D8EC36] text-[#171717]'
-                                    : 'text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800'
-                                }`}
-                              >
-                                <Underline className="h-3.5 w-3.5" />
-                              </button>
-                            </div>
-
-                            <div className="flex items-center gap-1 rounded-lg border border-neutral-200 bg-white p-0.5 dark:border-neutral-700 dark:bg-neutral-950">
-                              {(
-                                [
-                                  { id: 'left', icon: AlignLeft, label: 'Align left' },
-                                  { id: 'center', icon: AlignCenter, label: 'Align center' },
-                                  { id: 'right', icon: AlignRight, label: 'Align right' },
-                                ] as const
-                              ).map(({ id, icon: Icon, label }) => (
-                                <button
-                                  key={id}
-                                  type="button"
-                                  title={label}
-                                  onClick={() => updateElementStyle({ align: id })}
-                                  className={`rounded-md p-1.5 ${
-                                    activeElementStyle.align === id
-                                      ? 'bg-[#D8EC36] text-[#171717]'
-                                      : 'text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800'
-                                  }`}
-                                >
-                                  <Icon className="h-3.5 w-3.5" />
-                                </button>
-                              ))}
-                            </div>
-                          </div>
-                            </>
                           )}
-
-                          {/* Text Color & Background / Button Color */}
-                          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                            <div>
-                              <label className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
-                                Text Color
-                              </label>
-                              <div className="flex items-center gap-1.5">
-                                <input
-                                  type="color"
-                                  value={activeElementStyle.color ?? (selectedTarget.kind === 'cta' ? '#ffffff' : '#171717')}
-                                  onChange={(e) => {
-                                    setColorInput(e.target.value);
-                                    updateElementStyle({ color: e.target.value });
-                                  }}
-                                  aria-label="Text color"
-                                  className="h-8 w-9 cursor-pointer rounded border border-neutral-200 bg-transparent p-0.5 dark:border-neutral-700"
-                                />
-                                <input
-                                  value={colorInput}
-                                  onChange={(e) => {
-                                    const v = e.target.value;
-                                    setColorInput(v);
-                                    const trimmed = v.trim();
-                                    if (trimmed === '') {
-                                      updateElementStyle({ color: undefined });
-                                    } else if (/^#[0-9a-fA-F]{6}$/.test(trimmed)) {
-                                      updateElementStyle({ color: trimmed });
-                                    }
-                                  }}
-                                  placeholder={selectedTarget.kind === 'cta' ? '#ffffff' : '#171717'}
-                                  maxLength={7}
-                                  className="w-full rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs text-neutral-900 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
-                                />
-                              </div>
-                            </div>
-
-                            <div>
-                              <label className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
-                                {selectedTarget.kind === 'cta' ? 'Button Color' : 'Background Color'}
-                              </label>
-                              <div className="flex items-center gap-1.5">
-                                <input
-                                  type="color"
-                                  value={activeElementStyle.bgColor ?? (selectedTarget.kind === 'cta' ? draft.accentColor : '#ffffff')}
-                                  onChange={(e) => {
-                                    setBgColorInput(e.target.value);
-                                    updateElementStyle({ bgColor: e.target.value });
-                                  }}
-                                  aria-label={selectedTarget.kind === 'cta' ? 'Button color' : 'Background color'}
-                                  className="h-8 w-9 cursor-pointer rounded border border-neutral-200 bg-transparent p-0.5 dark:border-neutral-700"
-                                />
-                                <input
-                                  value={bgColorInput}
-                                  onChange={(e) => {
-                                    const v = e.target.value;
-                                    setBgColorInput(v);
-                                    const trimmed = v.trim();
-                                    if (trimmed === '') {
-                                      updateElementStyle({ bgColor: undefined });
-                                    } else if (/^#[0-9a-fA-F]{6}$/.test(trimmed)) {
-                                      updateElementStyle({ bgColor: trimmed });
-                                    }
-                                  }}
-                                  placeholder={selectedTarget.kind === 'cta' ? draft.accentColor : 'Transparent'}
-                                  maxLength={7}
-                                  className="w-full rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs text-neutral-900 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
-                                />
-                              </div>
-                            </div>
-                          </div>
-
-                          <BlockEffectsControls
-                            style={activeElementStyle}
-                            pageAnimation={draft.animation}
-                            onChange={updateElementStyle}
-                            pickImage={compressImageToDataUrl}
-                            onError={(m) => notify({ type: 'error', message: m })}
-                          />
-
-                          {selectedTarget.kind === 'cta' && (
-                            <div>
-                              <label className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
-                                Border Radius (px)
-                              </label>
-                              <div className="flex items-center overflow-hidden rounded-lg border border-neutral-200 bg-white focus-within:border-[#D8EC36] dark:border-neutral-700 dark:bg-neutral-950">
-                                <input
-                                  type="text"
-                                  inputMode="numeric"
-                                  value={radiusInput}
-                                  placeholder="8"
-                                  aria-label="Button border radius in pixels"
-                                  onChange={(e) => {
-                                    const digits = e.target.value.replace(/[^\d]/g, '').slice(0, 3);
-                                    setRadiusInput(digits);
-                                    if (digits === '') {
-                                      updateElementStyle({ borderRadiusPx: undefined });
-                                      return;
-                                    }
-                                    updateElementStyle({ borderRadiusPx: Math.min(500, Math.max(0, Number(digits))) });
-                                  }}
-                                  className="w-full min-w-0 bg-transparent px-2.5 py-1.5 text-xs font-medium text-neutral-900 placeholder:text-neutral-400 focus:outline-none dark:text-neutral-100"
-                                />
-                                <div className="flex flex-col border-l border-neutral-200 dark:border-neutral-700">
+                          {hasTitleBodyStyleSplit && (
+                            <div className="flex items-center justify-between gap-2 rounded-lg border border-neutral-200 bg-neutral-50/70 p-2 dark:border-neutral-800 dark:bg-neutral-900/50">
+                              <span className="text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
+                                Style Target
+                              </span>
+                              <div className={`grid ${hasIconStyleSplit ? 'grid-cols-4' : 'grid-cols-3'} gap-1 rounded-md border border-neutral-200 bg-white p-0.5 dark:border-neutral-700 dark:bg-neutral-950`}>
+                                {(
+                                  [
+                                    { id: 'block', label: 'Box' },
+                                    ...(hasIconStyleSplit ? ([{ id: 'icon', label: 'Icon' }] as const) : []),
+                                    { id: 'title', label: 'Title' },
+                                    { id: 'body', label: 'Description' },
+                                  ] as const
+                                ).map((t) => (
                                   <button
+                                    key={t.id}
                                     type="button"
-                                    aria-label="Increase button border radius"
-                                    onClick={() => {
-                                      const next = Math.min(500, (activeElementStyle.borderRadiusPx ?? 8) + 2);
-                                      setRadiusInput(String(next));
-                                      updateElementStyle({ borderRadiusPx: next });
-                                    }}
-                                    className="px-1.5 py-0.5 text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                                    onClick={() => setCardStyleSubTarget(t.id)}
+                                    className={`rounded px-2 py-1 text-[11px] font-medium transition ${cardStyleSubTarget === t.id
+                                      ? 'bg-[#D8EC36] text-[#171717]'
+                                      : 'text-neutral-600 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-100'
+                                      }`}
                                   >
-                                    <ChevronUp className="h-3 w-3" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    aria-label="Decrease button border radius"
-                                    onClick={() => {
-                                      const next = Math.max(0, (activeElementStyle.borderRadiusPx ?? 8) - 2);
-                                      setRadiusInput(String(next));
-                                      updateElementStyle({ borderRadiusPx: next });
-                                    }}
-                                    className="border-t border-neutral-200 px-1.5 py-0.5 text-neutral-600 hover:bg-neutral-100 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800"
-                                  >
-                                    <ChevronDown className="h-3 w-3" />
-                                  </button>
-                                </div>
-                              </div>
-                              <div className="mt-1.5 flex flex-wrap gap-1">
-                                {[
-                                  { label: 'Square', v: 0 },
-                                  { label: 'Rounded', v: 12 },
-                                  { label: 'Pill', v: 99 },
-                                ].map((r) => (
-                                  <button
-                                    key={r.label}
-                                    type="button"
-                                    onClick={() => {
-                                      setRadiusInput(String(r.v));
-                                      updateElementStyle({ borderRadiusPx: r.v });
-                                    }}
-                                    className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${
-                                      activeElementStyle.borderRadiusPx === r.v
-                                        ? 'border-[#D8EC36] bg-[#D8EC36]/30 text-[#171717] dark:border-[#D8EC36] dark:bg-[#D8EC36]/20 dark:text-[#D8EC36]'
-                                        : 'border-neutral-200 text-neutral-600 dark:border-neutral-700 dark:text-neutral-300'
-                                    }`}
-                                  >
-                                    {r.label}
+                                    {t.label}
                                   </button>
                                 ))}
                               </div>
                             </div>
                           )}
-                        </div>
-                        );
-                      })()}
+
+                          {cardStyleSubTarget === 'block' &&
+                            (selectedTarget.kind === 'media' ||
+                              (selectedTarget.kind === 'card' &&
+                                (activeCardSection?.kind === 'image' ||
+                                  activeCardSection?.kind === 'image_card' ||
+                                  activeCardSection?.kind === 'gallery' ||
+                                  Boolean(activeCardSection?.imageDataUrl)))) && (
+                              <div className="space-y-2 rounded-lg border border-neutral-200 bg-neutral-50/70 p-3 dark:border-neutral-800 dark:bg-neutral-900/50">
+                                <span className="text-xs font-semibold text-neutral-800 dark:text-neutral-200">Animation</span>
+                                <BlockEffectsControls
+                                  showBackground={false}
+                                  style={activeElementStyle}
+                                  pageAnimation={draft.animation}
+                                  onChange={updateElementStyle}
+                                  pickImage={compressImageToDataUrl}
+                                  onError={(m) => notify({ type: 'error', message: m })}
+                                />
+                              </div>
+                            )}
+
+                          {cardStyleSubTarget === 'block' &&
+                            (selectedTarget.kind === 'media' ||
+                              (selectedTarget.kind === 'card' &&
+                                (activeCardSection?.kind === 'image' ||
+                                  activeCardSection?.kind === 'image_card' ||
+                                  activeCardSection?.kind === 'gallery' ||
+                                  Boolean(activeCardSection?.imageDataUrl)))) && (
+                              <div className="space-y-3 rounded-lg border border-neutral-200 bg-neutral-50/70 p-3 dark:border-neutral-800 dark:bg-neutral-900/50">
+                                <div className="flex items-center justify-between">
+                                  <span className="text-xs font-semibold text-neutral-800 dark:text-neutral-200">
+                                    Image Style &amp; Layout
+                                  </span>
+                                  {selectedStyleKey && draft.styles?.[selectedStyleKey] && (
+                                    <button
+                                      type="button"
+                                      onClick={resetElementStyle}
+                                      className="text-[11px] font-medium text-neutral-500 hover:text-neutral-800 dark:hover:text-neutral-200"
+                                    >
+                                      Reset
+                                    </button>
+                                  )}
+                                </div>
+
+                                <div className="grid grid-cols-2 gap-2">
+                                  <div>
+                                    <label className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
+                                      Width (px)
+                                    </label>
+                                    <div className="flex items-center overflow-hidden rounded-lg border border-neutral-200 bg-white focus-within:border-[#D8EC36] dark:border-neutral-700 dark:bg-neutral-950">
+                                      <input
+                                        type="text"
+                                        inputMode="numeric"
+                                        value={imgWidthInput}
+                                        placeholder="Auto"
+                                        aria-label="Image width in pixels"
+                                        onChange={(e) => {
+                                          const digits = e.target.value.replace(/[^\d]/g, '').slice(0, 3);
+                                          setImgWidthInput(digits);
+                                          if (digits === '') {
+                                            updateElementStyle({ imageWidthPx: undefined });
+                                            return;
+                                          }
+                                          const n = Number(digits);
+                                          if (n >= 40 && n <= 960) updateElementStyle({ imageWidthPx: n });
+                                        }}
+                                        onBlur={() => {
+                                          if (!imgWidthInput) return;
+                                          const clamped = Math.min(960, Math.max(40, Number(imgWidthInput) || 40));
+                                          setImgWidthInput(String(clamped));
+                                          updateElementStyle({ imageWidthPx: clamped });
+                                        }}
+                                        className="w-full min-w-0 bg-transparent px-2.5 py-1.5 text-xs font-medium text-neutral-900 placeholder:text-neutral-400 focus:outline-none dark:text-neutral-100"
+                                      />
+                                      <div className="flex flex-col border-l border-neutral-200 dark:border-neutral-700">
+                                        <button
+                                          type="button"
+                                          aria-label="Increase image width"
+                                          onClick={() => {
+                                            const next = Math.min(960, (activeElementStyle.imageWidthPx ?? 400) + 20);
+                                            setImgWidthInput(String(next));
+                                            updateElementStyle({ imageWidthPx: next });
+                                          }}
+                                          className="px-1.5 py-0.5 text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                                        >
+                                          <ChevronUp className="h-3 w-3" />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          aria-label="Decrease image width"
+                                          onClick={() => {
+                                            const next = Math.max(40, (activeElementStyle.imageWidthPx ?? 400) - 20);
+                                            setImgWidthInput(String(next));
+                                            updateElementStyle({ imageWidthPx: next });
+                                          }}
+                                          className="border-t border-neutral-200 px-1.5 py-0.5 text-neutral-600 hover:bg-neutral-100 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                                        >
+                                          <ChevronDown className="h-3 w-3" />
+                                        </button>
+                                      </div>
+                                    </div>
+                                  </div>
+
+                                  <div>
+                                    <label className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
+                                      Height (px)
+                                    </label>
+                                    <div className="flex items-center overflow-hidden rounded-lg border border-neutral-200 bg-white focus-within:border-[#D8EC36] dark:border-neutral-700 dark:bg-neutral-950">
+                                      <input
+                                        type="text"
+                                        inputMode="numeric"
+                                        value={imgHeightInput}
+                                        placeholder="360"
+                                        aria-label="Image height in pixels"
+                                        onChange={(e) => {
+                                          const digits = e.target.value.replace(/[^\d]/g, '').slice(0, 3);
+                                          setImgHeightInput(digits);
+                                          if (digits === '') {
+                                            updateElementStyle({ imageHeightPx: undefined });
+                                            return;
+                                          }
+                                          const n = Number(digits);
+                                          if (n >= 40 && n <= 800) updateElementStyle({ imageHeightPx: n });
+                                        }}
+                                        onBlur={() => {
+                                          if (!imgHeightInput) return;
+                                          const clamped = Math.min(800, Math.max(40, Number(imgHeightInput) || 40));
+                                          setImgHeightInput(String(clamped));
+                                          updateElementStyle({ imageHeightPx: clamped });
+                                        }}
+                                        className="w-full min-w-0 bg-transparent px-2.5 py-1.5 text-xs font-medium text-neutral-900 placeholder:text-neutral-400 focus:outline-none dark:text-neutral-100"
+                                      />
+                                      <div className="flex flex-col border-l border-neutral-200 dark:border-neutral-700">
+                                        <button
+                                          type="button"
+                                          aria-label="Increase image height"
+                                          onClick={() => {
+                                            const next = Math.min(800, (activeElementStyle.imageHeightPx ?? 360) + 20);
+                                            setImgHeightInput(String(next));
+                                            updateElementStyle({ imageHeightPx: next });
+                                          }}
+                                          className="px-1.5 py-0.5 text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                                        >
+                                          <ChevronUp className="h-3 w-3" />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          aria-label="Decrease image height"
+                                          onClick={() => {
+                                            const next = Math.max(40, (activeElementStyle.imageHeightPx ?? 360) - 20);
+                                            setImgHeightInput(String(next));
+                                            updateElementStyle({ imageHeightPx: next });
+                                          }}
+                                          className="border-t border-neutral-200 px-1.5 py-0.5 text-neutral-600 hover:bg-neutral-100 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                                        >
+                                          <ChevronDown className="h-3 w-3" />
+                                        </button>
+                                      </div>
+                                    </div>
+                                  </div>
+                                </div>
+
+                                <div className="grid grid-cols-2 gap-2">
+                                  <div>
+                                    <label className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
+                                      Image Fit
+                                    </label>
+                                    <Select
+                                      value={activeElementStyle.imageFit ?? 'cover'}
+                                      onChange={(e) => updateElementStyle({ imageFit: e.target.value as 'cover' | 'contain' })}
+                                    >
+                                      <option value="cover">Cover (Crop to fill)</option>
+                                      <option value="contain">Contain (Full image)</option>
+                                    </Select>
+                                  </div>
+                                  <div>
+                                    <label className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
+                                      Border Radius (px)
+                                    </label>
+                                    <div className="flex items-center overflow-hidden rounded-lg border border-neutral-200 bg-white focus-within:border-[#D8EC36] dark:border-neutral-700 dark:bg-neutral-950">
+                                      <input
+                                        type="text"
+                                        inputMode="numeric"
+                                        value={radiusInput}
+                                        placeholder="14"
+                                        aria-label="Image border radius in pixels"
+                                        onChange={(e) => {
+                                          const digits = e.target.value.replace(/[^\d]/g, '').slice(0, 3);
+                                          setRadiusInput(digits);
+                                          if (digits === '') {
+                                            updateElementStyle({ borderRadiusPx: undefined });
+                                            return;
+                                          }
+                                          const n = Math.min(500, Math.max(0, Number(digits)));
+                                          updateElementStyle({ borderRadiusPx: n });
+                                        }}
+                                        className="w-full min-w-0 bg-transparent px-2.5 py-1.5 text-xs font-medium text-neutral-900 placeholder:text-neutral-400 focus:outline-none dark:text-neutral-100"
+                                      />
+                                      <div className="flex flex-col border-l border-neutral-200 dark:border-neutral-700">
+                                        <button
+                                          type="button"
+                                          aria-label="Increase border radius"
+                                          onClick={() => {
+                                            const next = Math.min(500, (activeElementStyle.borderRadiusPx ?? 14) + 4);
+                                            setRadiusInput(String(next));
+                                            updateElementStyle({ borderRadiusPx: next });
+                                          }}
+                                          className="px-1.5 py-0.5 text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                                        >
+                                          <ChevronUp className="h-3 w-3" />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          aria-label="Decrease border radius"
+                                          onClick={() => {
+                                            const next = Math.max(0, (activeElementStyle.borderRadiusPx ?? 14) - 4);
+                                            setRadiusInput(String(next));
+                                            updateElementStyle({ borderRadiusPx: next });
+                                          }}
+                                          className="border-t border-neutral-200 px-1.5 py-0.5 text-neutral-600 hover:bg-neutral-100 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                                        >
+                                          <ChevronDown className="h-3 w-3" />
+                                        </button>
+                                      </div>
+                                    </div>
+                                    <div className="mt-1.5 flex flex-wrap gap-1">
+                                      {[
+                                        { label: 'Square', v: 0 },
+                                        { label: 'Rounded', v: 20 },
+                                        { label: 'Pill', v: 48 },
+                                        { label: 'Circle', v: 500 },
+                                      ].map((r) => (
+                                        <button
+                                          key={r.label}
+                                          type="button"
+                                          onClick={() => {
+                                            setRadiusInput(String(r.v));
+                                            updateElementStyle({ borderRadiusPx: r.v });
+                                          }}
+                                          className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${activeElementStyle.borderRadiusPx === r.v
+                                            ? 'border-[#D8EC36] bg-[#D8EC36]/30 text-[#171717] dark:border-[#D8EC36] dark:bg-[#D8EC36]/20 dark:text-[#D8EC36]'
+                                            : 'border-neutral-200 text-neutral-600 dark:border-neutral-700 dark:text-neutral-300'
+                                            }`}
+                                        >
+                                          {r.label}
+                                        </button>
+                                      ))}
+                                    </div>
+                                  </div>
+                                </div>
+
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div className="flex items-center gap-1 rounded-lg border border-neutral-200 bg-white p-0.5 dark:border-neutral-700 dark:bg-neutral-950">
+                                    {(
+                                      [
+                                        { id: 'left', icon: AlignLeft, label: 'Align left' },
+                                        { id: 'center', icon: AlignCenter, label: 'Align center' },
+                                        { id: 'right', icon: AlignRight, label: 'Align right' },
+                                      ] as const
+                                    ).map(({ id, icon: Icon, label }) => (
+                                      <button
+                                        key={id}
+                                        type="button"
+                                        title={label}
+                                        onClick={() => updateElementStyle({ align: id })}
+                                        className={`rounded-md p-1.5 ${activeElementStyle.align === id
+                                          ? 'bg-[#D8EC36] text-[#171717]'
+                                          : 'text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800'
+                                          }`}
+                                      >
+                                        <Icon className="h-3.5 w-3.5" />
+                                      </button>
+                                    ))}
+                                  </div>
+
+                                  <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium text-neutral-700 dark:text-neutral-300">
+                                    <input
+                                      type="checkbox"
+                                      checked={Boolean(activeElementStyle.shadow)}
+                                      onChange={(e) => updateElementStyle({ shadow: e.target.checked })}
+                                      className="accent-[#D8EC36]"
+                                    />
+                                    Drop Shadow
+                                  </label>
+                                </div>
+                              </div>
+                            )}
+
+                          {selectedTarget.kind !== 'media' && (() => {
+                            const isOuterSection =
+                              selectedTarget.kind === 'heroSection' ||
+                              selectedTarget.kind === 'descriptionSection' ||
+                              selectedTarget.kind === 'gridSection' ||
+                              selectedTarget.kind === 'contactSection';
+                            const isCardBox =
+                              selectedTarget.kind === 'card' &&
+                              cardStyleSubTarget === 'block' &&
+                              !['heading', 'text'].includes(activeCardSection?.kind ?? 'card');
+                            const isGradientBg = Boolean(activeElementStyle.bgColor?.trim().toLowerCase().startsWith('linear-gradient('));
+                            const gradMatch = activeElementStyle.bgColor?.match(
+                              /^linear-gradient\(\s*([^,]+?)\s*,\s*(#[0-9a-fA-F]{6})[^,]*,\s*(#[0-9a-fA-F]{6})[^)]*\)$/i,
+                            );
+                            const gradDir = gradMatch?.[1] ?? '135deg';
+                            const gradFrom = gradMatch?.[2] ?? '#f8fafc';
+                            const gradTo = gradMatch?.[3] ?? '#e2e8f0';
+                            return (
+                              <div className="space-y-3 rounded-lg border border-neutral-200 bg-neutral-50/70 p-3 dark:border-neutral-800 dark:bg-neutral-900/50">
+                                <div className="flex items-center justify-between">
+                                  <span className="text-xs font-semibold text-neutral-800 dark:text-neutral-200">
+                                    {isOuterSection
+                                      ? 'Outer Section Style'
+                                      : isCardBox
+                                        ? 'Box Size & Style'
+                                        : cardStyleSubTarget === 'icon'
+                                          ? 'Icon Alignment & Color'
+                                          : cardStyleSubTarget === 'title'
+                                            ? 'Title Typography & Color'
+                                            : cardStyleSubTarget === 'body'
+                                              ? 'Description Typography & Color'
+                                              : 'Typography & Spacing'}
+                                  </span>
+                                  {selectedStyleKey && draft.styles?.[selectedStyleKey] && (
+                                    <button
+                                      type="button"
+                                      onClick={resetElementStyle}
+                                      className="text-[11px] font-medium text-neutral-500 hover:text-neutral-800 dark:hover:text-neutral-200"
+                                    >
+                                      Reset
+                                    </button>
+                                  )}
+                                </div>
+
+                                {isCardBox ? (
+                                  <>
+                                    <div className="grid grid-cols-2 gap-2">
+                                      <div>
+                                        <label className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
+                                          Box Width (px)
+                                        </label>
+                                        <div className="flex items-center overflow-hidden rounded-lg border border-neutral-200 bg-white focus-within:border-[#D8EC36] dark:border-neutral-700 dark:bg-neutral-950">
+                                          <input
+                                            type="text"
+                                            inputMode="numeric"
+                                            value={boxWidthInput}
+                                            placeholder="Auto"
+                                            aria-label="Box width in pixels"
+                                            onChange={(e) => {
+                                              const digits = e.target.value.replace(/[^\d]/g, '').slice(0, 3);
+                                              setBoxWidthInput(digits);
+                                              if (digits === '') {
+                                                updateElementStyle({ boxWidthPx: undefined });
+                                                return;
+                                              }
+                                              const n = Number(digits);
+                                              if (n >= 120 && n <= 960) updateElementStyle({ boxWidthPx: n });
+                                            }}
+                                            onBlur={() => {
+                                              if (!boxWidthInput) return;
+                                              const clamped = Math.min(960, Math.max(120, Number(boxWidthInput) || 120));
+                                              setBoxWidthInput(String(clamped));
+                                              updateElementStyle({ boxWidthPx: clamped });
+                                            }}
+                                            className="w-full min-w-0 bg-transparent px-2.5 py-1.5 text-xs font-medium text-neutral-900 placeholder:text-neutral-400 focus:outline-none dark:text-neutral-100"
+                                          />
+                                          <div className="flex flex-col border-l border-neutral-200 dark:border-neutral-700">
+                                            <button
+                                              type="button"
+                                              aria-label="Increase box width"
+                                              onClick={() => {
+                                                const next = Math.min(960, (activeElementStyle.boxWidthPx ?? 320) + 20);
+                                                setBoxWidthInput(String(next));
+                                                updateElementStyle({ boxWidthPx: next });
+                                              }}
+                                              className="px-1.5 py-0.5 text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                                            >
+                                              <ChevronUp className="h-3 w-3" />
+                                            </button>
+                                            <button
+                                              type="button"
+                                              aria-label="Decrease box width"
+                                              onClick={() => {
+                                                const next = Math.max(120, (activeElementStyle.boxWidthPx ?? 320) - 20);
+                                                setBoxWidthInput(String(next));
+                                                updateElementStyle({ boxWidthPx: next });
+                                              }}
+                                              className="border-t border-neutral-200 px-1.5 py-0.5 text-neutral-600 hover:bg-neutral-100 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                                            >
+                                              <ChevronDown className="h-3 w-3" />
+                                            </button>
+                                          </div>
+                                        </div>
+                                      </div>
+
+                                      <div>
+                                        <label className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
+                                          Box Height (px)
+                                        </label>
+                                        <div className="flex items-center overflow-hidden rounded-lg border border-neutral-200 bg-white focus-within:border-[#D8EC36] dark:border-neutral-700 dark:bg-neutral-950">
+                                          <input
+                                            type="text"
+                                            inputMode="numeric"
+                                            value={boxHeightInput}
+                                            placeholder="Auto"
+                                            aria-label="Box height in pixels"
+                                            onChange={(e) => {
+                                              const digits = e.target.value.replace(/[^\d]/g, '').slice(0, 3);
+                                              setBoxHeightInput(digits);
+                                              if (digits === '') {
+                                                updateElementStyle({ boxHeightPx: undefined });
+                                                return;
+                                              }
+                                              const n = Number(digits);
+                                              if (n >= 80 && n <= 800) updateElementStyle({ boxHeightPx: n });
+                                            }}
+                                            onBlur={() => {
+                                              if (!boxHeightInput) return;
+                                              const clamped = Math.min(800, Math.max(80, Number(boxHeightInput) || 80));
+                                              setBoxHeightInput(String(clamped));
+                                              updateElementStyle({ boxHeightPx: clamped });
+                                            }}
+                                            className="w-full min-w-0 bg-transparent px-2.5 py-1.5 text-xs font-medium text-neutral-900 placeholder:text-neutral-400 focus:outline-none dark:text-neutral-100"
+                                          />
+                                          <div className="flex flex-col border-l border-neutral-200 dark:border-neutral-700">
+                                            <button
+                                              type="button"
+                                              aria-label="Increase box height"
+                                              onClick={() => {
+                                                const next = Math.min(800, (activeElementStyle.boxHeightPx ?? 180) + 20);
+                                                setBoxHeightInput(String(next));
+                                                updateElementStyle({ boxHeightPx: next });
+                                              }}
+                                              className="px-1.5 py-0.5 text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                                            >
+                                              <ChevronUp className="h-3 w-3" />
+                                            </button>
+                                            <button
+                                              type="button"
+                                              aria-label="Decrease box height"
+                                              onClick={() => {
+                                                const next = Math.max(80, (activeElementStyle.boxHeightPx ?? 180) - 20);
+                                                setBoxHeightInput(String(next));
+                                                updateElementStyle({ boxHeightPx: next });
+                                              }}
+                                              className="border-t border-neutral-200 px-1.5 py-0.5 text-neutral-600 hover:bg-neutral-100 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                                            >
+                                              <ChevronDown className="h-3 w-3" />
+                                            </button>
+                                          </div>
+                                        </div>
+                                      </div>
+                                    </div>
+                                    <div className="mt-2">
+                                      <label className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
+                                        Alignment
+                                      </label>
+                                      <div className="inline-flex items-center gap-1 rounded-lg border border-neutral-200 bg-white p-0.5 dark:border-neutral-700 dark:bg-neutral-950">
+                                        {(
+                                          [
+                                            { id: 'left', icon: AlignLeft, label: 'Align left' },
+                                            { id: 'center', icon: AlignCenter, label: 'Align center' },
+                                            { id: 'right', icon: AlignRight, label: 'Align right' },
+                                          ] as const
+                                        ).map(({ id, icon: Icon, label }) => (
+                                          <button
+                                            key={id}
+                                            type="button"
+                                            title={label}
+                                            aria-label={label}
+                                            onClick={() => updateElementStyle({ align: id })}
+                                            className={`rounded-md p-1.5 ${(activeElementStyle.align ?? 'left') === id
+                                              ? 'bg-[#D8EC36] text-[#171717]'
+                                              : 'text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800'
+                                              }`}
+                                          >
+                                            <Icon className="h-3.5 w-3.5" />
+                                          </button>
+                                        ))}
+                                      </div>
+                                    </div>
+                                  </>
+                                ) : cardStyleSubTarget === 'icon' ? (
+                                  <div>
+                                    <label className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
+                                      Icon Alignment
+                                    </label>
+                                    <div className="inline-flex items-center gap-1 rounded-lg border border-neutral-200 bg-white p-0.5 dark:border-neutral-700 dark:bg-neutral-950">
+                                      {(
+                                        [
+                                          { id: 'left', icon: AlignLeft, label: 'Align icon left' },
+                                          { id: 'center', icon: AlignCenter, label: 'Align icon center' },
+                                          { id: 'right', icon: AlignRight, label: 'Align icon right' },
+                                        ] as const
+                                      ).map(({ id, icon: Icon, label }) => (
+                                        <button
+                                          key={id}
+                                          type="button"
+                                          title={label}
+                                          aria-label={label}
+                                          onClick={() => updateElementStyle({ align: id })}
+                                          className={`rounded-md p-1.5 ${
+                                            (activeElementStyle.align ?? 'left') === id
+                                              ? 'bg-[#D8EC36] text-[#171717]'
+                                              : 'text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800'
+                                          }`}
+                                        >
+                                          <Icon className="h-3.5 w-3.5" />
+                                        </button>
+                                      ))}
+                                    </div>
+                                  </div>
+                                ) : !isOuterSection ? (
+                                  <>
+                                    {/* Font Size + / - & Font Family */}
+                                    <div className="grid grid-cols-2 gap-2">
+                                      <div>
+                                        <label className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
+                                          Size (px)
+                                        </label>
+                                        <div className="flex items-center overflow-hidden rounded-lg border border-neutral-200 bg-white focus-within:border-[#D8EC36] dark:border-neutral-700 dark:bg-neutral-950">
+                                          <input
+                                            type="text"
+                                            inputMode="numeric"
+                                            value={fontSizeInput}
+                                            placeholder={String(defaultFontSizePx)}
+                                            aria-label="Font size in pixels"
+                                            onChange={(e) => {
+                                              const digits = e.target.value.replace(/[^\d]/g, '').slice(0, 2);
+                                              setFontSizeInput(digits);
+                                              if (digits === '') {
+                                                updateElementStyle({ fontSizePx: undefined });
+                                                return;
+                                              }
+                                              const n = Number(digits);
+                                              if (n >= 12 && n <= 72) {
+                                                updateElementStyle({ fontSizePx: n });
+                                              }
+                                            }}
+                                            onBlur={() => {
+                                              if (fontSizeInput === '') {
+                                                setFontSizeInput(String(defaultFontSizePx));
+                                                return;
+                                              }
+                                              const clamped = Math.min(72, Math.max(12, Number(fontSizeInput) || defaultFontSizePx));
+                                              setFontSizeInput(String(clamped));
+                                              updateElementStyle({ fontSizePx: clamped });
+                                            }}
+                                            className="w-full min-w-0 bg-transparent px-2.5 py-1.5 text-xs font-medium text-neutral-900 placeholder:text-neutral-400 focus:outline-none dark:text-neutral-100"
+                                          />
+                                          <div className="flex flex-col border-l border-neutral-200 dark:border-neutral-700">
+                                            <button
+                                              type="button"
+                                              aria-label="Increase font size"
+                                              onClick={() => {
+                                                const next = Math.min(72, (activeElementStyle.fontSizePx ?? defaultFontSizePx) + 1);
+                                                setFontSizeInput(String(next));
+                                                updateElementStyle({ fontSizePx: next });
+                                              }}
+                                              className="px-1.5 py-0.5 text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                                            >
+                                              <ChevronUp className="h-3 w-3" />
+                                            </button>
+                                            <button
+                                              type="button"
+                                              aria-label="Decrease font size"
+                                              onClick={() => {
+                                                const next = Math.max(12, (activeElementStyle.fontSizePx ?? defaultFontSizePx) - 1);
+                                                setFontSizeInput(String(next));
+                                                updateElementStyle({ fontSizePx: next });
+                                              }}
+                                              className="border-t border-neutral-200 px-1.5 py-0.5 text-neutral-600 hover:bg-neutral-100 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                                            >
+                                              <ChevronDown className="h-3 w-3" />
+                                            </button>
+                                          </div>
+                                        </div>
+                                      </div>
+
+                                      <div>
+                                        <label className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
+                                          Font
+                                        </label>
+                                        <Select
+                                          value={activeElementStyle.fontFamily ?? 'sans'}
+                                          onChange={(e) => updateElementStyle({ fontFamily: e.target.value as StarterFontFamily })}
+                                        >
+                                          <option value="sans">Modern Sans</option>
+                                          <option value="inter">Clean UI (Inter)</option>
+                                          <option value="poppins">Poppins</option>
+                                          <option value="montserrat">Montserrat</option>
+                                          <option value="lato">Lato</option>
+                                          <option value="opensans">Open Sans</option>
+                                          <option value="raleway">Raleway</option>
+                                          <option value="geometric">Geometric</option>
+                                          <option value="humanist">Humanist</option>
+                                          <option value="grotesk">Grotesk</option>
+                                          <option value="rounded">Rounded</option>
+                                          <option value="serif">Classic Serif</option>
+                                          <option value="playfair">Playfair Display</option>
+                                          <option value="merriweather">Merriweather</option>
+                                          <option value="lora">Lora</option>
+                                          <option value="editorial">Editorial</option>
+                                          <option value="times">Traditional Serif</option>
+                                          <option value="baskerville">Literary Serif</option>
+                                          <option value="slab">Slab Serif</option>
+                                          <option value="mono">Monospace</option>
+                                          <option value="firacode">Fira Code</option>
+                                          <option value="typewriter">Typewriter</option>
+                                          <option value="display">Display Bold</option>
+                                          <option value="casual">Casual Script</option>
+                                        </Select>
+                                      </div>
+                                    </div>
+
+                                    {/* Style (B / I / U) + Alignment (L / C / R) */}
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                      <div className="flex items-center gap-1 rounded-lg border border-neutral-200 bg-white p-0.5 dark:border-neutral-700 dark:bg-neutral-950">
+                                        <button
+                                          type="button"
+                                          title="Bold"
+                                          onClick={() => updateElementStyle({ bold: !activeElementStyle.bold })}
+                                          className={`rounded-md p-1.5 ${activeElementStyle.bold
+                                            ? 'bg-[#D8EC36] text-[#171717]'
+                                            : 'text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800'
+                                            }`}
+                                        >
+                                          <Bold className="h-3.5 w-3.5" />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          title="Italic"
+                                          onClick={() => updateElementStyle({ italic: !activeElementStyle.italic })}
+                                          className={`rounded-md p-1.5 ${activeElementStyle.italic
+                                            ? 'bg-[#D8EC36] text-[#171717]'
+                                            : 'text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800'
+                                            }`}
+                                        >
+                                          <Italic className="h-3.5 w-3.5" />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          title="Underline"
+                                          onClick={() => updateElementStyle({ underline: !activeElementStyle.underline })}
+                                          className={`rounded-md p-1.5 ${activeElementStyle.underline
+                                            ? 'bg-[#D8EC36] text-[#171717]'
+                                            : 'text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800'
+                                            }`}
+                                        >
+                                          <Underline className="h-3.5 w-3.5" />
+                                        </button>
+                                      </div>
+
+                                      <div className="flex items-center gap-1 rounded-lg border border-neutral-200 bg-white p-0.5 dark:border-neutral-700 dark:bg-neutral-950">
+                                        {(
+                                          [
+                                            { id: 'left', icon: AlignLeft, label: 'Align left' },
+                                            { id: 'center', icon: AlignCenter, label: 'Align center' },
+                                            { id: 'right', icon: AlignRight, label: 'Align right' },
+                                          ] as const
+                                        ).map(({ id, icon: Icon, label }) => (
+                                          <button
+                                            key={id}
+                                            type="button"
+                                            title={label}
+                                            onClick={() => updateElementStyle({ align: id })}
+                                            className={`rounded-md p-1.5 ${activeElementStyle.align === id
+                                              ? 'bg-[#D8EC36] text-[#171717]'
+                                              : 'text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800'
+                                              }`}
+                                          >
+                                            <Icon className="h-3.5 w-3.5" />
+                                          </button>
+                                        ))}
+                                      </div>
+                                    </div>
+                                  </>
+                                ) : null}
+
+                                {/* Text Color & Background / Button Color */}
+                                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                                  <div>
+                                    <label className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
+                                      Text Color
+                                    </label>
+                                    <div className="flex items-center gap-1.5">
+                                      <input
+                                        type="color"
+                                        value={activeElementStyle.color ?? (selectedTarget.kind === 'cta' ? '#ffffff' : '#171717')}
+                                        onChange={(e) => {
+                                          setColorInput(e.target.value);
+                                          updateElementStyle({ color: e.target.value });
+                                        }}
+                                        aria-label="Text color"
+                                        className="h-8 w-9 cursor-pointer rounded border border-neutral-200 bg-transparent p-0.5 dark:border-neutral-700"
+                                      />
+                                      <input
+                                        value={colorInput}
+                                        onChange={(e) => {
+                                          const v = e.target.value;
+                                          setColorInput(v);
+                                          const trimmed = v.trim();
+                                          if (trimmed === '') {
+                                            updateElementStyle({ color: undefined });
+                                          } else if (/^#[0-9a-fA-F]{6}$/.test(trimmed)) {
+                                            updateElementStyle({ color: trimmed });
+                                          }
+                                        }}
+                                        placeholder={selectedTarget.kind === 'cta' ? '#ffffff' : '#171717'}
+                                        maxLength={7}
+                                        className="w-full rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs text-neutral-900 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
+                                      />
+                                    </div>
+                                  </div>
+
+                                  <div>
+                                    <div className="mb-1 flex items-center justify-between gap-1">
+                                      <label className="block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
+                                        {selectedTarget.kind === 'cta' ? 'Button Color' : 'Background Color'}
+                                      </label>
+                                      {selectedTarget.kind !== 'cta' && (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            if (isGradientBg) {
+                                              setBgColorInput(gradFrom);
+                                              updateElementStyle({ bgColor: gradFrom });
+                                            } else {
+                                              const nextGrad = `linear-gradient(135deg, ${
+                                                /^#[0-9a-fA-F]{6}$/.test(activeElementStyle.bgColor ?? '')
+                                                  ? activeElementStyle.bgColor
+                                                  : '#f8fafc'
+                                              }, #e2e8f0)`;
+                                              setBgColorInput(nextGrad);
+                                              updateElementStyle({ bgColor: nextGrad });
+                                            }
+                                          }}
+                                          className="text-[10px] font-semibold text-[#0a7c78] hover:underline dark:text-[#D8EC36]"
+                                        >
+                                          {isGradientBg ? 'Use Solid' : 'Use Gradient'}
+                                        </button>
+                                      )}
+                                    </div>
+                                    <div className="flex items-center gap-1.5">
+                                      <input
+                                        type="color"
+                                        value={
+                                          /^#[0-9a-fA-F]{6}$/.test(activeElementStyle.bgColor ?? '')
+                                            ? activeElementStyle.bgColor!
+                                            : selectedTarget.kind === 'cta'
+                                              ? draft.accentColor
+                                              : '#ffffff'
+                                        }
+                                        onChange={(e) => {
+                                          setBgColorInput(e.target.value);
+                                          updateElementStyle({ bgColor: e.target.value });
+                                        }}
+                                        aria-label={selectedTarget.kind === 'cta' ? 'Button color' : 'Background color'}
+                                        className="h-8 w-9 cursor-pointer rounded border border-neutral-200 bg-transparent p-0.5 dark:border-neutral-700"
+                                      />
+                                      <input
+                                        value={bgColorInput}
+                                        onChange={(e) => {
+                                          const v = e.target.value;
+                                          setBgColorInput(v);
+                                          const trimmed = v.trim();
+                                          if (trimmed === '') {
+                                            updateElementStyle({ bgColor: undefined });
+                                          } else if (isSafeStarterBgColor(trimmed)) {
+                                            updateElementStyle({ bgColor: trimmed });
+                                          }
+                                        }}
+                                        placeholder={selectedTarget.kind === 'cta' ? draft.accentColor : 'Transparent or linear-gradient(...)'}
+                                        maxLength={240}
+                                        className="w-full rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs text-neutral-900 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
+                                      />
+                                    </div>
+                                    {isGradientBg && selectedTarget.kind !== 'cta' && (
+                                      <div className="mt-1.5 grid grid-cols-3 gap-1.5">
+                                        <label className="flex items-center gap-1 rounded border border-neutral-200 bg-white px-1.5 py-1 text-[10px] dark:border-neutral-700 dark:bg-neutral-950">
+                                          <span className="text-neutral-500">From</span>
+                                          <input
+                                            type="color"
+                                            value={gradFrom}
+                                            onChange={(e) => {
+                                              const next = `linear-gradient(${gradDir}, ${e.target.value}, ${gradTo})`;
+                                              setBgColorInput(next);
+                                              updateElementStyle({ bgColor: next });
+                                            }}
+                                            className="h-5 w-6 cursor-pointer border-0 bg-transparent p-0"
+                                          />
+                                        </label>
+                                        <label className="flex items-center gap-1 rounded border border-neutral-200 bg-white px-1.5 py-1 text-[10px] dark:border-neutral-700 dark:bg-neutral-950">
+                                          <span className="text-neutral-500">To</span>
+                                          <input
+                                            type="color"
+                                            value={gradTo}
+                                            onChange={(e) => {
+                                              const next = `linear-gradient(${gradDir}, ${gradFrom}, ${e.target.value})`;
+                                              setBgColorInput(next);
+                                              updateElementStyle({ bgColor: next });
+                                            }}
+                                            className="h-5 w-6 cursor-pointer border-0 bg-transparent p-0"
+                                          />
+                                        </label>
+                                        <select
+                                          value={gradDir}
+                                          onChange={(e) => {
+                                            const next = `linear-gradient(${e.target.value}, ${gradFrom}, ${gradTo})`;
+                                            setBgColorInput(next);
+                                            updateElementStyle({ bgColor: next });
+                                          }}
+                                          aria-label="Gradient direction"
+                                          className="rounded border border-neutral-200 bg-white px-1 py-1 text-[10px] text-neutral-800 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
+                                        >
+                                          <option value="135deg">135°</option>
+                                          <option value="90deg">90° →</option>
+                                          <option value="180deg">180° ↓</option>
+                                          <option value="45deg">45° ↗</option>
+                                        </select>
+                                      </div>
+                                    )}
+                                  </div>
+                                </div>
+
+                                <BlockEffectsControls
+                                  style={activeElementStyle}
+                                  pageAnimation={draft.animation}
+                                  onChange={updateElementStyle}
+                                  pickImage={compressImageToDataUrl}
+                                  onError={(m) => notify({ type: 'error', message: m })}
+                                />
+
+                                {(selectedTarget.kind === 'contact' || isOuterSection) && (
+                                  <div className="space-y-2.5">
+                                    <div>
+                                      <label className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
+                                        Section Padding (px)
+                                      </label>
+                                      <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+                                        {(
+                                          [
+                                            { key: 'paddingTopPx', label: 'Top' },
+                                            { key: 'paddingBottomPx', label: 'Bottom' },
+                                            { key: 'paddingLeftPx', label: 'Left' },
+                                            { key: 'paddingRightPx', label: 'Right' },
+                                          ] as const
+                                        ).map(({ key, label }) => (
+                                          <div key={key}>
+                                            <span className="mb-0.5 block text-center text-[10px] text-neutral-500 dark:text-neutral-400">
+                                              {label}
+                                            </span>
+                                            <input
+                                              type="text"
+                                              inputMode="numeric"
+                                              value={activeElementStyle[key] ?? ''}
+                                              placeholder="Auto"
+                                              aria-label={`Section ${label.toLowerCase()} padding in pixels`}
+                                              onChange={(e) => {
+                                                const digits = e.target.value.replace(/[^\d]/g, '').slice(0, 3);
+                                                if (digits === '') {
+                                                  updateElementStyle({ [key]: undefined });
+                                                  return;
+                                                }
+                                                const n = Number(digits);
+                                                if (n >= 0 && n <= 120) updateElementStyle({ [key]: n });
+                                              }}
+                                              className="w-full rounded-lg border border-neutral-200 bg-white px-2 py-1 text-center text-xs font-medium text-neutral-900 placeholder:text-neutral-400 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
+                                            />
+                                          </div>
+                                        ))}
+                                      </div>
+                                    </div>
+                                    <div>
+                                      <label className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
+                                        Section Margin (px)
+                                      </label>
+                                      <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+                                        {(
+                                          [
+                                            { key: 'marginTopPx', label: 'Top' },
+                                            { key: 'marginBottomPx', label: 'Bottom' },
+                                            { key: 'marginLeftPx', label: 'Left' },
+                                            { key: 'marginRightPx', label: 'Right' },
+                                          ] as const
+                                        ).map(({ key, label }) => (
+                                          <div key={key}>
+                                            <span className="mb-0.5 block text-center text-[10px] text-neutral-500 dark:text-neutral-400">
+                                              {label}
+                                            </span>
+                                            <input
+                                              type="text"
+                                              inputMode="numeric"
+                                              value={activeElementStyle[key] ?? ''}
+                                              placeholder="Auto"
+                                              aria-label={`Section ${label.toLowerCase()} margin in pixels`}
+                                              onChange={(e) => {
+                                                const digits = e.target.value.replace(/[^\d]/g, '').slice(0, 3);
+                                                if (digits === '') {
+                                                  updateElementStyle({ [key]: undefined });
+                                                  return;
+                                                }
+                                                const n = Number(digits);
+                                                if (n >= 0 && n <= 120) updateElementStyle({ [key]: n });
+                                              }}
+                                              className="w-full rounded-lg border border-neutral-200 bg-white px-2 py-1 text-center text-xs font-medium text-neutral-900 placeholder:text-neutral-400 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
+                                            />
+                                          </div>
+                                        ))}
+                                      </div>
+                                    </div>
+                                  </div>
+                                )}
+
+                                {selectedTarget.kind === 'cta' && (
+                                  <div>
+                                    <label className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
+                                      Border Radius (px)
+                                    </label>
+                                    <div className="flex items-center overflow-hidden rounded-lg border border-neutral-200 bg-white focus-within:border-[#D8EC36] dark:border-neutral-700 dark:bg-neutral-950">
+                                      <input
+                                        type="text"
+                                        inputMode="numeric"
+                                        value={radiusInput}
+                                        placeholder="8"
+                                        aria-label="Button border radius in pixels"
+                                        onChange={(e) => {
+                                          const digits = e.target.value.replace(/[^\d]/g, '').slice(0, 3);
+                                          setRadiusInput(digits);
+                                          if (digits === '') {
+                                            updateElementStyle({ borderRadiusPx: undefined });
+                                            return;
+                                          }
+                                          updateElementStyle({ borderRadiusPx: Math.min(500, Math.max(0, Number(digits))) });
+                                        }}
+                                        className="w-full min-w-0 bg-transparent px-2.5 py-1.5 text-xs font-medium text-neutral-900 placeholder:text-neutral-400 focus:outline-none dark:text-neutral-100"
+                                      />
+                                      <div className="flex flex-col border-l border-neutral-200 dark:border-neutral-700">
+                                        <button
+                                          type="button"
+                                          aria-label="Increase button border radius"
+                                          onClick={() => {
+                                            const next = Math.min(500, (activeElementStyle.borderRadiusPx ?? 8) + 2);
+                                            setRadiusInput(String(next));
+                                            updateElementStyle({ borderRadiusPx: next });
+                                          }}
+                                          className="px-1.5 py-0.5 text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                                        >
+                                          <ChevronUp className="h-3 w-3" />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          aria-label="Decrease button border radius"
+                                          onClick={() => {
+                                            const next = Math.max(0, (activeElementStyle.borderRadiusPx ?? 8) - 2);
+                                            setRadiusInput(String(next));
+                                            updateElementStyle({ borderRadiusPx: next });
+                                          }}
+                                          className="border-t border-neutral-200 px-1.5 py-0.5 text-neutral-600 hover:bg-neutral-100 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                                        >
+                                          <ChevronDown className="h-3 w-3" />
+                                        </button>
+                                      </div>
+                                    </div>
+                                    <div className="mt-1.5 flex flex-wrap gap-1">
+                                      {[
+                                        { label: 'Square', v: 0 },
+                                        { label: 'Rounded', v: 12 },
+                                        { label: 'Pill', v: 99 },
+                                      ].map((r) => (
+                                        <button
+                                          key={r.label}
+                                          type="button"
+                                          onClick={() => {
+                                            setRadiusInput(String(r.v));
+                                            updateElementStyle({ borderRadiusPx: r.v });
+                                          }}
+                                          className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${activeElementStyle.borderRadiusPx === r.v
+                                            ? 'border-[#D8EC36] bg-[#D8EC36]/30 text-[#171717] dark:border-[#D8EC36] dark:bg-[#D8EC36]/20 dark:text-[#D8EC36]'
+                                            : 'border-neutral-200 text-neutral-600 dark:border-neutral-700 dark:text-neutral-300'
+                                            }`}
+                                        >
+                                          {r.label}
+                                        </button>
+                                      ))}
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })()}
                         </>
                       )}
 
@@ -3801,22 +4155,20 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                         <button
                           type="button"
                           onClick={() => setEditOverviewTab('widgets')}
-                          className={`rounded-md py-1.5 transition ${
-                            editOverviewTab === 'widgets'
-                              ? 'bg-[#D8EC36] text-[#171717] shadow-sm dark:bg-[#D8EC36] dark:text-[#171717]'
-                              : 'text-neutral-600 hover:text-neutral-900 dark:text-neutral-400'
-                          }`}
+                          className={`rounded-md py-1.5 transition ${editOverviewTab === 'widgets'
+                            ? 'bg-[#D8EC36] text-[#171717] shadow-sm dark:bg-[#D8EC36] dark:text-[#171717]'
+                            : 'text-neutral-600 hover:text-neutral-900 dark:text-neutral-400'
+                            }`}
                         >
                           Widgets &amp; Blocks
                         </button>
                         <button
                           type="button"
                           onClick={() => setEditOverviewTab('navigator')}
-                          className={`rounded-md py-1.5 transition ${
-                            editOverviewTab === 'navigator'
-                              ? 'bg-[#D8EC36] text-[#171717] shadow-sm dark:bg-[#D8EC36] dark:text-[#171717]'
-                              : 'text-neutral-600 hover:text-neutral-900 dark:text-neutral-400'
-                          }`}
+                          className={`rounded-md py-1.5 transition ${editOverviewTab === 'navigator'
+                            ? 'bg-[#D8EC36] text-[#171717] shadow-sm dark:bg-[#D8EC36] dark:text-[#171717]'
+                            : 'text-neutral-600 hover:text-neutral-900 dark:text-neutral-400'
+                            }`}
                         >
                           Navigator ({draft.sections.length})
                         </button>
@@ -3892,13 +4244,11 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                       setNavDragIdx(null);
                                       setNavDropIdx(null);
                                     }}
-                                    className={`flex items-center justify-between gap-1 rounded-md border bg-white px-2 py-1 text-[11px] transition dark:bg-neutral-950 ${
-                                      isTop ? 'cursor-grab active:cursor-grabbing' : ''
-                                    } ${
-                                      navDropIdx === topIdx && isTop
+                                    className={`flex items-center justify-between gap-1 rounded-md border bg-white px-2 py-1 text-[11px] transition dark:bg-neutral-950 ${isTop ? 'cursor-grab active:cursor-grabbing' : ''
+                                      } ${navDropIdx === topIdx && isTop
                                         ? 'border-[#0a7c78] ring-2 ring-[#D8EC36] bg-[#D8EC36]/10'
                                         : 'border-neutral-200 dark:border-neutral-700'
-                                    } ${navDragIdx === topIdx && isTop ? 'opacity-50' : ''}`}
+                                      } ${navDragIdx === topIdx && isTop ? 'opacity-50' : ''}`}
                                   >
                                     <div className="flex min-w-0 flex-1 items-center gap-1.5">
                                       {isTop && (
@@ -3969,408 +4319,449 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                         </div>
                       ) : (
                         <>
-                      <div className="rounded-lg border border-[#0a7c78]/25 bg-[#0a7c78]/5 px-3 py-2 text-xs text-neutral-700 dark:border-[#D8EC36]/25 dark:bg-[#D8EC36]/5 dark:text-neutral-300">
-                        Click any element on the right to edit it, or double-click text to type directly on the page.
-                      </div>
-
-                      <div className="grid grid-cols-1 gap-2">
-                        <div>
-                          <label className="mb-1 block text-xs font-medium text-neutral-700 dark:text-neutral-300">Accent Color</label>
-                          <div className="flex items-center gap-2">
-                            <input
-                              type="color"
-                              value={draft.accentColor}
-                              onChange={(e) => {
-                                setDraft({ ...draft, accentColor: e.target.value });
-                                setColorPreference(e.target.value);
-                              }}
-                              className="h-9 w-11 cursor-pointer rounded border border-neutral-200 bg-transparent p-0.5 dark:border-neutral-700"
-                            />
-                            <input
-                              value={draft.accentColor}
-                              onChange={(e) => {
-                                setDraft({ ...draft, accentColor: e.target.value });
-                                setColorPreference(e.target.value);
-                              }}
-                              maxLength={7}
-                              aria-label="Accent color hex"
-                              className="w-full rounded-lg border border-neutral-200 bg-white px-2.5 py-2 text-sm text-neutral-900 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
-                            />
+                          <div className="rounded-lg border border-[#0a7c78]/25 bg-[#0a7c78]/5 px-3 py-2 text-xs text-neutral-700 dark:border-[#D8EC36]/25 dark:bg-[#D8EC36]/5 dark:text-neutral-300">
+                            Click any element on the right to edit it, or double-click text to type directly on the page.
                           </div>
-                        </div>
-                      </div>
 
-                      <div>
-                        <label className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-neutral-700 dark:text-neutral-300">
-                          <Palette className="h-3.5 w-3.5" /> Preferred color style
-                        </label>
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          {COLOR_PRESETS.map((preset) => (
-                            <button
-                              key={preset.id}
-                              type="button"
-                              onClick={() => {
-                                setDraft({ ...draft, accentColor: preset.hex });
-                                setColorPreference(preset.hex);
-                              }}
-                              title={preset.label}
-                              className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition ${
-                                draft.accentColor.toLowerCase() === preset.hex
-                                  ? 'border-neutral-900 bg-neutral-100 font-medium dark:border-white dark:bg-neutral-800'
-                                  : 'border-neutral-200 dark:border-neutral-800'
-                              }`}
-                            >
-                              <span className="h-3 w-3 rounded-full" style={{ backgroundColor: preset.hex }} />
-                              <span>{preset.label}</span>
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-
-                      <div className="space-y-1.5 border-t border-neutral-200 pt-3 dark:border-neutral-800">
-                        <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300">
-                          Hero Image (optional)
-                        </label>
-                        <input
-                          ref={editorFileRef}
-                          type="file"
-                          accept="image/png,image/jpeg,image/webp"
-                          className="hidden"
-                          onChange={(e) => handleMediaUpload(e, 'editor')}
-                        />
-                        <div className="flex flex-wrap items-center gap-2">
-                          <Button type="button" variant="secondary" onClick={() => editorFileRef.current?.click()}>
-                            <ImagePlus className="mr-1.5 h-3.5 w-3.5" />
-                            {draft.mediaDataUrl ? 'Replace Image' : 'Upload Image'}
-                          </Button>
-                          {draft.mediaDataUrl && (
-                            <>
-                              {/* eslint-disable-next-line @next/next/no-img-element */}
-                              <img src={draft.mediaDataUrl} alt="Current hero" className="h-9 w-14 rounded border border-neutral-200 object-cover dark:border-neutral-700" />
-                              <Button
-                                type="button"
-                                variant="secondary"
-                                onClick={() => {
-                                  setDraft({ ...draft, mediaDataUrl: null });
-                                  setPendingMediaDataUrl(null);
-                                }}
-                              >
-                                Remove
-                              </Button>
-                            </>
-                          )}
-                        </div>
-                      </div>
-
-                      <PageEffectsControls
-                        draft={draft}
-                        onChange={setDraft}
-                        pickImage={compressImageToDataUrl}
-                        onError={(m) => notify({ type: 'error', message: m })}
-                      />
-
-                      {/* WordPress-Style Draggable Blocks & Section Cards */}
-                      <div className="space-y-2.5 border-t border-neutral-200 pt-3 dark:border-neutral-800">
-                        <div className="flex items-center justify-between">
-                          <span className="text-xs font-medium text-neutral-700 dark:text-neutral-300">
-                            Page Blocks &amp; Cards ({draft.sections.length}/12)
-                          </span>
-                          {draft.sections.length < 12 && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setDraft({
-                                  ...draft,
-                                  sections: [...draft.sections, { title: 'New Block', body: 'Describe this section.', icon: 'star' }],
-                                })
-                              }
-                              className="inline-flex items-center gap-1 text-xs font-medium text-neutral-800 hover:text-[#171717] hover:underline dark:text-[#D8EC36]"
-                            >
-                              <Plus className="h-3.5 w-3.5" /> Add block
-                            </button>
-                          )}
-                        </div>
-                        {draft.sections.length < 12 && (
-                          <div className="rounded-lg border border-dashed border-neutral-200 bg-neutral-50/80 p-2.5 dark:border-neutral-800 dark:bg-neutral-900/50">
-                            <input
-                              value={widgetSearch}
-                              onChange={(e) => setWidgetSearch(e.target.value)}
-                              placeholder="Search Widget..."
-                              className="mb-2 w-full rounded-md border border-neutral-200 bg-white px-2.5 py-1 text-xs text-neutral-900 placeholder:text-neutral-400 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
-                            />
-                            <div className="mb-2 text-[11px] font-medium text-neutral-500 dark:text-neutral-400">
-                              Widgets — drag onto the page or click to add:
+                          <div className="grid grid-cols-1 gap-2">
+                            <div>
+                              <label className="mb-1 block text-xs font-medium text-neutral-700 dark:text-neutral-300">Accent Color</label>
+                              <div className="flex items-center gap-2">
+                                <input
+                                  type="color"
+                                  value={draft.accentColor}
+                                  onChange={(e) => {
+                                    setDraft({ ...draft, accentColor: e.target.value });
+                                    setColorPreference(e.target.value);
+                                  }}
+                                  className="h-9 w-11 cursor-pointer rounded border border-neutral-200 bg-transparent p-0.5 dark:border-neutral-700"
+                                />
+                                <input
+                                  value={draft.accentColor}
+                                  onChange={(e) => {
+                                    setDraft({ ...draft, accentColor: e.target.value });
+                                    setColorPreference(e.target.value);
+                                  }}
+                                  maxLength={7}
+                                  aria-label="Accent color hex"
+                                  className="w-full rounded-lg border border-neutral-200 bg-white px-2.5 py-2 text-sm text-neutral-900 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
+                                />
+                              </div>
                             </div>
-                            <div className="grid grid-cols-3 gap-1.5">
-                              {ELEMENTOR_WIDGETS.filter(
-                                (w) =>
-                                  !widgetSearch.trim() ||
-                                  w.label.toLowerCase().includes(widgetSearch.trim().toLowerCase()),
-                              ).map((widget) => (
+                          </div>
+
+                          <div>
+                            <label className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-neutral-700 dark:text-neutral-300">
+                              <Palette className="h-3.5 w-3.5" /> Preferred color style
+                            </label>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {COLOR_PRESETS.map((preset) => (
                                 <button
-                                  key={widget.kind}
+                                  key={preset.id}
                                   type="button"
-                                  draggable
-                                  onDragStart={(e) => {
-                                    e.dataTransfer.setData('text/plain', `widget:${widget.kind}`);
-                                    e.dataTransfer.effectAllowed = 'copyMove';
-                                    setDragBlockPreset({
-                                      kind: widget.kind,
-                                      title: widget.title,
-                                      body: widget.body,
-                                      icon: widget.icon,
-                                    });
+                                  onClick={() => {
+                                    setDraft({ ...draft, accentColor: preset.hex });
+                                    setColorPreference(preset.hex);
                                   }}
-                                  onDragEnd={() => {
-                                    setDragBlockPreset(null);
-                                    setDragOverSectionIdx(null);
-                                  }}
-                                  onClick={() =>
-                                    setDraft({
-                                      ...draft,
-                                      sections: [
-                                        ...draft.sections,
-                                        { kind: widget.kind, title: widget.title, body: widget.body, icon: widget.icon },
-                                      ],
-                                    })
-                                  }
-                                  className="flex cursor-grab flex-col items-center justify-center gap-1 rounded-lg border border-neutral-200 bg-white px-2 py-2.5 text-center text-[11px] font-medium text-neutral-700 transition hover:border-[#D8EC36] hover:bg-[#D8EC36]/15 active:cursor-grabbing dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-200"
+                                  title={preset.label}
+                                  className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition ${draft.accentColor.toLowerCase() === preset.hex
+                                    ? 'border-neutral-900 bg-neutral-100 font-medium dark:border-white dark:bg-neutral-800'
+                                    : 'border-neutral-200 dark:border-neutral-800'
+                                    }`}
                                 >
-                                  <SectionIconGlyph name={widget.icon} />
-                                  <span>{widget.label}</span>
+                                  <span className="h-3 w-3 rounded-full" style={{ backgroundColor: preset.hex }} />
+                                  <span>{preset.label}</span>
                                 </button>
                               ))}
                             </div>
                           </div>
-                        )}
-                        {draft.sections.map((sec, idx) => (
-                          <div
-                            key={idx}
-                            draggable
-                            onDragStart={(e) => {
-                              e.dataTransfer.setData('text/plain', `section:${idx}`);
-                              e.dataTransfer.effectAllowed = 'copyMove';
-                              setDragSectionIdx(idx);
-                            }}
-                            onDragOver={(e) => {
-                              e.preventDefault();
-                              if (dragOverSectionIdx !== idx) setDragOverSectionIdx(idx);
-                            }}
-                            onDrop={(e) => {
-                              e.preventDefault();
-                              if (dragBlockPreset && draft.sections.length < 12) {
-                                const next = [...draft.sections];
-                                next.splice(idx, 0, { ...dragBlockPreset });
-                                setDraft({ ...draft, sections: next });
-                              } else if (dragSectionIdx !== null && dragSectionIdx !== idx) {
-                                const next = [...draft.sections];
-                                const [moved] = next.splice(dragSectionIdx, 1);
-                                if (moved) next.splice(idx, 0, moved);
-                                setDraft({ ...draft, sections: next });
-                              }
-                              setDragSectionIdx(null);
-                              setDragOverSectionIdx(null);
-                              setDragBlockPreset(null);
-                            }}
-                            onDragEnd={() => {
-                              setDragSectionIdx(null);
-                              setDragOverSectionIdx(null);
-                              setDragBlockPreset(null);
-                            }}
-                            className={`space-y-1.5 rounded-lg border p-2.5 transition ${
-                              dragOverSectionIdx === idx && (dragSectionIdx !== idx || Boolean(dragBlockPreset))
-                                ? 'border-[#D8EC36] bg-[#D8EC36]/10'
-                                : 'border-neutral-200 dark:border-neutral-800'
-                            }`}
-                          >
-                            <div className="flex items-center gap-2">
-                              <span
-                                title="Drag to reorder card"
-                                className="cursor-grab text-neutral-400 hover:text-neutral-600 active:cursor-grabbing dark:hover:text-neutral-200"
-                              >
-                                <GripVertical className="h-4 w-4" />
-                              </span>
-                              <input
-                                value={sec.title}
-                                onChange={(e) => {
-                                  const next = [...draft.sections];
-                                  next[idx] = { ...sec, title: e.target.value };
-                                  setDraft({ ...draft, sections: next });
-                                }}
-                                placeholder="Card title"
-                                maxLength={60}
-                                className="flex-1 rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-sm text-neutral-900 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
-                              />
-                              <SectionIconPicker
-                                value={sec.icon}
-                                onChange={(ic) => {
-                                  const next = [...draft.sections];
-                                  next[idx] = { ...sec, icon: ic };
-                                  setDraft({ ...draft, sections: next });
-                                }}
-                              />
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const res = duplicateSectionWithStyles(draft.sections, draft.styles, [idx]);
-                                  if (!res) {
-                                    notify({ type: 'error', message: 'Maximum 12 blocks reached.' });
-                                    return;
-                                  }
-                                  setDraft({ ...draft, sections: res.sections, ...(res.styles ? { styles: res.styles } : {}) });
-                                }}
-                                className="text-neutral-400 hover:text-[#0a7c78] dark:hover:text-[#D8EC36]"
-                                aria-label="Duplicate section"
-                                title="Duplicate block"
-                              >
-                                <Copy className="h-4 w-4" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const next = draft.sections.filter((_, i) => i !== idx);
-                                  setDraft({ ...draft, sections: next });
-                                }}
-                                className="text-neutral-400 hover:text-red-500"
-                                aria-label="Remove section"
-                              >
-                                <Trash2 className="h-4 w-4" />
-                              </button>
-                            </div>
-                            {sec.kind === 'pricing_card' && (
-                              <div className="grid grid-cols-2 gap-2">
-                                <input
-                                  value={sec.priceLabel ?? ''}
-                                  onChange={(e) => {
-                                    const val = e.target.value;
-                                    setDraft({
-                                      ...draft,
-                                      sections: updateSectionAtPath(draft.sections, [idx], (cur) => ({
-                                        ...cur,
-                                        priceLabel: val,
-                                      })),
-                                    });
-                                  }}
-                                  placeholder="Price (e.g. $49/mo)"
-                                  maxLength={30}
-                                  className="w-full rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs text-neutral-900 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
-                                />
-                                <input
-                                  value={sec.ctaLabel ?? ''}
-                                  onChange={(e) => {
-                                    const val = e.target.value;
-                                    setDraft({
-                                      ...draft,
-                                      sections: updateSectionAtPath(draft.sections, [idx], (cur) => ({
-                                        ...cur,
-                                        ctaLabel: val,
-                                      })),
-                                    });
-                                  }}
-                                  placeholder="Button text (e.g. Get Started)"
-                                  maxLength={30}
-                                  className="w-full rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs text-neutral-900 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
-                                />
-                                <input
-                                  value={sec.linkUrl ?? ''}
-                                  onChange={(e) => {
-                                    const val = e.target.value;
-                                    setDraft({
-                                      ...draft,
-                                      sections: updateSectionAtPath(draft.sections, [idx], (cur) => ({
-                                        ...cur,
-                                        linkUrl: val || null,
-                                      })),
-                                    });
-                                  }}
-                                  placeholder="Button Link (#contact or https://...)"
-                                  maxLength={500}
-                                  className="col-span-2 w-full rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs text-neutral-900 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
-                                />
-                              </div>
-                            )}
-                            {sec.kind === 'button' && (
-                              <input
-                                value={sec.linkUrl ?? ''}
-                                onChange={(e) => {
-                                  const val = e.target.value;
-                                  setDraft({
-                                    ...draft,
-                                    sections: updateSectionAtPath(draft.sections, [idx], (cur) => ({
-                                      ...cur,
-                                      linkUrl: val || null,
-                                    })),
-                                  });
-                                }}
-                                placeholder="Button Link (#contact or https://...)"
-                                maxLength={500}
-                                className="w-full rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs text-neutral-900 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
-                              />
-                            )}
-                            {sec.kind === 'social_links' && (
-                              <div className="space-y-2 rounded-lg border border-neutral-200 bg-neutral-50/70 p-2.5 dark:border-neutral-800 dark:bg-neutral-900/40">
-                                <div className="text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
-                                  Social Profiles (leave blank to hide an icon)
-                                </div>
-                                {(
-                                  [
-                                    ['instagram', 'Instagram', 'https://instagram.com/...'],
-                                    ['facebook', 'Facebook', 'https://facebook.com/...'],
-                                    ['email', 'Email', 'you@example.com'],
-                                    ['linkedin', 'LinkedIn', 'https://linkedin.com/in/...'],
-                                    ['x', 'X (Twitter)', 'https://x.com/...'],
-                                    ['youtube', 'YouTube', 'https://youtube.com/@...'],
-                                    ['whatsapp', 'WhatsApp', 'https://wa.me/15551234567'],
-                                    ['github', 'GitHub', 'https://github.com/...'],
-                                  ] as const
-                                ).map(([plat, label, ph]) => {
-                                  const lines = sec.body.split(/\r?\n/).filter(Boolean);
-                                  const curLine = lines.find((l) => l.toLowerCase().startsWith(`${plat}|`));
-                                  const curVal = curLine ? curLine.slice(plat.length + 1) : '';
-                                  return (
-                                    <div key={plat} className="flex items-center gap-2">
-                                      <span className="w-20 shrink-0 text-[11px] font-medium text-neutral-700 dark:text-neutral-300">
-                                        {label}
-                                      </span>
-                                      <input
-                                        value={curVal}
-                                        placeholder={ph}
-                                        onChange={(e) => {
-                                          const val = e.target.value.trim();
-                                          const nextLines = lines.filter((l) => !l.toLowerCase().startsWith(`${plat}|`));
-                                          if (val) nextLines.push(`${plat}|${val}`);
-                                          setDraft({
-                                            ...draft,
-                                            sections: updateSectionAtPath(draft.sections, [idx], (cur) => ({
-                                              ...cur,
-                                              body: nextLines.join('\n').slice(0, 400),
-                                            })),
-                                          });
-                                        }}
-                                        className="w-full rounded-md border border-neutral-200 bg-white px-2 py-1 text-xs text-neutral-900 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
-                                      />
-                                    </div>
-                                  );
-                                })}
-                              </div>
-                            )}
-                            {sec.kind !== 'button' && sec.kind !== 'divider' && sec.kind !== 'spacer' && sec.kind !== 'social_links' && (
-                            <textarea
-                              value={sec.body}
-                              onChange={(e) => {
-                                const next = [...draft.sections];
-                                next[idx] = { ...sec, body: e.target.value };
-                                setDraft({ ...draft, sections: next });
-                              }}
-                              rows={2}
-                              maxLength={400}
-                              placeholder="Card text"
-                              className="w-full rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs text-neutral-900 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
+
+                          <div className="space-y-1.5 border-t border-neutral-200 pt-3 dark:border-neutral-800">
+                            <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300">
+                              Hero Image (optional)
+                            </label>
+                            <input
+                              ref={editorFileRef}
+                              type="file"
+                              accept="image/png,image/jpeg,image/webp"
+                              className="hidden"
+                              onChange={(e) => handleMediaUpload(e, 'editor')}
                             />
-                            )}
+                            <div className="flex flex-wrap items-center gap-2">
+                              <Button type="button" variant="secondary" onClick={() => editorFileRef.current?.click()}>
+                                <ImagePlus className="mr-1.5 h-3.5 w-3.5" />
+                                {draft.mediaDataUrl ? 'Replace Image' : 'Upload Image'}
+                              </Button>
+                              {draft.mediaDataUrl && (
+                                <>
+                                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                                  <img src={draft.mediaDataUrl} alt="Current hero" className="h-9 w-14 rounded border border-neutral-200 object-cover dark:border-neutral-700" />
+                                  <Button
+                                    type="button"
+                                    variant="secondary"
+                                    onClick={() => {
+                                      setDraft({ ...draft, mediaDataUrl: null });
+                                      setPendingMediaDataUrl(null);
+                                    }}
+                                  >
+                                    Remove
+                                  </Button>
+                                </>
+                              )}
+                            </div>
                           </div>
-                        ))}
-                      </div>
+
+                          <PageEffectsControls
+                            draft={draft}
+                            onChange={setDraft}
+                            pickImage={compressImageToDataUrl}
+                            onError={(m) => notify({ type: 'error', message: m })}
+                          />
+
+                          {/* WordPress-Style Draggable Blocks & Section Cards */}
+                          <div className="space-y-2.5 border-t border-neutral-200 pt-3 dark:border-neutral-800">
+                            <div className="flex items-center justify-between">
+                              <span className="text-xs font-medium text-neutral-700 dark:text-neutral-300">
+                                Page Blocks &amp; Cards ({draft.sections.length}/12)
+                              </span>
+                              {draft.sections.length < 12 && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setDraft({
+                                      ...draft,
+                                      sections: [...draft.sections, { title: 'New Block', body: 'Describe this section.', icon: 'star' }],
+                                    })
+                                  }
+                                  className="inline-flex items-center gap-1 text-xs font-medium text-neutral-800 hover:text-[#171717] hover:underline dark:text-[#D8EC36]"
+                                >
+                                  <Plus className="h-3.5 w-3.5" /> Add block
+                                </button>
+                              )}
+                            </div>
+                            {draft.sections.length < 12 && (
+                              <div className="rounded-lg border border-dashed border-neutral-200 bg-neutral-50/80 p-2.5 dark:border-neutral-800 dark:bg-neutral-900/50">
+                                <input
+                                  value={widgetSearch}
+                                  onChange={(e) => setWidgetSearch(e.target.value)}
+                                  placeholder="Search Widget..."
+                                  className="mb-2 w-full rounded-md border border-neutral-200 bg-white px-2.5 py-1 text-xs text-neutral-900 placeholder:text-neutral-400 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
+                                />
+                                <div className="mb-2 flex items-center justify-between gap-2">
+                                  <span className="text-[11px] font-medium text-neutral-500 dark:text-neutral-400">
+                                    Widgets — drag onto the page or click to add:
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const gridEntries = draft.sections.filter((s) => !s.placement || s.placement === 'grid');
+                                      const hasGridContent = gridEntries.some((s) => (s.kind ?? 'card') !== 'divider');
+                                      const needed = hasGridContent ? 2 : 1;
+                                      if (draft.sections.length + needed > 12) {
+                                        notify({ type: 'error', message: 'Maximum 12 blocks reached.' });
+                                        return;
+                                      }
+                                      const beforeAfterContact = draft.sections.findIndex((s) => s.placement === 'after_contact');
+                                      const insertAt = beforeAfterContact >= 0 ? beforeAfterContact : draft.sections.length;
+                                      const toInsert: StarterPageContent['sections'] = [
+                                        ...(hasGridContent
+                                          ? [{ kind: 'divider' as const, placement: 'grid' as const, title: 'Divider', body: '', icon: 'layers' as const }]
+                                          : []),
+                                        { kind: 'heading' as const, placement: 'grid' as const, title: 'New Section', body: 'Add your content here.', icon: 'layers' as const },
+                                      ];
+                                      const nextSections = [...draft.sections];
+                                      nextSections.splice(insertAt, 0, ...toInsert);
+                                      let groupCount = 1;
+                                      let seenInGroup = false;
+                                      for (const s of gridEntries) {
+                                        if ((s.kind ?? 'card') === 'divider') {
+                                          if (seenInGroup) {
+                                            groupCount++;
+                                            seenInGroup = false;
+                                          }
+                                        } else {
+                                          seenInGroup = true;
+                                        }
+                                      }
+                                      const newPart = hasGridContent ? groupCount : 0;
+                                      setDraft({ ...draft, sections: nextSections });
+                                      setSelectedTarget(newPart > 0 ? { kind: 'gridSection', part: newPart } : { kind: 'gridSection' });
+                                      setInspectorTab('style');
+                                    }}
+                                    className="shrink-0 rounded-md bg-[#D8EC36] px-2.5 py-1 text-[11px] font-semibold text-[#171717] transition hover:brightness-95"
+                                  >
+                                    + Add Outer Section
+                                  </button>
+                                </div>
+                                <div className="grid grid-cols-3 gap-1.5">
+                                  {ELEMENTOR_WIDGETS.filter(
+                                    (w) =>
+                                      !widgetSearch.trim() ||
+                                      w.label.toLowerCase().includes(widgetSearch.trim().toLowerCase()),
+                                  ).map((widget) => (
+                                    <button
+                                      key={widget.kind}
+                                      type="button"
+                                      draggable
+                                      onDragStart={(e) => {
+                                        e.dataTransfer.setData('text/plain', `widget:${widget.kind}`);
+                                        e.dataTransfer.effectAllowed = 'copyMove';
+                                        setDragBlockPreset({
+                                          kind: widget.kind,
+                                          title: widget.title,
+                                          body: widget.body,
+                                          icon: widget.icon,
+                                        });
+                                      }}
+                                      onDragEnd={() => {
+                                        setDragBlockPreset(null);
+                                        setDragOverSectionIdx(null);
+                                      }}
+                                      onClick={() =>
+                                        setDraft({
+                                          ...draft,
+                                          sections: [
+                                            ...draft.sections,
+                                            { kind: widget.kind, title: widget.title, body: widget.body, icon: widget.icon },
+                                          ],
+                                        })
+                                      }
+                                      className="flex cursor-grab flex-col items-center justify-center gap-1 rounded-lg border border-neutral-200 bg-white px-2 py-2.5 text-center text-[11px] font-medium text-neutral-700 transition hover:border-[#D8EC36] hover:bg-[#D8EC36]/15 active:cursor-grabbing dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-200"
+                                    >
+                                      <SectionIconGlyph name={widget.icon} />
+                                      <span>{widget.label}</span>
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+                            {draft.sections.map((sec, idx) => (
+                              <div
+                                key={idx}
+                                draggable
+                                onDragStart={(e) => {
+                                  e.dataTransfer.setData('text/plain', `section:${idx}`);
+                                  e.dataTransfer.effectAllowed = 'copyMove';
+                                  setDragSectionIdx(idx);
+                                }}
+                                onDragOver={(e) => {
+                                  e.preventDefault();
+                                  if (dragOverSectionIdx !== idx) setDragOverSectionIdx(idx);
+                                }}
+                                onDrop={(e) => {
+                                  e.preventDefault();
+                                  if (dragBlockPreset && draft.sections.length < 12) {
+                                    const next = [...draft.sections];
+                                    next.splice(idx, 0, { ...dragBlockPreset });
+                                    setDraft({ ...draft, sections: next });
+                                  } else if (dragSectionIdx !== null && dragSectionIdx !== idx) {
+                                    const next = [...draft.sections];
+                                    const [moved] = next.splice(dragSectionIdx, 1);
+                                    if (moved) next.splice(idx, 0, moved);
+                                    setDraft({ ...draft, sections: next });
+                                  }
+                                  setDragSectionIdx(null);
+                                  setDragOverSectionIdx(null);
+                                  setDragBlockPreset(null);
+                                }}
+                                onDragEnd={() => {
+                                  setDragSectionIdx(null);
+                                  setDragOverSectionIdx(null);
+                                  setDragBlockPreset(null);
+                                }}
+                                className={`space-y-1.5 rounded-lg border p-2.5 transition ${dragOverSectionIdx === idx && (dragSectionIdx !== idx || Boolean(dragBlockPreset))
+                                  ? 'border-[#D8EC36] bg-[#D8EC36]/10'
+                                  : 'border-neutral-200 dark:border-neutral-800'
+                                  }`}
+                              >
+                                <div className="flex items-center gap-2">
+                                  <span
+                                    title="Drag to reorder card"
+                                    className="cursor-grab text-neutral-400 hover:text-neutral-600 active:cursor-grabbing dark:hover:text-neutral-200"
+                                  >
+                                    <GripVertical className="h-4 w-4" />
+                                  </span>
+                                  <input
+                                    value={sec.title}
+                                    onChange={(e) => {
+                                      const next = [...draft.sections];
+                                      next[idx] = { ...sec, title: e.target.value };
+                                      setDraft({ ...draft, sections: next });
+                                    }}
+                                    placeholder="Card title"
+                                    maxLength={60}
+                                    className="flex-1 rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-sm text-neutral-900 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
+                                  />
+                                  <SectionIconPicker
+                                    value={sec.icon}
+                                    onChange={(ic) => {
+                                      const next = [...draft.sections];
+                                      next[idx] = { ...sec, icon: ic };
+                                      setDraft({ ...draft, sections: next });
+                                    }}
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const res = duplicateSectionWithStyles(draft.sections, draft.styles, [idx]);
+                                      if (!res) {
+                                        notify({ type: 'error', message: 'Maximum 12 blocks reached.' });
+                                        return;
+                                      }
+                                      setDraft({ ...draft, sections: res.sections, ...(res.styles ? { styles: res.styles } : {}) });
+                                    }}
+                                    className="text-neutral-400 hover:text-[#0a7c78] dark:hover:text-[#D8EC36]"
+                                    aria-label="Duplicate section"
+                                    title="Duplicate block"
+                                  >
+                                    <Copy className="h-4 w-4" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const next = draft.sections.filter((_, i) => i !== idx);
+                                      setDraft({ ...draft, sections: next });
+                                    }}
+                                    className="text-neutral-400 hover:text-red-500"
+                                    aria-label="Remove section"
+                                  >
+                                    <Trash2 className="h-4 w-4" />
+                                  </button>
+                                </div>
+                                {sec.kind === 'pricing_card' && (
+                                  <div className="grid grid-cols-2 gap-2">
+                                    <input
+                                      value={sec.priceLabel ?? ''}
+                                      onChange={(e) => {
+                                        const val = e.target.value;
+                                        setDraft({
+                                          ...draft,
+                                          sections: updateSectionAtPath(draft.sections, [idx], (cur) => ({
+                                            ...cur,
+                                            priceLabel: val,
+                                          })),
+                                        });
+                                      }}
+                                      placeholder="Price (e.g. $49/mo)"
+                                      maxLength={30}
+                                      className="w-full rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs text-neutral-900 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
+                                    />
+                                    <input
+                                      value={sec.ctaLabel ?? ''}
+                                      onChange={(e) => {
+                                        const val = e.target.value;
+                                        setDraft({
+                                          ...draft,
+                                          sections: updateSectionAtPath(draft.sections, [idx], (cur) => ({
+                                            ...cur,
+                                            ctaLabel: val,
+                                          })),
+                                        });
+                                      }}
+                                      placeholder="Button text (e.g. Get Started)"
+                                      maxLength={30}
+                                      className="w-full rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs text-neutral-900 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
+                                    />
+                                    <input
+                                      value={sec.linkUrl ?? ''}
+                                      onChange={(e) => {
+                                        const val = e.target.value;
+                                        setDraft({
+                                          ...draft,
+                                          sections: updateSectionAtPath(draft.sections, [idx], (cur) => ({
+                                            ...cur,
+                                            linkUrl: val || null,
+                                          })),
+                                        });
+                                      }}
+                                      placeholder="Button Link (#contact or https://...)"
+                                      maxLength={500}
+                                      className="col-span-2 w-full rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs text-neutral-900 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
+                                    />
+                                  </div>
+                                )}
+                                {sec.kind === 'button' && (
+                                  <input
+                                    value={sec.linkUrl ?? ''}
+                                    onChange={(e) => {
+                                      const val = e.target.value;
+                                      setDraft({
+                                        ...draft,
+                                        sections: updateSectionAtPath(draft.sections, [idx], (cur) => ({
+                                          ...cur,
+                                          linkUrl: val || null,
+                                        })),
+                                      });
+                                    }}
+                                    placeholder="Button Link (#contact or https://...)"
+                                    maxLength={500}
+                                    className="w-full rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs text-neutral-900 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
+                                  />
+                                )}
+                                {sec.kind === 'social_links' && (
+                                  <div className="space-y-2 rounded-lg border border-neutral-200 bg-neutral-50/70 p-2.5 dark:border-neutral-800 dark:bg-neutral-900/40">
+                                    <div className="text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
+                                      Social Profiles (leave blank to hide an icon)
+                                    </div>
+                                    {(
+                                      [
+                                        ['instagram', 'Instagram', 'https://instagram.com/...'],
+                                        ['facebook', 'Facebook', 'https://facebook.com/...'],
+                                        ['email', 'Email', 'you@example.com'],
+                                        ['linkedin', 'LinkedIn', 'https://linkedin.com/in/...'],
+                                        ['x', 'X (Twitter)', 'https://x.com/...'],
+                                        ['youtube', 'YouTube', 'https://youtube.com/@...'],
+                                        ['whatsapp', 'WhatsApp', 'https://wa.me/15551234567'],
+                                        ['github', 'GitHub', 'https://github.com/...'],
+                                      ] as const
+                                    ).map(([plat, label, ph]) => {
+                                      const lines = sec.body.split(/\r?\n/).filter(Boolean);
+                                      const curLine = lines.find((l) => l.toLowerCase().startsWith(`${plat}|`));
+                                      const curVal = curLine ? curLine.slice(plat.length + 1) : '';
+                                      return (
+                                        <div key={plat} className="flex items-center gap-2">
+                                          <span className="w-20 shrink-0 text-[11px] font-medium text-neutral-700 dark:text-neutral-300">
+                                            {label}
+                                          </span>
+                                          <input
+                                            value={curVal}
+                                            placeholder={ph}
+                                            onChange={(e) => {
+                                              const val = e.target.value.trim();
+                                              const nextLines = lines.filter((l) => !l.toLowerCase().startsWith(`${plat}|`));
+                                              if (val) nextLines.push(`${plat}|${val}`);
+                                              setDraft({
+                                                ...draft,
+                                                sections: updateSectionAtPath(draft.sections, [idx], (cur) => ({
+                                                  ...cur,
+                                                  body: nextLines.join('\n').slice(0, 400),
+                                                })),
+                                              });
+                                            }}
+                                            className="w-full rounded-md border border-neutral-200 bg-white px-2 py-1 text-xs text-neutral-900 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
+                                          />
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                )}
+                                {sec.kind !== 'button' && sec.kind !== 'divider' && sec.kind !== 'spacer' && sec.kind !== 'social_links' && (
+                                  <textarea
+                                    value={sec.body}
+                                    onChange={(e) => {
+                                      const next = [...draft.sections];
+                                      next[idx] = { ...sec, body: e.target.value };
+                                      setDraft({ ...draft, sections: next });
+                                    }}
+                                    rows={2}
+                                    maxLength={400}
+                                    placeholder="Card text"
+                                    className="w-full rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs text-neutral-900 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
+                                  />
+                                )}
+                              </div>
+                            ))}
+                          </div>
                         </>
                       )}
                     </>
@@ -4443,22 +4834,20 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                   <button
                     type="button"
                     onClick={() => setDevice('desktop')}
-                    className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium ${
-                      device === 'desktop'
-                        ? 'bg-white text-neutral-900 shadow-sm dark:bg-neutral-800 dark:text-white'
-                        : 'text-neutral-600 dark:text-neutral-400'
-                    }`}
+                    className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium ${device === 'desktop'
+                      ? 'bg-white text-neutral-900 shadow-sm dark:bg-neutral-800 dark:text-white'
+                      : 'text-neutral-600 dark:text-neutral-400'
+                      }`}
                   >
                     <Monitor className="h-3.5 w-3.5" /> Desktop
                   </button>
                   <button
                     type="button"
                     onClick={() => setDevice('mobile')}
-                    className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium ${
-                      device === 'mobile'
-                        ? 'bg-white text-neutral-900 shadow-sm dark:bg-neutral-800 dark:text-white'
-                        : 'text-neutral-600 dark:text-neutral-400'
-                    }`}
+                    className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium ${device === 'mobile'
+                      ? 'bg-white text-neutral-900 shadow-sm dark:bg-neutral-800 dark:text-white'
+                      : 'text-neutral-600 dark:text-neutral-400'
+                      }`}
                   >
                     <Smartphone className="h-3.5 w-3.5" /> Mobile
                   </button>
@@ -4469,22 +4858,20 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                     <button
                       type="button"
                       onClick={() => setPreviewMode('draft')}
-                      className={`rounded-md px-2.5 py-1 text-xs font-medium ${
-                        previewMode === 'draft'
-                          ? 'bg-white text-neutral-900 shadow-sm dark:bg-neutral-800 dark:text-white'
-                          : 'text-neutral-600 dark:text-neutral-400'
-                      }`}
+                      className={`rounded-md px-2.5 py-1 text-xs font-medium ${previewMode === 'draft'
+                        ? 'bg-white text-neutral-900 shadow-sm dark:bg-neutral-800 dark:text-white'
+                        : 'text-neutral-600 dark:text-neutral-400'
+                        }`}
                     >
                       Draft
                     </button>
                     <button
                       type="button"
                       onClick={() => setPreviewMode('published')}
-                      className={`rounded-md px-2.5 py-1 text-xs font-medium ${
-                        previewMode === 'published'
-                          ? 'bg-[#0a7c78] text-white shadow-sm'
-                          : 'text-neutral-600 dark:text-neutral-400'
-                      }`}
+                      className={`rounded-md px-2.5 py-1 text-xs font-medium ${previewMode === 'published'
+                        ? 'bg-[#0a7c78] text-white shadow-sm'
+                        : 'text-neutral-600 dark:text-neutral-400'
+                        }`}
                     >
                       View Published
                     </button>
@@ -4621,6 +5008,14 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                   setSelectedTarget(target);
                   setMeasuredSize(measured ?? null);
                   setLeftTab('edit');
+                  if (
+                    target.kind === 'heroSection' ||
+                    target.kind === 'descriptionSection' ||
+                    target.kind === 'gridSection' ||
+                    target.kind === 'contactSection'
+                  ) {
+                    setInspectorTab('style');
+                  }
                 }}
                 onResizeImage={(key, widthPx, heightPx) => {
                   if (!draft) return;

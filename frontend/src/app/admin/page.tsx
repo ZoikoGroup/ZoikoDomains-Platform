@@ -27,6 +27,9 @@ const OwnDomainsPanel = dynamic(() => import('@/features/admin/OwnDomainsPanel')
 
 const AddonCommissionSection = dynamic(() => import('@/features/admin/AddonCommissionSection').then((m) => m.AddonCommissionSection), { ssr: false });
 const IntroOffersPanel = dynamic(() => import('@/features/admin/IntroOffersPanel').then((m) => m.IntroOffersPanel), { ssr: false });
+const ZalfiePaymentsPanel = dynamic(() => import('@/features/admin/ZalfiePaymentsPanel').then((m) => m.ZalfiePaymentsPanel), { ssr: false });
+const ZalfieControlsPanel = dynamic(() => import('@/features/admin/ZalfieControlsPanel').then((m) => m.ZalfieControlsPanel), { ssr: false });
+const ZalfieAbusePanel = dynamic(() => import('@/features/admin/ZalfieAbusePanel').then((m) => m.ZalfieAbusePanel), { ssr: false });
 const MailPlansPanel = dynamic(() => import('@/features/admin/MailPlansPanel').then((m) => m.MailPlansPanel), { ssr: false });
 const AbuseReportsPanel = dynamic(() => import('@/features/admin/AbuseReportsPanel').then((m) => m.AbuseReportsPanel), { ssr: false });
 const MonitoringPanel = dynamic(() => import('@/features/admin/MonitoringPanel').then((m) => m.MonitoringPanel), { ssr: false });
@@ -64,7 +67,7 @@ import {
 } from '@/lib/admin-api';
 import type { ManagedDomainDto } from '@/lib/domain-api';
 
-type AdminTab = 'sites' | 'pricing' | 'coupons' | 'intro' | 'mail-plans' | 'mail-domains' | 'tickets' | 'abuse' | 'ticker' | 'reports' | 'overview' | 'orders' | 'fraud' | 'jobs' | 'registrar' | 'icann' | 'reconciliation' | 'directory' | 'customer-lookup' | 'audit' | 'monitoring' | 'transfers' | 'admins';
+type AdminTab = 'sites' | 'pricing' | 'coupons' | 'intro' | 'mail-plans' | 'zalfie-payments' | 'zalfie-controls' | 'zalfie-abuse' | 'mail-domains' | 'tickets' | 'abuse' | 'ticker' | 'reports' | 'overview' | 'orders' | 'fraud' | 'jobs' | 'registrar' | 'icann' | 'reconciliation' | 'directory' | 'customer-lookup' | 'audit' | 'monitoring' | 'transfers' | 'admins';
 
 function previewRetailMinor(
   wholesaleMinor: number,
@@ -523,6 +526,9 @@ function AdminConsoleContent() {
     { id: 'coupons', label: 'Coupons' },
     { id: 'intro', label: 'Intro Offers' },
     { id: 'mail-plans', label: 'Email Plans' },
+    { id: 'zalfie-payments', label: 'Zalfie Payments' },
+    { id: 'zalfie-controls', label: 'Zalfie Controls' },
+    { id: 'zalfie-abuse', label: 'Zalfie Abuse' },
     { id: 'mail-domains', label: 'Own Email Domains' },
     { id: 'tickets', label: 'Support Tickets' },
     { id: 'abuse', label: 'Abuse Reports' },
@@ -1614,6 +1620,9 @@ function AdminConsoleContent() {
 
       {tab === 'intro' && <IntroOffersPanel onNotice={setNotice} onError={setError} />}
       {tab === 'mail-plans' && <MailPlansPanel onNotice={setNotice} onError={setError} />}
+      {tab === 'zalfie-payments' && <ZalfiePaymentsPanel onNotice={setNotice} onError={setError} />}
+      {tab === 'zalfie-controls' && <ZalfieControlsPanel onNotice={setNotice} onError={setError} />}
+      {tab === 'zalfie-abuse' && <ZalfieAbusePanel onNotice={setNotice} onError={setError} />}
       {tab === 'mail-domains' && <OwnDomainsPanel onNotice={setNotice} onError={setError} />}
       {tab === 'tickets' && <SupportTicketsPanel onNotice={setNotice} onError={setError} refreshTrigger={refreshNonce} />}
       {tab === 'sites' && <SitesPanel onError={setError} onNotice={setNotice} refreshTrigger={refreshNonce} />}

@@ -20,6 +20,23 @@ export interface MailChargeForInvoice {
   paymentIntentId: string | null;
 }
 
+/** What the invoice service needs to know about a Zalfie (website builder) charge. */
+export interface ZalfieChargeForInvoice {
+  chargeId: string;
+  tenantId: string;
+  kind: 'PURCHASE' | 'RENEWAL' | 'CHANGE';
+  planName: string;
+  term: 'monthly' | 'annual';
+  domainName: string;
+  periodEnd: string;
+  subtotalMinor: number;
+  taxMinor: number;
+  prorationCreditMinor: number;
+  currency: string;
+  status: string;
+  paymentIntentId: string | null;
+}
+
 export interface InvoiceSeller {
   legalName: string;
   address: string | null;
@@ -234,6 +251,93 @@ export class InvoiceService {
         creditsInvoiceNumber: null,
       },
     });
+  }
+
+  /**
+   * Invoice for a paid Zalfie charge (and a credit note once it is refunded). A charge that cost nothing
+   * (for example a plan change fully covered by credit) gets no invoice.
+   */
+  async ensureForZalfieCharge(charge: ZalfieChargeForInvoice, kind: InvoiceKind = 'INVOICE'): Promise<InvoiceDto | null> {
+    const moneyBack = charge.status === 'REFUNDED' || charge.status === 'CHARGEBACK';
+    if (charge.status !== 'PAID' && !moneyBack) return null;
+    if (charge.subtotalMinor + charge.taxMinor <= 0) return null;
+    let invoice = await this.store.getZalfieChargeInvoice(charge.tenantId, charge.chargeId, 'INVOICE');
+    if (!invoice) {
+      const taxRecord = charge.paymentIntentId ? await this.store.getPaymentTax(charge.paymentIntentId) : null;
+      const summary = taxRecord?.summary ?? null;
+      const until = new Date(charge.periodEnd).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+      const rawTax = (summary?.lines ?? []).filter((l) => l.amountMinor > 0);
+      const taxLines =
+        rawTax.length > 0
+          ? rawTax.map((l) => ({
+              label: `${l.displayName} ${Number(l.percentage)}%${l.state ? ` (${l.state})` : ''}`,
+              amountMinor: l.amountMinor,
+            }))
+          : summary
+            ? [{ label: summary.reverseCharge ? 'VAT 0% (reverse charge)' : 'Tax', amountMinor: charge.taxMinor }]
+            : [];
+      const label =
+        charge.kind === 'CHANGE' ? 'plan change' : charge.kind === 'RENEWAL' ? `${charge.term}, renewal` : charge.term;
+      const lines = [
+        {
+          description: `${charge.planName} - ${label}`,
+          detail: `${charge.domainName} - service until ${until}`,
+          amountMinor: charge.subtotalMinor + charge.prorationCreditMinor,
+        },
+        ...(charge.prorationCreditMinor > 0
+          ? [{ description: 'Credit for the unused part of your previous plan', detail: null, amountMinor: -charge.prorationCreditMinor }]
+          : []),
+      ];
+      invoice = await this.store.issueInvoice({
+        tenantId: charge.tenantId,
+        orderId: null,
+        zalfieChargeId: charge.chargeId,
+        kind: 'INVOICE',
+        currency: charge.currency,
+        subtotalMinor: charge.subtotalMinor,
+        taxMinor: charge.taxMinor,
+        totalMinor: charge.subtotalMinor + charge.taxMinor,
+        snapshot: {
+          seller: this.seller,
+          buyer: await this.buyerForTenant(charge.tenantId, summary?.customerCountry ?? null, summary?.customerTaxId ?? null),
+          lines,
+          taxLines,
+          reverseCharge: Boolean(summary?.reverseCharge),
+          orderReference: `ZF-${charge.chargeId.replace(/-/g, '').slice(0, 10).toUpperCase()}`,
+          paymentReference: charge.paymentIntentId,
+          creditsInvoiceNumber: null,
+        },
+      });
+    }
+    if (kind === 'INVOICE' && !moneyBack) return invoice;
+    if (!moneyBack) return null;
+    if (kind === 'INVOICE') return invoice;
+    return (
+      (await this.store.getZalfieChargeInvoice(charge.tenantId, charge.chargeId, 'CREDIT_NOTE')) ??
+      this.store.issueInvoice({
+        tenantId: charge.tenantId,
+        orderId: null,
+        zalfieChargeId: charge.chargeId,
+        kind: 'CREDIT_NOTE',
+        currency: invoice.currency,
+        subtotalMinor: invoice.subtotalMinor,
+        taxMinor: invoice.taxMinor,
+        totalMinor: invoice.totalMinor,
+        snapshot: { ...invoice.snapshot, creditsInvoiceNumber: invoice.number },
+      })
+    );
+  }
+
+  async pdfForZalfieCharge(charge: ZalfieChargeForInvoice, kind: InvoiceKind = 'INVOICE'): Promise<{ filename: string; bytes: Uint8Array }> {
+    const doc = await this.ensureForZalfieCharge(charge, kind);
+    if (!doc) {
+      throw new ProblemError(
+        404,
+        'INVOICE_NOT_AVAILABLE',
+        kind === 'INVOICE' ? 'An invoice is issued once the payment succeeds.' : 'This payment has not been refunded.',
+      );
+    }
+    return { filename: `${doc.number}.pdf`, bytes: await renderInvoicePdf(doc) };
   }
 
   async pdfForMailCharge(charge: MailChargeForInvoice): Promise<{ filename: string; bytes: Uint8Array }> {

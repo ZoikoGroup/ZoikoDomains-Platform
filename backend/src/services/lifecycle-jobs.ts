@@ -50,6 +50,9 @@ export const LIFECYCLE_STEPS = [
   'website-cleanup',
   'settle-payments',
   'mail-billing',
+  'zalfie-credits',
+  'zalfie-billing',
+  'zalfie-controls',
   'own-domains',
   'invoices',
   'email-outbox',
@@ -75,6 +78,17 @@ export interface JobRunSummary {
   invoicesIssued?: number;
   mailRenewed?: number;
   mailRenewalsFailed?: number;
+  /** Zalfie sites given their next month of credits, and credits held by crashed requests given back. */
+  zalfieCreditsRefreshed?: number;
+  zalfieHoldsReleased?: number;
+  /** Zalfie plans renewed, renewals that failed, and plans that ended this run. */
+  zalfieRenewed?: number;
+  zalfieRenewalsFailed?: number;
+  zalfieLapsed?: number;
+  /** Today's free-preview AI spend (micro-dollars), whether previews were paused for it, and expired drafts deleted. */
+  zalfieTrialSpendMicros?: number;
+  zalfieTrialsAutoPaused?: boolean;
+  zalfieDraftsDeleted?: number;
   errors: string[];
 }
 
@@ -112,6 +126,12 @@ export class LifecycleJobs {
   starterPages?: { purgeStale(now: Date): Promise<number> };
   /** Set after construction: Zoiko Mail renewals and the failed-payment sequence. */
   mailBilling?: MailBillingService;
+  /** Set after construction: Zalfie monthly credits and clean-up of stuck credit holds. */
+  zalfieCredits?: { run(): Promise<{ refreshed: number; staleReleased: number; errors: string[] }> };
+  /** Set after construction: Zalfie plan renewals, grace and lapsing. */
+  zalfieBilling?: { runBilling(): Promise<{ renewed: number; failed: number; lapsed: number; errors: string[] }> };
+  /** Set after construction: free-preview spend check and clean-up of old unbought drafts. */
+  zalfieControls?: { runMaintenance(): Promise<{ spentTodayMicros: number; autoPaused: boolean; draftsDeleted: number }> };
   /** Set after construction: ownership checks for email on domains registered elsewhere. */
   externalMailDomains?: { runChecks(): Promise<unknown> };
 
@@ -238,6 +258,28 @@ export class LifecycleJobs {
       const r = await this.mailBilling.runBilling();
       summary.mailRenewed = r.renewed;
       summary.mailRenewalsFailed = r.failed;
+    });
+    await step('zalfie-credits', async () => {
+      if (!this.zalfieCredits) return;
+      const r = await this.zalfieCredits.run();
+      summary.zalfieCreditsRefreshed = r.refreshed;
+      summary.zalfieHoldsReleased = r.staleReleased;
+      summary.errors.push(...r.errors.map((e) => `zalfie-credits: ${e}`));
+    });
+    await step('zalfie-billing', async () => {
+      if (!this.zalfieBilling) return;
+      const r = await this.zalfieBilling.runBilling();
+      summary.zalfieRenewed = r.renewed;
+      summary.zalfieRenewalsFailed = r.failed;
+      summary.zalfieLapsed = r.lapsed;
+      summary.errors.push(...r.errors.map((e) => `zalfie-billing: ${e}`));
+    });
+    await step('zalfie-controls', async () => {
+      if (!this.zalfieControls) return;
+      const r = await this.zalfieControls.runMaintenance();
+      summary.zalfieTrialSpendMicros = r.spentTodayMicros;
+      summary.zalfieTrialsAutoPaused = r.autoPaused;
+      summary.zalfieDraftsDeleted = r.draftsDeleted;
     });
     await step('own-domains', async () => {
       await this.externalMailDomains?.runChecks();

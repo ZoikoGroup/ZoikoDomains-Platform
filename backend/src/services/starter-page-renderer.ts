@@ -1,4 +1,5 @@
 import {
+  isSafeStarterBgColor,
   isSafeStarterLink,
   STARTER_ANIMATIONS,
   STARTER_LOOPING_ANIMATIONS,
@@ -231,7 +232,10 @@ function styleParts(st?: StarterBlockStyle): string[] {
   if (typeof st.marginBottomPx === 'number' && st.marginBottomPx >= 0 && st.marginBottomPx <= 120) parts.push(`margin-bottom:${st.marginBottomPx}px`);
   if (typeof st.marginLeftPx === 'number' && st.marginLeftPx >= 0 && st.marginLeftPx <= 120) parts.push(`margin-left:${st.marginLeftPx}px`);
   if (st.color && /^#[0-9a-fA-F]{6}$/.test(st.color)) parts.push(`color:${st.color}`);
-  if (st.bgColor && /^#[0-9a-fA-F]{6}$/.test(st.bgColor)) parts.push(`background-color:${st.bgColor}`);
+  if (st.bgColor && isSafeStarterBgColor(st.bgColor)) {
+    if (st.bgColor.trim().toLowerCase().startsWith('linear-gradient(')) parts.push(`background-image:${st.bgColor}`);
+    else parts.push(`background-color:${st.bgColor}`);
+  }
   if (st.bgImageDataUrl && isSafeStarterMediaDataUrl(st.bgImageDataUrl)) parts.push(`background-image:url('${st.bgImageDataUrl}');background-size:cover;background-position:center`);
   if (typeof st.borderRadiusPx === 'number' && st.borderRadiusPx >= 0 && st.borderRadiusPx <= 500) parts.push(`border-radius:${st.borderRadiusPx}px`);
   if (typeof st.boxWidthPx === 'number' && st.boxWidthPx >= 120 && st.boxWidthPx <= 960) parts.push(`width:${st.boxWidthPx}px;max-width:100%`);
@@ -362,9 +366,14 @@ export function renderStarterPageHtml(
     if (kind === 'image_card') {
       return `<article class="card card-img"${st}>${img ? `<img class="card-pic" src="${img}" alt="${esc(s.title)}"${imageStyleAttr(c.styles?.[key])}>` : icon(s.icon)}<h3${tSt}>${esc(s.title)}</h3><p${bSt}>${esc(s.body)}</p></article>`;
     }
-    const lead = img
+    const iconSt = c.styles?.[`${key}-icon`];
+    const iconAlign = iconSt?.align ?? c.styles?.[key]?.align ?? 'left';
+    const iconJc = iconAlign === 'center' ? 'center' : iconAlign === 'right' ? 'flex-end' : 'flex-start';
+    const iconColorCss = iconSt?.color && /^#[0-9a-fA-F]{6}$/.test(iconSt.color) ? `;color:${iconSt.color}` : '';
+    const leadRaw = img
       ? `<img class="card-ic-img" src="${img}" alt="${esc(s.title)}"${imageStyleAttr(c.styles?.[key])}>`
       : icon(s.icon);
+    const lead = `<div class="ic-wrap" style="display:flex;justify-content:${iconJc}${iconColorCss}">${leadRaw}</div>`;
     if (kind === 'bullets') {
       const items = (lines.length ? lines : [s.body]).filter(Boolean).map((l) => `<li>${esc(l)}</li>`).join('');
       return `<article class="card"${st}>${lead}<h3${tSt}>${esc(s.title)}</h3><ul class="wlist"${bSt}>${items}</ul></article>`;
@@ -389,10 +398,26 @@ export function renderStarterPageHtml(
     .filter(({ s }) => s.placement === 'before_hero')
     .map(({ s, idx }) => renderSection(s, `card-${idx}`))
     .join('');
-  const sections = c.sections
-    .map((s, idx) => ({ s, idx }))
-    .filter(({ s }) => !s.placement || s.placement === 'grid')
-    .map(({ s, idx }) => renderSection(s, `card-${idx}`))
+  const gridGroups: string[] = [];
+  let curGroup = '';
+  for (let idx = 0; idx < c.sections.length; idx++) {
+    const s = c.sections[idx]!;
+    if (s.placement && s.placement !== 'grid') continue;
+    if ((s.kind ?? 'card') === 'divider') {
+      if (curGroup) {
+        gridGroups.push(curGroup);
+        curGroup = '';
+      }
+      continue;
+    }
+    curGroup += renderSection(s, `card-${idx}`);
+  }
+  if (curGroup) gridGroups.push(curGroup);
+  const gridHtml = gridGroups
+    .map((groupHtml, gIdx) => {
+      const styleKey = gIdx === 0 ? 'gridSection' : `gridSection-${gIdx}`;
+      return `<section class="sec-div"${styleAttr(c.styles?.[styleKey], styleKey)}><div class="wrap grid" style="padding-top:40px">${groupHtml}</div></section>`;
+    })
     .join('');
   const afterContact = c.sections
     .map((s, idx) => ({ s, idx }))
@@ -450,8 +475,9 @@ header .wrap{display:flex;align-items:center;min-height:64px;font-weight:700;fon
 .btn:focus-visible,.mail:focus-visible{outline:3px solid var(--a);outline-offset:3px}
 .hero-media{margin-top:28px}
 .hero-media img{display:block;width:100%;max-height:360px;object-fit:cover;border-radius:14px;border:1px solid var(--line)}
-.about{padding-top:8px;padding-bottom:40px;color:var(--mut);font-size:18px}
+.about{padding-top:40px;padding-bottom:40px;color:var(--mut);font-size:18px}
 .about p{max-width:720px;margin:0}
+.sec-div{border-top:1px solid var(--line)}
 .grid{display:grid;gap:16px;grid-template-columns:${c.gridColumns ? `repeat(${c.gridColumns},minmax(0,1fr))` : 'repeat(auto-fit,minmax(240px,1fr))'};padding-bottom:56px}
 @media (max-width:640px){.grid{grid-template-columns:1fr}}
 .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:22px}
@@ -475,7 +501,7 @@ header .wrap{display:flex;align-items:center;min-height:64px;font-weight:700;fon
 .wlist{margin:8px 0 0;padding-left:18px;color:var(--mut)}.wlist li{margin:4px 0}
 .wpts{list-style:none;margin:8px 0 0;padding:0;color:var(--mut)}.wpts li{display:flex;gap:8px;align-items:flex-start;margin:5px 0}.pt-dot{color:var(--a);font-weight:700}
 .card-price{display:flex;flex-direction:column}.price-tag{font-size:28px;font-weight:800;color:var(--a);margin:6px 0 10px;line-height:1.1}.price-cta{margin-top:auto;padding-top:16px}.price-cta .btn{width:100%;text-align:center}
-.ic{width:28px;height:28px;color:var(--a)}
+.ic{width:28px;height:28px;color:var(--a)}.ic-wrap[style*="color"] .ic{color:inherit}
 #contact{border-top:1px solid var(--line);padding:40px 0}
 #contact h2{margin:0 0 8px}.muted{color:var(--mut)}
 .mail{color:var(--a);font-weight:600}
@@ -486,19 +512,18 @@ ${mobileMedia}
 </style>
 </head>
 <body${pageAnim}>
-<header><div class="wrap"${styleAttr(c.styles?.siteTitle, 'siteTitle')}>${esc(c.siteTitle)}</div></header>
+<header><div class="wrap" style="justify-content:${c.styles?.siteTitle?.align === 'center' ? 'center' : c.styles?.siteTitle?.align === 'right' ? 'flex-end' : 'flex-start'}"><span${styleAttr(c.styles?.siteTitle, 'siteTitle')}>${esc(c.siteTitle)}</span></div></header>
 <main>
-${beforeHero ? `<section class="wrap grid" style="padding-top:28px;padding-bottom:0">${beforeHero}</section>` : ''}
-<section class="hero"><div class="wrap">
+${beforeHero ? `<section class="wrap grid" style="padding-top:28px;padding-bottom:28px">${beforeHero}</section>` : ''}
+<section class="hero${beforeHero ? ' sec-div' : ''}"${styleAttr(c.styles?.heroSection, 'heroSection')}><div class="wrap">
 <h1${styleAttr(c.styles?.headline, 'headline')}>${esc(c.headline)}</h1>
 ${c.tagline ? `<p class="tag"${styleAttr(c.styles?.tagline, 'tagline')}>${esc(c.tagline)}</p>` : ''}
 ${ctaHref ? `<div style="text-align:${c.styles?.cta?.align ?? 'left'}"><a class="btn" href="${ctaHref}"${external ? ' rel="noopener noreferrer nofollow"' : ''}${styleAttr(c.styles?.cta, 'cta')}>${esc(c.ctaLabel)}</a></div>` : ''}
 ${mediaSrc ? `<div class="hero-media"${styleAttr(c.styles?.media, 'media')}><img src="${mediaSrc}" alt="${esc(c.siteTitle)}"${imageStyleAttr(c.styles?.media)}></div>` : ''}
 </div></section>
-${c.description ? `<section class="wrap about"${styleAttr(c.styles?.description, 'description')}><p>${esc(c.description)}</p></section>` : ''}
-${sections ? `<section class="wrap grid">${sections}</section>` : ''}
-<section id="contact"${afterContact ? ' style="padding-bottom:4px"' : ''}><div class="wrap"${styleAttr(c.styles?.contact, 'contact')}><h2>Get in touch</h2>${contact}</div></section>
-${afterContact ? `<section class="wrap grid" style="padding-top:0">${afterContact}</section>` : ''}
+${c.description ? `<section class="sec-div"${styleAttr(c.styles?.descriptionSection, 'descriptionSection')}><div class="wrap about"${styleAttr(c.styles?.description, 'description')}><p>${esc(c.description)}</p></div></section>` : ''}
+${gridHtml}
+<section id="contact"${styleAttr(c.styles?.contactSection, 'contactSection')}><div class="wrap"${styleAttr(c.styles?.contact, 'contact')}><h2>Get in touch</h2>${contact}</div>${afterContact ? `<div class="wrap grid" style="padding-top:16px;padding-bottom:0">${afterContact}</div>` : ''}</section>
 </main>
 <footer><div class="wrap">&copy; ${year} ${esc(c.siteTitle)} &middot; ${esc(domainName)} &middot; Built with Zoiko Domains${reportUrl ? ` &middot; <a href="${reportUrl}" rel="noopener noreferrer">Report this website</a>` : ''}</div></footer>
 </body>

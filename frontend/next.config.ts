@@ -61,6 +61,8 @@ const webmailHeaders = [
 ];
 
 const nextConfig: NextConfig = {
+  // Lets a verification build write elsewhere so it never overwrites a running dev server's .next folder.
+  distDir: process.env.NEXT_DIST_DIR || '.next',
   compress: true,
   poweredByHeader: false,
   images: { unoptimized: true },

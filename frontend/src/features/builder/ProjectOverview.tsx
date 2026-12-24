@@ -137,6 +137,7 @@ function Sidebar({
   builderHref,
   domainHref,
   activeLabel,
+  projectCategory,
   mobileOpen = false,
   onCloseMobile,
 }: {
@@ -147,6 +148,7 @@ function Sidebar({
   onSelect: (domainId: string) => void;
   builderHref: string;
   domainHref: string;
+  projectCategory?: string | null;
   mobileOpen?: boolean;
   onCloseMobile?: () => void;
 }) {
@@ -155,6 +157,27 @@ function Sidebar({
     setNote(text);
     window.setTimeout(() => setNote(''), 2600);
   };
+  const selectedDomain = domains.find((d) => d.domainId === selectedId) ?? null;
+  const projectInboxHref = selectedId ? `/domains/${selectedId}/email` : '/email';
+  const operationsItems: Array<{ label: string; icon: number; href: string; soon?: boolean }> =
+    projectCategory === 'coming_soon'
+      ? [{ label: 'Inbox', icon: 13, href: projectInboxHref }]
+      : projectCategory === 'blog'
+        ? [
+          { label: 'Inbox', icon: 13, href: projectInboxHref },
+          { label: 'Members', icon: 16, href: '/account', soon: true },
+        ]
+        : projectCategory === 'portfolio'
+          ? [
+            { label: 'Inbox', icon: 13, href: projectInboxHref },
+            { label: 'Bookings', icon: 14, href: '/notifications', soon: true },
+          ]
+          : [
+            { label: 'Inbox', icon: 13, href: projectInboxHref },
+            { label: 'Bookings', icon: 14, href: '/notifications', soon: true },
+            { label: 'Store', icon: 15, href: '/billing/orders', soon: true },
+            { label: 'Members', icon: 16, href: '/account', soon: true },
+          ];
   const groups: Array<{ title: string; items: Array<{ label: string; icon: number; href: string; soon?: boolean }> }> = [
     {
       title: 'Workspace',
@@ -177,12 +200,7 @@ function Sidebar({
     },
     {
       title: 'Operations',
-      items: [
-        { label: 'Inbox', icon: 13, href: '/email' },
-        { label: 'Bookings', icon: 14, href: '/notifications', soon: true },
-        { label: 'Store', icon: 15, href: '/billing/orders', soon: true },
-        { label: 'Members', icon: 16, href: '/account', soon: true },
-      ],
+      items: operationsItems,
     },
   ];
 
@@ -241,7 +259,9 @@ function Sidebar({
                 {it.soon ? (
                   <button
                     type="button"
-                    onClick={() => showNote(`${it.label} isn’t available yet.`)}
+                    onClick={() =>
+                      showNote(`${it.label}${selectedDomain ? ` for ${selectedDomain.nameULabel}` : ''} isn’t available yet.`)
+                    }
                     className="relative flex min-h-[36px] w-full items-center gap-3 rounded-[10px] px-3 py-1.5 text-left text-[15.5px] leading-[1.5] hover:bg-[#f1f3ed]"
                     style={{ color: ink }}
                   >
@@ -252,21 +272,20 @@ function Sidebar({
                     </span>
                   </button>
                 ) : (
-                <NavLink
-                  href={it.href}
-                  aria-current={it.label === activeLabel ? 'page' : undefined}
-                  className={`relative flex min-h-[36px] items-center gap-3 rounded-[10px] px-3 py-1.5 text-[15.5px] leading-[1.5] ${
-                    it.label === activeLabel ? 'font-bold' : 'hover:bg-[#f1f3ed]'
-                  }`}
-                  style={{
-                    color: ink,
-                    background: it.label === activeLabel ? '#eaf4b5' : undefined,
-                    boxShadow: it.label === activeLabel ? 'inset 3px 0 0 0 #252820' : undefined,
-                  }}
-                >
-                  <Icon n={it.icon} size={21} />
-                  <span className="whitespace-nowrap">{it.label}</span>
-                </NavLink>
+                  <NavLink
+                    href={it.href}
+                    aria-current={it.label === activeLabel ? 'page' : undefined}
+                    className={`relative flex min-h-[36px] items-center gap-3 rounded-[10px] px-3 py-1.5 text-[15.5px] leading-[1.5] ${it.label === activeLabel ? 'font-bold' : 'hover:bg-[#f1f3ed]'
+                      }`}
+                    style={{
+                      color: ink,
+                      background: it.label === activeLabel ? '#eaf4b5' : undefined,
+                      boxShadow: it.label === activeLabel ? 'inset 3px 0 0 0 #252820' : undefined,
+                    }}
+                  >
+                    <Icon n={it.icon} size={21} />
+                    <span className="whitespace-nowrap">{it.label}</span>
+                  </NavLink>
                 )}
               </li>
             ))}
@@ -291,7 +310,7 @@ function Sidebar({
         </NavLink>
       </div>
       {note && (
-        <div role="status" className="fixed bottom-5 left-5 z-50 rounded-[10px] border bg-white px-4 py-3 text-[14px] font-medium shadow-[0_10px_25px_rgba(0,0,0,0.08)]" style={{ borderColor: line, color: ink }}>
+        <div role="status" className="fixed bottom-16 left-5 z-[60] rounded-[10px] border bg-white px-4 py-3 text-[14px] font-medium shadow-[0_10px_25px_rgba(0,0,0,0.08)]" style={{ borderColor: line, color: ink }}>
           {note}
         </div>
       )}
@@ -654,6 +673,7 @@ export function ProjectOverview() {
             builderHref={builderHref}
             domainHref={domainHref}
             activeLabel="Overview"
+            projectCategory={page?.draft?.category ?? page?.published?.category ?? null}
             mobileOpen={mobileNavOpen}
             onCloseMobile={() => setMobileNavOpen(false)}
           />
@@ -973,13 +993,13 @@ export function BuilderWindowEditor() {
     () =>
       loaded
         ? {
-            user: loaded.user,
-            notifications: [],
-            unreadCount: 0,
-            refreshNotifications: async () => {},
-            refreshUser: async () => {},
-            notify,
-          }
+          user: loaded.user,
+          notifications: [],
+          unreadCount: 0,
+          refreshNotifications: async () => { },
+          refreshUser: async () => { },
+          notify,
+        }
         : null,
     [loaded, notify],
   );
@@ -1025,9 +1045,8 @@ export function BuilderWindowEditor() {
             <div
               key={t.id}
               role={t.type === 'error' ? 'alert' : 'status'}
-              className={`flex items-start gap-3 rounded-[10px] border bg-white px-4 py-3 text-[13.5px] font-medium shadow-[0_10px_25px_rgba(0,0,0,0.08)] ${
-                t.type === 'error' ? 'border-[#fecaca] text-[#991b1b]' : t.type === 'success' ? 'border-[#a7f3d0] text-[#065f46]' : 'border-[#e5e5e5] text-[#171717]'
-              }`}
+              className={`flex items-start gap-3 rounded-[10px] border bg-white px-4 py-3 text-[13.5px] font-medium shadow-[0_10px_25px_rgba(0,0,0,0.08)] ${t.type === 'error' ? 'border-[#fecaca] text-[#991b1b]' : t.type === 'success' ? 'border-[#a7f3d0] text-[#065f46]' : 'border-[#e5e5e5] text-[#171717]'
+                }`}
             >
               <p className="flex-1 leading-[19px]">{t.message}</p>
               <button type="button" aria-label="Dismiss" onClick={() => setToasts((prev) => prev.filter((x) => x.id !== t.id))}>

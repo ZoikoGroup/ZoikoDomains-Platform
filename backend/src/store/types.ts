@@ -270,9 +270,10 @@ export function formatInvoiceNumber(kind: InvoiceKind, year: number, n: number):
 
 export interface NewInvoiceInput {
   tenantId: string;
-  /** Exactly one of orderId / mailChargeId is set. */
+  /** Exactly one of orderId / mailChargeId / zalfieChargeId is set. */
   orderId: string | null;
   mailChargeId?: string | null;
+  zalfieChargeId?: string | null;
   kind: InvoiceKind;
   currency: string;
   subtotalMinor: number;
@@ -900,6 +901,9 @@ export interface Store {
   getInvoice(tenantId: string, orderId: string, kind: InvoiceKind): Promise<InvoiceDto | null>;
   listInvoicesForOrders(orderIds: string[]): Promise<InvoiceDto[]>;
   getMailChargeInvoice(tenantId: string, mailChargeId: string, kind: InvoiceKind): Promise<InvoiceDto | null>;
+  getZalfieChargeInvoice(tenantId: string, zalfieChargeId: string, kind: InvoiceKind): Promise<InvoiceDto | null>;
+  /** Invoice numbers for a set of Zalfie charges, keyed by charge. */
+  listInvoicesForZalfieCharges(zalfieChargeIds: string[]): Promise<Array<InvoiceDto & { zalfieChargeId: string }>>;
   listInvoicesForMailCharges(mailChargeIds: string[]): Promise<InvoiceDto[]>;
   /** Card chosen for automatic renewals (a Stripe PaymentMethod ID), or null. */
   getDefaultPaymentMethod(tenantId: string): Promise<string | null>;

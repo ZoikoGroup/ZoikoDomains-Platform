@@ -99,6 +99,30 @@ const schema = z.object({
   // Estimated price per million tokens, used to count spend against the cap. Set these to your provider's real prices.
   WEBSITE_AI_PRICE_IN_PER_MTOK_USD: z.coerce.number().min(0).max(1000).default(0.15),
   WEBSITE_AI_PRICE_OUT_PER_MTOK_USD: z.coerce.number().min(0).max(1000).default(0.6),
+  // Zalfie charging model. All off by default: the catalog can be read, but nothing is metered or sold.
+  ZALFIE_METERING_ENABLED: z.enum(['true', 'false']).default('false').transform((v) => v === 'true'),
+  ZALFIE_PAID_ENABLED: z.enum(['true', 'false']).default('false').transform((v) => v === 'true'),
+  ZALFIE_PACKS_ENABLED: z.enum(['true', 'false']).default('false').transform((v) => v === 'true'),
+  // Free preview: switch on only after `npm run backfill:zalfie-legacy`. Needs ZALFIE_METERING_ENABLED=true.
+  ZALFIE_TRIALS_ENABLED: z.enum(['true', 'false']).default('false').transform((v) => v === 'true'),
+  ZALFIE_TRIAL_DAYS: z.coerce.number().int().min(1).max(365).default(30),
+  ZALFIE_TRIAL_EDITS: z.coerce.number().int().min(0).max(20).default(2),
+  // Most the AI may cost us for one free preview, failed attempts included.
+  ZALFIE_TRIAL_COST_CAP_USD: z.coerce.number().min(0).max(100).default(0.15),
+  ZALFIE_TRIAL_STARTS_PER_IP_PER_DAY: z.coerce.number().int().min(1).max(1000).default(10),
+  // After a missed renewal the site keeps working this long, then goes offline.
+  ZALFIE_GRACE_DAYS: z.coerce.number().int().min(0).max(60).default(7),
+  // After a plan ends, the customer can still export the site this long. Legal to confirm 90.
+  ZALFIE_EXPORT_DAYS: z.coerce.number().int().min(0).max(730).default(90),
+  // Expired free previews that were never bought lose their saved draft after this many days (0 = keep). Legal to confirm 90.
+  ZALFIE_DRAFT_RETENTION_DAYS: z.coerce.number().int().min(0).max(3650).default(90),
+  ZALFIE_IP_SALT: z.string().min(1).max(100).default('zalfie-trial'),
+  // Release gates open for sale, comma separated (R2 = launch).
+  ZALFIE_OPEN_GATES: z
+    .string()
+    .default('R2')
+    .transform((v) => v.split(',').map((g) => g.trim().toUpperCase()).filter(Boolean))
+    .pipe(z.array(z.enum(['R2', 'R3', 'R4', 'R5']))),
 });
 
 const parsed = schema.safeParse(process.env);
@@ -147,3 +171,8 @@ if (config.REGISTRAR_ADAPTER === 'openprovider' && isLiveOpenproviderUrl(config.
   console.warn('[config] LIVE Openprovider API in use: registrations are real and charged to the reseller wallet.');
 }
 
+
+// Free previews are charged in credits, so credits must be on too.
+if (config.ZALFIE_TRIALS_ENABLED && !config.ZALFIE_METERING_ENABLED) {
+  throw new Error('Refusing to start: ZALFIE_TRIALS_ENABLED=true needs ZALFIE_METERING_ENABLED=true');
+}
