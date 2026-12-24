@@ -20,10 +20,12 @@ import {
   getDomainAuthCode,
   getDefaultNameservers,
   getDomainManagementBundle,
+  getDomainVerificationStatus,
   resendRegistrantVerification,
   restoreManagedDomain,
   updateDomainContacts,
   type DomainManagementBundleDto,
+  type DomainVerificationStatus,
 } from '@/lib/domain-dns-api';
 
 const EMPTY_CONTACT: DomainContactDto = {
@@ -149,8 +151,10 @@ function ToggleSwitch({
 function DomainDetailContent() {
   const params = useParams<{ domainId: string }>();
   const router = useRouter();
-  const { user, refreshNotifications, notify, pendingVerifications, refreshVerifications } = usePortal();
+  const { user, refreshNotifications, notify, refreshVerifications } = usePortal();
   const [resendingVerification, setResendingVerification] = useState(false);
+  const [verifyStatus, setVerifyStatus] = useState<DomainVerificationStatus | null>(null);
+  const [checkingVerification, setCheckingVerification] = useState(false);
   const { ensureStepUp, stepUpModal } = useStepUp(user);
 
   const [bundle, setBundle] = useState<DomainManagementBundleDto | null>(null);
@@ -189,6 +193,44 @@ function DomainDetailContent() {
   useEffect(() => {
     void loadBundle();
   }, [loadBundle]);
+
+  useEffect(() => {
+    let active = true;
+    getDomainVerificationStatus(params.domainId)
+      .then((s) => {
+        if (!active) return;
+        setVerifyStatus(s);
+        // The fresh per-domain read also corrects the shared snapshot, so refresh the global
+        // banner — this clears it promptly once the owner has verified.
+        void refreshVerifications();
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [params.domainId, refreshVerifications]);
+
+  async function handleCheckVerification() {
+    setCheckingVerification(true);
+    try {
+      const s = await getDomainVerificationStatus(params.domainId, true);
+      setVerifyStatus(s);
+      await refreshVerifications();
+      notify({
+        type: s.status === 'VERIFIED' ? 'success' : 'info',
+        message:
+          s.status === 'VERIFIED'
+            ? 'Contact email is verified.'
+            : s.status === 'UNKNOWN'
+              ? 'No contact-email verification is pending for this domain.'
+              : 'Contact email is still not verified.',
+      });
+    } catch (err) {
+      notify({ type: 'error', message: err instanceof Error ? err.message : 'Unable to check status.' });
+    } finally {
+      setCheckingVerification(false);
+    }
+  }
 
   async function runAction(key: string, fn: () => Promise<void>, successMessage: string) {
     setBusy(key);
@@ -243,7 +285,6 @@ function DomainDetailContent() {
     ? Math.max(0, Math.ceil((new Date(domain.expiresAt).getTime() - Date.now()) / (1000 * 60 * 60 * 24)))
     : null;
 
-  const verification = pendingVerifications.find((p) => p.domainId === domain.domainId);
   async function handleResendVerification() {
     setResendingVerification(true);
     try {
@@ -253,6 +294,7 @@ function DomainDetailContent() {
         message: `Verification email sent to ${res.sentTo}. Ask them to click the link inside (check spam).`,
       });
       await refreshVerifications();
+      await getDomainVerificationStatus(domain.domainId, true).then(setVerifyStatus).catch(() => undefined);
     } catch (err) {
       notify({
         type: 'error',
@@ -263,49 +305,78 @@ function DomainDetailContent() {
     }
   }
 
+  const vStatus = verifyStatus?.status;
+  const verified = vStatus === 'VERIFIED';
+  const vBadge =
+    vStatus === 'VERIFIED'
+      ? { label: 'Verified', cls: 'bg-[#dcfce7] text-[#166534]' }
+      : vStatus === 'PENDING'
+        ? { label: 'Pending', cls: 'bg-[#fef3c7] text-[#92400e]' }
+        : vStatus === 'FAILED'
+          ? { label: 'Action needed', cls: 'bg-[#fef2f2] text-[#b91c1c]' }
+          : { label: 'Not pending', cls: 'bg-[#f4f4f5] text-[#525252]' };
+
   return (
     <div className="space-y-5">
-      {verification && (
+      {verifyStatus && verifyStatus.status !== 'NOT_REQUIRED' && (
         <div
-          className={`rounded-[12px] border px-4 py-3.5 ${
-            verification.status === 'FAILED'
+          className={`rounded-[12px] border p-5 ${
+            vStatus === 'FAILED'
               ? 'border-[#f5c2c2] bg-[#fef2f2]'
-              : 'border-[#fcd9a8] bg-[#fff7ed]'
+              : vStatus === 'PENDING'
+                ? 'border-[#fcd9a8] bg-[#fff7ed]'
+                : 'border-[#e5e5e5] bg-white'
           }`}
         >
           <div className="flex flex-wrap items-start justify-between gap-3">
-            <div className="flex items-start gap-2">
-              <AlertTriangle
-                className={`mt-0.5 h-4 w-4 flex-shrink-0 ${
-                  verification.status === 'FAILED' ? 'text-[#b91c1c]' : 'text-[#c2410c]'
-                }`}
-              />
+            <div className="flex items-start gap-2.5">
+              {verified ? (
+                <ShieldCheck className="mt-0.5 h-5 w-5 flex-shrink-0 text-[#4d7c0f]" />
+              ) : (
+                <AlertTriangle
+                  className={`mt-0.5 h-5 w-5 flex-shrink-0 ${vStatus === 'FAILED' ? 'text-[#b91c1c]' : 'text-[#c2410c]'}`}
+                />
+              )}
               <div>
-                <p
-                  className={`text-[13.5px] font-semibold ${
-                    verification.status === 'FAILED' ? 'text-[#b91c1c]' : 'text-[#9a3412]'
-                  }`}
-                >
-                  {verification.status === 'FAILED'
-                    ? 'Contact email not verified — this domain may be suspended'
-                    : 'Verify your contact email to keep this domain active'}
-                </p>
-                <p className="mt-0.5 text-[12.5px] text-[#737373]">
-                  ICANN requires the registrant email to be confirmed
-                  {verification.deadline ? ` by ${new Date(verification.deadline).toDateString()}` : ''}. Click the
-                  link in the verification email (check spam), or resend it below.
+                <div className="flex items-center gap-2">
+                  <h2 className="text-[15.5px] font-semibold text-[#171717]">Contact email verification</h2>
+                  <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11.5px] font-medium ${vBadge.cls}`}>
+                    {vBadge.label}
+                  </span>
+                </div>
+                <p className="mt-1 text-[12.5px] text-[#525252]">
+                  {verified
+                    ? `The registrant email${verifyStatus.email ? ` (${verifyStatus.email})` : ''} is confirmed. No action needed.`
+                    : vStatus === 'UNKNOWN'
+                      ? 'No contact-email verification is currently pending for this domain.'
+                      : `ICANN requires the registrant email${verifyStatus.email ? ` (${verifyStatus.email})` : ''} to be confirmed${
+                          verifyStatus.deadline ? ` by ${new Date(verifyStatus.deadline).toDateString()}` : ''
+                        }. Click the link in the verification email (check spam), or resend it.`}
                 </p>
               </div>
             </div>
-            <Button
-              type="button"
-              variant="secondary"
-              loading={resendingVerification}
-              loadingText="Sending..."
-              onClick={() => void handleResendVerification()}
-            >
-              Resend verification email
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              {!verified && (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  loading={resendingVerification}
+                  loadingText="Sending..."
+                  onClick={() => void handleResendVerification()}
+                >
+                  Resend verification email
+                </Button>
+              )}
+              <Button
+                type="button"
+                variant="secondary"
+                loading={checkingVerification}
+                loadingText="Checking..."
+                onClick={() => void handleCheckVerification()}
+              >
+                Check status
+              </Button>
+            </div>
           </div>
         </div>
       )}

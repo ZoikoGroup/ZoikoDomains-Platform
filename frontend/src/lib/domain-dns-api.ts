@@ -99,6 +99,25 @@ export async function listPendingRegistrantVerifications(): Promise<PendingRegis
   return data.pending ?? [];
 }
 
+export interface DomainVerificationStatus {
+  /** NOT_REQUIRED = the TLD (e.g. a ccTLD like .uk) does not use ICANN gTLD email verification. */
+  status: 'VERIFIED' | 'PENDING' | 'FAILED' | 'UNKNOWN' | 'NOT_REQUIRED';
+  deadline: string | null;
+  email: string | null;
+}
+
+/** Current registrant email-verification status for one domain. Pass refresh to force a fresh registry read. */
+export async function getDomainVerificationStatus(
+  domainId: string,
+  refresh = false,
+): Promise<DomainVerificationStatus> {
+  return dnsFetch<DomainVerificationStatus>(
+    `/domains/${encodeURIComponent(domainId)}/registrant-verification${refresh ? '?refresh=1' : ''}`,
+    {},
+    'Unable to load verification status',
+  );
+}
+
 /** Ask the registry to re-send the registrant email-verification link for a domain. */
 export async function resendRegistrantVerification(domainId: string): Promise<{ sentTo: string }> {
   return dnsFetch<{ ok: true; sentTo: string }>(

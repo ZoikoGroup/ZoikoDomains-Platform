@@ -22,7 +22,7 @@ import type { DomainRecord, Store } from '../store/types.js';
 import type { EmailService } from './email-service.js';
 import { ProblemError } from './errors.js';
 import { dnsRecordProblem } from '../domain/dns-validation.js';
-import { isPrivacyAllowed, privacyUnavailableReason, tldOf } from '../domain/addons.js';
+import { isPrivacyAllowed, privacyUnavailableReason, requiresRegistrantVerification, tldOf } from '../domain/addons.js';
 import { brandedDefaultNameservers, defaultNameservers, isDefaultNameservers, presentNameservers, usesZoikoDns, OPENPROVIDER_NAMESERVERS } from '../domain/nameservers.js';
 import { recordsMissingOn, scanDomainDns, type DnsScanner } from '../domain/dns-scan.js';
 import { verifyRecords, type HostExists, type LiveLookup } from '../domain/dns-verify.js';
@@ -64,6 +64,8 @@ function buildDefaultRecords(domainName: string, forwardingIpv4?: string): Array
 const MANAGEMENT_SYNC_TTL_MS = 60_000;
 /** How long the account-wide registrant-verification snapshot is reused before re-paging the registrar. */
 const VERIFICATION_SNAPSHOT_TTL_MS = 10 * 60_000;
+/** Max domains to check with fresh per-domain reads before falling back to the account snapshot. */
+const PER_DOMAIN_VERIFICATION_LIMIT = 30;
 
 export class DomainDnsService {
   private readonly managementSyncCache = new Map<
@@ -94,12 +96,32 @@ export class DomainDnsService {
   async listPendingVerifications(
     tenantId: string,
   ): Promise<Array<{ domainId: string; domainName: string; status: 'PENDING' | 'FAILED'; deadline: string | null }>> {
+    // Only gTLDs the tenant owns can need verification; ccTLDs (.uk etc.) are exempt.
+    const domains = (await this.store.listDomains(tenantId)).filter(
+      (d) => d.lifecycleState === 'ACTIVE' && requiresRegistrantVerification(d.nameALabel),
+    );
+    if (domains.length === 0) return [];
+    const out: Array<{ domainId: string; domainName: string; status: 'PENDING' | 'FAILED'; deadline: string | null }> = [];
+
+    // For a typical (small) portfolio, read each domain's status directly — always fresh, so the
+    // banner clears the moment the owner verifies. Fall back to the cached account snapshot for
+    // large portfolios to avoid a burst of per-domain calls on every page load.
+    if (this.registrar.getRegistrantVerification && domains.length <= PER_DOMAIN_VERIFICATION_LIMIT) {
+      const results = await Promise.all(
+        domains.map(async (d) => {
+          const v = await this.registrar.getRegistrantVerification!(d.nameALabel).catch(() => null);
+          if (this.verificationSnapshot && v) this.verificationSnapshot.byName.set(d.nameALabel.toLowerCase(), v);
+          return v && v.status !== 'VERIFIED'
+            ? { domainId: d.domainId, domainName: d.nameULabel, status: v.status, deadline: v.deadline }
+            : null;
+        }),
+      );
+      return results.filter((r): r is NonNullable<typeof r> => r !== null);
+    }
+
     const byName = await this.getVerificationSnapshot();
     if (byName.size === 0) return [];
-    const domains = await this.store.listDomains(tenantId);
-    const out: Array<{ domainId: string; domainName: string; status: 'PENDING' | 'FAILED'; deadline: string | null }> = [];
     for (const d of domains) {
-      if (d.lifecycleState !== 'ACTIVE') continue;
       const v = byName.get(d.nameALabel.toLowerCase());
       if (v && v.status !== 'VERIFIED') {
         out.push({ domainId: d.domainId, domainName: d.nameULabel, status: v.status, deadline: v.deadline });
@@ -108,10 +130,47 @@ export class DomainDnsService {
     return out;
   }
 
+  /** Current registrant email-verification state for one of the tenant's domains. */
+  async getDomainVerification(
+    tenantId: string,
+    domainId: string,
+    forceFresh = false,
+  ): Promise<{
+    status: 'VERIFIED' | 'PENDING' | 'FAILED' | 'UNKNOWN' | 'NOT_REQUIRED';
+    deadline: string | null;
+    email: string | null;
+  }> {
+    const domain = await this.store.getDomain(tenantId, domainId);
+    if (!domain) throw new Error('DOMAIN_NOT_FOUND');
+    const email = domain.contacts?.registrant?.email ?? null;
+    // ccTLDs (.uk etc.) do not use ICANN gTLD email verification.
+    if (!requiresRegistrantVerification(domain.nameALabel)) return { status: 'NOT_REQUIRED', deadline: null, email };
+    const key = domain.nameALabel.toLowerCase();
+
+    // Prefer a cheap single-domain read (always fresh) so the status reflects a just-completed
+    // verification immediately, rather than waiting for the 10-min account snapshot to expire.
+    if (this.registrar.getRegistrantVerification) {
+      const v = await this.registrar.getRegistrantVerification(domain.nameALabel).catch(() => null);
+      if (v) {
+        // Keep the shared snapshot consistent so the global "pending" banner clears too.
+        if (this.verificationSnapshot) this.verificationSnapshot.byName.set(key, v);
+        return { status: v.status, deadline: v.deadline, email };
+      }
+    }
+
+    if (!this.registrar.listRegistrantVerifications) return { status: 'UNKNOWN', deadline: null, email };
+    const byName = await this.getVerificationSnapshot(forceFresh);
+    const v = byName.get(key);
+    if (!v) return { status: 'UNKNOWN', deadline: null, email };
+    return { status: v.status, deadline: v.deadline, email };
+  }
+
   /** Re-send the registry verification email for one of the tenant's domains. Throttled by the caller. */
   async resendRegistrantVerification(tenantId: string, domainId: string): Promise<{ sentTo: string; domainName: string }> {
     const domain = await this.store.getDomain(tenantId, domainId);
     if (!domain) throw new Error('DOMAIN_NOT_FOUND');
+    // Never send a verification email for a domain that does not require it (ccTLDs like .uk).
+    if (!requiresRegistrantVerification(domain.nameALabel)) throw new Error('VERIFICATION_NOT_REQUIRED');
     if (!this.registrar.restartRegistrantVerification) throw new Error('RESEND_UNSUPPORTED');
     const res = await this.registrar.restartRegistrantVerification(domain.nameALabel);
     this.verificationSnapshot = undefined; // force a fresh read next time

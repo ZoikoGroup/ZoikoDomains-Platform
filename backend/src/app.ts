@@ -2259,6 +2259,25 @@ export function buildApp(
     return { pending };
   });
 
+  /** Current registrant email-verification status for one domain (?refresh=1 forces a fresh registry read). */
+  app.get<{ Params: { id: string }; Querystring: { refresh?: string } }>(
+    '/v1/domains/:id/registrant-verification',
+    async (req) => {
+      const user = await requireSession(req);
+      if (!domainDnsService) throw new ProblemError(503, 'DNS_UNAVAILABLE', 'DNS management not configured');
+      const domainId = uuidParamSchema.parse(req.params.id);
+      const forceFresh = req.query.refresh === '1' || req.query.refresh === 'true';
+      try {
+        return await domainDnsService.getDomainVerification(user.tenantId, domainId, forceFresh);
+      } catch (err) {
+        if (err instanceof Error && err.message === 'DOMAIN_NOT_FOUND') {
+          throw new ProblemError(404, 'DOMAIN_NOT_FOUND', 'Domain not found');
+        }
+        throw err;
+      }
+    },
+  );
+
   /** Customer-triggered: ask the registry to re-send the registrant email-verification link for a domain. */
   app.post<{ Params: { id: string } }>('/v1/domains/:id/resend-registrant-verification', async (req) => {
     const user = await requireSession(req);
@@ -2278,6 +2297,13 @@ export function buildApp(
     } catch (err) {
       const message = err instanceof Error ? err.message : '';
       if (message === 'DOMAIN_NOT_FOUND') throw new ProblemError(404, 'DOMAIN_NOT_FOUND', 'Domain not found');
+      if (message === 'VERIFICATION_NOT_REQUIRED') {
+        throw new ProblemError(
+          400,
+          'VERIFICATION_NOT_REQUIRED',
+          'This domain does not require contact-email verification.',
+        );
+      }
       if (message === 'RESEND_UNSUPPORTED') {
         throw new ProblemError(503, 'RESEND_UNSUPPORTED', 'Resending verification is not available for this registrar.');
       }

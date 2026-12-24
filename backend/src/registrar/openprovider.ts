@@ -337,18 +337,22 @@ export class OpenproviderAdapter implements RegistrarAdapter {
       }>('GET', `/domains?limit=${limit}&offset=${offset}&with_verification_email=true`);
       const batch = data.results ?? [];
       for (const d of batch) {
-        const name = extractDomainName(d);
-        if (!name) continue;
-        const raw = (d.verification_email_status ?? '').toLowerCase();
-        const status: RegistrantVerification['status'] =
-          raw === 'verified' || raw === '' ? 'VERIFIED' : raw === 'failed' ? 'FAILED' : 'PENDING';
-        const exp = d.verification_email_exp_date;
-        const deadline = exp && !exp.startsWith('0000') ? new Date(exp.replace(' ', 'T') + 'Z').toISOString() : null;
-        out.push({ domainName: name, status, deadline });
+        const v = normalizeVerification(d);
+        if (v) out.push(v);
       }
       if (batch.length < limit || (typeof data.total === 'number' && offset + limit >= data.total)) break;
     }
     return out;
+  }
+
+  /** Fresh registrant-verification state for ONE domain (cheap single call, no account-wide paging). */
+  async getRegistrantVerification(domainName: string): Promise<RegistrantVerification | null> {
+    const clean = domainName.trim().toLowerCase().replace(/\.$/, '');
+    const data = await this.call<{
+      results?: Array<OpDomain & { verification_email_status?: string; verification_email_exp_date?: string }>;
+    }>('GET', `/domains?full_name=${encodeURIComponent(clean)}&with_verification_email=true&limit=1`);
+    const match = (data.results ?? []).find((d) => extractDomainName(d) === clean) ?? data.results?.[0];
+    return match ? normalizeVerification(match) : null;
   }
 
   /**
@@ -966,6 +970,20 @@ function extractDomainName(d?: OpDomain): string {
   const name = d?.domain?.name ?? d?.name;
   const extension = d?.domain?.extension ?? d?.extension;
   return name && extension ? `${name}.${extension}`.toLowerCase() : '';
+}
+
+/** Normalize one Openprovider domain record's email-verification fields into a RegistrantVerification. */
+function normalizeVerification(
+  d: OpDomain & { verification_email_status?: string; verification_email_exp_date?: string },
+): RegistrantVerification | null {
+  const name = extractDomainName(d);
+  if (!name) return null;
+  const raw = (d.verification_email_status ?? '').toLowerCase();
+  const status: RegistrantVerification['status'] =
+    raw === 'verified' || raw === '' ? 'VERIFIED' : raw === 'failed' ? 'FAILED' : 'PENDING';
+  const exp = d.verification_email_exp_date;
+  const deadline = exp && !exp.startsWith('0000') ? new Date(exp.replace(' ', 'T') + 'Z').toISOString() : null;
+  return { domainName: name, status, deadline };
 }
 
 function normalizeOpDate(raw?: string): string | undefined {

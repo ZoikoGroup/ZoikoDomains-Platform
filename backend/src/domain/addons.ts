@@ -38,6 +38,17 @@ export function tldOf(domainName: string): string {
   return domainName.toLowerCase().replace(/\.$/, '').split('.').slice(1).join('.');
 }
 
+/**
+ * ICANN registrant email verification (and Openprovider's gTLD verify/restart endpoints) applies to
+ * gTLDs only. ccTLDs (a 2-letter top-level label, e.g. .uk in zoikodomains.co.uk) are exempt and must
+ * never be flagged as "needs verification" or sent a verification email.
+ */
+export function requiresRegistrantVerification(domainName: string): boolean {
+  const labels = domainName.toLowerCase().replace(/\.$/, '').split('.').filter(Boolean);
+  const topLabel = labels[labels.length - 1] ?? '';
+  return topLabel.length !== 2;
+}
+
 export function privacyUnavailableReason(tld: string): string {
   return `WHOIS privacy is not available for .${tld} domains. The registry for this domain type does not allow it.`;
 }

@@ -130,6 +130,12 @@ export class FakeRegistrarAdapter implements RegistrarAdapter {
     return [...this.unverified].map(([domainName, v]) => ({ domainName, ...v }));
   }
 
+  async getRegistrantVerification(domainName: string): Promise<RegistrantVerification | null> {
+    const key = domainName.trim().toLowerCase().replace(/\.$/, '');
+    const v = this.unverified.get(key);
+    return v ? { domainName: key, ...v } : { domainName: key, status: 'VERIFIED', deadline: null };
+  }
+
   async restartRegistrantVerification(domainName: string): Promise<{ sentTo: string }> {
     return { sentTo: `owner@${domainName}` };
   }
