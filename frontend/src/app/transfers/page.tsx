@@ -38,6 +38,10 @@ import {
 } from '@/lib/domain-api';
 import { getDomainAuthCode } from '@/lib/domain-dns-api';
 import { transferRuleFor } from '@zoiko/shared';
+import { useStepUp } from '@/features/auth/useStepUp';
+
+/** Domain transfers require a FRESH step-up (max 5 minutes old), matching the backend. */
+const TRANSFER_STEPUP_MAX_AGE_SEC = 5 * 60;
 
 type TransferTab = 'inbound' | 'outbound' | 'push' | 'status';
 
@@ -51,7 +55,8 @@ function TransfersContent() {
   const searchParams = useSearchParams();
   const activeTab = parseTransferTab(searchParams.get('tab'));
 
-  const { notify } = usePortal();
+  const { notify, user } = usePortal();
+  const { ensureStepUp, stepUpModal } = useStepUp(user);
   const [domains, setDomains] = useState<ManagedDomainDto[]>([]);
   const [operations, setOperations] = useState<OperationDto[]>([]);
   const [loading, setLoading] = useState(true);
@@ -177,7 +182,16 @@ function TransfersContent() {
     }
   }
 
-  async function handleFetchAuthCode(domain: ManagedDomainDto) {
+  function handleFetchAuthCode(domain: ManagedDomainDto) {
+    // Revealing the EPP auth code lets a domain be transferred away, so verify identity first.
+    ensureStepUp(
+      'revealing the transfer auth code',
+      () => void fetchAuthCode(domain),
+      { maxAgeSec: TRANSFER_STEPUP_MAX_AGE_SEC },
+    );
+  }
+
+  async function fetchAuthCode(domain: ManagedDomainDto) {
     setAuthCodeBusyId(domain.domainId);
     try {
       const code = await getDomainAuthCode(domain.domainId);
@@ -193,6 +207,49 @@ function TransfersContent() {
       });
     } finally {
       setAuthCodeBusyId(null);
+    }
+  }
+
+  function handleRequestInternalTransfer() {
+    if (!pushDomainId) {
+      setPushError('Please select a domain to transfer.');
+      return;
+    }
+    if (!pushTarget.trim()) {
+      setPushError('Enter a recipient Customer ID or email.');
+      return;
+    }
+    if (!pushAcceptedTerms) {
+      setPushError('Please accept the Internal Transfer terms and conditions.');
+      return;
+    }
+    setPushError(null);
+    setPushSuccess(null);
+    // Internal transfers move ownership away, so verify identity (fresh step-up) first.
+    ensureStepUp('transferring this domain to another account', () => void submitInternalTransfer(), {
+      maxAgeSec: TRANSFER_STEPUP_MAX_AGE_SEC,
+    });
+  }
+
+  async function submitInternalTransfer() {
+    setPushing(true);
+    try {
+      const res = await requestInternalTransfer(pushDomainId, {
+        targetIdentifier: pushTarget.trim(),
+        updateRegistrantDetails: pushUpdateContacts,
+        acceptedTerms: true,
+      });
+      setPushSuccess(
+        `Internal transfer request sent to ${res.recipientEmail} (${res.recipientCustomerId}). Waiting for recipient acceptance.`,
+      );
+      setPushDomainId('');
+      setPushTarget('');
+      setPushAcceptedTerms(false);
+      void listInternalTransfers().then(setInternalTransfers).catch(() => undefined);
+    } catch (err) {
+      setPushError(err instanceof Error ? err.message : 'Unable to send internal transfer request.');
+    } finally {
+      setPushing(false);
     }
   }
 
@@ -575,41 +632,7 @@ function TransfersContent() {
                 type="button"
                 loading={pushing}
                 loadingText="Sending request..."
-                onClick={async () => {
-                  if (!pushDomainId) {
-                    setPushError('Please select a domain to transfer.');
-                    return;
-                  }
-                  if (!pushTarget.trim()) {
-                    setPushError('Enter a recipient Customer ID or email.');
-                    return;
-                  }
-                  if (!pushAcceptedTerms) {
-                    setPushError('Please accept the Internal Transfer terms and conditions.');
-                    return;
-                  }
-                  setPushError(null);
-                  setPushSuccess(null);
-                  setPushing(true);
-                  try {
-                    const res = await requestInternalTransfer(pushDomainId, {
-                      targetIdentifier: pushTarget.trim(),
-                      updateRegistrantDetails: pushUpdateContacts,
-                      acceptedTerms: true,
-                    });
-                    setPushSuccess(
-                      `Internal transfer request sent to ${res.recipientEmail} (${res.recipientCustomerId}). Waiting for recipient acceptance.`,
-                    );
-                    setPushDomainId('');
-                    setPushTarget('');
-                    setPushAcceptedTerms(false);
-                    void listInternalTransfers().then(setInternalTransfers).catch(() => undefined);
-                  } catch (err) {
-                    setPushError(err instanceof Error ? err.message : 'Unable to send internal transfer request.');
-                  } finally {
-                    setPushing(false);
-                  }
-                }}
+                onClick={() => handleRequestInternalTransfer()}
               >
                 Request Internal Transfer
               </Button>
@@ -812,6 +835,8 @@ function TransfersContent() {
           </section>
         </div>
       )}
+
+      {stepUpModal}
     </div>
   );
 }

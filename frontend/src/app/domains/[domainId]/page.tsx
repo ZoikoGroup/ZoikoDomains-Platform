@@ -11,6 +11,7 @@ import { Loader } from '@/components/ui/Loader';
 import { Input } from '@/components/ui/Input';
 import { DomainShell } from '@/features/domain/DomainShell';
 import { PortalShell, usePortal } from '@/features/portal/PortalShell';
+import { useStepUp } from '@/features/auth/useStepUp';
 import { DomainEmailCard } from '@/features/email/DomainEmailCard';
 import { MoveDnsToZoikoModal } from '@/features/dns/MoveDnsToZoiko';
 import { createQuote, pushDomainToCustomer, updateDomainSettings } from '@/lib/domain-api';
@@ -148,6 +149,7 @@ function DomainDetailContent() {
   const params = useParams<{ domainId: string }>();
   const router = useRouter();
   const { user, refreshNotifications, notify } = usePortal();
+  const { ensureStepUp, stepUpModal } = useStepUp(user);
 
   const [bundle, setBundle] = useState<DomainManagementBundleDto | null>(null);
   const [loading, setLoading] = useState(true);
@@ -604,12 +606,17 @@ function DomainDetailContent() {
                     loading={busy === 'auth-code'}
                     loadingText="Getting code"
                     onClick={() =>
-                      void runAction(
-                        'auth-code',
-                        async () => {
-                          setAuthCode(await getDomainAuthCode(domain.domainId));
-                        },
-                        'Authorization code retrieved.',
+                      ensureStepUp(
+                        'revealing the transfer auth code',
+                        () =>
+                          void runAction(
+                            'auth-code',
+                            async () => {
+                              setAuthCode(await getDomainAuthCode(domain.domainId));
+                            },
+                            'Authorization code retrieved.',
+                          ),
+                        { maxAgeSec: 5 * 60 },
                       )
                     }
                   >
@@ -622,6 +629,7 @@ function DomainDetailContent() {
         </div>
       </div>
 
+      {stepUpModal}
     </div>
   );
 }
