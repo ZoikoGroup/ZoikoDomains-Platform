@@ -349,10 +349,32 @@ export class OpenproviderAdapter implements RegistrarAdapter {
   async getRegistrantVerification(domainName: string): Promise<RegistrantVerification | null> {
     const clean = domainName.trim().toLowerCase().replace(/\.$/, '');
     const data = await this.call<{
-      results?: Array<OpDomain & { verification_email_status?: string; verification_email_exp_date?: string }>;
+      results?: Array<
+        OpDomain & {
+          verification_email_status?: string;
+          verification_email_exp_date?: string;
+          owner_handle?: string;
+        }
+      >;
     }>('GET', `/domains?full_name=${encodeURIComponent(clean)}&with_verification_email=true&limit=1`);
     const match = (data.results ?? []).find((d) => extractDomainName(d) === clean) ?? data.results?.[0];
-    return match ? normalizeVerification(match) : null;
+    if (!match) return null;
+    const v = normalizeVerification(match);
+    if (!v || v.status === 'VERIFIED' || !match.owner_handle) return v;
+    // The domain-level flag can lag behind the owner contact's own email verification (the one the
+    // customer actually confirms via the link). Cross-check the customer record and upgrade to
+    // VERIFIED if that says the email is confirmed — never downgrade.
+    try {
+      const cust = await this.call<{ email_verification_status?: string }>(
+        'GET',
+        `/customers/${encodeURIComponent(match.owner_handle)}`,
+      );
+      const cs = (cust.email_verification_status ?? '').toLowerCase();
+      if (cs === 'act' || cs === 'active' || cs === 'verified') return { ...v, status: 'VERIFIED' };
+    } catch {
+      // Best-effort cross-check; keep the domain-level status on failure.
+    }
+    return v;
   }
 
   /**
