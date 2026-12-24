@@ -141,6 +141,46 @@ export class DomainService {
    * Step 1 of Internal Transfer: owner initiates a transfer request to another Zoiko customer.
    * Requires accepting terms ("once transferred and accepted, it cannot be cancelled").
    */
+  /**
+   * Pre-flight guards shared by request and accept (#7): the domain must be ACTIVE, not on hold,
+   * not mid-operation, and — when the registrant will change — not already under an ICANN 60-day lock.
+   */
+  private async assertInternalTransferEligible(domain: DomainRecord, willChangeRegistrant: boolean): Promise<void> {
+    if (domain.lifecycleState !== 'ACTIVE') {
+      throw new ProblemError(
+        409,
+        'DOMAIN_NOT_ELIGIBLE_FOR_TRANSFER',
+        `Only ACTIVE domains can be transferred internally (current state: ${domain.lifecycleState}).`,
+      );
+    }
+    if (domain.holdType) {
+      throw new ProblemError(
+        409,
+        'DOMAIN_ON_HOLD',
+        `${domain.nameULabel} is on hold (${domain.holdType.replace('_', ' ')}) and cannot be transferred. Contact support.`,
+      );
+    }
+    const openOp = await this.store.findOpenOperationByName(domain.nameALabel);
+    if (openOp) {
+      throw new ProblemError(
+        409,
+        'DOMAIN_OPERATION_IN_PROGRESS',
+        `Another operation for ${domain.nameULabel} is still in progress. Wait for it to finish, then try again.`,
+      );
+    }
+    if (
+      willChangeRegistrant &&
+      domain.transferLockUntil &&
+      new Date(domain.transferLockUntil).getTime() > Date.now()
+    ) {
+      throw new ProblemError(
+        409,
+        'ICANN_60_DAY_TRANSFER_LOCK',
+        `${domain.nameULabel} is under the ICANN 60-day lock until ${new Date(domain.transferLockUntil).toDateString()}, so the registrant cannot be changed yet. You can still transfer it without updating registrant details.`,
+      );
+    }
+  }
+
   async requestInternalTransfer(
     actorUserId: string,
     fromTenantId: string,
@@ -158,13 +198,7 @@ export class DomainService {
     if (!domain) {
       throw new ProblemError(404, 'DOMAIN_NOT_FOUND', 'Domain not found');
     }
-    if (domain.lifecycleState !== 'ACTIVE') {
-      throw new ProblemError(
-        409,
-        'DOMAIN_NOT_ELIGIBLE_FOR_TRANSFER',
-        `Only ACTIVE domains can be transferred internally (current state: ${domain.lifecycleState}).`,
-      );
-    }
+    await this.assertInternalTransferEligible(domain, input.updateRegistrantDetails !== false);
 
     const rawTarget = input.targetIdentifier.trim();
     if (!rawTarget) {
@@ -207,6 +241,33 @@ export class DomainService {
     return reqRecord;
   }
 
+  /**
+   * Verify an internal-transfer recipient by Customer ID before the sender commits.
+   * Returns a lightly-masked name (first name + last initial) so the sender can confirm
+   * they picked the right account, without exposing a full customer directory to enumeration.
+   * Requires an exact 8-digit Customer ID match — no partial/fuzzy lookups.
+   */
+  async lookupInternalTransferRecipient(
+    fromTenantId: string,
+    customerId: string,
+  ): Promise<{ customerId: string; maskedName: string }> {
+    const id = customerId.trim().toUpperCase();
+    if (!/^[0-9]{6,9}$/.test(id)) {
+      throw new ProblemError(400, 'INVALID_CUSTOMER_ID', 'Enter a valid Customer ID (digits only).');
+    }
+    const recipient = await this.store.findUserByCustomerId(id);
+    if (!recipient) {
+      throw new ProblemError(404, 'RECIPIENT_NOT_FOUND', 'No Zoiko Domains account found for that Customer ID.');
+    }
+    if (recipient.tenantId === fromTenantId) {
+      throw new ProblemError(409, 'CANNOT_TRANSFER_TO_SELF', 'That Customer ID is your own account.');
+    }
+    return {
+      customerId: recipient.customerId ?? id,
+      maskedName: maskRecipientName(recipient),
+    };
+  }
+
   async listInternalTransfers(tenantId: string) {
     return this.store.listInternalTransfers(tenantId);
   }
@@ -229,36 +290,69 @@ export class DomainService {
     }
 
     const domain = await this.store.getDomain(reqRecord.fromTenantId, reqRecord.domainId);
-    if (!domain || domain.lifecycleState !== 'ACTIVE') {
+    if (!domain) {
       throw new ProblemError(409, 'DOMAIN_NOT_ELIGIBLE', 'Domain is no longer active or owned by the sender.');
     }
+    // Re-run the same pre-flight guards at accept time — state can change between request and accept (#7).
+    await this.assertInternalTransferEligible(domain, reqRecord.updateRegistrantDetails);
 
-    const recipient = await this.store.findUserByEmail(reqRecord.recipientEmail);
+    // The recipient is the authenticated acceptor — resolve by their user id, not the stored email
+    // (which can be stale), so we never reassign a domain to a mismatched/deleted account (#3).
+    const recipient = await this.store.findUserById(actorUserId);
+    if (!recipient || recipient.tenantId !== recipientTenantId) {
+      throw new ProblemError(403, 'FORBIDDEN', 'Only the recipient can accept this internal transfer.');
+    }
     let transferLockUntil = domain.transferLockUntil ?? null;
 
-    if (reqRecord.updateRegistrantDetails && recipient) {
+    if (reqRecord.updateRegistrantDetails) {
+      // Never publish placeholder WHOIS to ICANN — require a complete recipient profile first (#2).
+      const missing = profileGaps(recipient);
+      if (missing.length > 0) {
+        throw new ProblemError(
+          422,
+          'RECIPIENT_PROFILE_INCOMPLETE',
+          `Complete your profile before accepting this transfer (missing: ${missing.join(', ')}).`,
+        );
+      }
       const sixtyDaysMs = 60 * 24 * 60 * 60 * 1000;
       transferLockUntil = new Date(Date.now() + sixtyDaysMs).toISOString();
 
       if (this.registrar.updateDomainContacts) {
         const contact = {
-          firstName: recipient.firstName?.trim() || recipient.displayName.split(' ')[0] || 'Account',
-          lastName: recipient.lastName?.trim() || recipient.displayName.split(' ').slice(1).join(' ') || 'Owner',
-          email: recipient.email,
-          phone: recipient.phone ?? '+1.0000000000',
-          organization: '',
-          addressLine1: recipient.addressLine1 ?? 'On file',
-          city: recipient.city ?? 'New York',
-          stateRegion: recipient.stateRegion ?? 'NY',
-          postalCode: recipient.postalCode ?? '10001',
-          country: recipient.country ?? 'US',
+          firstName: recipient.firstName!.trim(),
+          lastName: recipient.lastName!.trim(),
+          email: recipient.email.trim(),
+          phone: recipient.phone!.trim(),
+          organization: recipient.accountType === 'business' ? (recipient.companyName?.trim() ?? '') : '',
+          addressLine1: recipient.addressLine1!.trim(),
+          city: recipient.city!.trim(),
+          stateRegion: recipient.stateRegion?.trim() ?? '',
+          postalCode: recipient.postalCode!.trim(),
+          country: recipient.country!.trim(),
         };
-        await this.registrar.updateDomainContacts(domain.nameALabel, {
-          registrant: contact,
-          admin: contact,
-          tech: contact,
-          billing: contact,
-        });
+        // A registrar lock blocks the owner change at some registries — unlock first, then restore (#6).
+        const mustUnlock = domain.registrarLock && Boolean(this.registrar.updateDomainUpstream);
+        if (mustUnlock) {
+          await this.registrar.updateDomainUpstream!(domain.nameALabel, { locked: false });
+        }
+        let newHandle: string | undefined;
+        try {
+          newHandle = await this.registrar.updateDomainContacts(domain.nameALabel, {
+            registrant: contact,
+            admin: contact,
+            tech: contact,
+            billing: contact,
+          });
+        } finally {
+          // Always re-apply the lock the domain had, even if the owner change failed.
+          if (mustUnlock) {
+            await this.registrar.updateDomainUpstream!(domain.nameALabel, { locked: true }).catch(() => undefined);
+          }
+        }
+        // Persist the recipient's new Openprovider handle so both dashboards stay reconciled (#4).
+        if (newHandle && newHandle !== recipient.registrarContactHandle) {
+          await this.store.updateUser(recipient.userId, { registrarContactHandle: newHandle }).catch(() => undefined);
+        }
       }
     }
 
@@ -287,6 +381,18 @@ export class DomainService {
       })
       .catch(() => undefined);
 
+    // Tell the sender their transfer was accepted (#8) — they no longer own the domain.
+    await this.store
+      .createNotification({
+        tenantId: reqRecord.fromTenantId,
+        category: 'registration',
+        title: `${domain.nameULabel} was transferred`,
+        detail: `${reqRecord.recipientCustomerId} accepted your internal transfer of ${domain.nameULabel}. It has left your account.`,
+        targetRoute: '/transfers?tab=status',
+        actionRequired: false,
+      })
+      .catch(() => undefined);
+
     return { transfer: resolved, domain: updated };
   }
 
@@ -301,7 +407,19 @@ export class DomainService {
     if (reqRecord.status !== 'PENDING') {
       throw new ProblemError(409, 'ALREADY_RESOLVED', `This transfer request is already ${reqRecord.status}.`);
     }
-    return this.store.resolveInternalTransfer(transferId, 'DECLINED');
+    const resolved = await this.store.resolveInternalTransfer(transferId, 'DECLINED');
+    // Tell the sender their transfer was declined (#8).
+    await this.store
+      .createNotification({
+        tenantId: reqRecord.fromTenantId,
+        category: 'registration',
+        title: `Internal transfer of ${reqRecord.domainName} was declined`,
+        detail: `${reqRecord.recipientCustomerId} declined your internal transfer of ${reqRecord.domainName}. It remains in your account.`,
+        targetRoute: '/transfers?tab=status',
+        actionRequired: false,
+      })
+      .catch(() => undefined);
+    return resolved;
   }
 
   /**
@@ -2703,4 +2821,20 @@ export function profileGaps(user: {
   if (!user.postalCode?.trim()) gaps.push('postal code');
   if (!user.country?.trim()) gaps.push('country');
   return gaps;
+}
+
+/**
+ * Mask a recipient's name for internal-transfer verification: full first name + last initial
+ * (e.g. "John D."). Enough for the sender to confirm the right account without exposing full PII.
+ */
+function maskRecipientName(user: {
+  firstName?: string | null;
+  lastName?: string | null;
+  displayName?: string | null;
+}): string {
+  const first = (user.firstName?.trim() || user.displayName?.trim()?.split(/\s+/)[0] || '').trim();
+  const lastSource = (user.lastName?.trim() || user.displayName?.trim()?.split(/\s+/).slice(1).join(' ') || '').trim();
+  const lastInitial = lastSource ? `${lastSource.charAt(0).toUpperCase()}.` : '';
+  const name = [first, lastInitial].filter(Boolean).join(' ').trim();
+  return name || 'Zoiko customer';
 }

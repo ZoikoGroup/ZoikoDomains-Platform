@@ -966,16 +966,50 @@ export class PostgresStore implements Store {
     newTenantId: string,
     transferLockUntil?: string | null,
   ): Promise<DomainRecord | null> {
-    const res = await this.pool.query(
-      `UPDATE domains
-       SET tenant_id = $2,
-           transfer_lock_until = COALESCE($3::timestamptz, transfer_lock_until),
-           updated_at = NOW()
-       WHERE id = $1
-       RETURNING id`,
-      [domainId, newTenantId, transferLockUntil ?? null],
-    );
-    if (!res.rows[0]) return null;
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const res = await client.query(
+        `UPDATE domains
+         SET tenant_id = $2,
+             transfer_lock_until = COALESCE($3::timestamptz, transfer_lock_until),
+             updated_at = NOW()
+         WHERE domain_id = $1
+         RETURNING domain_id`,
+        [domainId, newTenantId, transferLockUntil ?? null],
+      );
+      if (!res.rows[0]) {
+        await client.query('ROLLBACK');
+        return null;
+      }
+      // Move every domain-attached resource keyed by (tenant_id, domain_id) so the new owner
+      // actually sees their DNS, website and history. Billing history (order_addons) and mailboxes
+      // are intentionally NOT moved: those belong to the paying/previous account.
+      const RESOURCE_TABLES = [
+        'dns_records',
+        'dns_history',
+        'child_nameservers',
+        'domain_redirects',
+        'domain_ssl_certs',
+        'domain_activity_logs',
+        'auto_renew_attempts',
+        'domain_starter_pages',
+        'zalfie_entitlements',
+        'zalfie_trials',
+      ];
+      for (const table of RESOURCE_TABLES) {
+        await client.query(
+          `UPDATE ${table} SET tenant_id = $2 WHERE domain_id = $1`,
+          [domainId, newTenantId],
+        );
+      }
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      throw err;
+    } finally {
+      client.release();
+    }
     return this.getDomain(newTenantId, domainId);
   }
 

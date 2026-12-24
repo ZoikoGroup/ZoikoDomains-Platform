@@ -726,6 +726,20 @@ export class MemoryStore implements Store {
       ...(transferLockUntil !== undefined ? { transferLockUntil } : {}),
     };
     this.domains.set(domainId, updated);
+    // Move domain-attached resources keyed by tenant so the new owner sees them (parity with SQL store).
+    for (const r of this.dnsRecords.values()) {
+      if (r.domainId === domainId) r.tenantId = newTenantId;
+    }
+    for (const r of this.childNameservers.values()) {
+      if (r.domainId === domainId) r.tenantId = newTenantId;
+    }
+    for (const r of this.redirects.values()) {
+      if (r.domainId === domainId) r.tenantId = newTenantId;
+    }
+    const page = this.starterPages.get(domainId);
+    if (page && 'tenantId' in page) {
+      (page as { tenantId: string }).tenantId = newTenantId;
+    }
     return { ...updated };
   }
 

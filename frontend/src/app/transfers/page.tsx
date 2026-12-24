@@ -33,6 +33,7 @@ import {
   createQuote,
   declineInternalTransfer,
   listInternalTransfers,
+  lookupInternalTransferRecipient,
   requestInternalTransfer,
   type InternalTransferDto,
 } from '@/lib/domain-api';
@@ -120,7 +121,13 @@ function TransfersContent() {
   }, []);
 
   const [pushDomainId, setPushDomainId] = useState('');
-  const [pushTarget, setPushTarget] = useState('');
+  const [pushCustomerId, setPushCustomerId] = useState('');
+  const [recipientLookup, setRecipientLookup] = useState<{
+    status: 'idle' | 'checking' | 'found' | 'error';
+    name?: string;
+    customerId?: string;
+    message?: string;
+  }>({ status: 'idle' });
   const [pushUpdateContacts, setPushUpdateContacts] = useState(true);
   const [pushAcceptedTerms, setPushAcceptedTerms] = useState(false);
   const [internalTransfers, setInternalTransfers] = useState<InternalTransferDto[]>([]);
@@ -131,6 +138,33 @@ function TransfersContent() {
   function selectTab(tab: TransferTab) {
     router.push(tab === 'inbound' ? '/transfers' : `/transfers?tab=${tab}`, { scroll: false });
   }
+
+  // Verify the recipient Customer ID as the sender types (debounced), so they see the receiver's
+  // name before committing an irreversible transfer. Requires a full 6–9 digit Customer ID.
+  useEffect(() => {
+    const id = pushCustomerId.trim();
+    if (!/^[0-9]{6,9}$/.test(id)) {
+      setRecipientLookup({ status: 'idle' });
+      return;
+    }
+    const ctrl = new AbortController();
+    setRecipientLookup({ status: 'checking' });
+    const t = setTimeout(() => {
+      lookupInternalTransferRecipient(id, ctrl.signal)
+        .then((r) => setRecipientLookup({ status: 'found', name: r.maskedName, customerId: r.customerId }))
+        .catch((err: unknown) => {
+          if (ctrl.signal.aborted) return;
+          setRecipientLookup({
+            status: 'error',
+            message: err instanceof Error ? err.message : 'No account found for that Customer ID.',
+          });
+        });
+    }, 500);
+    return () => {
+      clearTimeout(t);
+      ctrl.abort();
+    };
+  }, [pushCustomerId]);
 
   async function handleTransferSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -215,8 +249,12 @@ function TransfersContent() {
       setPushError('Please select a domain to transfer.');
       return;
     }
-    if (!pushTarget.trim()) {
-      setPushError('Enter a recipient Customer ID or email.');
+    if (!pushCustomerId.trim()) {
+      setPushError('Enter the recipient Customer ID.');
+      return;
+    }
+    if (recipientLookup.status !== 'found') {
+      setPushError('Enter a valid recipient Customer ID and wait for it to be verified.');
       return;
     }
     if (!pushAcceptedTerms) {
@@ -235,15 +273,16 @@ function TransfersContent() {
     setPushing(true);
     try {
       const res = await requestInternalTransfer(pushDomainId, {
-        targetIdentifier: pushTarget.trim(),
+        targetIdentifier: pushCustomerId.trim(),
         updateRegistrantDetails: pushUpdateContacts,
         acceptedTerms: true,
       });
       setPushSuccess(
-        `Internal transfer request sent to ${res.recipientEmail} (${res.recipientCustomerId}). Waiting for recipient acceptance.`,
+        `Internal transfer request sent to ${res.recipientCustomerId}. Waiting for recipient acceptance.`,
       );
       setPushDomainId('');
-      setPushTarget('');
+      setPushCustomerId('');
+      setRecipientLookup({ status: 'idle' });
       setPushAcceptedTerms(false);
       void listInternalTransfers().then(setInternalTransfers).catch(() => undefined);
     } catch (err) {
@@ -546,7 +585,7 @@ function TransfersContent() {
             <div>
               <h2 className="text-[16px] font-semibold text-[#171717]">Internal Transfer</h2>
               <p className="mt-0.5 text-[12.5px] text-[#737373]">
-                Transfer an active domain to another Zoiko Domains customer by Customer ID or email. The recipient must accept the request.
+                Transfer an active domain to another Zoiko Domains customer by their Customer ID. We verify the recipient before you send, and they must accept the request.
               </p>
             </div>
             <button
@@ -591,12 +630,36 @@ function TransfersContent() {
                 </select>
               </div>
 
-              <Input
-                label="Recipient Customer ID or email"
-                value={pushTarget}
-                onChange={(e) => setPushTarget(e.target.value)}
-                placeholder="e.g. CUS-... or user@example.com"
-              />
+              <div>
+                <Input
+                  label="Recipient Customer ID"
+                  value={pushCustomerId}
+                  onChange={(e) => setPushCustomerId(e.target.value.replace(/[^0-9]/g, ''))}
+                  placeholder="e.g. 12345678"
+                  inputMode="numeric"
+                  autoComplete="off"
+                />
+                {recipientLookup.status === 'checking' && (
+                  <div className="mt-1.5 flex items-center gap-2 text-[12.5px] text-[#737373]">
+                    <span className="h-3 w-3 animate-spin rounded-full border-2 border-[#d4d4d4] border-t-[#4d7c0f]" />
+                    Verifying Customer ID…
+                  </div>
+                )}
+                {recipientLookup.status === 'found' && (
+                  <div className="mt-1.5 flex items-center gap-2 rounded-[8px] border border-[#bbf7d0] bg-[#f0fdf4] px-3 py-2 text-[12.5px] text-[#15803d]">
+                    <CheckCircle2 className="h-4 w-4 shrink-0" />
+                    <span>
+                      Verified — recipient: <strong>{recipientLookup.name}</strong> (Customer ID {recipientLookup.customerId})
+                    </span>
+                  </div>
+                )}
+                {recipientLookup.status === 'error' && (
+                  <div className="mt-1.5 flex items-center gap-2 rounded-[8px] border border-[#fecaca] bg-[#fef2f2] px-3 py-2 text-[12.5px] text-[#b91c1c]">
+                    <XCircle className="h-4 w-4 shrink-0" />
+                    <span>{recipientLookup.message}</span>
+                  </div>
+                )}
+              </div>
 
               <label className="flex items-start gap-2 text-[12.5px] text-[#525252]">
                 <input
@@ -632,6 +695,7 @@ function TransfersContent() {
                 type="button"
                 loading={pushing}
                 loadingText="Sending request..."
+                disabled={recipientLookup.status !== 'found' || !pushDomainId || !pushAcceptedTerms}
                 onClick={() => handleRequestInternalTransfer()}
               >
                 Request Internal Transfer

@@ -2183,6 +2183,15 @@ export function buildApp(
     return service.listInternalTransfers(user.tenantId);
   });
 
+  // Verify an internal-transfer recipient by Customer ID before sending (shows a masked name).
+  app.get('/v1/internal-transfers/lookup', async (req) => {
+    const user = await requireSession(req);
+    const { customerId } = z
+      .object({ customerId: z.string().trim().min(1).max(32) })
+      .parse(req.query);
+    return service.lookupInternalTransferRecipient(user.tenantId, customerId);
+  });
+
   app.post<{ Params: { id: string } }>('/v1/internal-transfers/:id/accept', async (req) => {
     const user = await requireSession(req);
     const transferId = uuidParamSchema.parse(req.params.id);
@@ -4319,7 +4328,7 @@ export function buildApp(
     const {
       passwordHash: _pw,
       stripeCustomerId: _sc,
-      registrarContactHandle: _rch,
+      registrarContactHandle,
       totpSecret,
       updatedAt: _updated,
       ...profile
@@ -4341,7 +4350,11 @@ export function buildApp(
       detail: { userId: user.userId, customerId: user.customerId },
     });
     return {
-      customer: { ...profile, totpConfigured: Boolean(totpSecret) },
+      customer: {
+        ...profile,
+        totpConfigured: Boolean(totpSecret),
+        registrarContactHandle: registrarContactHandle ?? null,
+      },
       domains,
       orders,
       tickets,
