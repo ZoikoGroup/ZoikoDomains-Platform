@@ -1,6 +1,7 @@
 'use client';
 // Moved from app/dns-security/page.tsx: one domain's DNS, rendered section by section.
 
+import Link from 'next/link';
 import { Select } from '@/components/ui/ListSelect';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
@@ -57,6 +58,47 @@ interface DnsDraftRow {
   value: string;
   ttl: string;
   priority: string;
+}
+
+/** Friendly DNS-host name from nameserver hostnames (e.g. huxley.ns.cloudflare.com -> "Cloudflare"). */
+function dnsProviderFromNameservers(nameservers: string[]): string | null {
+  const joined = nameservers.join(' ').toLowerCase();
+  const known: Array<[RegExp, string]> = [
+    [/cloudflare\./, 'Cloudflare'],
+    [/awsdns|amazonaws\./, 'Amazon Route 53'],
+    [/azure-dns\./, 'Microsoft Azure'],
+    [/domaincontrol\./, 'GoDaddy'],
+    [/googledomains\.|google\./, 'Google'],
+    [/registrar-servers\./, 'Namecheap'],
+    [/nsone\.net|ns1\.net/, 'NS1'],
+    [/dnsmadeeasy\./, 'DNS Made Easy'],
+    [/digitalocean\./, 'DigitalOcean'],
+    [/name-services\.|enom\./, 'Enom'],
+    [/dnsimple\./, 'DNSimple'],
+    [/dreamhost\./, 'DreamHost'],
+    [/bluehost\./, 'Bluehost'],
+    [/hostinger\./, 'Hostinger'],
+    [/wixdns\.|wix\./, 'Wix'],
+    [/squarespace|sqsp\./, 'Squarespace'],
+    [/vercel-dns\./, 'Vercel'],
+    [/netlify\./, 'Netlify'],
+  ];
+  for (const [re, label] of known) if (re.test(joined)) return label;
+  // Fallback: the registrable part of the first nameserver (ns1.example.com -> "Example").
+  const first = nameservers[0]?.toLowerCase().replace(/\.$/, '');
+  if (!first) return null;
+  const parts = first.split('.').filter(Boolean);
+  const core = parts.length >= 2 ? parts[parts.length - 2] : parts[0];
+  return core ? core.charAt(0).toUpperCase() + core.slice(1) : null;
+}
+
+/** True when the domain points at nameservers other than Zoiko's (DNS is hosted elsewhere). */
+function usesExternalDns(nameservers: string[] | undefined, defaultNs: string[]): boolean {
+  const ns = (nameservers ?? []).map((n) => n.toLowerCase().replace(/\.$/, ''));
+  if (ns.length === 0) return false; // empty = Zoiko default
+  const def = new Set(defaultNs.map((n) => n.toLowerCase().replace(/\.$/, '')));
+  if (def.size === 0) return true; // we know NS are set but not Zoiko's defaults (not loaded) -> treat as external
+  return !(ns.length === def.size && ns.every((n) => def.has(n)));
 }
 
 function makeDraftRow(): DnsDraftRow {
@@ -264,8 +306,40 @@ export function DnsWorkspace({ domainId, sections }: { domainId: string; section
         <Loader />
       ) : (
         <>
-          {sections.includes('dns') && (
+          {sections.includes('dns') && (() => {
+            const externalDns = usesExternalDns(domain.nameservers, defaultNs);
+            const provider = externalDns ? dnsProviderFromNameservers(domain.nameservers ?? []) : null;
+            return (
             <div className="space-y-5">
+              {externalDns ? (
+              <div className="rounded-[10px] border border-[#e5e5e5] bg-white p-6">
+                <div className="flex items-start gap-3">
+                  <ShieldCheck className="mt-0.5 h-5 w-5 flex-shrink-0 text-[#737373]" />
+                  <div className="space-y-1.5">
+                    <h2 className="text-[16px] font-semibold text-[#171717]">
+                      DNS is managed by {provider ?? 'another DNS host'}
+                    </h2>
+                    <p className="text-[13.5px] text-[#525252]">
+                      This domain&apos;s nameservers point to {provider ?? 'an external DNS host'}, so its DNS records are
+                      managed there — not in Zoiko. To view and edit records, email and security here, move DNS to Zoiko.
+                    </p>
+                    {(domain.nameservers ?? []).length > 0 && (
+                      <ul className="mt-1 space-y-0.5 text-[12.5px] text-[#737373]">
+                        {(domain.nameservers ?? []).map((ns) => (
+                          <li key={ns} className="font-[family-name:var(--font-mono)]">{ns}</li>
+                        ))}
+                      </ul>
+                    )}
+                    <div className="pt-2">
+                      <Link href={`/domains/${domain.domainId}/nameservers`}>
+                        <Button type="button">Move DNS to Zoiko</Button>
+                      </Link>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              ) : (
+              <>
               <div className="rounded-[10px] border border-[#e5e5e5] bg-white p-5">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <h2 className="text-[16px] font-semibold text-[#171717]">DNS Zone Records ({domain.nameULabel})</h2>
@@ -523,8 +597,11 @@ export function DnsWorkspace({ domainId, sections }: { domainId: string; section
                   </button>
                 </div>
               </form>
+              </>
+              )}
             </div>
-          )}
+            );
+          })()}
 
           {sections.includes('nameservers') && (
             <div className="rounded-[10px] border border-[#e5e5e5] bg-white p-5 space-y-4">
