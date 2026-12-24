@@ -9,6 +9,7 @@ import { Loader } from '@/components/ui/Loader';
 import { authAdapter } from '@/lib/auth-adapter';
 import { PortalContext, type ToastMessage } from '@/features/portal/PortalShell';
 import { WebsiteBuilderWorkspace } from '@/features/builder/WebsiteBuilderWorkspace';
+import { PreparingProjectScreen } from '@/features/builder/PreparingProjectScreen';
 import { getStarterPage, listManagedDomains, type ManagedDomainDto, type StarterPageStateResponse } from '@/lib/domain-api';
 
 /**
@@ -26,11 +27,11 @@ const ZOOM = 0.85;
 /** The editor itself is drawn slightly larger than the surrounding header and menu. */
 const EDITOR_ZOOM = 1.08;
 const windowStyle = { zoom: ZOOM, minHeight: `${100 / ZOOM}vh` } as React.CSSProperties;
-const ink = '#252820';
-const inkSoft = '#3b4236';
-const inkMuted = '#53604e';
-const line = '#dde1d7';
-const lineSoft = '#e8ebe3';
+const ink = 'var(--zb-ink, #252820)';
+const inkSoft = 'var(--zb-ink-soft, #3b4236)';
+const inkMuted = 'var(--zb-ink-muted, #53604e)';
+const line = 'var(--zb-line, #dde1d7)';
+const lineSoft = 'var(--zb-line-soft, #e8ebe3)';
 const heading = `${montserrat.className} font-extrabold`;
 
 /**
@@ -44,7 +45,7 @@ function NavLink({ href, ...rest }: React.ComponentProps<typeof Link>) {
 
 const Icon = ({ n, size }: { n: number; size: number }) => (
   // eslint-disable-next-line @next/next/no-img-element
-  <img src={`${A}/svg${n}.svg`} alt="" width={size} height={size} className="shrink-0" style={{ width: size, height: size }} />
+  <img src={`${A}/svg${n}.svg`} alt="" width={size} height={size} className="zb-icon shrink-0" style={{ width: size, height: size }} />
 );
 
 /** The editor, shown inside this window's own layout. */
@@ -75,7 +76,7 @@ function Pill({ tone, children }: { tone: Tone; children: React.ReactNode }) {
   const t = {
     green: { bg: '#e3f2c9', fg: '#1f4d1a' },
     amber: { bg: '#fbefc8', fg: '#6b4a00' },
-    grey: { bg: '#eceee7', fg: inkSoft },
+    grey: { bg: 'var(--zb-surface-soft, #eceee7)', fg: inkSoft },
   }[tone];
   return (
     <span
@@ -90,7 +91,7 @@ function Pill({ tone, children }: { tone: Tone; children: React.ReactNode }) {
 
 function Card({ className = '', children }: { className?: string; children: React.ReactNode }) {
   return (
-    <section className={`rounded-[14px] border bg-white px-5 py-[18px] ${className}`} style={{ borderColor: line }}>
+    <section className={`rounded-[18px] bg-white px-5 py-[18px] shadow-[0_1px_2px_rgba(20,26,16,0.04),0_6px_24px_rgba(20,26,16,0.05)] ${className}`}>
       {children}
     </section>
   );
@@ -119,247 +120,10 @@ function DarkButton({ children, href }: { children: React.ReactNode; href: strin
   return (
     <NavLink
       href={href}
-      className="inline-flex min-h-[44px] shrink-0 items-center justify-center rounded-[10px] px-[18px] text-[15.5px] font-bold leading-[1.5] text-white"
-      style={{ background: ink }}
+      className="inline-flex min-h-[44px] shrink-0 items-center justify-center rounded-[10px] bg-[#252820] px-[18px] text-[15.5px] font-bold leading-[1.5] text-white hover:opacity-90 dark:bg-[#D8EC36] dark:text-[#171717]"
     >
       {children}
     </NavLink>
-  );
-}
-
-/* ------------------------------ Sidebar ------------------------------ */
-
-function Sidebar({
-  workspaceName,
-  domains,
-  selectedId,
-  onSelect,
-  builderHref,
-  domainHref,
-  activeLabel,
-  projectCategory,
-  mobileOpen = false,
-  onCloseMobile,
-}: {
-  activeLabel: string;
-  workspaceName: string;
-  domains: ManagedDomainDto[];
-  selectedId: string | null;
-  onSelect: (domainId: string) => void;
-  builderHref: string;
-  domainHref: string;
-  projectCategory?: string | null;
-  mobileOpen?: boolean;
-  onCloseMobile?: () => void;
-}) {
-  const [note, setNote] = useState('');
-  const showNote = (text: string) => {
-    setNote(text);
-    window.setTimeout(() => setNote(''), 2600);
-  };
-  const selectedDomain = domains.find((d) => d.domainId === selectedId) ?? null;
-  const projectInboxHref = selectedId ? `/domains/${selectedId}/email` : '/email';
-  const operationsItems: Array<{ label: string; icon: number; href: string; soon?: boolean }> =
-    projectCategory === 'coming_soon'
-      ? [{ label: 'Inbox', icon: 13, href: projectInboxHref }]
-      : projectCategory === 'blog'
-        ? [
-          { label: 'Inbox', icon: 13, href: projectInboxHref },
-          { label: 'Members', icon: 16, href: '/account', soon: true },
-        ]
-        : projectCategory === 'portfolio'
-          ? [
-            { label: 'Inbox', icon: 13, href: projectInboxHref },
-            { label: 'Bookings', icon: 14, href: '/notifications', soon: true },
-          ]
-          : [
-            { label: 'Inbox', icon: 13, href: projectInboxHref },
-            { label: 'Bookings', icon: 14, href: '/notifications', soon: true },
-            { label: 'Store', icon: 15, href: '/billing/orders', soon: true },
-            { label: 'Members', icon: 16, href: '/account', soon: true },
-          ];
-  const groups: Array<{ title: string; items: Array<{ label: string; icon: number; href: string; soon?: boolean }> }> = [
-    {
-      title: 'Workspace',
-      items: [
-        { label: 'Overview', icon: 4, href: '/website-builder' },
-        { label: 'Websites', icon: 5, href: builderHref },
-        { label: 'Applications', icon: 6, href: '/connections', soon: true },
-      ],
-    },
-    {
-      title: 'Current project',
-      items: [
-        { label: 'Editor', icon: 7, href: builderHref },
-        { label: 'Content', icon: 8, href: builderHref },
-        { label: 'Domains', icon: 9, href: domainHref },
-        { label: 'Releases', icon: 10, href: builderHref },
-        { label: 'Insights', icon: 11, href: '/overview', soon: true },
-        { label: 'Trust & Recovery', icon: 12, href: '/dns-security' },
-      ],
-    },
-    {
-      title: 'Operations',
-      items: operationsItems,
-    },
-  ];
-
-  const sidebarInner = (
-    <>
-      <label
-        className="relative flex min-h-[52px] w-full cursor-pointer items-center justify-between gap-4 rounded-[10px] border px-3.5 py-1.5 hover:bg-[#f1f3ed]"
-        style={{ borderColor: '#c9cec1' }}
-      >
-        <span className="flex min-w-0 flex-col">
-          <span className="text-[11.5px] font-semibold uppercase leading-[1.3] tracking-[0.92px]" style={{ color: inkMuted }}>
-            Workspace
-          </span>
-          <span className="truncate text-[16px] leading-6" style={{ color: ink }}>
-            {workspaceName}
-          </span>
-        </span>
-        <Icon n={2} size={18} />
-        {domains.length > 0 && (
-          <select
-            aria-label="Choose a domain"
-            value={selectedId ?? ''}
-            onChange={(e) => onSelect(e.target.value)}
-            className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
-          >
-            {domains.map((d) => (
-              <option key={d.domainId} value={d.domainId}>
-                {d.nameULabel}
-              </option>
-            ))}
-          </select>
-        )}
-      </label>
-
-      <div className="pt-1.5">
-        <NavLink
-          href="/domains/search"
-          className="flex min-h-[46px] w-full items-center gap-2.5 rounded-[10px] border px-3.5 py-2.5 text-[16px] font-semibold leading-6 hover:bg-[#f1f3ed]"
-          style={{ borderColor: '#c9cec1', color: ink }}
-        >
-          <Icon n={3} size={20} />
-          Create project
-        </NavLink>
-      </div>
-
-      {groups.map((group, gi) => (
-        <nav key={group.title} aria-label={group.title} className="flex flex-col gap-1 pt-3">
-          <div className={gi === 0 ? 'px-2' : 'border-t px-2 pt-3'} style={{ borderColor: lineSoft }}>
-            <p className="text-[13px] font-bold uppercase leading-[1.5] tracking-[1.3px]" style={{ color: inkSoft }}>
-              {group.title}
-            </p>
-          </div>
-          <ul className="flex flex-col gap-0.5">
-            {group.items.map((it) => (
-              <li key={it.label}>
-                {it.soon ? (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      showNote(`${it.label}${selectedDomain ? ` for ${selectedDomain.nameULabel}` : ''} isn’t available yet.`)
-                    }
-                    className="relative flex min-h-[36px] w-full items-center gap-3 rounded-[10px] px-3 py-1.5 text-left text-[15.5px] leading-[1.5] hover:bg-[#f1f3ed]"
-                    style={{ color: ink }}
-                  >
-                    <Icon n={it.icon} size={21} />
-                    <span className="whitespace-nowrap">{it.label}</span>
-                    <span className="ml-auto rounded-full px-2 py-0.5 text-[11px] font-bold uppercase tracking-wide" style={{ background: '#eceee7', color: inkMuted }}>
-                      Soon
-                    </span>
-                  </button>
-                ) : (
-                  <NavLink
-                    href={it.href}
-                    aria-current={it.label === activeLabel ? 'page' : undefined}
-                    className={`relative flex min-h-[36px] items-center gap-3 rounded-[10px] px-3 py-1.5 text-[15.5px] leading-[1.5] ${it.label === activeLabel ? 'font-bold' : 'hover:bg-[#f1f3ed]'
-                      }`}
-                    style={{
-                      color: ink,
-                      background: it.label === activeLabel ? '#eaf4b5' : undefined,
-                      boxShadow: it.label === activeLabel ? 'inset 3px 0 0 0 #252820' : undefined,
-                    }}
-                  >
-                    <Icon n={it.icon} size={21} />
-                    <span className="whitespace-nowrap">{it.label}</span>
-                  </NavLink>
-                )}
-              </li>
-            ))}
-          </ul>
-        </nav>
-      ))}
-
-      <div className="mt-2 border-t pt-2" style={{ borderColor: lineSoft }}>
-        <NavLink
-          href="/account"
-          className="flex min-h-[36px] items-center gap-3 rounded-[10px] px-3 py-1.5 text-[15.5px] hover:bg-[#f1f3ed]"
-          style={{ color: ink }}
-        >
-          <Icon n={17} size={21} />
-          Settings
-        </NavLink>
-      </div>
-
-      <div className="mt-2 border-t px-2 pt-3" style={{ borderColor: lineSoft }}>
-        <NavLink href="/billing/orders" className="text-[14px] font-semibold leading-[1.5] underline" style={{ color: ink }}>
-          Usage &amp; billing
-        </NavLink>
-      </div>
-      {note && (
-        <div role="status" className="fixed bottom-16 left-5 z-[60] rounded-[10px] border bg-white px-4 py-3 text-[14px] font-medium shadow-[0_10px_25px_rgba(0,0,0,0.08)]" style={{ borderColor: line, color: ink }}>
-          {note}
-        </div>
-      )}
-    </>
-  );
-
-  return (
-    <>
-      <aside
-        aria-label="Project navigation"
-        className="sticky top-[76px] hidden w-[248px] shrink-0 flex-col gap-1.5 self-start overflow-y-auto overscroll-contain overflow-x-hidden border-r bg-white px-[18px] pb-6 pt-4 lg:static lg:flex lg:h-full"
-        style={{ borderColor: line, maxHeight: `calc(${100 / ZOOM}vh - 76px)` }}
-      >
-        {sidebarInner}
-      </aside>
-      {mobileOpen && (
-        <div className="fixed inset-0 z-50 flex lg:hidden">
-          <button
-            type="button"
-            aria-label="Close navigation menu"
-            onClick={onCloseMobile}
-            className="fixed inset-0 bg-black/40"
-          />
-          <aside
-            aria-label="Mobile project navigation"
-            className="relative z-10 flex h-full w-[280px] max-w-[85vw] flex-col gap-1.5 overflow-y-auto bg-white px-[18px] pb-6 pt-4 shadow-xl"
-            onClick={(e) => {
-              if ((e.target as HTMLElement).closest('a')) onCloseMobile?.();
-            }}
-          >
-            <div className="mb-1 flex items-center justify-between">
-              <span className="text-[12px] font-bold uppercase tracking-wider" style={{ color: inkMuted }}>
-                Menu
-              </span>
-              <button
-                type="button"
-                aria-label="Close menu"
-                onClick={onCloseMobile}
-                className="flex size-8 items-center justify-center rounded-lg text-lg font-bold hover:bg-[#f1f3ed]"
-                style={{ color: ink }}
-              >
-                ×
-              </button>
-            </div>
-            {sidebarInner}
-          </aside>
-        </div>
-      )}
-    </>
   );
 }
 
@@ -383,7 +147,7 @@ function Header({ user, onOpenMenu }: { user: AuthUser; onOpenMenu?: () => void 
           </svg>
         </button>
       )}
-      <NavLink href="/dashboard" aria-label="Zoiko Domains home" className="block h-6 w-[170px] shrink-0 sm:w-[204.8px]">
+      <NavLink href="/dashboard" aria-label="Zoiko Domains home" className="inline-flex h-8 shrink-0 items-center dark:rounded-lg dark:bg-white dark:px-2">
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img src={`${A}/logo.png`} alt="Zoiko Domains" className="h-6 w-auto max-w-none" />
       </NavLink>
@@ -425,7 +189,7 @@ function Stat({ label, value, first, href }: { label: string; value: string; fir
   return (
     <NavLink
       href={href}
-      className={`flex min-w-0 flex-col justify-center px-4 py-4 hover:bg-[#fbfcf9] sm:px-6 sm:py-5 border-t border-l lg:border-t-0 [&:nth-child(-n+2)]:border-t-0 [&:nth-child(odd)]:border-l-0 lg:[&:nth-child(odd)]:border-l ${first ? 'lg:border-l-0' : ''}`}
+      className={`flex min-w-0 flex-col justify-center px-4 py-4 hover:bg-[var(--zb-hover)] sm:px-6 sm:py-5 border-t border-l lg:border-t-0 [&:nth-child(-n+2)]:border-t-0 [&:nth-child(odd)]:border-l-0 lg:[&:nth-child(odd)]:border-l ${first ? 'lg:border-l-0' : ''}`}
       style={{ borderColor: lineSoft }}
     >
       <span className="text-[14px] leading-[20px] sm:text-[15px] sm:leading-[22.5px]" style={{ color: inkSoft }}>
@@ -441,8 +205,8 @@ function Stat({ label, value, first, href }: { label: string; value: string; fir
 function HealthRow({ icon, title, sub, pill, first, href }: { icon: number; title: string; sub: string; pill: React.ReactNode; first?: boolean; href: string }) {
   return (
     <li className={first ? '' : 'border-t'} style={{ borderColor: lineSoft }}>
-      <NavLink href={href} className="flex w-full items-center gap-3.5 rounded-[12px] px-3.5 py-3 text-left hover:bg-[#fbfcf9]">
-        <span className="flex size-10 shrink-0 items-center justify-center rounded-[10px]" style={{ background: '#f4f5ef' }}>
+      <NavLink href={href} className="flex w-full items-center gap-3.5 rounded-[12px] px-3.5 py-3 text-left hover:bg-[var(--zb-hover)]">
+        <span className="flex size-10 shrink-0 items-center justify-center rounded-[10px]" style={{ background: 'var(--zb-surface-soft, #f4f5ef)' }}>
           <Icon n={icon} size={21} />
         </span>
         <span className="min-w-0 flex-1">
@@ -463,7 +227,7 @@ function HealthRow({ icon, title, sub, pill, first, href }: { icon: number; titl
 function ActivityRow({ icon, strong, rest, sub, last, href }: { icon: number; strong: string; rest: string; sub: string; last?: boolean; href: string }) {
   return (
     <li className={`border-t ${last ? 'border-b' : ''}`} style={{ borderColor: lineSoft }}>
-      <NavLink href={href} className="grid grid-cols-[36px_1fr] items-center gap-x-3.5 py-[11px] hover:bg-[#fbfcf9]">
+      <NavLink href={href} className="grid grid-cols-[36px_1fr] items-center gap-x-3.5 py-[11px] hover:bg-[var(--zb-hover)]">
         <span className="row-span-2 flex size-9 items-center justify-center">
           <Icon n={icon} size={21} />
         </span>
@@ -496,7 +260,6 @@ export function ProjectOverview() {
   const [siteError, setSiteError] = useState(false);
   const [siteLoading, setSiteLoading] = useState(false);
   const [question, setQuestion] = useState('');
-  const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   // 1. Who is signed in, and which domains they own.
   useEffect(() => {
@@ -661,22 +424,10 @@ export function ProjectOverview() {
   }
 
   return (
-    <div className={`${inter.className} flex flex-col overflow-x-clip bg-white`} style={{ color: ink, ...windowStyle }}>
-      <div className="flex flex-1 flex-col" style={{ background: '#f1f3ed' }}>
-        <Header user={user} onOpenMenu={() => setMobileNavOpen(true)} />
+    <div className={`${inter.className} zb-window flex flex-col overflow-x-clip bg-white`} style={{ color: ink, ...windowStyle }}>
+      <div className="flex flex-1 flex-col" style={{ background: 'var(--zb-bg, #f1f3ed)' }}>
+        <Header user={user} />
         <div className="flex flex-1">
-          <Sidebar
-            workspaceName={workspaceName}
-            domains={domains}
-            selectedId={selectedId}
-            onSelect={selectDomain}
-            builderHref={builderHref}
-            domainHref={domainHref}
-            activeLabel="Overview"
-            projectCategory={page?.draft?.category ?? page?.published?.category ?? null}
-            mobileOpen={mobileNavOpen}
-            onCloseMobile={() => setMobileNavOpen(false)}
-          />
           <main className="flex min-w-0 flex-1 flex-col gap-2.5 px-4 pb-10 pt-[22px] sm:px-8">
             {/* Title row */}
             <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-5 pb-2">
@@ -700,8 +451,8 @@ export function ProjectOverview() {
                     el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
                     el?.focus();
                   }}
-                  className="inline-flex min-h-12 items-center justify-center gap-[9px] rounded-[10px] border bg-white px-[22px] py-[11px] text-[16px] leading-6 hover:bg-[#fbfcf9]"
-                  style={{ borderColor: '#b9bfb0' }}
+                  className="inline-flex min-h-12 items-center justify-center gap-[9px] rounded-[10px] border bg-white px-[22px] py-[11px] text-[16px] leading-6 hover:bg-[var(--zb-hover)]"
+                  style={{ borderColor: 'var(--zb-border-strong, #b9bfb0)', color: ink }}
                 >
                   <Icon n={18} size={18} />
                   Ask Zalfie
@@ -711,8 +462,8 @@ export function ProjectOverview() {
                     href={`https://${domain.nameALabel}`}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex min-h-12 items-center justify-center gap-[9px] rounded-[10px] border bg-white px-[22px] py-[11px] text-[16.5px] font-bold leading-[1.5] hover:bg-[#fbfcf9]"
-                    style={{ borderColor: '#b9bfb0' }}
+                    className="inline-flex min-h-12 items-center justify-center gap-[9px] rounded-[10px] border bg-white px-[22px] py-[11px] text-[16.5px] font-bold leading-[1.5] hover:bg-[var(--zb-hover)]"
+                    style={{ borderColor: 'var(--zb-border-strong, #b9bfb0)', color: ink }}
                   >
                     View live site
                     <Icon n={19} size={18} />
@@ -720,8 +471,7 @@ export function ProjectOverview() {
                 )}
                 <NavLink
                   href={builderHref}
-                  className="inline-flex min-h-12 items-center justify-center rounded-[10px] px-[22px] py-[11px] text-[16.5px] font-bold leading-[1.5] text-white"
-                  style={{ background: ink }}
+                  className="inline-flex min-h-12 items-center justify-center rounded-[10px] bg-[#252820] px-[22px] py-[11px] text-[16.5px] font-bold leading-[1.5] text-white hover:opacity-90 dark:bg-[#D8EC36] dark:text-[#171717]"
                 >
                   Edit website
                 </NavLink>
@@ -730,12 +480,21 @@ export function ProjectOverview() {
 
             {/* Alert */}
             {alert && (
-              <div role="region" aria-label="Notice" className="rounded-[14px] border" style={{ background: '#fdf2cf', borderColor: '#f0d98a' }}>
+              <div
+                role="region"
+                aria-label="Notice"
+                className="rounded-[14px] border"
+                style={{
+                  background: 'var(--zb-alert-bg, #fdf2cf)',
+                  borderColor: 'var(--zb-alert-border, #f0d98a)',
+                  color: 'var(--zb-alert-ink, #252820)',
+                }}
+              >
                 <div className="flex flex-wrap items-center gap-4 px-[22px] py-3.5">
                   <Icon n={20} size={26} />
                   <div className="min-w-0 flex-1">
                     <p className="text-[18px] font-bold leading-[1.5]">{alert.title}</p>
-                    <p className="text-[14.5px] leading-[1.5]" style={{ color: inkSoft }}>
+                    <p className="text-[14.5px] leading-[1.5]" style={{ color: 'var(--zb-alert-ink-soft, #3b4236)' }}>
                       {alert.body}
                     </p>
                   </div>
@@ -778,11 +537,11 @@ export function ProjectOverview() {
                     </div>
                     {previewHtml ? (
                       <div className="overflow-hidden rounded-[12px]" style={{ boxShadow: '0 0 0 1px #dde1d7, 0 10px 26px 0 #25282014' }}>
-                        <div className="flex items-center gap-[7px] border-b px-3.5 py-[9px]" style={{ background: '#f3f4f0', borderColor: lineSoft }}>
+                        <div className="flex items-center gap-[7px] border-b px-3.5 py-[9px]" style={{ background: 'var(--zb-surface-soft, #f3f4f0)', borderColor: lineSoft }}>
                           {[0, 1, 2].map((d) => (
-                            <span key={d} className="size-[11px] rounded-full" style={{ background: '#cdd1c6' }} />
+                            <span key={d} className="size-[11px] rounded-full" style={{ background: 'var(--zb-border-strong, #cdd1c6)' }} />
                           ))}
-                          <span className="ml-2.5 flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-full px-3 text-[14px] leading-[21px]" style={{ background: '#e7e9e2' }}>
+                          <span className="ml-2.5 flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-full px-3 text-[14px] leading-[21px]" style={{ background: 'var(--zb-bg, #e7e9e2)', color: ink }}>
                             <Icon n={22} size={13} />
                             <span className="truncate">{domain.nameALabel}</span>
                           </span>
@@ -897,12 +656,11 @@ export function ProjectOverview() {
                   </Card>
 
                   <section
-                    className="flex flex-col gap-3 rounded-[14px] border px-5 py-[18px]"
-                    style={{ borderColor: '#e3ee9e', background: 'linear-gradient(to bottom, #f7faea, #ffffff)' }}
+                    className="flex flex-col gap-3 rounded-[14px] border border-[#e3ee9e] bg-gradient-to-b from-[#f7faea] to-white px-5 py-[18px] dark:border-[#374725] dark:from-[#1d2415] dark:to-[#181a17]"
                   >
                     <CardTitle title="Zalfie recommends" aside={<Aside>Suggestion</Aside>} />
                     <div className="flex flex-wrap items-center gap-3.5">
-                      <span className="flex size-10 shrink-0 items-center justify-center rounded-[10px]" style={{ background: '#d8ec36' }}>
+                      <span className="zb-lime-badge flex size-10 shrink-0 items-center justify-center rounded-[10px]" style={{ background: '#d8ec36' }}>
                         <Icon n={31} size={21} />
                       </span>
                       <div className="min-w-[160px] flex-1">
@@ -960,7 +718,6 @@ export function BuilderWindowEditor() {
   const wantedId = params.get('domainId');
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
-  const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -1006,8 +763,8 @@ export function BuilderWindowEditor() {
 
   if (!loaded || !ctx) {
     return (
-      <div className={`${inter.className} flex min-h-screen items-center justify-center`} style={{ background: '#f1f3ed' }}>
-        <Loader label="Loading Website Builder..." />
+      <div className={`${inter.className} zb-window flex min-h-screen items-center justify-center p-6`} style={{ background: 'var(--zb-bg, #f1f3ed)' }}>
+        <PreparingProjectScreen minHeightClass="min-h-[70vh] max-w-4xl" />
       </div>
     );
   }
@@ -1018,27 +775,14 @@ export function BuilderWindowEditor() {
 
   return (
     <PortalContext.Provider value={ctx}>
-      <div className={`${inter.className} flex flex-col overflow-x-clip bg-white lg:fixed lg:inset-0 lg:overflow-hidden`} style={{ color: ink }}>
-        <div className="flex min-h-0 flex-1 flex-col lg:h-full lg:overflow-hidden" style={{ background: '#f1f3ed', zoom: ZOOM }}>
-          <Header user={user} onOpenMenu={() => setMobileNavOpen(true)} />
-          <div className="flex min-h-0 flex-1 lg:overflow-hidden">
-            <Sidebar
-              workspaceName={user.companyName?.trim() || user.displayName?.trim() || user.email}
-              domains={domains}
-              selectedId={selectedId}
-              onSelect={(id) => router.replace(editorHref(id))}
-              builderHref={editorHref(selectedId)}
-              domainHref={selectedId ? `/domains/${selectedId}` : '/domains'}
-              activeLabel="Editor"
-              mobileOpen={mobileNavOpen}
-              onCloseMobile={() => setMobileNavOpen(false)}
-            />
-            <main className="min-w-0 flex-1 px-4 pb-6 pt-[18px] sm:px-5 lg:h-full lg:overflow-hidden">
-              <div className="lg:h-full" style={{ zoom: EDITOR_ZOOM }}>
-                <WebsiteBuilderWorkspace initialDomainId={selectedId ?? undefined} />
-              </div>
-            </main>
-          </div>
+      <div className={`${inter.className} zb-window flex flex-col overflow-x-clip bg-white lg:fixed lg:inset-0 lg:overflow-hidden`} style={{ color: ink }}>
+        <div className="flex min-h-0 flex-1 flex-col lg:h-full lg:overflow-hidden" style={{ background: 'var(--zb-bg, #f1f3ed)' }}>
+          {/* The editor has the whole window: no portal header or sidebar, just its own slim top bar. */}
+          <main className="flex min-h-0 min-w-0 flex-1 flex-col lg:overflow-hidden">
+            <div className="flex min-h-0 flex-1 flex-col">
+              <WebsiteBuilderWorkspace initialDomainId={selectedId ?? undefined} />
+            </div>
+          </main>
         </div>
         <div aria-live="polite" className="fixed bottom-4 left-4 right-4 z-50 flex flex-col gap-2.5 sm:left-auto sm:right-5 sm:w-[360px]">
           {toasts.map((t) => (

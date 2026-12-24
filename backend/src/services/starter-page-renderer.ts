@@ -5,6 +5,16 @@ import {
   STARTER_LOOPING_ANIMATIONS,
   isSafeStarterMediaDataUrl,
   parseSocialLinks,
+  parseStarterPills,
+  parseStarterReviews,
+  parseStarterStats,
+  readableOn,
+  resolveStarterDesign,
+  starterDarkFooterColours,
+  STARTER_ANCHORS,
+  StarterDesignSchema,
+  starterChromeModel,
+  starterFontFaceCss,
   type StarterBlockStyle,
   type StarterPageContent,
   type StarterSocialPlatform,
@@ -238,7 +248,9 @@ function styleParts(st?: StarterBlockStyle): string[] {
   }
   if (st.bgImageDataUrl && isSafeStarterMediaDataUrl(st.bgImageDataUrl)) parts.push(`background-image:url('${st.bgImageDataUrl}');background-size:cover;background-position:center`);
   if (typeof st.borderRadiusPx === 'number' && st.borderRadiusPx >= 0 && st.borderRadiusPx <= 500) parts.push(`border-radius:${st.borderRadiusPx}px`);
-  if (typeof st.boxWidthPx === 'number' && st.boxWidthPx >= 120 && st.boxWidthPx <= 960) parts.push(`width:${st.boxWidthPx}px;max-width:100%`);
+  if (typeof st.boxWidthPx === 'number' && st.boxWidthPx >= 120 && st.boxWidthPx <= 960) {
+    parts.push(`width:${st.boxWidthPx}px;max-width:100%;flex:0 0 auto${st.boxWidthPx > 460 ? ';grid-column:1 / -1' : ''}`);
+  }
   if (typeof st.boxHeightPx === 'number' && st.boxHeightPx >= 80 && st.boxHeightPx <= 800) parts.push(`height:${st.boxHeightPx}px;overflow:auto`);
   return parts;
 }
@@ -263,11 +275,129 @@ function imageStyleAttr(st?: StarterBlockStyle): string {
   return parts.length ? ` style="${parts.join(';')}"` : '';
 }
 
+/** Where a published page loads its fonts from: the site's own address, so no outside website is contacted. */
+export const STARTER_FONT_PUBLIC_PATH = '/_zf/f/';
+
+/** A font address we are willing to write into a page: a path, a web address or an embedded woff2. Nothing that could break out of CSS. */
+const SAFE_FONT_URL = /^(?:\/|https?:\/\/|data:font\/woff2;base64,)[A-Za-z0-9._~:/?#%@!$&*+,;=-]*$/;
+
+/**
+ * The CSS for a page that has a `design`: the fonts it uses, its colours, and the corner radius. Empty for a page
+ * without one, so those pages render exactly as before. It goes after the base CSS and overrides it.
+ */
+function designCss(design: unknown, fontUrl: (file: string) => string): string {
+  const parsed = StarterDesignSchema.safeParse(design);
+  if (!parsed.success) return '';
+  const t = resolveStarterDesign(parsed.data);
+  let urlsOk = true;
+  const faces = starterFontFaceCss([t.headingFont, t.bodyFont], (file) => {
+    const url = fontUrl(file);
+    if (!SAFE_FONT_URL.test(url)) urlsOk = false;
+    return url;
+  });
+  return [
+    urlsOk ? faces : '',
+    `:root{--a:${t.a};--bg:${t.bg};--fg:${t.fg};--mut:${t.mut};--card:${t.card};--line:${t.line};--a2:${t.a2};--hl:${t.hl};--on-a:${t.onA};--on-a2:${readableOn(t.a2)};--on-hl:${readableOn(t.hl)};--link:${t.link};--r:${t.radiusPx}px;--hf:${t.headingStack};--bf:${t.bodyStack};color-scheme:${t.scheme}}`,
+    'body{font-family:var(--bf)}',
+    'h1,h2,h3,header .wrap{font-family:var(--hf)}',
+    '.btn{color:var(--on-a);border-radius:var(--r)}',
+    '.card,.blk-container,.blk-quote,.blk-acc{border-radius:var(--r)}',
+    '.hero-media img,.blk-img img,.card-pic,.gal-item img{border-radius:calc(var(--r) * .7)}',
+    '.cf input,.cf textarea{background:var(--card);border-radius:calc(var(--r) * .6)}',
+    '.mail,.price-tag,.pt-dot,.soc-btn:hover{color:var(--link)}',
+    '.blk-band.band-secondary{background:var(--a2);color:var(--on-a2)}.blk-band.band-secondary .btn{background:var(--on-a2);color:var(--a2)}',
+    '.blk-band.band-highlight{background:var(--hl);color:var(--on-hl)}.blk-band.band-highlight .btn{background:var(--on-hl);color:var(--hl)}',
+  ].join('\n');
+}
+
+const CHROME_CSS = [
+  '.zh-in{display:flex;align-items:center;gap:20px;flex-wrap:wrap}',
+  '.zh-brand{color:inherit;text-decoration:none;margin-right:auto}',
+  '.zh-nav{display:flex;gap:20px;flex-wrap:wrap;font-weight:500;font-size:15px}',
+  '.zh-nav a{color:var(--mut);text-decoration:none}.zh-nav a:hover{color:var(--fg)}',
+  '.zh-cta{padding:9px 18px;font-size:14px}',
+  '.zh-sticky{position:sticky;top:0;z-index:20;background:var(--bg)}',
+  '.zh-sticky~main [id]{scroll-margin-top:76px}',
+  '.zh-center .zh-in{justify-content:center}.zh-center .zh-brand{margin-right:0}',
+  '.zh-stacked .zh-in{flex-direction:column;gap:8px;padding:12px 24px}.zh-stacked .zh-brand{margin:0}',
+  '.nav-t,.nav-b{display:none}',
+  '.zf-cols{padding:40px 0 20px;background:var(--card)}',
+  '.zf-grid{display:flex;flex-wrap:wrap;gap:28px}',
+  '.zf-grid>div{flex:1 1 170px;min-width:170px}',
+  '.zf-grid h4{margin:0 0 10px;font-size:13px;letter-spacing:.06em;text-transform:uppercase;color:var(--fg)}',
+  '.zf-name{display:block;font-size:18px;color:var(--fg);margin-bottom:8px}',
+  '.zf-grid p{margin:0;line-height:1.55}',
+  '.zf-grid ul{list-style:none;margin:0;padding:0;display:grid;gap:7px}',
+  '.zf-grid a{text-decoration:none}.zf-grid a:hover{text-decoration:underline}',
+  '.zf-base{border-top:1px solid var(--line);margin-top:28px;padding-top:16px}',
+  '.zf-dark{background:var(--zf-bg);color:var(--zf-mut);border-top:0}.zf-dark .zf-name,.zf-dark h4{color:var(--zf-fg)}.zf-dark .zf-base{border-top-color:var(--zf-line)}.zf-dark .mail{color:var(--zf-fg)}.zf-dark .soc-btn{background:transparent;border-color:var(--zf-line);color:var(--zf-fg)}.zf-dark .soc-btn:hover{color:var(--zf-fg);border-color:var(--zf-fg)}',
+  '@media (max-width:640px){.nav-b{display:inline-block;border:1px solid var(--line);border-radius:8px;padding:6px 12px;cursor:pointer;font-size:14px;color:var(--fg)}.zh-nav{display:none;width:100%;flex-direction:column;gap:12px;order:5;padding:6px 0 12px}.nav-t:checked~.zh-nav{display:flex}.zh-stacked .zh-in{align-items:center}}',
+].join('\n');
+
+const hasBand = (list: StarterPageContent['sections']): boolean => list.some((x) => x.kind === 'booking_band' || (x.children ? hasBand(x.children) : false));
+
+const usesRichBlocks = (list: StarterPageContent['sections']): boolean =>
+  list.some((x) => x.kind === 'stats' || x.kind === 'price_pills' || x.kind === 'reviews' || Boolean(x.badge) || (x.children ? usesRichBlocks(x.children) : false));
+
+const RICH_CSS = [
+  '.card{position:relative}.badge{position:absolute;top:14px;right:14px;font-size:12px;font-weight:700;letter-spacing:.02em;padding:3px 10px;border-radius:9999px;background:var(--a);color:var(--on-a,#fff)}',
+  '.blk-stats h3,.blk-pills h3,.blk-reviews h3{margin:0 0 14px;font-size:20px}',
+  '.stat-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:14px}',
+  '.stat{background:var(--card);border:1px solid var(--line);border-radius:var(--r,12px);padding:20px 16px;text-align:center}',
+  '.stat-v{font-size:38px;font-weight:800;line-height:1.1;color:var(--link,var(--a))}.stat-l{margin-top:6px;font-size:14px;color:var(--mut)}',
+  '.pill-list{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px}',
+  '.pill{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;background:var(--card);border:1px solid var(--line);border-radius:9999px;padding:12px 20px}',
+  '.pill-p{font-weight:800;color:var(--link,var(--a))}',
+  '.pill-rec{border-color:var(--a);box-shadow:0 0 0 1px var(--a)}.pill-flag{flex-basis:100%;order:3;font-style:normal;font-size:12px;font-weight:700;color:var(--link,var(--a));margin-top:-2px}',
+  '.rev-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:14px}',
+  '.rev{margin:0;background:var(--card);border:1px solid var(--line);border-radius:var(--r,12px);padding:20px;display:flex;flex-direction:column;gap:10px}',
+  '.rev-stars{color:var(--a);letter-spacing:2px;font-size:16px}.rev blockquote{margin:0;font-size:16px;line-height:1.5}.rev figcaption{margin-top:auto;font-size:14px;font-weight:600;color:var(--mut)}',
+].join('\n');
+
+const usesGalleryOptions = (list: StarterPageContent['sections']): boolean =>
+  list.some((x) => (x.kind === 'gallery' && (x.galleryLayout === 'feature' || x.galleryZoom === true)) || (x.children ? usesGalleryOptions(x.children) : false));
+
+const GALLERY_CSS = [
+  '.gal-feature{display:grid;grid-template-columns:2fr 1fr;gap:12px}',
+  '.gal-feature .gal-item{display:flex;flex-direction:column}.gal-feature .gal-item img{flex:1;height:auto;min-height:130px}',
+  '.gal-feature .gal-item:first-child{grid-row:span 3}.gal-feature .gal-item:first-child img{min-height:280px}',
+  '.gal-zoom{display:block;cursor:zoom-in}.gal-close{display:none}',
+  '.gal-item:target{position:fixed;inset:0;z-index:60;margin:0;padding:24px;background:rgba(0,0,0,.88);display:flex;flex-direction:column;align-items:center;justify-content:center}',
+  '.gal-item:target img{width:auto;max-width:100%;height:auto;max-height:86vh;object-fit:contain}.gal-item:target .gal-zoom{pointer-events:none;cursor:default}',
+  '.gal-item:target figcaption{color:#fff;margin-top:10px}',
+  '.gal-item:target .gal-close{display:block;position:absolute;inset:0;z-index:1;color:#fff;font-size:32px;line-height:1;text-align:right;padding:18px 24px;text-decoration:none;cursor:zoom-out}',
+  '@media (max-width:640px){.gal-feature{grid-template-columns:1fr}.gal-feature .gal-item:first-child{grid-row:auto}}',
+].join('\n');
+
+const BAND_CSS = [
+  '.blk-band{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:16px 28px;padding:28px 32px;border-radius:calc(var(--r,14px) * 1.4);background:radial-gradient(circle at 90% 10%,rgba(255,255,255,.10),transparent 55%),var(--a);color:var(--on-a,#fff)}',
+  '.blk-band h3{margin:0 0 4px;font-size:24px;color:inherit}.blk-band p{margin:0;color:inherit;opacity:.92;max-width:560px}',
+  '.blk-band .btn{background:var(--on-a,#fff);color:var(--a);white-space:nowrap}',
+  '@media (max-width:640px){.blk-band{padding:22px}}',
+].join('\n');
+
+const LAYOUT_CSS = [
+  '.hero-centered .wrap{text-align:center}.hero-centered p.tag{margin-left:auto;margin-right:auto}.hero-centered .hero-media img{margin:0 auto}',
+  '.hero-minimal{padding:44px 0 28px}',
+  '.hero-split .hero-grid{display:grid;grid-template-columns:1.1fr .9fr;gap:40px;align-items:center}',
+  '.hero-split .hero-media{margin:0}.hero-split .hero-media img{max-height:380px;width:100%}',
+  '.hero-art-panel{position:relative;min-height:280px;border-radius:calc(var(--r,14px) * 1.5);background:radial-gradient(circle at 85% 15%,rgba(255,255,255,.10),transparent 55%),var(--a);display:flex;align-items:center;justify-content:center;overflow:hidden}',
+  '.hero-art-mark{font-size:120px;font-weight:800;line-height:1;color:var(--on-a,#fff);opacity:.92;font-family:var(--hf,inherit)}',
+  '.hero-image{position:relative;overflow:hidden;padding:96px 0 84px;color:var(--on-a,#fff)}',
+  '.hero-image .hero-bg{position:absolute;inset:0;background:radial-gradient(circle at 85% 15%,rgba(255,255,255,.10),transparent 55%),var(--a);background-size:cover;background-position:center}',
+  '.hero-image-photo{color:#fff}.hero-image-photo .hero-bg{background-color:#111}',
+  '.hero-image .wrap{position:relative}.hero-image h1{color:inherit}.hero-image p.tag{color:inherit;opacity:.92}',
+  '.hero-image .btn{background:var(--on-a,#fff);color:var(--a)}.hero-image-photo .btn{background:#fff;color:var(--a)}',
+  '@media (max-width:640px){.hero-split .hero-grid{grid-template-columns:1fr}.hero-art-panel{min-height:180px}.hero-art-mark{font-size:80px}.hero-image{padding:64px 0 56px}}',
+].join('\n');
+
 export function renderStarterPageHtml(
   c: StarterPageContent,
   domainName: string,
-  opts: { reportUrl?: string; year?: number } = {},
+  opts: { reportUrl?: string; year?: number; fontUrl?: (file: string) => string } = {},
 ): string {
+  const designText = c.design ? designCss(c.design, opts.fontUrl ?? ((file) => `${STARTER_FONT_PUBLIC_PATH}${file}`)) : '';
+  const designStyle = designText ? `${designText}\n` : '';
   const pageAnimName = c.animation && c.animation !== 'none' && (STARTER_ANIMATIONS as readonly string[]).includes(c.animation) ? c.animation : null;
   const pageAnim = pageAnimName ? ` data-pa="${pageAnimName}"` : '';
   const bgPic = c.backgroundImageDataUrl && isSafeStarterMediaDataUrl(c.backgroundImageDataUrl) ? c.backgroundImageDataUrl : null;
@@ -283,10 +413,13 @@ export function renderStarterPageHtml(
   const mediaSrc = c.mediaDataUrl && isSafeStarterMediaDataUrl(c.mediaDataUrl) ? c.mediaDataUrl : null;
   const year = opts.year ?? new Date().getFullYear();
   const reportUrl = opts.reportUrl && /^https?:\/\//i.test(opts.reportUrl) ? esc(opts.reportUrl) : null;
+  const chrome = starterChromeModel(c);
+  /** An id for the menu to point at; only pages with the new header carry them, so older pages are unchanged. */
+  const anchor = (id: string) => (chrome ? ` id="${id}"` : '');
   const title = `${c.siteTitle}${c.headline && c.headline !== c.siteTitle ? ` | ${c.headline}` : ''}`;
   const summary = (c.tagline || c.description).slice(0, 160);
 
-  const renderSection = (s: StarterPageContent['sections'][number], key: string): string => {
+  const renderSectionBase = (s: StarterPageContent['sections'][number], key: string): string => {
     const kind = s.kind ?? 'card';
     const st = styleAttr(c.styles?.[key], key);
     const tSt = styleAttr(c.styles?.[`${key}-title`], `${key}-title`);
@@ -345,13 +478,20 @@ export function renderStarterPageHtml(
     if (kind === 'gallery') {
       const cols = s.galleryColumns && s.galleryColumns >= 2 && s.galleryColumns <= 4 ? s.galleryColumns : 3;
       const imgs = (s.galleryImages ?? []).filter((g) => isSafeStarterMediaDataUrl(g.imageDataUrl));
+      const feature = s.galleryLayout === 'feature' && imgs.length >= 2;
+      const zoom = s.galleryZoom === true;
+      const safeKey = key.replace(/[^a-zA-Z0-9]/g, '-');
       const itemsHtml = imgs
-        .map(
-          (g) =>
-            `<figure class="gal-item"><img src="${esc(g.imageDataUrl)}" alt="${esc(g.caption || s.title)}"${imageStyleAttr(c.styles?.[key])}>${g.caption ? `<figcaption>${esc(g.caption)}</figcaption>` : ''}</figure>`,
-        )
+        .map((g, gi) => {
+          const img = `<img src="${esc(g.imageDataUrl)}" alt="${esc(g.alt || g.caption || s.title)}"${imageStyleAttr(c.styles?.[key])}>`;
+          const id = `gal-${safeKey}-${gi}`;
+          // Click to enlarge without a script: the photo's own box is the link target and grows to fill the screen.
+          const body = zoom ? `<a class="gal-zoom" href="#${id}" aria-label="Enlarge photo">${img}</a><a class="gal-close" href="#gal-closed" aria-label="Close photo">&times;</a>` : img;
+          return `<figure class="gal-item"${zoom ? ` id="${id}"` : ''}>${body}${g.caption ? `<figcaption>${esc(g.caption)}</figcaption>` : ''}</figure>`;
+        })
         .join('');
-      return `<div class="blk-full blk-gal"${st}>${s.title ? `<h3${tSt}>${esc(s.title)}</h3>` : ''}${s.body ? `<p${bSt}>${esc(s.body)}</p>` : ''}${itemsHtml ? `<div class="gal-grid" style="grid-template-columns:repeat(${cols},minmax(0,1fr))">${itemsHtml}</div>` : ''}</div>`;
+      const gridAttr = feature ? ' class="gal-grid gal-feature"' : ` class="gal-grid" style="grid-template-columns:repeat(${cols},minmax(0,1fr))"`;
+      return `<div class="blk-full blk-gal"${st}>${s.title ? `<h3${tSt}>${esc(s.title)}</h3>` : ''}${s.body ? `<p${bSt}>${esc(s.body)}</p>` : ''}${itemsHtml ? `<div${gridAttr}>${itemsHtml}</div>` : ''}</div>`;
     }
     const rowCls = s.direction === 'row' ? ' blk-row-inner' : '';
     if (kind === 'heading') {
@@ -361,17 +501,17 @@ export function renderStarterPageHtml(
       return `<div class="${fullCls}blk-text${rowCls}"${st}><h3${tSt}>${esc(s.title)}</h3><p${bSt}>${esc(s.body)}</p></div>`;
     }
     if (kind === 'image') {
-      return `<figure class="blk-full blk-img"${st}>${img ? `<img src="${img}" alt="${esc(s.title)}"${imageStyleAttr(c.styles?.[key])}>` : ''}<figcaption><strong${tSt}>${esc(s.title)}</strong>${s.body ? `<span${bSt}>${esc(s.body)}</span>` : ''}</figcaption></figure>`;
+      return `<figure class="blk-full blk-img"${st}>${img ? `<img src="${img}" alt="${esc(s.imageAlt || s.title)}"${imageStyleAttr(c.styles?.[key])}>` : ''}<figcaption><strong${tSt}>${esc(s.title)}</strong>${s.body ? `<span${bSt}>${esc(s.body)}</span>` : ''}</figcaption></figure>`;
     }
     if (kind === 'image_card') {
-      return `<article class="card card-img"${st}>${img ? `<img class="card-pic" src="${img}" alt="${esc(s.title)}"${imageStyleAttr(c.styles?.[key])}>` : icon(s.icon)}<h3${tSt}>${esc(s.title)}</h3><p${bSt}>${esc(s.body)}</p></article>`;
+      return `<article class="card card-img"${st}>${img ? `<img class="card-pic" src="${img}" alt="${esc(s.imageAlt || s.title)}"${imageStyleAttr(c.styles?.[key])}>` : icon(s.icon)}<h3${tSt}>${esc(s.title)}</h3><p${bSt}>${esc(s.body)}</p></article>`;
     }
     const iconSt = c.styles?.[`${key}-icon`];
     const iconAlign = iconSt?.align ?? c.styles?.[key]?.align ?? 'left';
     const iconJc = iconAlign === 'center' ? 'center' : iconAlign === 'right' ? 'flex-end' : 'flex-start';
     const iconColorCss = iconSt?.color && /^#[0-9a-fA-F]{6}$/.test(iconSt.color) ? `;color:${iconSt.color}` : '';
     const leadRaw = img
-      ? `<img class="card-ic-img" src="${img}" alt="${esc(s.title)}"${imageStyleAttr(c.styles?.[key])}>`
+      ? `<img class="card-ic-img" src="${img}" alt="${esc(s.imageAlt || s.title)}"${imageStyleAttr(c.styles?.[key])}>`
       : icon(s.icon);
     const lead = `<div class="ic-wrap" style="display:flex;justify-content:${iconJc}${iconColorCss}">${leadRaw}</div>`;
     if (kind === 'bullets') {
@@ -381,6 +521,28 @@ export function renderStarterPageHtml(
     if (kind === 'points') {
       const items = (lines.length ? lines : [s.body]).filter(Boolean).map((l) => `<li><span class="pt-dot">&#10003;</span><span>${esc(l)}</span></li>`).join('');
       return `<article class="card"${st}>${lead}<h3${tSt}>${esc(s.title)}</h3><ul class="wpts"${bSt}>${items}</ul></article>`;
+    }
+    if (kind === 'stats') {
+      const stats = parseStarterStats(s.body);
+      if (stats.length === 0) return '';
+      return `<div class="blk-full blk-stats"${st}>${s.title ? `<h3${tSt}>${esc(s.title)}</h3>` : ''}<div class="stat-row"${bSt}>${stats.map((x) => `<div class="stat"><div class="stat-v">${esc(x.value)}</div><div class="stat-l">${esc(x.label)}</div></div>`).join('')}</div></div>`;
+    }
+    if (kind === 'price_pills') {
+      const pills = parseStarterPills(s.body);
+      if (pills.length === 0) return '';
+      return `<div class="blk-full blk-pills"${st}>${s.title ? `<h3${tSt}>${esc(s.title)}</h3>` : ''}<ul class="pill-list"${bSt}>${pills.map((x) => `<li class="pill${x.recommended ? ' pill-rec' : ''}"><span class="pill-l">${esc(x.label)}</span><span class="pill-p">${esc(x.price)}</span>${x.recommended ? '<em class="pill-flag">Recommended</em>' : ''}</li>`).join('')}</ul></div>`;
+    }
+    if (kind === 'reviews') {
+      const reviews = parseStarterReviews(s.body);
+      if (reviews.length === 0) return '';
+      const stars = (n: number) => `<div class="rev-stars" role="img" aria-label="${n} out of 5">${'\u2605'.repeat(n)}${'\u2606'.repeat(5 - n)}</div>`;
+      return `<div class="blk-full blk-reviews"${st}>${s.title ? `<h3${tSt}>${esc(s.title)}</h3>` : ''}<div class="rev-grid"${bSt}>${reviews.map((x) => `<figure class="rev">${x.rating ? stars(x.rating) : ''}<blockquote>&ldquo;${esc(x.quote)}&rdquo;</blockquote>${x.name ? `<figcaption>${esc(x.name)}</figcaption>` : ''}</figure>`).join('')}</div></div>`;
+    }
+    if (kind === 'booking_band') {
+      const href = s.linkUrl && isSafeStarterLink(s.linkUrl) ? s.linkUrl : '#contact';
+      const ext = href !== '#contact' && !href.startsWith('mailto:');
+      const safeHref = href.startsWith('mailto:') ? entities(href) : esc(href);
+      return `<div class="blk-full blk-band${c.design && s.tone === 'secondary' ? ' band-secondary' : c.design && s.tone === 'highlight' ? ' band-highlight' : ''}"${st}><div><h3${tSt}>${esc(s.title)}</h3>${s.body ? `<p${bSt}>${esc(s.body)}</p>` : ''}</div><a class="btn" href="${safeHref}"${ext ? ' rel="noopener noreferrer nofollow"' : ''}>${esc(s.ctaLabel || 'Get in touch')}</a></div>`;
     }
     if (kind === 'pricing_card') {
       const items = (lines.length ? lines : [s.body]).filter(Boolean).map((l) => `<li><span class="pt-dot">&#10003;</span><span>${esc(l)}</span></li>`).join('');
@@ -392,6 +554,11 @@ export function renderStarterPageHtml(
       return `<article class="card card-price${spanCls}"${st}><h3${tSt}>${esc(s.title)}</h3>${priceHtml}<ul class="wpts"${bSt}>${items}</ul><div class="price-cta"><a class="btn" href="${safeHref}"${ext ? ' rel="noopener noreferrer nofollow"' : ''}>${esc(btnText)}</a></div></article>`;
     }
     return `<article class="card${spanCls}"${st}>${lead}<h3${tSt}>${esc(s.title)}</h3><p${bSt}>${esc(s.body)}</p></article>`;
+  };
+  /** Cards can carry a small tag such as "Popular". */
+  const renderSection = (s: StarterPageContent['sections'][number], key: string): string => {
+    const html = renderSectionBase(s, key);
+    return s.badge && html.startsWith('<article') ? html.replace(/^(<article[^>]*>)/, `$1<span class="badge">${esc(s.badge)}</span>`) : html;
   };
   const beforeHero = c.sections
     .map((s, idx) => ({ s, idx }))
@@ -416,7 +583,7 @@ export function renderStarterPageHtml(
   const gridHtml = gridGroups
     .map((groupHtml, gIdx) => {
       const styleKey = gIdx === 0 ? 'gridSection' : `gridSection-${gIdx}`;
-      return `<section class="sec-div"${styleAttr(c.styles?.[styleKey], styleKey)}><div class="wrap grid" style="padding-top:40px">${groupHtml}</div></section>`;
+      return `<section${gIdx === 0 ? anchor(STARTER_ANCHORS.main) : ''} class="sec-div"${styleAttr(c.styles?.[styleKey], styleKey)}><div class="wrap grid" style="padding-top:40px">${groupHtml}</div></section>`;
     })
     .join('');
   const afterContact = c.sections
@@ -440,6 +607,87 @@ export function renderStarterPageHtml(
     ? `<p>Email us at ${contactLink(c.contactEmail)}</p>${contactForm}`
     : contactForm || '<p class="muted">Contact details will be added soon.</p>';
 
+  const heroH1 = `<h1${styleAttr(c.styles?.headline, 'headline')}>${esc(c.headline)}</h1>`;
+  const heroTag = c.tagline ? `<p class="tag"${styleAttr(c.styles?.tagline, 'tagline')}>${esc(c.tagline)}</p>` : '';
+  const heroCta = ctaHref
+    ? `<div style="text-align:${c.styles?.cta?.align ?? 'left'}"><a class="btn" href="${ctaHref}"${external ? ' rel="noopener noreferrer nofollow"' : ''}${styleAttr(c.styles?.cta, 'cta')}>${esc(c.ctaLabel)}</a></div>`
+    : '';
+  const heroMedia = mediaSrc
+    ? `<div class="hero-media"${styleAttr(c.styles?.media, 'media')}><img src="${mediaSrc}" alt="${esc(c.mediaAlt || c.siteTitle)}"${imageStyleAttr(c.styles?.media)}></div>`
+    : '';
+  const heroHtml = (() => {
+    const head = `<section${anchor(STARTER_ANCHORS.home)} class="hero`;
+    const tail = `${beforeHero ? ' sec-div' : ''}"${styleAttr(c.styles?.heroSection, 'heroSection')}>`;
+    const variant = c.layout?.hero;
+    if (!variant) return `${head}${tail}<div class="wrap">\n${heroH1}\n${heroTag}\n${heroCta}\n${heroMedia}\n</div></section>`;
+    if (variant === 'split') {
+      const art = mediaSrc ? heroMedia : `<div class="hero-art-panel" aria-hidden="true"><span class="hero-art-mark">${esc([...c.siteTitle.trim()][0]?.toUpperCase() ?? '')}</span></div>`;
+      return `${head} hero-split${tail}<div class="wrap hero-grid"><div class="hero-copy">\n${heroH1}\n${heroTag}\n${heroCta}\n</div><div class="hero-art">${art}</div></div></section>`;
+    }
+    if (variant === 'image') {
+      const photo = mediaSrc !== null;
+      return `${head} hero-image${photo ? ' hero-image-photo' : ''}${tail}<div class="hero-bg"${photo ? ` style="background-image:linear-gradient(rgba(0,0,0,.55),rgba(0,0,0,.55)),url('${mediaSrc}')"` : ''}></div><div class="wrap">\n${heroH1}\n${heroTag}\n${heroCta}\n</div></section>`;
+    }
+    if (variant === 'minimal') return `${head} hero-minimal${tail}<div class="wrap">\n${heroH1}\n${heroTag}\n${heroCta}\n</div></section>`;
+    return `${head} hero-centered${tail}<div class="wrap">\n${heroH1}\n${heroTag}\n${heroCta}\n${heroMedia}\n</div></section>`;
+  })();
+  const baseLine = chrome?.footer.copyright
+    ? esc(chrome.footer.copyright)
+    : `&copy; ${year} ${esc(c.siteTitle)} &middot; ${esc(domainName)} &middot; Built with Zoiko Domains${reportUrl ? ` &middot; <a href="${reportUrl}" rel="noopener noreferrer">Report this website</a>` : ''}`;
+  const headerHtml = (() => {
+    const hdrSt = c.styles?.headerSection;
+    if (hdrSt?.hidden) return '';
+    const hasHdrSt = Boolean(hdrSt || c.styles?.['mobile:headerSection']);
+    const hdrAttr = hasHdrSt ? styleAttr(hdrSt, 'headerSection') : '';
+    if (!chrome) {
+      return `<header${hdrAttr}><div class="wrap" style="justify-content:${c.styles?.siteTitle?.align === 'center' ? 'center' : c.styles?.siteTitle?.align === 'right' ? 'flex-end' : 'flex-start'}"><span${styleAttr(c.styles?.siteTitle, 'siteTitle')}>${esc(c.siteTitle)}</span></div></header>`;
+    }
+    const h = chrome.header;
+    const btn = h.button ? `<a class="btn zh-cta" href="${esc(h.button.url)}"${h.button.url.startsWith('http') ? ' rel="noopener noreferrer nofollow"' : ''}>${esc(h.button.label)}</a>` : '';
+    const nav = h.menu.length
+      ? `<input type="checkbox" id="nav-t" class="nav-t" aria-label="Open the menu"><label for="nav-t" class="nav-b">Menu</label><nav class="zh-nav" aria-label="Main">${h.menu.map((l) => `<a href="${esc(l.href)}">${esc(l.label)}</a>`).join('')}</nav>`
+      : '';
+    return `<header class="zh zh-${h.layout}${h.sticky ? ' zh-sticky' : ''}"${hdrAttr}><div class="wrap zh-in"><a class="zh-brand" href="#${STARTER_ANCHORS.home}"><span${styleAttr(c.styles?.siteTitle, 'siteTitle')}>${esc(c.siteTitle)}</span></a>${nav}${btn}</div></header>`;
+  })();
+  const footerHtml = (() => {
+    const ftrSt = c.styles?.footerSection;
+    if (ftrSt?.hidden) return '';
+    const hasFtrSt = Boolean(ftrSt || c.styles?.['mobile:footerSection']);
+    const ftrSimpleAttr = hasFtrSt ? styleAttr(ftrSt, 'footerSection') : '';
+    if (!chrome || chrome.footer.layout === 'simple') return `<footer${ftrSimpleAttr}><div class="wrap">${baseLine}</div></footer>`;
+    const f = chrome.footer;
+    const rows = f.contact
+      .map((r) => {
+        if (r.kind === 'email') return `<li>${contactLink(r.value)}</li>`;
+        if (r.kind === 'phone') return `<li>${r.href ? `<a href="${esc(r.href)}">${esc(r.value)}</a>` : esc(r.value)}</li>`;
+        return `<li>${esc(r.value)}</li>`;
+      })
+      .join('');
+    const social = f.social
+      .map(
+        (item) =>
+          `<a class="soc-btn" href="${esc(item.url)}" target="_blank" rel="noopener noreferrer nofollow" aria-label="${esc(item.platform)}" title="${esc(item.platform)}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${SOCIAL_SVG[item.platform]}</svg></a>`,
+      )
+      .join('');
+    const partAttr = (k: 'footer-brand' | 'footer-explore' | 'footer-contact' | 'footer-follow' | 'footer-copyright') =>
+      c.styles?.[k] || c.styles?.[`mobile:${k}`] ? styleAttr(c.styles?.[k], k) : '';
+    const cols = [
+      `<div${partAttr('footer-brand')}><strong class="zf-name">${esc(f.name)}</strong>${f.about ? `<p>${esc(f.about)}</p>` : ''}</div>`,
+      f.links.length ? `<div${partAttr('footer-explore')}><h4>${esc(f.exploreTitle)}</h4><ul>${f.links.map((l) => `<li><a href="${esc(l.href)}">${esc(l.label)}</a></li>`).join('')}</ul></div>` : '',
+      rows ? `<div${partAttr('footer-contact')}><h4>${esc(f.contactTitle)}</h4><ul>${rows}</ul></div>` : '',
+      social ? `<div${partAttr('footer-follow')}><h4>${esc(f.followTitle)}</h4><div class="soc-row">${social}</div></div>` : '',
+    ].join('');
+    const dark = f.layout === 'dark' ? starterDarkFooterColours(c.design) : null;
+    const ftrParts = [
+      ...(dark ? [`--zf-bg:${dark.bg}`, `--zf-fg:${dark.fg}`, `--zf-mut:${dark.mut}`, `--zf-line:${dark.line}`] : []),
+      ...styleParts(ftrSt),
+    ];
+    const ftrAnim = ftrSt?.animation && (STARTER_ANIMATIONS as readonly string[]).includes(ftrSt.animation) ? ` data-anim="${ftrSt.animation}"` : '';
+    const ftrSb = hasFtrSt ? ' data-sb="footerSection"' : '';
+    const ftrStyleAttr = `${ftrSb}${ftrAnim}${ftrParts.length ? ` style="${ftrParts.join(';')}"` : ''}`;
+    return `<footer class="zf-cols${dark ? ' zf-dark' : ''}"${ftrStyleAttr}><div class="wrap"><div class="zf-grid">${cols}</div><div class="zf-base"${partAttr('footer-copyright')}>${baseLine}</div></div></footer>`;
+  })();
+
   const mobileCssRules = Object.entries(c.styles ?? {})
     .filter(([k]) => k.startsWith('mobile:'))
     .map(([k, st]) => {
@@ -449,7 +697,7 @@ export function renderStarterPageHtml(
     })
     .filter(Boolean)
     .join('');
-  const mobileMedia = mobileCssRules ? `@media (max-width:640px){${mobileCssRules}}` : '';
+  const mobileMedia = `@media (max-width:640px){.zf-grid{flex-direction:column}.zf-grid>div{flex:1 1 auto}${mobileCssRules}}`;
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -508,24 +756,22 @@ header .wrap{display:flex;align-items:center;min-height:64px;font-weight:700;fon
 .mail::before{content:attr(data-u) "\\40" attr(data-d)}
 footer{border-top:1px solid var(--line);padding:24px 0;color:var(--mut);font-size:14px}
 footer a{color:inherit}
-${mobileMedia}
+footer[style*="color"] .zf-name,footer[style*="color"] h4,footer[style*="color"] .zf-base,footer .zf-grid>div[style*="color"] h4,footer .zf-grid>div[style*="color"] .zf-name{color:inherit}
+footer[style*="text-align:center"] .soc-row,[data-sb="footer-follow"][style*="text-align:center"] .soc-row,.blk-soc[style*="text-align:center"] .soc-row{justify-content:center}
+footer[style*="text-align:right"] .soc-row,[data-sb="footer-follow"][style*="text-align:right"] .soc-row,.blk-soc[style*="text-align:right"] .soc-row{justify-content:flex-end}
+${designStyle}${chrome ? CHROME_CSS + '\n' : ''}${c.layout ? LAYOUT_CSS + '\n' : ''}${hasBand(c.sections) ? BAND_CSS + '\n' : ''}${usesRichBlocks(c.sections) ? RICH_CSS + '\n' : ''}${usesGalleryOptions(c.sections) ? GALLERY_CSS + '\n' : ''}${mobileMedia}
 </style>
 </head>
 <body${pageAnim}>
-<header><div class="wrap" style="justify-content:${c.styles?.siteTitle?.align === 'center' ? 'center' : c.styles?.siteTitle?.align === 'right' ? 'flex-end' : 'flex-start'}"><span${styleAttr(c.styles?.siteTitle, 'siteTitle')}>${esc(c.siteTitle)}</span></div></header>
+${headerHtml}
 <main>
 ${beforeHero ? `<section class="wrap grid" style="padding-top:28px;padding-bottom:28px">${beforeHero}</section>` : ''}
-<section class="hero${beforeHero ? ' sec-div' : ''}"${styleAttr(c.styles?.heroSection, 'heroSection')}><div class="wrap">
-<h1${styleAttr(c.styles?.headline, 'headline')}>${esc(c.headline)}</h1>
-${c.tagline ? `<p class="tag"${styleAttr(c.styles?.tagline, 'tagline')}>${esc(c.tagline)}</p>` : ''}
-${ctaHref ? `<div style="text-align:${c.styles?.cta?.align ?? 'left'}"><a class="btn" href="${ctaHref}"${external ? ' rel="noopener noreferrer nofollow"' : ''}${styleAttr(c.styles?.cta, 'cta')}>${esc(c.ctaLabel)}</a></div>` : ''}
-${mediaSrc ? `<div class="hero-media"${styleAttr(c.styles?.media, 'media')}><img src="${mediaSrc}" alt="${esc(c.siteTitle)}"${imageStyleAttr(c.styles?.media)}></div>` : ''}
-</div></section>
-${c.description ? `<section class="sec-div"${styleAttr(c.styles?.descriptionSection, 'descriptionSection')}><div class="wrap about"${styleAttr(c.styles?.description, 'description')}><p>${esc(c.description)}</p></div></section>` : ''}
+${c.styles?.heroSection?.hidden ? '' : heroHtml}
+${c.description ? `<section${anchor(STARTER_ANCHORS.about)} class="sec-div"${styleAttr(c.styles?.descriptionSection, 'descriptionSection')}><div class="wrap about"${styleAttr(c.styles?.description, 'description')}><p>${esc(c.description)}</p></div></section>` : ''}
 ${gridHtml}
-<section id="contact"${styleAttr(c.styles?.contactSection, 'contactSection')}><div class="wrap"${styleAttr(c.styles?.contact, 'contact')}><h2>Get in touch</h2>${contact}</div>${afterContact ? `<div class="wrap grid" style="padding-top:16px;padding-bottom:0">${afterContact}</div>` : ''}</section>
+${c.styles?.contactSection?.hidden ? '' : `<section id="contact"${styleAttr(c.styles?.contactSection, 'contactSection')}><div class="wrap"${styleAttr(c.styles?.contact, 'contact')}><h2>Get in touch</h2>${contact}</div>${afterContact ? `<div class="wrap grid" style="padding-top:16px;padding-bottom:0">${afterContact}</div>` : ''}</section>`}
 </main>
-<footer><div class="wrap">&copy; ${year} ${esc(c.siteTitle)} &middot; ${esc(domainName)} &middot; Built with Zoiko Domains${reportUrl ? ` &middot; <a href="${reportUrl}" rel="noopener noreferrer">Report this website</a>` : ''}</div></footer>
+${footerHtml}
 </body>
 </html>`;
 }

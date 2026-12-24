@@ -18,6 +18,7 @@ import type {
   SupportTicketDto,
   TaxSummaryDto,
   SavedCardDto,
+  StarterIntake,
   StarterPageCategory,
   StarterPageCategoryInfo,
   StarterPageContent,
@@ -632,6 +633,8 @@ export async function generateStarterPage(
     siteTitle: string;
     description?: string;
     colorPreference?: string;
+    /** Answers to the guided questions, sent with the first build only. */
+    intake?: StarterIntake;
     instruction?: string;
     recentChat?: Array<{ role: 'user' | 'assistant'; text: string }>;
     /** Credits (when switched on): one key per user action, and the most the customer was shown and agreed to. */

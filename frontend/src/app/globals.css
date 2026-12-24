@@ -616,3 +616,148 @@ html.dark:not(:has([data-no-ui-zoom])) input.zoiko-inner-search.zoiko-inner-sear
   background-color: transparent !important;
   border-color: transparent !important;
 }
+
+/* Zalfie Website Builder window theme tokens */
+.zb-window {
+  --zb-bg: #f1f3ed;
+  --zb-surface: #ffffff;
+  --zb-surface-soft: #eceee7;
+  --zb-hover: #f1f3ed;
+  --zb-ink: #252820;
+  --zb-ink-soft: #3b4236;
+  --zb-ink-muted: #53604e;
+  --zb-line: #dde1d7;
+  --zb-line-soft: #e8ebe3;
+  --zb-border-strong: #c9cec1;
+  --zb-alert-bg: #fdf2cf;
+  --zb-alert-border: #f0d98a;
+  --zb-alert-ink: #252820;
+  --zb-alert-ink-soft: #3b4236;
+}
+
+html.dark .zb-window {
+  --zb-bg: #0f110e;
+  --zb-surface: #181a17;
+  --zb-surface-soft: #252923;
+  --zb-hover: #252923;
+  --zb-ink: #f3f5f0;
+  --zb-ink-soft: #d4d9cf;
+  --zb-ink-muted: #a1a89b;
+  --zb-line: #2d322a;
+  --zb-line-soft: #252923;
+  --zb-border-strong: #3a4036;
+  --zb-alert-bg: #32260f;
+  --zb-alert-border: #664c1a;
+  --zb-alert-ink: #fef3c7;
+  --zb-alert-ink-soft: #fde68a;
+}
+
+html.dark .zb-window img.zb-icon {
+  filter: invert(0.92);
+}
+
+html.dark .zb-window .zb-active-item img.zb-icon,
+html.dark .zb-window .zb-lime-badge img.zb-icon {
+  filter: none;
+}
+
+/* Website builder: the Edit panel. Flat, soft and rounded instead of boxes inside boxes.
+   Scoped to the builder window's Edit panel (.zb-edit), so the rest of the app is unchanged. */
+.zb-window .zb-edit {
+  --ze-soft: #f6f7f2;
+  --ze-line: #e4e7dd;
+  --ze-ink: #171717;
+}
+html.dark .zb-window .zb-edit {
+  --ze-soft: #1d201b;
+  --ze-line: #2c3128;
+  --ze-ink: #d8ec36;
+}
+/* Boxes with a border become soft, borderless panels. */
+.zb-window .zb-edit [class*="border-neutral-200"][class*="rounded"],
+.zb-window .zb-edit [class*="border-neutral-800"][class*="rounded"] {
+  border-color: transparent;
+  border-radius: 14px;
+  background-color: var(--ze-soft);
+}
+/* Dividers and side lines stay, only softer. */
+.zb-window .zb-edit [class*="border-neutral-200"]:not([class*="rounded"]),
+.zb-window .zb-edit [class*="border-neutral-700"]:not([class*="rounded"]) {
+  border-color: var(--ze-line);
+}
+/* Fields: white pills with a hairline ring, a clear dark ring when focused. */
+.zb-window .zb-edit input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]),
+.zb-window .zb-edit textarea[class][class],
+.zb-window .zb-edit select[class][class],
+.zb-window .zb-edit [class*="focus-within:border"][class*="rounded"] {
+  border: 1px solid var(--ze-line);
+  border-radius: 10px;
+  background-color: #ffffff;
+  box-shadow: none;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+html.dark .zb-window .zb-edit input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]),
+html.dark .zb-window .zb-edit textarea[class][class],
+html.dark .zb-window .zb-edit select[class][class],
+html.dark .zb-window .zb-edit [class*="focus-within:border"][class*="rounded"] {
+  background-color: #12140f;
+}
+.zb-window .zb-edit input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]):focus,
+.zb-window .zb-edit textarea[class][class]:focus,
+.zb-window .zb-edit select[class][class]:focus,
+.zb-window .zb-edit [class*="focus-within:border"][class*="rounded"]:focus-within {
+  border-color: var(--ze-ink);
+  box-shadow: 0 0 0 1px var(--ze-ink);
+  outline: none;
+}
+/* Number boxes with up/down buttons: one clean field, the ring is drawn by the box only. */
+.zb-window .zb-edit [class*="focus-within:border"] input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"])[class][class],
+.zb-window .zb-edit [class*="focus-within:border"] input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"])[class][class]:focus {
+  border: 0;
+  box-shadow: none;
+  background-color: transparent;
+  border-radius: 0;
+  outline: none;
+}
+.zb-window .zb-edit [class*="focus-within:border"][class*="overflow-hidden"] {
+  align-items: stretch;
+}
+.zb-window .zb-edit [class*="focus-within:border"] > div[class*="flex-col"] {
+  border-color: var(--ze-line);
+  justify-content: stretch;
+}
+.zb-window .zb-edit [class*="focus-within:border"] > div[class*="flex-col"] > button[class] {
+  flex: 1 1 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.zb-window .zb-edit [class*="focus-within:border"] > div[class*="flex-col"] > button[class]:hover:not(:disabled) {
+  background: var(--ze-soft);
+  filter: none;
+}
+.zb-window .zb-edit [class*="focus-within:border"] > div[class*="flex-col"] > button[class] + button[class] {
+  border-top: 1px solid var(--ze-line);
+}
+/* Small buttons with an outline become soft chips. */
+.zb-window .zb-edit button[class*="border-neutral-200"],
+.zb-window .zb-edit button[class*="border-neutral-700"] {
+  border-color: transparent;
+  border-radius: 10px;
+  background-color: var(--ze-soft);
+  transition: filter 0.15s ease;
+}
+.zb-window .zb-edit button[class*="border-neutral-200"]:hover:not(:disabled),
+.zb-window .zb-edit button[class*="border-neutral-700"]:hover:not(:disabled) {
+  filter: brightness(0.96);
+}
+/* Small field captions: a little quieter, with room above the field. */
+.zb-window .zb-edit label[class*="text-[11px]"] {
+  letter-spacing: 0.01em;
+}

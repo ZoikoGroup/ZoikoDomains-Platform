@@ -1,5 +1,5 @@
 // Shared set-up for the Zalfie tests that run the website builder with credits and free previews switched on.
-import type { AuthUser } from '@zoiko/shared';
+import { removeStarterSampleBlocks, type AuthUser } from '@zoiko/shared';
 import { buildApp } from '../../src/app.js';
 import { FakeRegistrarAdapter } from '../../src/registrar/fake.js';
 import { AuthService } from '../../src/services/auth-service.js';
@@ -158,7 +158,14 @@ export async function trialHarness(opts: {
   const ok = (k: number, max = 43) => ({ ...input, idempotencyKey: `request-key-${k}`, confirmedMaxUnits: max });
   const edit = (k: number, instruction = 'Make the headline shorter') => ({ ...input, instruction, idempotencyKey: `request-key-${k}`, confirmedMaxUnits: 1 });
   return {
-    app, store, generator, meter, billing, payments, controls, controlsStore, alerts, catalogStore: catalog, notices, stripe, charges, owner, addDomain, paid, balance, ok, edit, ents, entitlements, credits, logs,
+    app, store, pages, generator, meter, billing, payments, controls, controlsStore, alerts, catalogStore: catalog, notices, stripe, charges, owner, addDomain, paid, balance, ok, edit, ents, entitlements, credits, logs,
     advance: (ms: number) => { now = new Date(now.getTime() + ms); },
   };
+}
+
+/** A new page starts with sample blocks that block publishing; a customer removes or replaces them first. */
+export async function clearSamples(h: { pages: StarterPageService }, who: { actor: AuthUser; tenantId: string; domainId: string }) {
+  const page = await h.pages.get(who.tenantId, who.domainId);
+  if (!page) return;
+  await h.pages.saveDraft(who.actor, who.domainId, { ...page.draft, sections: removeStarterSampleBlocks(page.draft.sections) });
 }

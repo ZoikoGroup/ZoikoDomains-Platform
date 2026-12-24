@@ -11,6 +11,7 @@ import {
   Bold,
   CheckCircle2,
   ChevronDown,
+  ChevronLeft,
   ChevronUp,
   Copy,
   Crop,
@@ -39,13 +40,14 @@ import type {
   SiteConnectionDto,
   StarterBlockStyle,
   StarterFontFamily,
+  StarterIntake,
   StarterPageCategory,
   StarterPageCategoryInfo,
   StarterPageContent,
   StarterPageDto,
   StarterWidgetKind,
 } from '@zoiko/shared';
-import { isSafeStarterBgColor, STARTER_MAX_NESTING, STARTER_RULES_SUMMARY } from '@zoiko/shared';
+import { isSafeStarterBgColor, STARTER_MAX_NESTING, STARTER_RULES_SUMMARY, starterEditClearsSample, starterSampleBlocks } from '@zoiko/shared';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { Select } from '@/components/ui/ListSelect';
@@ -72,6 +74,14 @@ import { errorCode, newRequestKey, zalfieApi } from '@/lib/zalfie-api';
 import type { ZalfieCreditQuote } from '@/lib/zalfie-types';
 import { ContactFormToggle } from './ContactFormToggle';
 import { BlockEffectsControls, PageEffectsControls } from './EffectsControls';
+import { DesignControls } from './DesignControls';
+import { ChromeControls, HeroStyleControls } from './ChromeControls';
+import { BlockExtras } from './BlockExtras';
+import { isLineBlockKind } from './LineBlockEditor';
+import { SampleBanner } from './SampleBanner';
+import { IntakeQuestions } from './IntakeQuestions';
+import { buildIntake, decideEverything, emptyIntakeForm, nameFromForm, withTypedName, type IntakeFormState } from './intake';
+import { PreparingProjectScreen } from './PreparingProjectScreen';
 import { StarterPagePreview, type BuilderEditTarget } from './StarterPagePreview';
 
 const COLOR_PRESETS = [
@@ -111,7 +121,16 @@ function updateSectionAtPath(
   const [head, ...rest] = path;
   return sections.map((s, i) => {
     if (i !== head) return s;
-    if (rest.length === 0) return updater(s);
+    if (rest.length === 0) {
+      const next = updater(s);
+      // Typing real details over sample text makes it the customer's own (reviews need every review replaced).
+      if (s.sample && next.sample === s.sample && starterEditClearsSample(s.kind, s, next)) {
+        const { sample: _sample, ...own } = next;
+        void _sample;
+        return own;
+      }
+      return next;
+    }
     return { ...s, children: updateSectionAtPath(s.children ?? [], rest, updater) };
   });
 }
@@ -196,7 +215,7 @@ function duplicateSectionWithStyles(
   const targetIdx = path[path.length - 1]!;
   const siblings = parentPath.length === 0 ? sections : getSectionAtPath(sections, parentPath)?.children ?? [];
   const orig = siblings[targetIdx];
-  if (!orig || siblings.length >= 12) return null;
+  if (!orig || siblings.length >= 24) return null;
   const cloned = cloneSectionDeep(orig);
   const nextSiblings = [...siblings];
   nextSiblings.splice(targetIdx + 1, 0, cloned);
@@ -365,6 +384,14 @@ function insertSectionWithStyles(
   return { sections: nextSections, styles: nextStyles };
 }
 
+/** The Add-block menu, grouped so about twenty blocks stay easy to find. */
+const WIDGET_GROUPS: Array<{ label: string; kinds: StarterWidgetKind[] }> = [
+  { label: 'Text', kinds: ['heading', 'text', 'quote', 'accordion', 'bullets', 'points'] },
+  { label: 'Pictures', kinds: ['image', 'image_card', 'gallery', 'social_links'] },
+  { label: 'Business', kinds: ['stats', 'price_pills', 'pricing_card', 'reviews', 'booking_band'] },
+  { label: 'Layout', kinds: ['button', 'divider', 'spacer', 'container', 'card'] },
+];
+
 const ELEMENTOR_WIDGETS: Array<{
   kind: StarterWidgetKind;
   label: string;
@@ -373,6 +400,7 @@ const ELEMENTOR_WIDGETS: Array<{
   icon: string;
   priceLabel?: string;
   ctaLabel?: string;
+  sample?: boolean;
 }> = [
     { kind: 'heading', label: 'Heading', title: 'Section Heading', body: 'Optional subtitle or intro line', icon: 'layers' },
     { kind: 'text', label: 'Text', title: 'Text Block', body: 'Write your paragraph or story here.', icon: 'book' },
@@ -384,6 +412,10 @@ const ELEMENTOR_WIDGETS: Array<{
     { kind: 'image_card', label: 'Image Card', title: 'Featured Card', body: 'Add a short description for this card.', icon: 'palette' },
     { kind: 'bullets', label: 'Bullets', title: 'Key Highlights', body: 'First bullet point\nSecond bullet point\nThird bullet point', icon: 'check' },
     { kind: 'points', label: 'Points', title: 'Why Choose Us', body: 'Fast turnaround\nClear communication\nReliable quality', icon: 'spark' },
+    { kind: 'stats', label: 'Stats Row', title: 'Our numbers', body: '15+|Years in business\n500+|Happy customers\n4.9|Average rating', icon: 'trending', sample: true },
+    { kind: 'price_pills', label: 'Price List', title: 'Prices', body: '*Standard visit|$40\nExtended visit|$65\nConsultation|$20', icon: 'tag', sample: true },
+    { kind: 'reviews', label: 'Reviews', title: 'What customers say', body: 'Friendly, quick and great value.|Customer name|5\nExactly what we needed.|Customer name|5', icon: 'message', sample: true },
+    { kind: 'booking_band', label: 'Booking Band', title: 'Ready to get started?', body: 'Tell us what you need and we will get back to you.', ctaLabel: 'Get in touch', icon: 'send' },
     { kind: 'pricing_card', label: 'Pricing Card', title: 'Pro Plan', priceLabel: '$49/mo', ctaLabel: 'Get Started', body: 'Custom domain included\nPriority support\nFast turnaround', icon: 'tag' },
     { kind: 'quote', label: 'Quote', title: 'Client Name', body: 'Share a customer testimonial or featured quote here.', icon: 'message' },
     { kind: 'accordion', label: 'Accordion', title: 'Frequently Asked Question', body: 'Write the detailed answer here.', icon: 'bookmark' },
@@ -846,11 +878,43 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
   const [expiryNotice, setExpiryNotice] = useState<string>('');
   const [categories, setCategories] = useState<StarterPageCategoryInfo[]>([]);
 
-  // Onboarding steps when no page exists yet (or when user clicks Guided Setup): 'category' -> 'prompt'
-  const [onboardingStep, setOnboardingStep] = useState<'category' | 'prompt'>('category');
+  // Onboarding steps when no page exists yet (or when user clicks Guided Setup): 'category' -> 'questions' -> 'prompt'
+  const [onboardingStep, setOnboardingStep] = useState<'category' | 'questions' | 'prompt'>('category');
+  // Answers to the guided questions. `intake` is what is sent with the first build.
+  const [intakeForm, setIntakeForm] = useState<IntakeFormState>(() => emptyIntakeForm());
+  const [intake, setIntake] = useState<StarterIntake | undefined>(undefined);
   const [forceOnboarding, setForceOnboarding] = useState(false);
   const [showColorMenu, setShowColorMenu] = useState(false);
   const colorMenuRef = useRef<HTMLDivElement | null>(null);
+  // Width of the chat/edit panel as a share of the editor (drag the divider to change it).
+  const [splitFrac, setSplitFrac] = useState(() => {
+    if (typeof window === 'undefined') return 0.3;
+    const v = Number(window.localStorage.getItem('zoiko.builder.split.v1'));
+    return v >= 0.25 && v <= 0.7 ? v : 0.3;
+  });
+  const splitGridRef = useRef<HTMLDivElement | null>(null);
+  const startSplitDrag = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    const grid = splitGridRef.current;
+    if (!grid) return;
+    e.preventDefault();
+    const rect = grid.getBoundingClientRect();
+    let latest = 0;
+    const move = (ev: PointerEvent) => {
+      latest = Math.min(0.7, Math.max(0.25, (ev.clientX - rect.left) / rect.width));
+      setSplitFrac(latest);
+    };
+    const up = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      document.body.style.userSelect = '';
+      document.body.style.cursor = '';
+      if (latest) window.localStorage.setItem('zoiko.builder.split.v1', String(latest));
+    };
+    document.body.style.userSelect = 'none';
+    document.body.style.cursor = 'col-resize';
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  }, []);
   const onboardingFileRef = useRef<HTMLInputElement | null>(null);
   const editorFileRef = useRef<HTMLInputElement | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
@@ -895,6 +959,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
     title: string;
     body: string;
     icon: string;
+    sample?: boolean;
   } | null>(null);
   const [promptDropActive, setPromptDropActive] = useState(false);
 
@@ -1195,6 +1260,8 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
         description: combinedDescription,
         colorPreference: colorPreference.trim(),
         instruction: nextInstruction,
+        // Only the first build carries the answers; the server keeps them with the draft for later edits.
+        ...(!draft && intake ? { intake: withTypedName(intake, siteTitle) } : {}),
         ...(meter ?? {}),
         ...(chatHistory.length > 0
           ? { recentChat: chatHistory.slice(-4).map((t) => ({ role: t.role, text: t.text.slice(0, 300) })) }
@@ -1278,6 +1345,26 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
     } finally {
       setSaving(false);
     }
+  }
+
+  /** Opens a block that still holds sample text, so the customer can replace it. */
+  function selectSampleBlock(path: number[]) {
+    setSelectedTarget({ kind: 'card', index: path[0]!, childPath: path.slice(1) });
+    setLeftTab('edit');
+  }
+
+  /** Publishing needs every sample block replaced or confirmed. Say so here, before the server has to refuse. */
+  function tryPublish() {
+    const samples = draft ? starterSampleBlocks(draft.sections) : [];
+    if (samples.length > 0) {
+      notify({
+        type: 'error',
+        message: `${samples.length} block${samples.length === 1 ? ' holds' : 's hold'} sample text (${samples.slice(0, 2).map((b) => b.title).join(', ')}${samples.length > 2 ? ', ...' : ''}). Replace it, confirm it or remove it first.`,
+      });
+      selectSampleBlock(samples[0]!.path);
+      return;
+    }
+    setConfirmPublish(true);
   }
 
   async function handlePublish(replaceExisting = false) {
@@ -1460,7 +1547,9 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
     ? `card-${activeCardPath.join('-')}`
     : selectedTarget?.kind === 'gridSection' && selectedTarget.part
       ? `gridSection-${selectedTarget.part}`
-      : selectedTarget?.kind ?? null;
+      : selectedTarget?.kind === 'footerSection' && selectedTarget.part
+        ? `footer-${selectedTarget.part}`
+        : selectedTarget?.kind ?? null;
   const hasTitleBodyStyleSplit =
     selectedTarget?.kind === 'card' &&
     !['divider', 'spacer', 'button'].includes(activeCardSection?.kind ?? 'card');
@@ -1524,17 +1613,22 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
           ? String(measuredSize.height)
           : '',
     );
+    const hasMeasuredBox =
+      Boolean(measuredSize) &&
+      (selectedTarget?.kind === 'card' ||
+        selectedTarget?.kind === 'contact' ||
+        (selectedTarget?.kind === 'footerSection' && Boolean(selectedTarget.part)));
     setBoxWidthInput(
       activeElementStyle.boxWidthPx
         ? String(activeElementStyle.boxWidthPx)
-        : selectedTarget?.kind === 'card' && measuredSize
+        : hasMeasuredBox && measuredSize
           ? String(measuredSize.width)
           : '',
     );
     setBoxHeightInput(
       activeElementStyle.boxHeightPx
         ? String(activeElementStyle.boxHeightPx)
-        : selectedTarget?.kind === 'card' && measuredSize
+        : hasMeasuredBox && measuredSize
           ? String(measuredSize.height)
           : '',
     );
@@ -1577,11 +1671,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
   }
 
   if (loadingDomains) {
-    return (
-      <div className="flex min-h-[420px] items-center justify-center">
-        <Loader label="Loading Website Builder..." />
-      </div>
-    );
+    return <PreparingProjectScreen />;
   }
 
   if (domains.length === 0) {
@@ -1616,24 +1706,39 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
   const showOnboardingHero = !loadingPage && (!draft || forceOnboarding);
 
   return (
-    <div className="space-y-5">
+    <div className={`flex flex-col gap-2 p-2 lg:min-h-0 lg:flex-1 lg:p-2 ${showOnboardingHero ? 'lg:overflow-y-auto' : 'lg:overflow-hidden'}`}>
       {/* Top Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-3 px-1 py-0.5">
         <div className="flex items-center gap-3">
+          <Link href="/website-builder" aria-label="Zoiko Domains Zalfie, back to your projects" className="flex shrink-0 items-center">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src="/brand/PNG/zoikodomains-logo-png.png" alt="Zoiko Domains" width={6698} height={992} className="h-8 w-auto dark:rounded-md dark:bg-white dark:px-2 dark:py-1" />
+            <span aria-hidden="true" className="ml-3 h-6 w-px bg-neutral-300 dark:bg-neutral-600" />
+            <span className="ml-3 text-xl font-extrabold tracking-tight text-neutral-900 dark:text-white">Zalfie<sup className="ml-0.5 text-[9px] font-semibold">TM</sup></span>
+          </Link>
+          <span aria-hidden="true" className="h-5 w-px bg-neutral-200 dark:bg-neutral-700" />
+          <Link
+            href="/website-builder"
+            className="inline-flex shrink-0 items-center gap-1 rounded-full bg-neutral-100 py-1.5 pl-2 pr-3 text-xs font-semibold text-neutral-700 transition hover:bg-neutral-200 dark:bg-neutral-800 dark:text-neutral-200 dark:hover:bg-neutral-700"
+          >
+            <ChevronLeft className="h-5 w-5" /> Projects
+          </Link>
           <PageBackButton
-            show={Boolean((draft && !forceOnboarding) || (showOnboardingHero && onboardingStep === 'prompt'))}
+            show={Boolean((draft && !forceOnboarding) || (showOnboardingHero && onboardingStep !== 'category'))}
             onBack={() => {
               if (draft && !forceOnboarding) {
                 setOnboardingStep('prompt');
                 setForceOnboarding(true);
               } else if (showOnboardingHero && onboardingStep === 'prompt') {
+                setOnboardingStep(intake ? 'questions' : 'category');
+              } else if (showOnboardingHero && onboardingStep === 'questions') {
                 setOnboardingStep('category');
               }
             }}
           />
           <div>
             <div className="flex items-center gap-2">
-              <h1 className="text-xl font-semibold text-neutral-900 dark:text-neutral-100">Website Builder</h1>
+              <h1 className="sr-only">Website Builder</h1>
               {page?.suspended ? (
                 <span className="rounded-full bg-red-100 px-2.5 py-0.5 text-xs font-medium text-red-700 dark:bg-red-950/60 dark:text-red-300">
                   Suspended
@@ -1652,9 +1757,6 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                 </span>
               )}
             </div>
-            <p className="text-xs text-neutral-500 dark:text-neutral-400">
-              Build and publish a fast, single-page starter homepage for your Zoiko domain.
-            </p>
           </div>
         </div>
 
@@ -1663,30 +1765,18 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
             <Button
               type="button"
               variant="secondary"
+              className="!rounded-full"
               onClick={() => setForceOnboarding(false)}
             >
               Back to Editor
             </Button>
           )}
-          <div className="min-w-[220px]">
-            <Select
-              value={selectedDomainId}
-              onChange={(e) => setSelectedDomainId(e.target.value)}
-              aria-label="Select domain"
-            >
-              {domains.map((d) => (
-                <option key={d.domainId} value={d.domainId}>
-                  {d.nameULabel} ({d.lifecycleState})
-                </option>
-              ))}
-            </Select>
-          </div>
           {page?.status === 'PUBLISHED' && selectedDomain && (
             <a
               href={`https://${selectedDomain.nameULabel}`}
               target="_blank"
               rel="noreferrer"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-neutral-200 px-3 py-2 text-xs font-medium text-neutral-700 hover:bg-neutral-50 dark:border-neutral-700 dark:text-neutral-200 dark:hover:bg-neutral-800"
+              className="inline-flex items-center gap-1.5 rounded-full border border-neutral-200 px-3.5 py-1.5 text-xs font-semibold text-neutral-700 hover:bg-neutral-50 dark:border-neutral-700 dark:text-neutral-200 dark:hover:bg-neutral-800"
             >
               Visit Live Site <ExternalLink className="h-3.5 w-3.5" />
             </a>
@@ -1725,13 +1815,13 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
       )}
 
       {error && (
-        <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
+        <div className="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
           {error}
         </div>
       )}
 
       {changedElsewhere && (
-        <div className="flex flex-wrap items-center gap-3 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+        <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
           <span className="min-w-0 flex-1">
             This website was changed in another tab or on another device. Your last change was not saved, so nothing was
             overwritten. Reload to see the latest version, then make your change again.
@@ -1750,13 +1840,13 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
       )}
 
       {page?.suspended && (
-        <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
+        <div className="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
           This starter website has been suspended. Please contact Zoiko Domains support for assistance.
         </div>
       )}
 
       {connection && page?.status === 'PUBLISHED' && (
-        <div className="rounded-xl border border-neutral-200 bg-white px-4 py-3 text-xs dark:border-neutral-800 dark:bg-[#141414]">
+        <div className="rounded-2xl bg-white px-4 py-3 text-xs shadow-sm dark:bg-[#141414]">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 font-medium text-neutral-800 dark:text-neutral-200">
               <CheckCircle2 className={`h-4 w-4 ${connection.state === 'CONNECTED' ? 'text-emerald-600' : 'text-amber-500'}`} />
@@ -1772,13 +1862,13 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
       )}
 
       {loadingPage ? (
-        <div className="flex min-h-[420px] items-center justify-center">
-          <Loader label="Loading domain website..." />
-        </div>
+        <PreparingProjectScreen />
+      ) : showOnboardingHero && generating ? (
+        <PreparingProjectScreen title="Preparing your project" subtitle="just a few seconds" minHeightClass="min-h-[520px]" />
       ) : showOnboardingHero ? (
         /* Centered Lovable-style Onboarding Hero */
         <div
-          className="relative overflow-visible rounded-2xl border border-[#e5e5e5] bg-white px-6 py-8 dark:border-neutral-800 dark:bg-[#141414] sm:px-10 sm:py-10"
+          className="relative overflow-visible rounded-3xl bg-white px-6 py-10 shadow-[0_1px_2px_rgba(20,26,16,0.04),0_8px_30px_rgba(20,26,16,0.06)] dark:bg-[#141414] sm:px-12 sm:py-14"
           style={{
             backgroundImage:
               'radial-gradient(120% 90% at 50% 100%, rgba(10,124,120,0.22) 0%, rgba(216,236,54,0.14) 38%, rgba(255,255,255,0) 72%)',
@@ -1787,8 +1877,8 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
           {onboardingStep === 'category' ? (
             /* Step 1: Ask Category First */
             <div className="mx-auto max-w-2xl text-center">
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-neutral-200 bg-white/80 px-3 py-1 text-xs font-medium text-neutral-700 backdrop-blur dark:border-neutral-700 dark:bg-neutral-900/80 dark:text-neutral-200">
-                Step 1 of 2 · {selectedDomain?.nameULabel}
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-white/90 px-3.5 py-1.5 text-xs font-semibold text-neutral-700 shadow-sm backdrop-blur dark:bg-neutral-900/80 dark:text-neutral-200">
+                Step 1 of 3 · {selectedDomain?.nameULabel}
               </span>
               <h2 className="mt-4 text-3xl font-bold tracking-tight text-neutral-900 dark:text-white sm:text-4xl">
                 What kind of site are you building?
@@ -1805,10 +1895,15 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                       key={cat.id}
                       type="button"
                       onClick={() => {
+                        // A different website type asks different questions, so earlier answers are cleared.
+                        if (cat.id !== category) {
+                          setIntakeForm(emptyIntakeForm());
+                          setIntake(undefined);
+                        }
                         setCategory(cat.id);
-                        setOnboardingStep('prompt');
+                        setOnboardingStep('questions');
                       }}
-                      className={`group flex h-full items-start gap-4 rounded-2xl border bg-white p-5 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-[#D8EC36] hover:shadow-md focus:outline-none focus-visible:ring-2 focus-visible:ring-[#D8EC36] dark:bg-[#161616] ${active ? 'border-[#D8EC36] ring-2 ring-[#D8EC36]/40' : 'border-neutral-200 dark:border-neutral-800'
+                      className={`group flex h-full items-start gap-4 rounded-3xl bg-white p-5 text-left shadow-sm transition hover:-translate-y-0.5 hover:shadow-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-[#D8EC36] dark:bg-[#161616] ${active ? 'ring-2 ring-[#D8EC36]' : 'ring-1 ring-neutral-200/70 dark:ring-neutral-800'
                         }`}
                     >
                       <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#D8EC36]/30 text-[#2f3a00] transition group-hover:bg-[#D8EC36] dark:text-[#D8EC36] dark:group-hover:text-[#171717]">
@@ -1824,11 +1919,32 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                 })}
               </div>
             </div>
+          ) : onboardingStep === 'questions' ? (
+            /* Step 2: a few short questions, each skippable with "Decide for me" */
+            <IntakeQuestions
+              category={category}
+              categoryLabel={activeCategoryInfo?.label ?? 'Category'}
+              domainLabel={selectedDomain?.nameULabel ?? 'your website'}
+              form={intakeForm}
+              onChange={setIntakeForm}
+              onContinue={() => {
+                setIntake(buildIntake(category, intakeForm));
+                setSiteTitle(nameFromForm(intakeForm));
+                setOnboardingStep('prompt');
+              }}
+              onDecideAll={() => {
+                const all = decideEverything(category, intakeForm);
+                setIntakeForm(all);
+                setIntake(buildIntake(category, all));
+                setSiteTitle('');
+                setOnboardingStep('prompt');
+              }}
+            />
           ) : (
-            /* Step 2: Lovable-Style Centered Prompt Card */
+            /* Step 3: Lovable-Style Centered Prompt Card */
             <div className="mx-auto max-w-2xl text-center">
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-neutral-200 bg-white/80 px-3 py-1 text-xs font-medium text-neutral-700 backdrop-blur dark:border-neutral-700 dark:bg-neutral-900/80 dark:text-neutral-200">
-                Step 2 of 2 · {activeCategoryInfo?.label ?? 'Category'}
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-white/90 px-3.5 py-1.5 text-xs font-semibold text-neutral-700 shadow-sm backdrop-blur dark:bg-neutral-900/80 dark:text-neutral-200">
+                Step 3 of 3 · {activeCategoryInfo?.label ?? 'Category'}
               </span>
               <h2 className="mt-3 text-2xl font-bold tracking-tight text-neutral-900 dark:text-white sm:text-4xl">
                 Build something for {selectedDomain?.nameULabel}
@@ -1852,9 +1968,9 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                   const file = e.dataTransfer.files?.[0];
                   if (file) void handleFileSelected(file, 'onboarding');
                 }}
-                className={`mt-5 rounded-3xl border bg-white p-4 text-left shadow-xl shadow-black/5 transition dark:bg-[#161616] ${promptDropActive
-                  ? 'border-[#D8EC36] ring-2 ring-[#D8EC36]/50'
-                  : 'border-neutral-200 dark:border-neutral-800'
+                className={`mt-5 rounded-3xl bg-white p-4 text-left shadow-xl shadow-black/5 transition dark:bg-[#161616] ${promptDropActive
+                  ? 'ring-2 ring-[#D8EC36]/70'
+                  : 'ring-1 ring-neutral-200/70 dark:ring-neutral-800'
                   }`}
               >
                 <div className="mb-2 flex flex-wrap items-center gap-2 border-b border-neutral-100 pb-2 dark:border-neutral-800">
@@ -2004,17 +2120,21 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
         </div>
       ) : (
         /* Step 3: Split-Screen Editor & Live Preview */
-        <div className="grid grid-cols-1 gap-5 lg:h-[calc(100vh-17rem)] lg:grid-cols-12">
+        <div
+          ref={splitGridRef}
+          style={{ '--zb-cols': `minmax(0,${splitFrac}fr) 14px minmax(0,${1 - splitFrac}fr)` } as React.CSSProperties}
+          className="grid grid-cols-1 gap-2 lg:-m-1 lg:min-h-0 lg:flex-1 lg:gap-0 lg:[grid-template-columns:var(--zb-cols)] lg:grid-rows-[minmax(0,1fr)] lg:overflow-hidden lg:p-1"
+        >
           {/* Left Pane: Guided Chat & Manual Editor */}
           <div
-            className={`flex min-h-0 flex-col rounded-xl border border-neutral-200 bg-white p-4 dark:border-neutral-800 dark:bg-[#141414] lg:col-span-5 lg:h-full ${leftTab === 'chat' ? 'lg:overflow-hidden' : 'lg:overflow-y-auto'
+            className={`flex min-h-0 flex-col rounded-2xl bg-white p-4 shadow-[0_1px_2px_rgba(20,26,16,0.04),0_8px_30px_rgba(20,26,16,0.06)] dark:bg-[#141414] lg:h-full ${leftTab === 'chat' ? 'lg:overflow-hidden' : 'lg:overflow-y-auto'
               }`}
           >
-            <div className="mb-3 flex shrink-0 items-center gap-1 rounded-lg bg-neutral-100 p-1 dark:bg-neutral-900">
+            <div className="mb-3 flex shrink-0 items-center gap-1 rounded-full bg-neutral-100 p-1 dark:bg-neutral-900">
               <button
                 type="button"
                 onClick={() => setLeftTab('chat')}
-                className={`flex-1 rounded-md px-3 py-1.5 text-xs font-medium transition ${leftTab === 'chat'
+                className={`flex-1 rounded-full px-3 py-1.5 text-xs font-semibold transition ${leftTab === 'chat'
                   ? 'bg-white text-neutral-900 shadow-sm dark:bg-neutral-800 dark:text-white'
                   : 'text-neutral-600 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-white'
                   }`}
@@ -2025,7 +2145,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                 type="button"
                 onClick={() => setLeftTab('edit')}
                 disabled={!draft}
-                className={`flex-1 rounded-md px-3 py-1.5 text-xs font-medium transition disabled:opacity-40 ${leftTab === 'edit'
+                className={`flex-1 rounded-full px-3 py-1.5 text-xs font-semibold transition disabled:opacity-40 ${leftTab === 'edit'
                   ? 'bg-white text-neutral-900 shadow-sm dark:bg-neutral-800 dark:text-white'
                   : 'text-neutral-600 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-white'
                   }`}
@@ -2036,27 +2156,21 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
 
             {leftTab === 'chat' ? (
               <div className="flex flex-1 min-h-0 flex-col gap-2.5">
-                <div className="flex shrink-0 items-center justify-between">
-                  <span className="text-xs font-medium text-neutral-700 dark:text-neutral-300">
-                    Refine your page with chat
-                  </span>
-                </div>
-
-                <div className="flex-1 min-h-0 space-y-2 overflow-y-auto rounded-lg bg-neutral-50 p-2.5 dark:bg-neutral-900">
+                <div className="flex-1 min-h-0 space-y-4 overflow-y-auto px-1 py-1">
                   {chatHistory.length === 0 ? (
-                    <p className="text-xs text-neutral-500 dark:text-neutral-400">
-                      Ask for any change below, e.g. updating the headline, tone, button text, or contact details.
+                    <p className="text-[13px] leading-relaxed text-neutral-500 dark:text-neutral-400">
+                      Tell me what you would like to change, for example the headline, the tone, a button, or your contact details.
                     </p>
                   ) : (
                     chatHistory.map((turn, idx) => (
                       <div
                         key={idx}
-                        className={`group flex flex-col ${turn.role === 'user' ? 'ml-6 items-end' : 'mr-6 items-start'}`}
+                        className={`group flex flex-col ${turn.role === 'user' ? 'ml-8 items-end' : 'mr-2 items-start'}`}
                       >
                         <div
-                          className={`w-full rounded-lg px-2.5 py-1.5 text-xs ${turn.role === 'user'
-                            ? 'bg-[#D8EC36] font-medium text-[#171717]'
-                            : 'bg-white text-neutral-800 dark:bg-neutral-800 dark:text-neutral-200'
+                          className={`text-[13px] leading-relaxed ${turn.role === 'user'
+                            ? 'max-w-full rounded-2xl rounded-br-md bg-[#D8EC36] px-3.5 py-2 font-medium text-[#171717]'
+                            : 'w-full px-0.5 text-neutral-800 dark:text-neutral-200'
                             }`}
                         >
                           <div className="whitespace-pre-wrap break-words">{turn.text}</div>
@@ -2125,10 +2239,20 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                       </div>
                     ))
                   )}
+                  {generating && (
+                    <div role="status" className="flex items-center gap-2 px-0.5 text-[13px] text-neutral-500 dark:text-neutral-400">
+                      <span className="flex gap-1" aria-hidden="true">
+                        <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-neutral-400" />
+                        <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-neutral-400 [animation-delay:150ms]" />
+                        <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-neutral-400 [animation-delay:300ms]" />
+                      </span>
+                      Working on it...
+                    </div>
+                  )}
                   <div ref={chatEndRef} />
                 </div>
 
-                <div className="shrink-0 space-y-2">
+                <div className="shrink-0 space-y-2.5">
                   <div className="flex flex-wrap gap-1.5">
                     {getQuickRefinements(draft, chatHistory).map((prompt) => (
                       <button
@@ -2136,7 +2260,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                         type="button"
                         disabled={generating || Boolean(page?.suspended)}
                         onClick={() => handleGenerate(prompt)}
-                        className="rounded-full border border-neutral-200 px-2 py-0.5 text-[10.5px] text-neutral-600 hover:bg-neutral-50 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                        className="rounded-full bg-neutral-100 px-2 py-0.5 text-[10.5px] font-medium leading-tight text-neutral-700 transition hover:bg-neutral-200 disabled:opacity-50 dark:bg-neutral-800 dark:text-neutral-300 dark:hover:bg-neutral-700"
                       >
                         {prompt}
                       </button>
@@ -2178,7 +2302,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                         void handleChatFile(f);
                       }
                     }}
-                    className="flex gap-2"
+                    className="flex items-center gap-1.5 rounded-full bg-white py-1.5 pl-1.5 pr-1.5 shadow-[0_1px_2px_rgba(20,26,16,0.05),0_6px_24px_rgba(20,26,16,0.08)] ring-1 ring-neutral-200/70 dark:ring-neutral-800 dark:bg-neutral-900"
                   >
                     <input
                       ref={chatFileRef}
@@ -2197,7 +2321,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                       disabled={generating || Boolean(page?.suspended)}
                       title="Attach an image or document (.docx, .pdf, .txt, .md)"
                       aria-label="Attach an image or document"
-                      className="flex w-10 shrink-0 items-center justify-center rounded-lg border border-neutral-200 bg-white text-neutral-600 hover:bg-neutral-50 disabled:opacity-50 dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-neutral-500 transition hover:bg-neutral-100 hover:text-neutral-800 disabled:opacity-50 dark:text-neutral-400 dark:hover:bg-neutral-800"
                     >
                       <Paperclip className="h-4 w-4" />
                     </button>
@@ -2214,17 +2338,22 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                       placeholder={chatImage || chatDoc ? 'Add a message about it (optional)...' : 'e.g. Change the headline to...'}
                       disabled={generating || Boolean(page?.suspended)}
                       maxLength={300}
-                      className="flex-1 rounded-lg border border-neutral-200 bg-white px-3 py-2 text-sm text-neutral-900 placeholder:text-neutral-400 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
+                      className="min-w-0 flex-1 bg-transparent px-1.5 py-2 text-[13.5px] text-neutral-900 placeholder:text-neutral-400 focus:outline-none dark:text-neutral-100"
                     />
-                    <Button type="submit" disabled={generating || (!instruction.trim() && !chatImage && !chatDoc) || Boolean(page?.suspended)}>
-                      <Send className="h-4 w-4" />
-                    </Button>
+                    <button
+                      type="submit"
+                      aria-label="Send"
+                      disabled={generating || (!instruction.trim() && !chatImage && !chatDoc) || Boolean(page?.suspended)}
+                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#171717] text-[#D8EC36] transition hover:bg-black disabled:cursor-not-allowed disabled:bg-neutral-200 disabled:text-neutral-400 dark:bg-[#D8EC36] dark:text-[#171717] dark:disabled:bg-neutral-800 dark:disabled:text-neutral-500"
+                    >
+                      <ArrowUp className="h-4 w-4" strokeWidth={2.5} />
+                    </button>
                   </form>
                 </div>
               </div>
             ) : (
               draft && (
-                <div className="space-y-3">
+                <div className="zb-edit space-y-3">
                   {selectedTarget ? (
                     <div className="space-y-3">
                       <div className="flex items-center justify-between gap-2">
@@ -2325,13 +2454,13 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                         </div>
                       </div>
 
-                      <div className="grid grid-cols-3 rounded-lg border border-neutral-200 bg-neutral-100 p-0.5 text-[11px] font-semibold dark:border-neutral-800 dark:bg-neutral-900">
+                      <div className="grid grid-cols-3 rounded-full bg-neutral-100 p-1 text-[11px] font-semibold dark:bg-neutral-900">
                         {(['content', 'style', 'advanced'] as const).map((tab) => (
                           <button
                             key={tab}
                             type="button"
                             onClick={() => setInspectorTab(tab)}
-                            className={`rounded-md py-1.5 capitalize transition ${inspectorTab === tab
+                            className={`rounded-full py-1.5 capitalize transition ${inspectorTab === tab
                               ? 'bg-[#D8EC36] text-[#171717] shadow-sm dark:bg-[#D8EC36] dark:text-[#171717]'
                               : 'text-neutral-600 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-200'
                               }`}
@@ -2402,39 +2531,182 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                             </div>
                           )}
 
-                      {(selectedTarget.kind === 'heroSection' ||
+                      {(selectedTarget.kind === 'headerSection' ||
+                        selectedTarget.kind === 'heroSection' ||
                         selectedTarget.kind === 'descriptionSection' ||
                         selectedTarget.kind === 'gridSection' ||
-                        selectedTarget.kind === 'contactSection') && (
-                        <div className="space-y-2 rounded-lg border border-neutral-200 bg-neutral-50/70 p-3 dark:border-neutral-800 dark:bg-neutral-900/50">
-                          <p className="text-xs font-medium text-neutral-700 dark:text-neutral-300">
-                            {selectedTarget.kind === 'heroSection'
-                              ? 'Outer Hero Section'
-                              : selectedTarget.kind === 'descriptionSection'
-                                ? 'Outer Description Section'
-                                : selectedTarget.kind === 'gridSection'
-                                  ? 'Outer Content Grid Section'
-                                  : 'Outer Contact Section'}{' '}
-                            selected. Use the Style tab to set Background Color, Background Picture, and Section Padding.
-                          </p>
-                          <div className="flex flex-wrap gap-2">
-                            <button
-                              type="button"
-                              onClick={() => setInspectorTab('style')}
-                              className="rounded-lg bg-[#D8EC36] px-3 py-1.5 text-xs font-semibold text-[#171717] hover:brightness-95"
-                            >
-                              Open Style &amp; Padding
-                            </button>
-                            {selectedTarget.kind === 'contactSection' && (
+                        selectedTarget.kind === 'contactSection' ||
+                        selectedTarget.kind === 'footerSection') && (
+                        <div className="space-y-3">
+                          {!(selectedTarget.kind === 'footerSection' && selectedTarget.part) && (
+                          <div className="space-y-2 rounded-lg border border-neutral-200 bg-neutral-50/70 p-3 dark:border-neutral-800 dark:bg-neutral-900/50">
+                            <p className="text-xs font-medium text-neutral-700 dark:text-neutral-300">
+                              {selectedTarget.kind === 'headerSection'
+                                ? 'Outer Header Section'
+                                : selectedTarget.kind === 'heroSection'
+                                  ? 'Outer Hero Section'
+                                  : selectedTarget.kind === 'descriptionSection'
+                                    ? 'Outer Description Section'
+                                    : selectedTarget.kind === 'gridSection'
+                                      ? 'Outer Content Grid Section'
+                                      : selectedTarget.kind === 'footerSection'
+                                        ? 'Outer Footer Section'
+                                        : 'Outer Contact Section'}{' '}
+                              selected. Use the Style tab to set Background Color, Background Picture, and Section Padding.
+                            </p>
+                            <div className="flex flex-wrap gap-2">
                               <button
                                 type="button"
-                                onClick={() => setSelectedTarget({ kind: 'contact' })}
-                                className="rounded-lg border border-neutral-200 bg-white px-3 py-1.5 text-xs font-medium text-neutral-700 hover:bg-neutral-50 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-200"
+                                onClick={() => setInspectorTab('style')}
+                                className="rounded-lg bg-[#D8EC36] px-3 py-1.5 text-xs font-semibold text-[#171717] hover:brightness-95"
                               >
-                                Edit Get in touch
+                                Open Style &amp; Padding
                               </button>
-                            )}
+                              {selectedTarget.kind === 'headerSection' && (
+                                <button
+                                  type="button"
+                                  onClick={() => setSelectedTarget({ kind: 'siteTitle' })}
+                                  className="rounded-lg border border-neutral-200 bg-white px-3 py-1.5 text-xs font-medium text-neutral-700 hover:bg-neutral-50 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-200"
+                                >
+                                  Edit Site Title
+                                </button>
+                              )}
+                              {selectedTarget.kind === 'contactSection' && (
+                                <button
+                                  type="button"
+                                  onClick={() => setSelectedTarget({ kind: 'contact' })}
+                                  className="rounded-lg border border-neutral-200 bg-white px-3 py-1.5 text-xs font-medium text-neutral-700 hover:bg-neutral-50 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-200"
+                                >
+                                  Edit Get in touch
+                                </button>
+                              )}
+                            </div>
                           </div>
+                          )}
+                          {selectedTarget.kind === 'headerSection' && (
+                            <ChromeControls draft={draft} onChange={setDraft} focus="header" />
+                          )}
+                          {selectedTarget.kind === 'footerSection' && (
+                            <ChromeControls
+                              draft={draft}
+                              onChange={setDraft}
+                              focus="footer"
+                              footerPart={selectedTarget.part}
+                              onBackToFooter={selectedTarget.part ? () => setSelectedTarget({ kind: 'footerSection' }) : undefined}
+                            />
+                          )}
+                          {!(selectedTarget.kind === 'footerSection' && selectedTarget.part) && (
+                          <div className="space-y-2.5 rounded-lg border border-neutral-200 bg-neutral-50/70 p-3 dark:border-neutral-800 dark:bg-neutral-900/50">
+                            <div className="text-[11px] font-semibold text-neutral-700 dark:text-neutral-300">
+                              Section Alignment &amp; Spacing
+                            </div>
+                            <div>
+                              <label className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
+                                Alignment
+                              </label>
+                              <div className="inline-flex items-center gap-1 rounded-lg border border-neutral-200 bg-white p-0.5 dark:border-neutral-700 dark:bg-neutral-950">
+                                {(
+                                  [
+                                    { id: 'left', icon: AlignLeft, label: 'Align left' },
+                                    { id: 'center', icon: AlignCenter, label: 'Align center' },
+                                    { id: 'right', icon: AlignRight, label: 'Align right' },
+                                  ] as const
+                                ).map(({ id, icon: Icon, label }) => (
+                                  <button
+                                    key={id}
+                                    type="button"
+                                    title={label}
+                                    aria-label={label}
+                                    onClick={() => updateElementStyle({ align: id })}
+                                    className={`rounded-md p-1.5 ${
+                                      (activeElementStyle.align ?? 'left') === id
+                                        ? 'bg-[#D8EC36] text-[#171717]'
+                                        : 'text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800'
+                                    }`}
+                                  >
+                                    <Icon className="h-3.5 w-3.5" />
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                            <div>
+                              <label className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
+                                Section Padding (px)
+                              </label>
+                              <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+                                {(
+                                  [
+                                    { key: 'paddingTopPx', label: 'Top' },
+                                    { key: 'paddingBottomPx', label: 'Bottom' },
+                                    { key: 'paddingLeftPx', label: 'Left' },
+                                    { key: 'paddingRightPx', label: 'Right' },
+                                  ] as const
+                                ).map(({ key, label }) => (
+                                  <div key={key}>
+                                    <span className="mb-0.5 block text-center text-[10px] text-neutral-500 dark:text-neutral-400">
+                                      {label}
+                                    </span>
+                                    <input
+                                      type="text"
+                                      inputMode="numeric"
+                                      value={activeElementStyle[key] ?? ''}
+                                      placeholder="Auto"
+                                      aria-label={`Section ${label.toLowerCase()} padding in pixels`}
+                                      onChange={(e) => {
+                                        const digits = e.target.value.replace(/[^\d]/g, '').slice(0, 3);
+                                        if (digits === '') {
+                                          updateElementStyle({ [key]: undefined });
+                                          return;
+                                        }
+                                        const n = Number(digits);
+                                        if (n >= 0 && n <= 120) updateElementStyle({ [key]: n });
+                                      }}
+                                      className="w-full rounded-lg border border-neutral-200 bg-white px-2 py-1 text-center text-xs font-medium text-neutral-900 placeholder:text-neutral-400 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
+                                    />
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                            <div>
+                              <label className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
+                                Section Margin (px)
+                              </label>
+                              <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+                                {(
+                                  [
+                                    { key: 'marginTopPx', label: 'Top' },
+                                    { key: 'marginBottomPx', label: 'Bottom' },
+                                    { key: 'marginLeftPx', label: 'Left' },
+                                    { key: 'marginRightPx', label: 'Right' },
+                                  ] as const
+                                ).map(({ key, label }) => (
+                                  <div key={key}>
+                                    <span className="mb-0.5 block text-center text-[10px] text-neutral-500 dark:text-neutral-400">
+                                      {label}
+                                    </span>
+                                    <input
+                                      type="text"
+                                      inputMode="numeric"
+                                      value={activeElementStyle[key] ?? ''}
+                                      placeholder="Auto"
+                                      aria-label={`Section ${label.toLowerCase()} margin in pixels`}
+                                      onChange={(e) => {
+                                        const digits = e.target.value.replace(/[^\d]/g, '').slice(0, 3);
+                                        if (digits === '') {
+                                          updateElementStyle({ [key]: undefined });
+                                          return;
+                                        }
+                                        const n = Number(digits);
+                                        if (n >= 0 && n <= 120) updateElementStyle({ [key]: n });
+                                      }}
+                                      className="w-full rounded-lg border border-neutral-200 bg-white px-2 py-1 text-center text-xs font-medium text-neutral-900 placeholder:text-neutral-400 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
+                                    />
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          </div>
+                          )}
                         </div>
                       )}
 
@@ -2631,9 +2903,20 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                     }}
                                   />
                                 </div>
-                                {sec.kind === 'pricing_card' && (
+                                <BlockExtras
+                                  sec={sec}
+                                  hasDesign={Boolean(draft.design)}
+                                  onPatch={(patch) =>
+                                    setDraft({
+                                      ...draft,
+                                      sections: updateSectionAtPath(draft.sections, activeCardPath, (cur) => ({ ...cur, ...patch })),
+                                    })
+                                  }
+                                />
+                                {(sec.kind === 'pricing_card' || sec.kind === 'booking_band') && (
                                   <div className="grid grid-cols-2 gap-2">
-                                    <input
+                                    {sec.kind === 'pricing_card' && (
+<input
                                       value={sec.priceLabel ?? ''}
                                       onChange={(e) => {
                                         const val = e.target.value;
@@ -2649,6 +2932,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                       maxLength={30}
                                       className="w-full rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs text-neutral-900 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
                                     />
+)}
                                     <input
                                       value={sec.ctaLabel ?? ''}
                                       onChange={(e) => {
@@ -2748,7 +3032,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                     })}
                                   </div>
                                 )}
-                                {sec.kind !== 'button' && sec.kind !== 'divider' && sec.kind !== 'spacer' && sec.kind !== 'social_links' && (
+                                {sec.kind !== 'button' && sec.kind !== 'divider' && sec.kind !== 'spacer' && sec.kind !== 'social_links' && !isLineBlockKind(sec.kind) && (
                                   <textarea
                                     value={sec.body}
                                     onChange={(e) => {
@@ -2968,6 +3252,253 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                               </div>
                             );
                           })()}
+                          {selectedTarget.kind !== 'headerSection' &&
+                            selectedTarget.kind !== 'heroSection' &&
+                            selectedTarget.kind !== 'descriptionSection' &&
+                            selectedTarget.kind !== 'gridSection' &&
+                            selectedTarget.kind !== 'contactSection' &&
+                            !(selectedTarget.kind === 'footerSection' && !selectedTarget.part) &&
+                            selectedTarget.kind !== 'media' && (
+                              <div className="space-y-2.5 rounded-lg border border-neutral-200 bg-neutral-50/70 p-3 dark:border-neutral-800 dark:bg-neutral-900/50">
+                                <div className="flex items-center justify-between">
+                                  <span className="text-[11px] font-semibold text-neutral-700 dark:text-neutral-300">
+                                    Alignment, Size &amp; Padding
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => setInspectorTab('style')}
+                                    className="text-[11px] font-medium text-neutral-600 hover:text-neutral-900 hover:underline dark:text-neutral-400 dark:hover:text-neutral-200"
+                                  >
+                                    More Style →
+                                  </button>
+                                </div>
+                                {(selectedTarget.kind === 'card' ||
+                                  selectedTarget.kind === 'contact' ||
+                                  (selectedTarget.kind === 'footerSection' && Boolean(selectedTarget.part))) && (
+                                  <div className="grid grid-cols-2 gap-2">
+                                    <div>
+                                      <label className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
+                                        Width (px)
+                                      </label>
+                                      <div className="flex items-center overflow-hidden rounded-lg border border-neutral-200 bg-white focus-within:border-[#D8EC36] dark:border-neutral-700 dark:bg-neutral-950">
+                                        <input
+                                          type="text"
+                                          inputMode="numeric"
+                                          value={boxWidthInput}
+                                          placeholder="Auto"
+                                          aria-label="Inner container width in pixels"
+                                          onChange={(e) => {
+                                            const digits = e.target.value.replace(/[^\d]/g, '').slice(0, 3);
+                                            setBoxWidthInput(digits);
+                                            if (digits === '') {
+                                              updateElementStyle({ boxWidthPx: undefined });
+                                              return;
+                                            }
+                                            const n = Number(digits);
+                                            if (n >= 120 && n <= 960) updateElementStyle({ boxWidthPx: n });
+                                          }}
+                                          onBlur={() => {
+                                            if (!boxWidthInput) return;
+                                            const clamped = Math.min(960, Math.max(120, Number(boxWidthInput) || 120));
+                                            setBoxWidthInput(String(clamped));
+                                            updateElementStyle({ boxWidthPx: clamped });
+                                          }}
+                                          className="w-full min-w-0 bg-transparent px-2.5 py-1.5 text-xs font-medium text-neutral-900 placeholder:text-neutral-400 focus:outline-none dark:text-neutral-100"
+                                        />
+                                        <div className="flex flex-col border-l border-neutral-200 dark:border-neutral-700">
+                                          <button
+                                            type="button"
+                                            aria-label="Increase width"
+                                            onClick={() => {
+                                              const next = Math.min(960, Math.max(120, (activeElementStyle.boxWidthPx ?? measuredSize?.width ?? 320) + 20));
+                                              setBoxWidthInput(String(next));
+                                              updateElementStyle({ boxWidthPx: next });
+                                            }}
+                                            className="px-1.5 py-0.5 text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                                          >
+                                            <ChevronUp className="h-3 w-3" />
+                                          </button>
+                                          <button
+                                            type="button"
+                                            aria-label="Decrease width"
+                                            onClick={() => {
+                                              const next = Math.max(120, Math.min(960, (activeElementStyle.boxWidthPx ?? measuredSize?.width ?? 320) - 20));
+                                              setBoxWidthInput(String(next));
+                                              updateElementStyle({ boxWidthPx: next });
+                                            }}
+                                            className="border-t border-neutral-200 px-1.5 py-0.5 text-neutral-600 hover:bg-neutral-100 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                                          >
+                                            <ChevronDown className="h-3 w-3" />
+                                          </button>
+                                        </div>
+                                      </div>
+                                    </div>
+                                    <div>
+                                      <label className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
+                                        Height (px)
+                                      </label>
+                                      <div className="flex items-center overflow-hidden rounded-lg border border-neutral-200 bg-white focus-within:border-[#D8EC36] dark:border-neutral-700 dark:bg-neutral-950">
+                                        <input
+                                          type="text"
+                                          inputMode="numeric"
+                                          value={boxHeightInput}
+                                          placeholder="Auto"
+                                          aria-label="Inner container height in pixels"
+                                          onChange={(e) => {
+                                            const digits = e.target.value.replace(/[^\d]/g, '').slice(0, 3);
+                                            setBoxHeightInput(digits);
+                                            if (digits === '') {
+                                              updateElementStyle({ boxHeightPx: undefined });
+                                              return;
+                                            }
+                                            const n = Number(digits);
+                                            if (n >= 80 && n <= 800) updateElementStyle({ boxHeightPx: n });
+                                          }}
+                                          onBlur={() => {
+                                            if (!boxHeightInput) return;
+                                            const clamped = Math.min(800, Math.max(80, Number(boxHeightInput) || 80));
+                                            setBoxHeightInput(String(clamped));
+                                            updateElementStyle({ boxHeightPx: clamped });
+                                          }}
+                                          className="w-full min-w-0 bg-transparent px-2.5 py-1.5 text-xs font-medium text-neutral-900 placeholder:text-neutral-400 focus:outline-none dark:text-neutral-100"
+                                        />
+                                        <div className="flex flex-col border-l border-neutral-200 dark:border-neutral-700">
+                                          <button
+                                            type="button"
+                                            aria-label="Increase height"
+                                            onClick={() => {
+                                              const next = Math.min(800, Math.max(80, (activeElementStyle.boxHeightPx ?? measuredSize?.height ?? 180) + 20));
+                                              setBoxHeightInput(String(next));
+                                              updateElementStyle({ boxHeightPx: next });
+                                            }}
+                                            className="px-1.5 py-0.5 text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                                          >
+                                            <ChevronUp className="h-3 w-3" />
+                                          </button>
+                                          <button
+                                            type="button"
+                                            aria-label="Decrease height"
+                                            onClick={() => {
+                                              const next = Math.max(80, Math.min(800, (activeElementStyle.boxHeightPx ?? measuredSize?.height ?? 180) - 20));
+                                              setBoxHeightInput(String(next));
+                                              updateElementStyle({ boxHeightPx: next });
+                                            }}
+                                            className="border-t border-neutral-200 px-1.5 py-0.5 text-neutral-600 hover:bg-neutral-100 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                                          >
+                                            <ChevronDown className="h-3 w-3" />
+                                          </button>
+                                        </div>
+                                      </div>
+                                    </div>
+                                  </div>
+                                )}
+                                <div>
+                                  <label className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
+                                    Alignment
+                                  </label>
+                                  <div className="inline-flex items-center gap-1 rounded-lg border border-neutral-200 bg-white p-0.5 dark:border-neutral-700 dark:bg-neutral-950">
+                                    {(
+                                      [
+                                        { id: 'left', icon: AlignLeft, label: 'Align left' },
+                                        { id: 'center', icon: AlignCenter, label: 'Align center' },
+                                        { id: 'right', icon: AlignRight, label: 'Align right' },
+                                      ] as const
+                                    ).map(({ id, icon: Icon, label }) => (
+                                      <button
+                                        key={id}
+                                        type="button"
+                                        title={label}
+                                        aria-label={label}
+                                        onClick={() => updateElementStyle({ align: id })}
+                                        className={`rounded-md p-1.5 ${
+                                          (activeElementStyle.align ?? 'left') === id
+                                            ? 'bg-[#D8EC36] text-[#171717]'
+                                            : 'text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800'
+                                        }`}
+                                      >
+                                        <Icon className="h-3.5 w-3.5" />
+                                      </button>
+                                    ))}
+                                  </div>
+                                </div>
+                                <div>
+                                  <label className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
+                                    Padding (px)
+                                  </label>
+                                  <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+                                    {(
+                                      [
+                                        { key: 'paddingTopPx', label: 'Top' },
+                                        { key: 'paddingBottomPx', label: 'Bottom' },
+                                        { key: 'paddingLeftPx', label: 'Left' },
+                                        { key: 'paddingRightPx', label: 'Right' },
+                                      ] as const
+                                    ).map(({ key, label }) => (
+                                      <div key={key}>
+                                        <span className="mb-0.5 block text-center text-[10px] text-neutral-500 dark:text-neutral-400">
+                                          {label}
+                                        </span>
+                                        <input
+                                          type="text"
+                                          inputMode="numeric"
+                                          value={activeElementStyle[key] ?? ''}
+                                          placeholder="Auto"
+                                          aria-label={`Padding ${label.toLowerCase()} in pixels`}
+                                          onChange={(e) => {
+                                            const digits = e.target.value.replace(/[^\d]/g, '').slice(0, 3);
+                                            if (digits === '') {
+                                              updateElementStyle({ [key]: undefined });
+                                              return;
+                                            }
+                                            const n = Number(digits);
+                                            if (n >= 0 && n <= 120) updateElementStyle({ [key]: n });
+                                          }}
+                                          className="w-full rounded-lg border border-neutral-200 bg-white px-2 py-1 text-center text-xs font-medium text-neutral-900 placeholder:text-neutral-400 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
+                                        />
+                                      </div>
+                                    ))}
+                                  </div>
+                                </div>
+                                <div>
+                                  <label className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
+                                    Margin (px)
+                                  </label>
+                                  <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+                                    {(
+                                      [
+                                        { key: 'marginTopPx', label: 'Top' },
+                                        { key: 'marginBottomPx', label: 'Bottom' },
+                                        { key: 'marginLeftPx', label: 'Left' },
+                                        { key: 'marginRightPx', label: 'Right' },
+                                      ] as const
+                                    ).map(({ key, label }) => (
+                                      <div key={key}>
+                                        <span className="mb-0.5 block text-center text-[10px] text-neutral-500 dark:text-neutral-400">
+                                          {label}
+                                        </span>
+                                        <input
+                                          type="text"
+                                          inputMode="numeric"
+                                          value={activeElementStyle[key] ?? ''}
+                                          placeholder="Auto"
+                                          aria-label={`Margin ${label.toLowerCase()} in pixels`}
+                                          onChange={(e) => {
+                                            const digits = e.target.value.replace(/[^\d]/g, '').slice(0, 3);
+                                            if (digits === '') {
+                                              updateElementStyle({ [key]: undefined });
+                                              return;
+                                            }
+                                            const n = Number(digits);
+                                            if (n >= 0 && n <= 120) updateElementStyle({ [key]: n });
+                                          }}
+                                          className="w-full rounded-lg border border-neutral-200 bg-white px-2 py-1 text-center text-xs font-medium text-neutral-900 placeholder:text-neutral-400 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
+                                        />
+                                      </div>
+                                    ))}
+                                  </div>
+                                </div>
+                              </div>
+                            )}
                         </>
                       )}
 
@@ -3297,14 +3828,17 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
 
                           {selectedTarget.kind !== 'media' && (() => {
                             const isOuterSection =
+                              selectedTarget.kind === 'headerSection' ||
                               selectedTarget.kind === 'heroSection' ||
                               selectedTarget.kind === 'descriptionSection' ||
                               selectedTarget.kind === 'gridSection' ||
-                              selectedTarget.kind === 'contactSection';
+                              selectedTarget.kind === 'contactSection' ||
+                              (selectedTarget.kind === 'footerSection' && !selectedTarget.part);
                             const isCardBox =
-                              selectedTarget.kind === 'card' &&
-                              cardStyleSubTarget === 'block' &&
-                              !['heading', 'text'].includes(activeCardSection?.kind ?? 'card');
+                              (selectedTarget.kind === 'card' &&
+                                cardStyleSubTarget === 'block' &&
+                                !['heading', 'text'].includes(activeCardSection?.kind ?? 'card')) ||
+                              (selectedTarget.kind === 'footerSection' && Boolean(selectedTarget.part));
                             const isGradientBg = Boolean(activeElementStyle.bgColor?.trim().toLowerCase().startsWith('linear-gradient('));
                             const gradMatch = activeElementStyle.bgColor?.match(
                               /^linear-gradient\(\s*([^,]+?)\s*,\s*(#[0-9a-fA-F]{6})[^,]*,\s*(#[0-9a-fA-F]{6})[^)]*\)$/i,
@@ -3376,7 +3910,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                               type="button"
                                               aria-label="Increase box width"
                                               onClick={() => {
-                                                const next = Math.min(960, (activeElementStyle.boxWidthPx ?? 320) + 20);
+                                                const next = Math.min(960, Math.max(120, (activeElementStyle.boxWidthPx ?? measuredSize?.width ?? 320) + 20));
                                                 setBoxWidthInput(String(next));
                                                 updateElementStyle({ boxWidthPx: next });
                                               }}
@@ -3388,7 +3922,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                               type="button"
                                               aria-label="Decrease box width"
                                               onClick={() => {
-                                                const next = Math.max(120, (activeElementStyle.boxWidthPx ?? 320) - 20);
+                                                const next = Math.max(120, Math.min(960, (activeElementStyle.boxWidthPx ?? measuredSize?.width ?? 320) - 20));
                                                 setBoxWidthInput(String(next));
                                                 updateElementStyle({ boxWidthPx: next });
                                               }}
@@ -3434,7 +3968,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                               type="button"
                                               aria-label="Increase box height"
                                               onClick={() => {
-                                                const next = Math.min(800, (activeElementStyle.boxHeightPx ?? 180) + 20);
+                                                const next = Math.min(800, Math.max(80, (activeElementStyle.boxHeightPx ?? measuredSize?.height ?? 180) + 20));
                                                 setBoxHeightInput(String(next));
                                                 updateElementStyle({ boxHeightPx: next });
                                               }}
@@ -3446,7 +3980,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                               type="button"
                                               aria-label="Decrease box height"
                                               onClick={() => {
-                                                const next = Math.max(80, (activeElementStyle.boxHeightPx ?? 180) - 20);
+                                                const next = Math.max(80, Math.min(800, (activeElementStyle.boxHeightPx ?? measuredSize?.height ?? 180) - 20));
                                                 setBoxHeightInput(String(next));
                                                 updateElementStyle({ boxHeightPx: next });
                                               }}
@@ -3838,8 +4372,37 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                   onError={(m) => notify({ type: 'error', message: m })}
                                 />
 
-                                {(selectedTarget.kind === 'contact' || isOuterSection) && (
+                                {(selectedTarget.kind === 'contact' || selectedTarget.kind === 'card' || isOuterSection) && (
                                   <div className="space-y-2.5">
+                                    <div>
+                                      <label className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
+                                        Alignment
+                                      </label>
+                                      <div className="inline-flex items-center gap-1 rounded-lg border border-neutral-200 bg-white p-0.5 dark:border-neutral-700 dark:bg-neutral-950">
+                                        {(
+                                          [
+                                            { id: 'left', icon: AlignLeft, label: 'Align left' },
+                                            { id: 'center', icon: AlignCenter, label: 'Align center' },
+                                            { id: 'right', icon: AlignRight, label: 'Align right' },
+                                          ] as const
+                                        ).map(({ id, icon: Icon, label }) => (
+                                          <button
+                                            key={id}
+                                            type="button"
+                                            title={label}
+                                            aria-label={label}
+                                            onClick={() => updateElementStyle({ align: id })}
+                                            className={`rounded-md p-1.5 ${
+                                              (activeElementStyle.align ?? 'left') === id
+                                                ? 'bg-[#D8EC36] text-[#171717]'
+                                                : 'text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800'
+                                            }`}
+                                          >
+                                            <Icon className="h-3.5 w-3.5" />
+                                          </button>
+                                        ))}
+                                      </div>
+                                    </div>
                                     <div>
                                       <label className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
                                         Section Padding (px)
@@ -3996,6 +4559,253 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                               </div>
                             );
                           })()}
+                          {selectedTarget.kind !== 'headerSection' &&
+                            selectedTarget.kind !== 'heroSection' &&
+                            selectedTarget.kind !== 'descriptionSection' &&
+                            selectedTarget.kind !== 'gridSection' &&
+                            selectedTarget.kind !== 'contactSection' &&
+                            !(selectedTarget.kind === 'footerSection' && !selectedTarget.part) &&
+                            selectedTarget.kind !== 'media' && (
+                              <div className="space-y-2.5 rounded-lg border border-neutral-200 bg-neutral-50/70 p-3 dark:border-neutral-800 dark:bg-neutral-900/50">
+                                <div className="flex items-center justify-between">
+                                  <span className="text-[11px] font-semibold text-neutral-700 dark:text-neutral-300">
+                                    Alignment, Size &amp; Padding
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => setInspectorTab('style')}
+                                    className="text-[11px] font-medium text-neutral-600 hover:text-neutral-900 hover:underline dark:text-neutral-400 dark:hover:text-neutral-200"
+                                  >
+                                    More Style →
+                                  </button>
+                                </div>
+                                {(selectedTarget.kind === 'card' ||
+                                  selectedTarget.kind === 'contact' ||
+                                  (selectedTarget.kind === 'footerSection' && Boolean(selectedTarget.part))) && (
+                                  <div className="grid grid-cols-2 gap-2">
+                                    <div>
+                                      <label className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
+                                        Width (px)
+                                      </label>
+                                      <div className="flex items-center overflow-hidden rounded-lg border border-neutral-200 bg-white focus-within:border-[#D8EC36] dark:border-neutral-700 dark:bg-neutral-950">
+                                        <input
+                                          type="text"
+                                          inputMode="numeric"
+                                          value={boxWidthInput}
+                                          placeholder="Auto"
+                                          aria-label="Inner container width in pixels"
+                                          onChange={(e) => {
+                                            const digits = e.target.value.replace(/[^\d]/g, '').slice(0, 3);
+                                            setBoxWidthInput(digits);
+                                            if (digits === '') {
+                                              updateElementStyle({ boxWidthPx: undefined });
+                                              return;
+                                            }
+                                            const n = Number(digits);
+                                            if (n >= 120 && n <= 960) updateElementStyle({ boxWidthPx: n });
+                                          }}
+                                          onBlur={() => {
+                                            if (!boxWidthInput) return;
+                                            const clamped = Math.min(960, Math.max(120, Number(boxWidthInput) || 120));
+                                            setBoxWidthInput(String(clamped));
+                                            updateElementStyle({ boxWidthPx: clamped });
+                                          }}
+                                          className="w-full min-w-0 bg-transparent px-2.5 py-1.5 text-xs font-medium text-neutral-900 placeholder:text-neutral-400 focus:outline-none dark:text-neutral-100"
+                                        />
+                                        <div className="flex flex-col border-l border-neutral-200 dark:border-neutral-700">
+                                          <button
+                                            type="button"
+                                            aria-label="Increase width"
+                                            onClick={() => {
+                                              const next = Math.min(960, Math.max(120, (activeElementStyle.boxWidthPx ?? measuredSize?.width ?? 320) + 20));
+                                              setBoxWidthInput(String(next));
+                                              updateElementStyle({ boxWidthPx: next });
+                                            }}
+                                            className="px-1.5 py-0.5 text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                                          >
+                                            <ChevronUp className="h-3 w-3" />
+                                          </button>
+                                          <button
+                                            type="button"
+                                            aria-label="Decrease width"
+                                            onClick={() => {
+                                              const next = Math.max(120, Math.min(960, (activeElementStyle.boxWidthPx ?? measuredSize?.width ?? 320) - 20));
+                                              setBoxWidthInput(String(next));
+                                              updateElementStyle({ boxWidthPx: next });
+                                            }}
+                                            className="border-t border-neutral-200 px-1.5 py-0.5 text-neutral-600 hover:bg-neutral-100 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                                          >
+                                            <ChevronDown className="h-3 w-3" />
+                                          </button>
+                                        </div>
+                                      </div>
+                                    </div>
+                                    <div>
+                                      <label className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
+                                        Height (px)
+                                      </label>
+                                      <div className="flex items-center overflow-hidden rounded-lg border border-neutral-200 bg-white focus-within:border-[#D8EC36] dark:border-neutral-700 dark:bg-neutral-950">
+                                        <input
+                                          type="text"
+                                          inputMode="numeric"
+                                          value={boxHeightInput}
+                                          placeholder="Auto"
+                                          aria-label="Inner container height in pixels"
+                                          onChange={(e) => {
+                                            const digits = e.target.value.replace(/[^\d]/g, '').slice(0, 3);
+                                            setBoxHeightInput(digits);
+                                            if (digits === '') {
+                                              updateElementStyle({ boxHeightPx: undefined });
+                                              return;
+                                            }
+                                            const n = Number(digits);
+                                            if (n >= 80 && n <= 800) updateElementStyle({ boxHeightPx: n });
+                                          }}
+                                          onBlur={() => {
+                                            if (!boxHeightInput) return;
+                                            const clamped = Math.min(800, Math.max(80, Number(boxHeightInput) || 80));
+                                            setBoxHeightInput(String(clamped));
+                                            updateElementStyle({ boxHeightPx: clamped });
+                                          }}
+                                          className="w-full min-w-0 bg-transparent px-2.5 py-1.5 text-xs font-medium text-neutral-900 placeholder:text-neutral-400 focus:outline-none dark:text-neutral-100"
+                                        />
+                                        <div className="flex flex-col border-l border-neutral-200 dark:border-neutral-700">
+                                          <button
+                                            type="button"
+                                            aria-label="Increase height"
+                                            onClick={() => {
+                                              const next = Math.min(800, Math.max(80, (activeElementStyle.boxHeightPx ?? measuredSize?.height ?? 180) + 20));
+                                              setBoxHeightInput(String(next));
+                                              updateElementStyle({ boxHeightPx: next });
+                                            }}
+                                            className="px-1.5 py-0.5 text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                                          >
+                                            <ChevronUp className="h-3 w-3" />
+                                          </button>
+                                          <button
+                                            type="button"
+                                            aria-label="Decrease height"
+                                            onClick={() => {
+                                              const next = Math.max(80, Math.min(800, (activeElementStyle.boxHeightPx ?? measuredSize?.height ?? 180) - 20));
+                                              setBoxHeightInput(String(next));
+                                              updateElementStyle({ boxHeightPx: next });
+                                            }}
+                                            className="border-t border-neutral-200 px-1.5 py-0.5 text-neutral-600 hover:bg-neutral-100 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                                          >
+                                            <ChevronDown className="h-3 w-3" />
+                                          </button>
+                                        </div>
+                                      </div>
+                                    </div>
+                                  </div>
+                                )}
+                                <div>
+                                  <label className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
+                                    Alignment
+                                  </label>
+                                  <div className="inline-flex items-center gap-1 rounded-lg border border-neutral-200 bg-white p-0.5 dark:border-neutral-700 dark:bg-neutral-950">
+                                    {(
+                                      [
+                                        { id: 'left', icon: AlignLeft, label: 'Align left' },
+                                        { id: 'center', icon: AlignCenter, label: 'Align center' },
+                                        { id: 'right', icon: AlignRight, label: 'Align right' },
+                                      ] as const
+                                    ).map(({ id, icon: Icon, label }) => (
+                                      <button
+                                        key={id}
+                                        type="button"
+                                        title={label}
+                                        aria-label={label}
+                                        onClick={() => updateElementStyle({ align: id })}
+                                        className={`rounded-md p-1.5 ${
+                                          (activeElementStyle.align ?? 'left') === id
+                                            ? 'bg-[#D8EC36] text-[#171717]'
+                                            : 'text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800'
+                                        }`}
+                                      >
+                                        <Icon className="h-3.5 w-3.5" />
+                                      </button>
+                                    ))}
+                                  </div>
+                                </div>
+                                <div>
+                                  <label className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
+                                    Padding (px)
+                                  </label>
+                                  <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+                                    {(
+                                      [
+                                        { key: 'paddingTopPx', label: 'Top' },
+                                        { key: 'paddingBottomPx', label: 'Bottom' },
+                                        { key: 'paddingLeftPx', label: 'Left' },
+                                        { key: 'paddingRightPx', label: 'Right' },
+                                      ] as const
+                                    ).map(({ key, label }) => (
+                                      <div key={key}>
+                                        <span className="mb-0.5 block text-center text-[10px] text-neutral-500 dark:text-neutral-400">
+                                          {label}
+                                        </span>
+                                        <input
+                                          type="text"
+                                          inputMode="numeric"
+                                          value={activeElementStyle[key] ?? ''}
+                                          placeholder="Auto"
+                                          aria-label={`Padding ${label.toLowerCase()} in pixels`}
+                                          onChange={(e) => {
+                                            const digits = e.target.value.replace(/[^\d]/g, '').slice(0, 3);
+                                            if (digits === '') {
+                                              updateElementStyle({ [key]: undefined });
+                                              return;
+                                            }
+                                            const n = Number(digits);
+                                            if (n >= 0 && n <= 120) updateElementStyle({ [key]: n });
+                                          }}
+                                          className="w-full rounded-lg border border-neutral-200 bg-white px-2 py-1 text-center text-xs font-medium text-neutral-900 placeholder:text-neutral-400 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
+                                        />
+                                      </div>
+                                    ))}
+                                  </div>
+                                </div>
+                                <div>
+                                  <label className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
+                                    Margin (px)
+                                  </label>
+                                  <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+                                    {(
+                                      [
+                                        { key: 'marginTopPx', label: 'Top' },
+                                        { key: 'marginBottomPx', label: 'Bottom' },
+                                        { key: 'marginLeftPx', label: 'Left' },
+                                        { key: 'marginRightPx', label: 'Right' },
+                                      ] as const
+                                    ).map(({ key, label }) => (
+                                      <div key={key}>
+                                        <span className="mb-0.5 block text-center text-[10px] text-neutral-500 dark:text-neutral-400">
+                                          {label}
+                                        </span>
+                                        <input
+                                          type="text"
+                                          inputMode="numeric"
+                                          value={activeElementStyle[key] ?? ''}
+                                          placeholder="Auto"
+                                          aria-label={`Margin ${label.toLowerCase()} in pixels`}
+                                          onChange={(e) => {
+                                            const digits = e.target.value.replace(/[^\d]/g, '').slice(0, 3);
+                                            if (digits === '') {
+                                              updateElementStyle({ [key]: undefined });
+                                              return;
+                                            }
+                                            const n = Number(digits);
+                                            if (n >= 0 && n <= 120) updateElementStyle({ [key]: n });
+                                          }}
+                                          className="w-full rounded-lg border border-neutral-200 bg-white px-2 py-1 text-center text-xs font-medium text-neutral-900 placeholder:text-neutral-400 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
+                                        />
+                                      </div>
+                                    ))}
+                                  </div>
+                                </div>
+                              </div>
+                            )}
                         </>
                       )}
 
@@ -4411,6 +5221,14 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                             </div>
                           </div>
 
+                          <SampleBanner draft={draft} onChange={setDraft} onSelect={selectSampleBlock} />
+
+                          <DesignControls draft={draft} onChange={setDraft} />
+
+                          <HeroStyleControls draft={draft} onChange={setDraft} pickImage={compressImageToDataUrl} onError={(m) => notify({ type: 'error', message: m })} />
+
+                          <ChromeControls draft={draft} onChange={setDraft} />
+
                           <PageEffectsControls
                             draft={draft}
                             onChange={setDraft}
@@ -4422,7 +5240,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                           <div className="space-y-2.5 border-t border-neutral-200 pt-3 dark:border-neutral-800">
                             <div className="flex items-center justify-between">
                               <span className="text-xs font-medium text-neutral-700 dark:text-neutral-300">
-                                Page Blocks &amp; Cards ({draft.sections.length}/12)
+                                Page Blocks &amp; Cards ({draft.sections.length}/24)
                               </span>
                               {draft.sections.length < 12 && (
                                 <button
@@ -4457,8 +5275,8 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                       const gridEntries = draft.sections.filter((s) => !s.placement || s.placement === 'grid');
                                       const hasGridContent = gridEntries.some((s) => (s.kind ?? 'card') !== 'divider');
                                       const needed = hasGridContent ? 2 : 1;
-                                      if (draft.sections.length + needed > 12) {
-                                        notify({ type: 'error', message: 'Maximum 12 blocks reached.' });
+                                      if (draft.sections.length + needed > 24) {
+                                        notify({ type: 'error', message: 'Maximum 24 blocks reached.' });
                                         return;
                                       }
                                       const beforeAfterContact = draft.sections.findIndex((s) => s.placement === 'after_contact');
@@ -4493,12 +5311,19 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                     + Add Outer Section
                                   </button>
                                 </div>
-                                <div className="grid grid-cols-3 gap-1.5">
-                                  {ELEMENTOR_WIDGETS.filter(
-                                    (w) =>
-                                      !widgetSearch.trim() ||
-                                      w.label.toLowerCase().includes(widgetSearch.trim().toLowerCase()),
-                                  ).map((widget) => (
+                                <div className="space-y-3">
+                                  {WIDGET_GROUPS.map((group) => {
+                                    const items = ELEMENTOR_WIDGETS.filter(
+                                      (w) =>
+                                        group.kinds.includes(w.kind) &&
+                                        (!widgetSearch.trim() || w.label.toLowerCase().includes(widgetSearch.trim().toLowerCase())),
+                                    );
+                                    if (items.length === 0) return null;
+                                    return (
+                                      <div key={group.label}>
+                                        <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">{group.label}</div>
+                                        <div className="grid grid-cols-3 gap-1.5">
+                                  {items.map((widget) => (
                                     <button
                                       key={widget.kind}
                                       type="button"
@@ -4511,6 +5336,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                           title: widget.title,
                                           body: widget.body,
                                           icon: widget.icon,
+                                          ...(widget.sample ? { sample: true } : {}),
                                         });
                                       }}
                                       onDragEnd={() => {
@@ -4522,7 +5348,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                           ...draft,
                                           sections: [
                                             ...draft.sections,
-                                            { kind: widget.kind, title: widget.title, body: widget.body, icon: widget.icon },
+                                            { kind: widget.kind, title: widget.title, body: widget.body, icon: widget.icon, ...(widget.sample ? { sample: true } : {}) },
                                           ],
                                         })
                                       }
@@ -4532,6 +5358,10 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                       <span>{widget.label}</span>
                                     </button>
                                   ))}
+                                        </div>
+                                      </div>
+                                    );
+                                  })}
                                 </div>
                               </div>
                             )}
@@ -4550,7 +5380,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                 }}
                                 onDrop={(e) => {
                                   e.preventDefault();
-                                  if (dragBlockPreset && draft.sections.length < 12) {
+                                  if (dragBlockPreset && draft.sections.length < 24) {
                                     const next = [...draft.sections];
                                     next.splice(idx, 0, { ...dragBlockPreset });
                                     setDraft({ ...draft, sections: next });
@@ -4605,7 +5435,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                     onClick={() => {
                                       const res = duplicateSectionWithStyles(draft.sections, draft.styles, [idx]);
                                       if (!res) {
-                                        notify({ type: 'error', message: 'Maximum 12 blocks reached.' });
+                                        notify({ type: 'error', message: 'Maximum 24 blocks reached.' });
                                         return;
                                       }
                                       setDraft({ ...draft, sections: res.sections, ...(res.styles ? { styles: res.styles } : {}) });
@@ -4628,9 +5458,20 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                     <Trash2 className="h-4 w-4" />
                                   </button>
                                 </div>
-                                {sec.kind === 'pricing_card' && (
+                                <BlockExtras
+                                  sec={sec}
+                                  hasDesign={Boolean(draft.design)}
+                                  onPatch={(patch) =>
+                                    setDraft({
+                                      ...draft,
+                                      sections: updateSectionAtPath(draft.sections, [idx], (cur) => ({ ...cur, ...patch })),
+                                    })
+                                  }
+                                />
+                                {(sec.kind === 'pricing_card' || sec.kind === 'booking_band') && (
                                   <div className="grid grid-cols-2 gap-2">
-                                    <input
+                                    {sec.kind === 'pricing_card' && (
+<input
                                       value={sec.priceLabel ?? ''}
                                       onChange={(e) => {
                                         const val = e.target.value;
@@ -4646,6 +5487,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                       maxLength={30}
                                       className="w-full rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs text-neutral-900 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
                                     />
+)}
                                     <input
                                       value={sec.ctaLabel ?? ''}
                                       onChange={(e) => {
@@ -4745,7 +5587,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                     })}
                                   </div>
                                 )}
-                                {sec.kind !== 'button' && sec.kind !== 'divider' && sec.kind !== 'spacer' && sec.kind !== 'social_links' && (
+                                {sec.kind !== 'button' && sec.kind !== 'divider' && sec.kind !== 'spacer' && sec.kind !== 'social_links' && !isLineBlockKind(sec.kind) && (
                                   <textarea
                                     value={sec.body}
                                     onChange={(e) => {
@@ -4782,8 +5624,24 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
             )}
           </div>
 
+          {/* Drag to resize the two panels (double-click resets) */}
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize panels"
+            title="Drag to resize"
+            onPointerDown={startSplitDrag}
+            onDoubleClick={() => {
+              setSplitFrac(0.3);
+              window.localStorage.removeItem('zoiko.builder.split.v1');
+            }}
+            className="group hidden cursor-col-resize touch-none items-center justify-center lg:flex"
+          >
+            <span className="h-16 w-1 rounded-full bg-neutral-300 transition group-hover:bg-neutral-500 group-active:bg-neutral-700 dark:bg-neutral-600" />
+          </div>
+
           {/* Right Pane: Instant Live Preview + Publish Controls */}
-          <div className="flex flex-col rounded-xl border border-neutral-200 bg-white p-4 dark:border-neutral-800 dark:bg-[#141414] lg:col-span-7 lg:h-full lg:overflow-hidden">
+          <div className="flex flex-col rounded-2xl bg-[#eceee7] p-3 shadow-[0_1px_2px_rgba(20,26,16,0.04),0_8px_30px_rgba(20,26,16,0.06)] dark:bg-[#141414] lg:h-full lg:overflow-hidden">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-1.5 lg:flex-nowrap lg:overflow-x-auto lg:whitespace-nowrap">
               <div className="flex flex-wrap items-center gap-1.5 lg:shrink-0 lg:flex-nowrap">
                 <div className="flex items-center gap-1">
@@ -4793,9 +5651,9 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                     disabled={undoStack.length === 0}
                     title="Undo (Ctrl+Z)"
                     aria-label="Undo"
-                    className="inline-flex items-center rounded-lg border border-neutral-200 px-1.5 py-1.5 text-xs font-medium text-neutral-700 hover:bg-neutral-50 disabled:cursor-not-allowed disabled:opacity-40 dark:border-neutral-700 dark:text-neutral-200 dark:hover:bg-neutral-800"
+                    className="inline-flex items-center rounded-full border border-transparent bg-white p-2.5 shadow-sm dark:bg-neutral-800 text-xs font-medium text-neutral-700 hover:bg-neutral-50 disabled:cursor-not-allowed disabled:opacity-40 dark:border-neutral-700 dark:text-neutral-200 dark:hover:bg-neutral-800"
                   >
-                    <Undo2 className="h-3.5 w-3.5" />
+                    <Undo2 className="h-[19px] w-[19px]" />
                   </button>
                   <button
                     type="button"
@@ -4803,9 +5661,9 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                     disabled={redoStack.length === 0}
                     title="Redo (Ctrl+Y)"
                     aria-label="Redo"
-                    className="inline-flex items-center rounded-lg border border-neutral-200 px-1.5 py-1.5 text-xs font-medium text-neutral-700 hover:bg-neutral-50 disabled:cursor-not-allowed disabled:opacity-40 dark:border-neutral-700 dark:text-neutral-200 dark:hover:bg-neutral-800"
+                    className="inline-flex items-center rounded-full border border-transparent bg-white p-2.5 shadow-sm dark:bg-neutral-800 text-xs font-medium text-neutral-700 hover:bg-neutral-50 disabled:cursor-not-allowed disabled:opacity-40 dark:border-neutral-700 dark:text-neutral-200 dark:hover:bg-neutral-800"
                   >
-                    <Redo2 className="h-3.5 w-3.5" />
+                    <Redo2 className="h-[19px] w-[19px]" />
                   </button>
                 </div>
                 <button
@@ -4826,39 +5684,39 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                     setFullPreviewOpen(true);
                   }}
                   title="Open full-screen preview"
-                  className="inline-flex items-center gap-1 rounded-lg border border-neutral-200 px-2 py-1.5 text-xs font-medium text-neutral-700 hover:bg-neutral-50 dark:border-neutral-700 dark:text-neutral-200 dark:hover:bg-neutral-800"
+                  className="inline-flex items-center gap-1.5 rounded-full border border-transparent bg-white px-3.5 py-2 shadow-sm dark:bg-neutral-800 text-xs font-medium text-neutral-700 hover:bg-neutral-50 dark:border-neutral-700 dark:text-neutral-200 dark:hover:bg-neutral-800"
                 >
-                  <Maximize2 className="h-3.5 w-3.5" /> Full Preview
+                  <Maximize2 className="h-[19px] w-[19px]" /> Full Preview
                 </button>
-                <div className="flex items-center gap-0.5 rounded-lg bg-neutral-100 p-0.5 dark:bg-neutral-900">
+                <div className="flex items-center gap-0.5 rounded-full bg-white p-0.5 shadow-sm dark:bg-neutral-900">
                   <button
                     type="button"
                     onClick={() => setDevice('desktop')}
-                    className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium ${device === 'desktop'
+                    className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium ${device === 'desktop'
                       ? 'bg-white text-neutral-900 shadow-sm dark:bg-neutral-800 dark:text-white'
                       : 'text-neutral-600 dark:text-neutral-400'
                       }`}
                   >
-                    <Monitor className="h-3.5 w-3.5" /> Desktop
+                    <Monitor className="h-[19px] w-[19px]" /> Desktop
                   </button>
                   <button
                     type="button"
                     onClick={() => setDevice('mobile')}
-                    className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium ${device === 'mobile'
+                    className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium ${device === 'mobile'
                       ? 'bg-white text-neutral-900 shadow-sm dark:bg-neutral-800 dark:text-white'
                       : 'text-neutral-600 dark:text-neutral-400'
                       }`}
                   >
-                    <Smartphone className="h-3.5 w-3.5" /> Mobile
+                    <Smartphone className="h-[19px] w-[19px]" /> Mobile
                   </button>
                 </div>
 
                 {publishedHtml && (
-                  <div className="flex items-center gap-1 rounded-lg bg-neutral-100 p-1 dark:bg-neutral-900">
+                  <div className="flex items-center gap-1 rounded-full bg-white p-0.5 shadow-sm dark:bg-neutral-900">
                     <button
                       type="button"
                       onClick={() => setPreviewMode('draft')}
-                      className={`rounded-md px-2.5 py-1 text-xs font-medium ${previewMode === 'draft'
+                      className={`rounded-full px-2.5 py-1 text-xs font-medium ${previewMode === 'draft'
                         ? 'bg-white text-neutral-900 shadow-sm dark:bg-neutral-800 dark:text-white'
                         : 'text-neutral-600 dark:text-neutral-400'
                         }`}
@@ -4868,7 +5726,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                     <button
                       type="button"
                       onClick={() => setPreviewMode('published')}
-                      className={`rounded-md px-2.5 py-1 text-xs font-medium ${previewMode === 'published'
+                      className={`rounded-full px-2.5 py-1 text-xs font-medium ${previewMode === 'published'
                         ? 'bg-[#0a7c78] text-white shadow-sm'
                         : 'text-neutral-600 dark:text-neutral-400'
                         }`}
@@ -4881,14 +5739,14 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
 
               {draft && (
                 <div className="flex flex-wrap items-center gap-1.5 lg:shrink-0 lg:flex-nowrap">
-                  <Button type="button" variant="secondary" className="!px-2.5 !py-1.5 !text-xs" onClick={handleSaveDraft} disabled={saving || Boolean(page?.suspended)}>
+                  <Button type="button" variant="secondary" className="!rounded-full !px-3.5 !py-1.5 !text-xs" onClick={handleSaveDraft} disabled={saving || Boolean(page?.suspended)}>
                     {saving ? 'Saving...' : 'Save Draft'}
                   </Button>
                   {page?.hasPreviousVersion && (
                     <Button
                       type="button"
                       variant="secondary"
-                      className="!px-2.5 !py-1.5 !text-xs"
+                      className="!rounded-full !px-3.5 !py-1.5 !text-xs"
                       onClick={() => setConfirmRestore(true)}
                       disabled={publishing || Boolean(page?.suspended)}
                     >
@@ -4896,14 +5754,14 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                     </Button>
                   )}
                   {page?.status === 'PUBLISHED' && (
-                    <Button type="button" variant="secondary" className="!px-2.5 !py-1.5 !text-xs" onClick={handleUnpublish} disabled={publishing}>
+                    <Button type="button" variant="secondary" className="!rounded-full !px-3.5 !py-1.5 !text-xs" onClick={handleUnpublish} disabled={publishing}>
                       Unpublish
                     </Button>
                   )}
                   <Button
                     type="button"
-                    className="!px-2.5 !py-1.5 !text-xs"
-                    onClick={() => setConfirmPublish(true)}
+                    className="!rounded-full !px-3.5 !py-1.5 !text-xs"
+                    onClick={tryPublish}
                     disabled={publishing || Boolean(page?.suspended)}
                   >
                     {publishing ? 'Publishing...' : page?.status === 'PUBLISHED' ? 'Publish Updates' : 'Publish Live'}
@@ -4913,9 +5771,9 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                     onClick={handleDelete}
                     disabled={saving || Boolean(page?.suspended)}
                     title="Delete starter website"
-                    className="rounded-lg border border-neutral-200 p-2 text-neutral-500 hover:border-red-300 hover:text-red-600 dark:border-neutral-700 dark:text-neutral-400"
+                    className="rounded-full border border-transparent bg-white p-2.5 text-neutral-500 shadow-sm hover:border-red-300 hover:text-red-600 dark:border-neutral-700 dark:text-neutral-400"
                   >
-                    <Trash2 className="h-4 w-4" />
+                    <Trash2 className="h-[19px] w-[19px]" />
                   </button>
                 </div>
               )}
@@ -5009,6 +5867,11 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                   setMeasuredSize(measured ?? null);
                   setLeftTab('edit');
                   if (
+                    target.kind === 'headerSection' ||
+                    target.kind === 'footerSection'
+                  ) {
+                    setInspectorTab('content');
+                  } else if (
                     target.kind === 'heroSection' ||
                     target.kind === 'descriptionSection' ||
                     target.kind === 'gridSection' ||
@@ -5029,7 +5892,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                   });
                 }}
                 onDropWidget={(insertIndex, placement) => {
-                  if (!draft || !dragBlockPreset || draft.sections.length >= 12) return;
+                  if (!draft || !dragBlockPreset || draft.sections.length >= 24) return;
                   const next = [...draft.sections];
                   const idx = typeof insertIndex === 'number' ? insertIndex : next.length;
                   next.splice(idx, 0, { ...dragBlockPreset, ...(placement ? { placement } : {}) });
@@ -5101,7 +5964,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                   if (!draft) return;
                   const res = duplicateSectionWithStyles(draft.sections, draft.styles, path);
                   if (!res) {
-                    notify({ type: 'error', message: 'Maximum 12 blocks reached in this section.' });
+                    notify({ type: 'error', message: 'Maximum 24 blocks reached in this section.' });
                     return;
                   }
                   setDraft({ ...draft, sections: res.sections, ...(res.styles ? { styles: res.styles } : {}) });
@@ -5115,6 +5978,43 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                 onDeleteSection={(path) => {
                   if (!draft) return;
                   setDraft({ ...draft, sections: deleteSectionAtPath(draft.sections, path) });
+                  setSelectedTarget(null);
+                }}
+                onDeleteOuterSection={(target, sectionIndices) => {
+                  if (!draft) return;
+                  if (target.kind === 'gridSection' && sectionIndices && sectionIndices.length > 0) {
+                    const idxSet = new Set(sectionIndices);
+                    // Also remove a preceding or trailing divider that solely separated this outer section
+                    const minIdx = Math.min(...sectionIndices);
+                    const maxIdx = Math.max(...sectionIndices);
+                    if (minIdx > 0 && draft.sections[minIdx - 1]?.kind === 'divider') {
+                      idxSet.add(minIdx - 1);
+                    } else if (maxIdx + 1 < draft.sections.length && draft.sections[maxIdx + 1]?.kind === 'divider') {
+                      idxSet.add(maxIdx + 1);
+                    }
+                    const nextStyles = { ...(draft.styles ?? {}) };
+                    const styleKey = target.part ? `gridSection-${target.part}` : 'gridSection';
+                    delete nextStyles[styleKey];
+                    setDraft({
+                      ...draft,
+                      sections: draft.sections.filter((_, i) => !idxSet.has(i)),
+                      styles: nextStyles,
+                    });
+                    setSelectedTarget(null);
+                    return;
+                  }
+                  const key = target.kind;
+                  const nextStyles = {
+                    ...(draft.styles ?? {}),
+                    [key]: { ...(draft.styles?.[key] ?? {}), hidden: true },
+                  };
+                  if (target.kind === 'descriptionSection') {
+                    setDraft({ ...draft, description: '', styles: nextStyles });
+                  } else if (target.kind === 'contactSection') {
+                    setDraft({ ...draft, contactEmail: null, contactForm: false, styles: nextStyles });
+                  } else {
+                    setDraft({ ...draft, styles: nextStyles });
+                  }
                   setSelectedTarget(null);
                 }}
                 onInlineEdit={({ field, path, prop, value }) => {
@@ -5157,7 +6057,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                     setLeftTab('edit');
                     return;
                   }
-                  if (draft.sections.length >= 12) return;
+                  if (draft.sections.length >= 24) return;
                   const idx = typeof dest.insertIndex === 'number' ? Math.min(dest.insertIndex, draft.sections.length) : draft.sections.length;
                   const res = insertSectionWithStyles(
                     draft.sections,

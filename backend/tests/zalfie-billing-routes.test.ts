@@ -1,6 +1,6 @@
 // Stage 5 through the real HTTP app: sign in, buy a plan, publish, download the invoice.
 import { describe, expect, it } from 'vitest';
-import { trialHarness } from './helpers/zalfie-harness.js';
+import { clearSamples, trialHarness } from './helpers/zalfie-harness.js';
 
 async function setup() {
   const h = await trialHarness({ billing: true });
@@ -34,6 +34,7 @@ describe('Zalfie billing routes', () => {
     expect(account.json().entitlement.state).toBe('paid');
 
     await h.generator.generate(a.actor, a.domainId, h.ok(1)); // the included first build
+    await clearSamples(h, a);
     const publish = await post(`/v1/domains/${a.domainId}/starter-page/publish`, { acceptRules: true });
     expect(publish.statusCode).toBe(200);
 

@@ -34,6 +34,7 @@ import type { ForwardingService } from './services/forwarding-service.js';
 import type { StarterPageService } from './services/starter-page-service.js';
 import { GenerateInputSchema, StarterPageGenerator } from './services/starter-page-generator.js';
 import { renderStarterPageHtml } from './services/starter-page-renderer.js';
+import { starterFontDataUrl } from './services/starter-fonts.js';
 import { createWebsiteAiProvider } from './services/website-ai-provider.js';
 import type { MonitoringService } from './services/monitoring-service.js';
 import { buildChatbotReply } from './services/chatbot-service.js';
@@ -204,7 +205,15 @@ const uuidParamSchema = z.string().uuid('Invalid identifier');
 const TERMS_VERSION = '2026-12-16';
 
 function extractRequestLocation(req: FastifyRequest): string | undefined {
-  const city = (req.headers['x-vercel-ip-city'] ?? req.headers['x-geo-city']) as string | undefined;
+  const rawCity = (req.headers['x-vercel-ip-city'] ?? req.headers['x-geo-city']) as string | undefined;
+  // Vercel sends the city percent-encoded ("S%C3%A3o%20Paulo").
+  const city = (() => {
+    try {
+      return rawCity ? decodeURIComponent(rawCity) : undefined;
+    } catch {
+      return rawCity;
+    }
+  })();
   const country = (
     req.headers['cf-ipcountry'] ??
     req.headers['x-vercel-ip-country'] ??
@@ -2468,7 +2477,10 @@ export function buildApp(
     if (!page || !opts.store) return { previewHtml: null, publishedHtml: null };
     const domain = await opts.store.getDomain(tenantId, domainId);
     if (!domain) return { previewHtml: null, publishedHtml: null };
-    const renderOpts = { reportUrl: `${resolveFrontendOrigin(req)}/abuse` };
+    const renderOpts = {
+      reportUrl: `${resolveFrontendOrigin(req)}/abuse`,
+      fontUrl: (f: string) => `${resolveFrontendOrigin(req)}/zf-fonts/${f}`,
+    };
     return {
       previewHtml: renderStarterPageHtml(page.draft, domain.nameULabel, renderOpts),
       publishedHtml: page.published ? renderStarterPageHtml(page.published, domain.nameULabel, renderOpts) : null,
@@ -2507,7 +2519,7 @@ export function buildApp(
     const page = await pages.get(user.tenantId, domainId);
     const domain = opts.store ? await opts.store.getDomain(user.tenantId, domainId) : null;
     if (!page || !domain) throw new ProblemError(404, 'STARTER_PAGE_NOT_FOUND', 'There is no website to export on this domain yet');
-    const html = renderStarterPageHtml(page.published ?? page.draft, domain.nameULabel, { reportUrl: `${resolveFrontendOrigin(req)}/abuse` });
+    const html = renderStarterPageHtml(page.published ?? page.draft, domain.nameULabel, { reportUrl: `${resolveFrontendOrigin(req)}/abuse`, fontUrl: starterFontDataUrl });
     return reply
       .header('Content-Type', 'text/html; charset=utf-8')
       .header('Content-Disposition', `attachment; filename="${domain.nameALabel.replace(/[^a-z0-9.-]/gi, '_')}-website.html"`)

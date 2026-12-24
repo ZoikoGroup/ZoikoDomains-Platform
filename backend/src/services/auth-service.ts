@@ -31,6 +31,7 @@ import {
 import type { Store, StoredUser } from '../store/types.js';
 import type { EmailService } from './email-service.js';
 import { ProblemError } from './errors.js';
+import { isNonPublicIp, lookupIpLocation } from './geo-ip.js';
 import { buildOtpAuthUri, generateTotpSecret, verifyTotpCode } from './totp.js';
 
 const OTP_TTL_MS = 10 * 60 * 1000;
@@ -1207,9 +1208,17 @@ function resolveLocationLabel(ipAddress?: string, headerLocation?: string): stri
   return 'Unknown location';
 }
 
-async function resolveLocationAsync(ipAddress?: string, headerLocation?: string): Promise<string> {
-  if (headerLocation && headerLocation.trim()) return headerLocation.trim();
+export async function resolveLocationAsync(ipAddress?: string, headerLocation?: string): Promise<string> {
+  // A place the edge already worked out with a city in it ("Hyderabad, IN") is used as it is.
+  const fromEdge = headerLocation?.trim() || '';
+  if (fromEdge.includes(',')) return fromEdge;
   const ip = (ipAddress ?? '').trim();
+  // Otherwise look up the visitor's own address. An edge header with only a country is the fallback.
+  if (ip && !isNonPublicIp(ip)) {
+    const place = await lookupIpLocation(ip);
+    return place ?? (fromEdge || 'Unknown location');
+  }
+  if (fromEdge) return fromEdge;
   const isLocal = isLoopbackOrPrivateIp(ip);
   if (!isLocal) return 'Unknown location';
   if (process.env.NODE_ENV === 'test' || process.env.VITEST) {

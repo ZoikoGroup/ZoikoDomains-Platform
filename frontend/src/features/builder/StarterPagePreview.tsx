@@ -6,12 +6,57 @@ import {
   isSafeStarterMediaDataUrl,
   STARTER_LOOPING_ANIMATIONS,
   parseSocialLinks,
+  parseStarterPills,
+  parseStarterReviews,
+  parseStarterStats,
+  readableOn,
+  resolveStarterDesign,
+  starterChromeModel,
+  starterDarkFooterColours,
   type StarterBlockStyle,
   type StarterPageContent,
   type StarterPageSection,
   type StarterSocialPlatform,
 } from '@zoiko/shared';
 import { ContactFormPreview } from './ContactFormPreview';
+import { canvasAccent, canvasDesignCss } from './design';
+import { DARK_FOOTER_CSS } from './chrome';
+import { HERO_VARIANT_CSS } from './layout';
+
+const SOCIAL_SVG_NODES: Record<StarterSocialPlatform, React.ReactNode> = {
+  instagram: (
+    <>
+      <rect x="2" y="2" width="20" height="20" rx="5" />
+      <circle cx="12" cy="12" r="4" />
+      <circle cx="17.5" cy="6.5" r="1" />
+    </>
+  ),
+  email: (
+    <>
+      <rect x="2" y="4" width="20" height="16" rx="2" />
+      <path d="m22 7-10 7L2 7" />
+    </>
+  ),
+  facebook: <path d="M18 2h-3a5 5 0 0 0-5 5v3H7v4h3v8h4v-8h3l1-4h-4V7a1 1 0 0 1 1-1h3z" />,
+  linkedin: (
+    <>
+      <path d="M16 8a6 6 0 0 1 6 6v7h-4v-7a2 2 0 0 0-4 0v7h-4v-7a6 6 0 0 1 6-6z" />
+      <rect x="2" y="9" width="4" height="12" />
+      <circle cx="4" cy="4" r="2" />
+    </>
+  ),
+  x: <path d="M4 4l16 16M20 4L4 20" />,
+  youtube: (
+    <>
+      <rect x="2" y="5" width="20" height="14" rx="4" />
+      <polygon points="10,9 16,12 10,15" fill="currentColor" stroke="none" />
+    </>
+  ),
+  whatsapp: <path d="M21 11.5a8.5 8.5 0 0 1-12.5 7.5L3 20l1-5.2A8.5 8.5 0 1 1 21 11.5z" />,
+  github: (
+    <path d="M9 19c-4.5 1.5-4.5-2.5-6-3m12 6v-3.5c0-1 .1-1.4-.5-2 2.8-.3 5.5-1.4 5.5-6a4.6 4.6 0 0 0-1.3-3.2 4.2 4.2 0 0 0-.1-3.2s-1.1-.3-3.5 1.3a12.3 12.3 0 0 0-6.2 0C6.5 2.8 5.4 3.1 5.4 3.1a4.2 4.2 0 0 0-.1 3.2A4.6 4.6 0 0 0 4 9.5c0 4.6 2.7 5.7 5.5 6-.6.6-.6 1.2-.5 2V22" />
+  ),
+};
 
 const FONT_STACKS: Record<string, string> = {
   sans: 'system-ui,-apple-system,Segoe UI,Roboto,sans-serif',
@@ -92,7 +137,9 @@ function toReactStyle(st?: StarterBlockStyle, extra?: React.CSSProperties): Reac
   if (typeof st?.boxWidthPx === 'number') {
     out.width = `${st.boxWidthPx}px`;
     out.maxWidth = '100%';
+    out.flex = '0 0 auto';
     out.justifySelf = 'start';
+    if (st.boxWidthPx > 460) out.gridColumn = '1 / -1';
   }
   if (typeof st?.boxHeightPx === 'number') {
     out.height = `${st.boxHeightPx}px`;
@@ -128,7 +175,7 @@ function toImageReactStyle(st?: StarterBlockStyle): React.CSSProperties | undefi
   return out;
 }
 
-export type OuterSectionKind = 'heroSection' | 'descriptionSection' | 'gridSection' | 'contactSection';
+export type OuterSectionKind = 'headerSection' | 'heroSection' | 'descriptionSection' | 'gridSection' | 'contactSection' | 'footerSection';
 
 export type BuilderEditTarget =
   | { kind: 'siteTitle' }
@@ -139,10 +186,12 @@ export type BuilderEditTarget =
   | { kind: 'description' }
   | { kind: 'card'; index: number; childPath?: number[] }
   | { kind: 'contact' }
+  | { kind: 'headerSection' }
   | { kind: 'heroSection' }
   | { kind: 'descriptionSection' }
   | { kind: 'gridSection'; part?: number }
-  | { kind: 'contactSection' };
+  | { kind: 'contactSection' }
+  | { kind: 'footerSection'; part?: 'brand' | 'explore' | 'contact' | 'follow' | 'copyright' };
 
 const ICON_PATHS: Record<string, string> = {
   star: '<path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z"/>',
@@ -306,6 +355,7 @@ export function StarterPagePreview({
   onMoveSectionIntoContainer,
   onDuplicateSection,
   onDeleteSection,
+  onDeleteOuterSection,
   onAddPresetSection,
   onInlineEdit,
   onDropElement,
@@ -323,6 +373,7 @@ export function StarterPagePreview({
   onMoveSectionIntoContainer?: (fromIndex: number, parentPath: number[]) => void;
   onDuplicateSection?: (path: number[]) => void;
   onDeleteSection?: (path: number[]) => void;
+  onDeleteOuterSection?: (target: Extract<BuilderEditTarget, { kind: OuterSectionKind }>, sectionIndices?: number[]) => void;
   onAddPresetSection?: (preset: '1-col' | '2-col' | '3-col') => void;
   onInlineEdit?: (patch: {
     field?: 'siteTitle' | 'headline' | 'tagline' | 'description' | 'ctaLabel';
@@ -431,8 +482,22 @@ export function StarterPagePreview({
     document.addEventListener('mouseup', onUp);
   };
   if (draft && onSelectTarget) {
-    const accent = /^#[0-9a-fA-F]{6}$/.test(draft.accentColor) ? draft.accentColor : '#0a7c78';
+    const accent = canvasAccent(draft);
     const mediaSrc = draft.mediaDataUrl && isSafeStarterMediaDataUrl(draft.mediaDataUrl) ? draft.mediaDataUrl : null;
+    const chrome = starterChromeModel(draft);
+    const heroV = draft.layout?.hero;
+    const heroOn = draft.design ? resolveStarterDesign(draft.design).onA : '#ffffff';
+    const heroBox: React.CSSProperties | undefined = heroV
+      ? ({
+          '--hv-a': accent,
+          '--hv-on': heroOn,
+          ...(heroV === 'image'
+            ? mediaSrc
+              ? { backgroundImage: `linear-gradient(rgba(0,0,0,.55),rgba(0,0,0,.55)),url("${mediaSrc}")`, backgroundSize: 'cover', backgroundPosition: 'center' }
+              : { backgroundColor: accent }
+            : {}),
+        } as unknown as React.CSSProperties)
+      : undefined;
     const hasCta = Boolean(draft.ctaUrl && isSafeStarterLink(draft.ctaUrl)) || Boolean(draft.ctaLabel);
     const pageAnim = draft.animation && draft.animation !== 'none' ? draft.animation : null;
     const withPageAnim = (key: string, st: StarterBlockStyle | undefined): StarterBlockStyle | undefined => {
@@ -443,8 +508,26 @@ export function StarterPagePreview({
       const desk = draft.styles?.[key];
       if (device !== 'mobile') return withPageAnim(key, desk);
       const mob = draft.styles?.[`mobile:${key}`];
-      if (!mob) return withPageAnim(key, desk);
-      return withPageAnim(key, { ...(desk ?? {}), ...mob });
+      const merged: StarterBlockStyle | undefined = desk || mob ? { ...(desk ?? {}), ...(mob ?? {}) } : undefined;
+      if (!merged) return undefined;
+      const safeMob: StarterBlockStyle = { ...merged };
+      if (mob?.boxWidthPx === undefined) delete safeMob.boxWidthPx;
+      if (mob?.paddingLeftPx === undefined && typeof safeMob.paddingLeftPx === 'number') {
+        safeMob.paddingLeftPx = Math.min(safeMob.paddingLeftPx, 20);
+      }
+      if (mob?.paddingRightPx === undefined && typeof safeMob.paddingRightPx === 'number') {
+        safeMob.paddingRightPx = Math.min(safeMob.paddingRightPx, 20);
+      }
+      if (mob?.marginLeftPx === undefined && typeof safeMob.marginLeftPx === 'number') {
+        safeMob.marginLeftPx = Math.min(safeMob.marginLeftPx, 16);
+      }
+      if (mob?.marginRightPx === undefined && typeof safeMob.marginRightPx === 'number') {
+        safeMob.marginRightPx = Math.min(safeMob.marginRightPx, 16);
+      }
+      if (mob?.fontSizePx === undefined && key === 'headline' && typeof safeMob.fontSizePx === 'number') {
+        safeMob.fontSizePx = Math.min(safeMob.fontSizePx, 34);
+      }
+      return withPageAnim(key, safeMob);
     };
     const pageBgPic = draft.backgroundImageDataUrl && isSafeStarterMediaDataUrl(draft.backgroundImageDataUrl) ? draft.backgroundImageDataUrl : null;
     const pageOverlay = (typeof draft.backgroundOverlayPct === 'number' ? draft.backgroundOverlayPct : 40) / 100;
@@ -458,6 +541,27 @@ export function StarterPagePreview({
       `cursor-pointer transition hover:ring-2 hover:ring-inset hover:ring-[#D8EC36]/75 ${
         sameTarget(selectedTarget, t) ? 'ring-2 ring-inset ring-[#D8EC36] bg-[#D8EC36]/5' : ''
       }`;
+
+    const outerDeleteBadge = (
+      t: Extract<BuilderEditTarget, { kind: OuterSectionKind }>,
+      label: string,
+      sectionIndices?: number[],
+    ) =>
+      onDeleteOuterSection ? (
+        <button
+          type="button"
+          title={`Delete ${label}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            onDeleteOuterSection(t, sectionIndices);
+          }}
+          className={`absolute right-2 top-2 z-20 rounded border border-red-200 bg-white/95 px-1.5 py-0.5 text-[11px] font-semibold text-red-600 shadow-sm transition hover:bg-red-50 ${
+            sameTarget(selectedTarget, t) ? 'opacity-100' : 'opacity-0 group-hover/outer:opacity-100'
+          }`}
+        >
+          ✕
+        </button>
+      ) : null;
 
     const renderTopSection = (s: StarterPageSection, path: number[], inRow = false): React.ReactNode => {
       const isTop = path.length === 1;
@@ -538,15 +642,18 @@ export function StarterPagePreview({
       const dragClass = isTop && onReorderSections ? 'select-none cursor-grab active:cursor-grabbing' : '';
       const dropHighlight = isTop && dropTargetIdx === idx ? 'ring-2 ring-[#D8EC36] bg-[#D8EC36]/10' : '';
       const isDraggingThis = isTop && dragFromIdx === idx ? 'opacity-50' : '';
-      const spanClass = isTop
-        ? s.direction === 'row'
-          ? ''
-          : s.direction === 'column'
-            ? 'sm:col-span-2'
-            : ['card', 'image_card', 'bullets', 'points'].includes(kind)
+      const spanClass =
+        device === 'mobile'
+          ? 'w-full'
+          : isTop
+            ? s.direction === 'row'
               ? ''
-              : 'sm:col-span-2'
-        : 'w-full';
+              : s.direction === 'column'
+                ? 'sm:col-span-2'
+                : ['card', 'image_card', 'bullets', 'points'].includes(kind)
+                  ? ''
+                  : 'sm:col-span-2'
+            : 'w-full';
       const dupBadge = onDuplicateSection || onDeleteSection ? (
         <div className="absolute right-2 top-2 z-10 flex items-center gap-1 opacity-0 transition group-hover/blk:opacity-100">
           {onDuplicateSection && (
@@ -577,6 +684,94 @@ export function StarterPagePreview({
           )}
         </div>
       ) : null;
+      const articleKinds = ['card', 'bullets', 'points', 'pricing_card', 'image_card'];
+      const blockMarks = (
+        <>
+          {s.badge && articleKinds.includes(kind) && (
+            <span className="absolute right-3 top-3 rounded-full px-2.5 py-0.5 text-[12px] font-bold" style={{ backgroundColor: accent, color: draft.design ? resolveStarterDesign(draft.design).onA : '#fff' }}>
+              {s.badge}
+            </span>
+          )}
+          {s.sample && (
+            <span title="Sample text. Replace it before you publish." className="absolute left-2 top-2 z-10 rounded bg-amber-300 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-black">
+              Sample
+            </span>
+          )}
+        </>
+      );
+
+      if (kind === 'stats' || kind === 'price_pills' || kind === 'reviews') {
+        const stats = kind === 'stats' ? parseStarterStats(s.body) : [];
+        const pills = kind === 'price_pills' ? parseStarterPills(s.body) : [];
+        const reviews = kind === 'reviews' ? parseStarterReviews(s.body) : [];
+        const empty = stats.length + pills.length + reviews.length === 0;
+        return (
+          <div
+            key={styleKey}
+            {...dragProps}
+            {...dropProps}
+            onClick={(e) => {
+              e.stopPropagation();
+              selectWithSize(target, e.currentTarget);
+            }}
+            title={`Click to edit "${s.title}"`}
+            style={blockStyle}
+            className={`${spanClass} group/blk relative py-2 ${s.sample ? 'pt-6' : ''} ${dragClass} ${dropHighlight} ${isDraggingThis} ${ringClass(target)}`}
+          >
+            {dupBadge}
+            {blockMarks}
+            {s.title && (
+              <h3 className="mb-3.5 text-[20px] font-semibold text-[#171717]" style={titleStyle}>
+                {s.title}
+              </h3>
+            )}
+            {empty && <p className="m-0 text-sm italic text-neutral-400">Add one item per line in the block text.</p>}
+            {stats.length > 0 && (
+              <div className="grid gap-3.5" style={{ gridTemplateColumns: 'repeat(auto-fit,minmax(130px,1fr))', ...bodyStyle }}>
+                {stats.map((x, i) => (
+                  <div key={i} className="rounded-[12px] border border-[#e5e5e5] bg-[#f6f7f6] px-4 py-5 text-center">
+                    <div className="text-[34px] font-extrabold leading-tight" style={{ color: accent }}>{x.value}</div>
+                    <div className="mt-1.5 text-[14px] text-[#525252]">{x.label}</div>
+                  </div>
+                ))}
+              </div>
+            )}
+            {pills.length > 0 && (
+              <ul className="m-0 grid list-none gap-2.5 p-0" style={{ gridTemplateColumns: 'repeat(auto-fit,minmax(220px,1fr))', ...bodyStyle }}>
+                {pills.map((x, i) => (
+                  <li
+                    key={i}
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-full border border-[#e5e5e5] bg-[#f6f7f6] px-5 py-3"
+                    style={x.recommended ? { borderColor: accent, boxShadow: `0 0 0 1px ${accent}` } : undefined}
+                  >
+                    <span>{x.label}</span>
+                    <span className="font-extrabold" style={{ color: accent }}>{x.price}</span>
+                    {x.recommended && (
+                      <em className="basis-full text-[12px] font-bold not-italic" style={{ color: accent }}>Recommended</em>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {reviews.length > 0 && (
+              <div className="grid gap-3.5" style={{ gridTemplateColumns: 'repeat(auto-fit,minmax(220px,1fr))', ...bodyStyle }}>
+                {reviews.map((x, i) => (
+                  <figure key={i} className="m-0 flex flex-col gap-2.5 rounded-[12px] border border-[#e5e5e5] bg-[#f6f7f6] p-5">
+                    {x.rating && (
+                      <div className="tracking-[2px]" style={{ color: accent }} aria-label={`${x.rating} out of 5`}>
+                        {'\u2605'.repeat(x.rating)}
+                        {'\u2606'.repeat(5 - x.rating)}
+                      </div>
+                    )}
+                    <blockquote className="m-0 text-[16px] leading-relaxed">&ldquo;{x.quote}&rdquo;</blockquote>
+                    {x.name && <figcaption className="mt-auto text-[14px] font-semibold text-[#525252]">{x.name}</figcaption>}
+                  </figure>
+                ))}
+              </div>
+            )}
+          </div>
+        );
+      }
 
       if (kind === 'container') {
         const dir = s.direction === 'row' ? 'row' : 'column';
@@ -595,7 +790,7 @@ export function StarterPagePreview({
             }}
             title={`Click to edit "${s.title}" or drag to move`}
             style={blockStyle}
-            className={`${isTop ? 'sm:col-span-2' : 'w-full'} group/blk relative rounded-[14px] border border-[#e5e5e5] bg-[#f6f7f6] p-7 ${dragClass} ${dropHighlight} ${isDraggingThis} ${ringClass(target)}`}
+            className={`${isTop && device !== 'mobile' ? 'sm:col-span-2' : 'w-full'} group/blk relative rounded-[14px] border border-[#e5e5e5] bg-[#f6f7f6] ${device === 'mobile' ? 'p-4' : 'p-7'} ${dragClass} ${dropHighlight} ${isDraggingThis} ${ringClass(target)}`}
           >
             {((isTop && onReorderSections) || onDuplicateSection || onDeleteSection) && (
               <div
@@ -757,6 +952,7 @@ export function StarterPagePreview({
             style={{ textAlign: align }}
           >
             {dupBadge}
+            {blockMarks}
             <button
               type="button"
               onClick={(e) => {
@@ -786,6 +982,7 @@ export function StarterPagePreview({
             className={`${spanClass} group/blk relative py-3 ${dragClass} ${dropHighlight} ${isDraggingThis} ${ringClass(target)}`}
           >
             {dupBadge}
+            {blockMarks}
             <hr
               className="m-0 border-0 border-t-2 border-[#e5e5e5]"
               style={{ borderColor: blockStyle?.color ?? blockStyle?.backgroundColor ?? '#e5e5e5' }}
@@ -810,6 +1007,7 @@ export function StarterPagePreview({
             className={`${spanClass} group/blk relative flex items-center justify-center rounded-lg border border-dashed border-neutral-300/70 bg-neutral-50/40 text-[10px] font-medium text-neutral-400 ${dragClass} ${dropHighlight} ${isDraggingThis} ${ringClass(target)}`}
           >
             {dupBadge}
+            {blockMarks}
             <span>Spacer ({h}px)</span>
           </div>
         );
@@ -830,6 +1028,7 @@ export function StarterPagePreview({
             className={`${spanClass} group/blk relative m-0 rounded-[12px] border border-[#e5e5e5] border-l-4 bg-[#f6f7f6] px-6 py-5 ${dragClass} ${dropHighlight} ${isDraggingThis} ${ringClass(target)}`}
           >
             {dupBadge}
+            {blockMarks}
             <p
               {...inlineProps(`${styleKey}-body`, { path, prop: 'body' })}
               className="m-0 mb-2 text-[17px] italic text-[#171717] outline-none"
@@ -862,6 +1061,7 @@ export function StarterPagePreview({
             className={`${spanClass} group/blk relative rounded-[12px] border border-[#e5e5e5] bg-[#f6f7f6] px-5 py-4 ${dragClass} ${dropHighlight} ${isDraggingThis} ${ringClass(target)}`}
           >
             {dupBadge}
+            {blockMarks}
             <details open>
               <summary className="cursor-pointer text-[16px] font-semibold text-[#171717]" style={titleStyle}>{s.title}</summary>
               <p
@@ -880,40 +1080,7 @@ export function StarterPagePreview({
         const items = parseSocialLinks(s.body);
         const align = styleFor(styleKey)?.align ?? 'left';
         const justifyClass = align === 'center' ? 'justify-center' : align === 'right' ? 'justify-end' : 'justify-start';
-        const socialSvg: Record<StarterSocialPlatform, React.ReactNode> = {
-          instagram: (
-            <>
-              <rect x="2" y="2" width="20" height="20" rx="5" />
-              <circle cx="12" cy="12" r="4" />
-              <circle cx="17.5" cy="6.5" r="1" />
-            </>
-          ),
-          email: (
-            <>
-              <rect x="2" y="4" width="20" height="16" rx="2" />
-              <path d="m22 7-10 7L2 7" />
-            </>
-          ),
-          facebook: <path d="M18 2h-3a5 5 0 0 0-5 5v3H7v4h3v8h4v-8h3l1-4h-4V7a1 1 0 0 1 1-1h3z" />,
-          linkedin: (
-            <>
-              <path d="M16 8a6 6 0 0 1 6 6v7h-4v-7a2 2 0 0 0-4 0v7h-4v-7a6 6 0 0 1 6-6z" />
-              <rect x="2" y="9" width="4" height="12" />
-              <circle cx="4" cy="4" r="2" />
-            </>
-          ),
-          x: <path d="M4 4l16 16M20 4L4 20" />,
-          youtube: (
-            <>
-              <rect x="2" y="5" width="20" height="14" rx="4" />
-              <polygon points="10,9 16,12 10,15" fill="currentColor" stroke="none" />
-            </>
-          ),
-          whatsapp: <path d="M21 11.5a8.5 8.5 0 0 1-12.5 7.5L3 20l1-5.2A8.5 8.5 0 1 1 21 11.5z" />,
-          github: (
-            <path d="M9 19c-4.5 1.5-4.5-2.5-6-3m12 6v-3.5c0-1 .1-1.4-.5-2 2.8-.3 5.5-1.4 5.5-6a4.6 4.6 0 0 0-1.3-3.2 4.2 4.2 0 0 0-.1-3.2s-1.1-.3-3.5 1.3a12.3 12.3 0 0 0-6.2 0C6.5 2.8 5.4 3.1 5.4 3.1a4.2 4.2 0 0 0-.1 3.2A4.6 4.6 0 0 0 4 9.5c0 4.6 2.7 5.7 5.5 6-.6.6-.6 1.2-.5 2V22" />
-          ),
-        };
+        const socialSvg = SOCIAL_SVG_NODES;
         return (
           <div
             key={styleKey}
@@ -928,6 +1095,7 @@ export function StarterPagePreview({
             className={`${spanClass} group/blk relative py-2 px-1.5 ${dragClass} ${dropHighlight} ${isDraggingThis} ${ringClass(target)}`}
           >
             {dupBadge}
+            {blockMarks}
             {s.title && (
               <h3 className="mb-2.5 text-[16px] font-semibold text-[#171717]" style={titleStyle}>
                 {s.title}
@@ -975,6 +1143,7 @@ export function StarterPagePreview({
             className={`${spanClass} group/blk relative ${s.placement === 'after_contact' ? 'py-0.5 px-2' : 'py-2 px-1.5'} ${dragClass} ${dropHighlight} ${isDraggingThis} ${ringClass(target)}`}
           >
             {dupBadge}
+            {blockMarks}
             <div className={s.direction === 'row' ? 'flex flex-wrap items-baseline gap-x-3 gap-y-1' : ''}>
               <h2 className="text-[26px] font-bold tracking-tight" style={{ fontSize: blockStyle?.fontSize, fontWeight: blockStyle?.fontWeight, ...titleStyle }}>{s.title}</h2>
               {s.body && <p className={s.direction === 'row' ? 'm-0 text-[15px] text-[#525252]' : 'mt-1 text-[15px] text-[#525252]'} style={{ color: blockStyle?.color, ...bodyStyle }}>{s.body}</p>}
@@ -998,6 +1167,7 @@ export function StarterPagePreview({
             className={`${spanClass} group/blk relative ${s.placement === 'after_contact' ? 'py-0.5 px-2' : 'py-2 px-1.5'} ${dragClass} ${dropHighlight} ${isDraggingThis} ${ringClass(target)}`}
           >
             {dupBadge}
+            {blockMarks}
             <div className={s.direction === 'row' ? 'flex flex-wrap items-baseline gap-x-3 gap-y-1' : ''}>
               <h3
                 className={s.direction === 'row' ? 'm-0 text-[18px] font-semibold' : 'mb-1.5 text-[18px] font-semibold'}
@@ -1041,6 +1211,7 @@ export function StarterPagePreview({
             className={`${spanClass} group/blk relative py-2 px-1.5 ${dragClass} ${dropHighlight} ${isDraggingThis} ${ringClass(target)}`}
           >
             {dupBadge}
+            {blockMarks}
             {s.title && (
               <h3 className="mb-1 text-[18px] font-semibold text-[#171717]" style={titleStyle}>
                 {s.title}
@@ -1051,16 +1222,24 @@ export function StarterPagePreview({
                 {s.body}
               </p>
             )}
+            {s.galleryZoom && imgs.length > 0 && (
+              <p className="mb-2 text-[11px] italic text-[#737373]">Visitors can click a photo to enlarge it.</p>
+            )}
             {imgs.length > 0 ? (
-              <div className={`grid gap-3 ${colClass}`}>
+              <div
+                className={`grid gap-3 ${s.galleryLayout === 'feature' && imgs.length >= 2 && device !== 'mobile' ? '' : colClass}`}
+                style={s.galleryLayout === 'feature' && imgs.length >= 2 && device !== 'mobile' ? { gridTemplateColumns: '2fr 1fr' } : undefined}
+              >
                 {imgs.map((g, i) => (
-                  <figure key={i} className="m-0">
+                  <figure key={i} className="m-0" style={s.galleryLayout === 'feature' && imgs.length >= 2 && i === 0 && device !== 'mobile' ? { gridRow: 'span 3' } : undefined}>
                     {/* eslint-disable-next-line @next/next/no-img-element */}
                     <img
                       src={g.imageDataUrl}
                       alt={g.caption || s.title}
                       style={toImageReactStyle(styleFor(styleKey))}
-                      className="block h-[170px] w-full rounded-[10px] border border-[#e5e5e5] object-cover"
+                      className={`block w-full rounded-[10px] border border-[#e5e5e5] object-cover ${
+                        s.galleryLayout === 'feature' && imgs.length >= 2 && i === 0 && device !== 'mobile' ? 'h-full min-h-[280px]' : 'h-[170px]'
+                      }`}
                     />
                     {g.caption && (
                       <figcaption className="mt-1 text-[13px] text-[#525252]">{g.caption}</figcaption>
@@ -1099,6 +1278,7 @@ export function StarterPagePreview({
             className={`${spanClass} group/blk relative m-0 ${dragClass} ${dropHighlight} ${isDraggingThis} ${ringClass(target)}`}
           >
             {dupBadge}
+            {blockMarks}
             {cardImg ? (
               // eslint-disable-next-line @next/next/no-img-element
               <img
@@ -1135,6 +1315,7 @@ export function StarterPagePreview({
             className={`${spanClass} group/blk relative rounded-[12px] border border-[#e5e5e5] bg-[#f6f7f6] p-[22px] ${dragClass} ${dropHighlight} ${isDraggingThis} ${ringClass(target)}`}
           >
             {dupBadge}
+            {blockMarks}
             {cardImg ? (
               // eslint-disable-next-line @next/next/no-img-element
               <img
@@ -1170,6 +1351,7 @@ export function StarterPagePreview({
             className={`${spanClass} group/blk relative rounded-[12px] border border-[#e5e5e5] bg-[#f6f7f6] p-[22px] ${dragClass} ${dropHighlight} ${isDraggingThis} ${ringClass(target)}`}
           >
             {dupBadge}
+            {blockMarks}
             <div className={`flex ${iconJustify}`}>
             {cardImg ? (
               // eslint-disable-next-line @next/next/no-img-element
@@ -1209,6 +1391,7 @@ export function StarterPagePreview({
             className={`${spanClass} group/blk relative rounded-[12px] border border-[#e5e5e5] bg-[#f6f7f6] p-[22px] ${dragClass} ${dropHighlight} ${isDraggingThis} ${ringClass(target)}`}
           >
             {dupBadge}
+            {blockMarks}
             <div className={`flex ${iconJustify}`}>
             {cardImg ? (
               // eslint-disable-next-line @next/next/no-img-element
@@ -1235,6 +1418,42 @@ export function StarterPagePreview({
         );
       }
 
+      if (kind === 'booking_band') {
+        const tk = draft.design ? resolveStarterDesign(draft.design) : null;
+        const bandBg = tk && s.tone === 'secondary' ? tk.a2 : tk && s.tone === 'highlight' ? tk.hl : accent;
+        const bandFg = tk && (s.tone === 'secondary' || s.tone === 'highlight') ? readableOn(bandBg) : tk ? tk.onA : '#ffffff';
+        return (
+          <div
+            key={styleKey}
+            {...dragProps}
+            {...dropProps}
+            onClick={(e) => {
+              e.stopPropagation();
+              selectWithSize(target, e.currentTarget);
+            }}
+            title={`Click to edit "${s.title}"`}
+            style={{ background: bandBg, color: bandFg, ...blockStyle }}
+            className={`${spanClass} group/blk relative flex flex-wrap items-center justify-between gap-4 rounded-[18px] px-8 py-7 ${dragClass} ${dropHighlight} ${isDraggingThis} ${ringClass(target)}`}
+          >
+            {dupBadge}
+            {blockMarks}
+            <div>
+              <h3 className="m-0 text-[24px] font-semibold" style={titleStyle}>
+                {s.title}
+              </h3>
+              {s.body && (
+                <p className="m-0 mt-1 max-w-[560px] opacity-90" style={bodyStyle}>
+                  {s.body}
+                </p>
+              )}
+            </div>
+            <span className="inline-block whitespace-nowrap rounded-[8px] px-5 py-2.5 text-[14px] font-semibold" style={{ backgroundColor: bandFg, color: bandBg }}>
+              {s.ctaLabel || 'Get in touch'}
+            </span>
+          </div>
+        );
+      }
+
       if (kind === 'pricing_card') {
         const items = lines.length ? lines : s.body ? [s.body] : [];
         return (
@@ -1251,6 +1470,7 @@ export function StarterPagePreview({
             className={`${spanClass} group/blk relative flex flex-col rounded-[12px] border border-[#e5e5e5] bg-[#f6f7f6] p-[22px] ${dragClass} ${dropHighlight} ${isDraggingThis} ${ringClass(target)}`}
           >
             {dupBadge}
+            {blockMarks}
             <h3 className="m-0 text-[18px] font-semibold text-[#171717]" style={titleStyle}>
               {s.title}
             </h3>
@@ -1293,6 +1513,7 @@ export function StarterPagePreview({
           className={`group/blk relative rounded-[12px] border border-[#e5e5e5] bg-[#f6f7f6] p-[22px] ${dragClass} ${dropHighlight} ${isDraggingThis} ${ringClass(target)}`}
         >
           {dupBadge}
+            {blockMarks}
           <div className={s.direction === 'row' ? 'flex items-start gap-3.5' : ''}>
             <div className={`shrink-0 flex ${iconJustify}`}>
               {cardImg ? (
@@ -1364,7 +1585,7 @@ export function StarterPagePreview({
         } ${device === 'mobile' ? 'p-4 sm:p-6' : 'p-0'}`}
       >
         <div
-          className={`h-[560px] lg:h-full overflow-y-auto bg-white text-[#171717] ${
+          className={`${draft.design ? 'zf-canvas zf-root ' : ''}h-[560px] lg:h-full overflow-y-auto bg-white text-[#171717] ${
             device === 'mobile' ? 'rounded-2xl border border-neutral-300 shadow-lg' : 'w-full'
           }`}
           style={{
@@ -1381,8 +1602,21 @@ export function StarterPagePreview({
           }}
         >
           <style>{PREVIEW_KEYFRAMES}</style>
+          {draft.design && <style>{canvasDesignCss(draft.design)}</style>}
+          {draft.layout && <style>{HERO_VARIANT_CSS}</style>}
+          {chrome?.footer.layout === 'dark' && <style>{DARK_FOOTER_CSS}</style>}
+          {!styleFor('headerSection')?.hidden && (
           <header
-            className={`border-b border-[#e5e5e5] transition ${
+            onClick={(e) => {
+              e.stopPropagation();
+              onSelectTarget({ kind: 'headerSection' });
+            }}
+            style={{
+              ...(chrome?.header.sticky ? { backgroundColor: 'var(--zf-bg, #fff)' } : {}),
+              ...toReactStyle(styleFor('headerSection')),
+            }}
+            title={chrome?.header.sticky ? 'This header stays at the top while visitors scroll — click to edit Header' : 'Click to edit Header'}
+            className={`relative group/outer ${chrome?.header.sticky ? 'sticky top-0 z-20 ' : ''}border-b border-[#e5e5e5] transition ${sectionRingClass({ kind: 'headerSection' })} ${
               dropTargetIdx === -1 ? 'ring-2 ring-inset ring-[#D8EC36] bg-[#D8EC36]/10' : ''
             }`}
             onDragOver={(e) => {
@@ -1416,8 +1650,14 @@ export function StarterPagePreview({
             }}
           >
             <div
-              className={`mx-auto flex min-h-[64px] max-w-[960px] items-center px-6 ${
-                styleFor('siteTitle')?.align === 'center'
+              className={`mx-auto flex min-h-[64px] max-w-[960px] items-center ${device === 'mobile' ? 'flex-wrap px-4 py-2' : 'px-6'} ${
+                chrome
+                  ? chrome.header.layout === 'left'
+                    ? `justify-between ${device === 'mobile' ? 'gap-2' : 'gap-6'}`
+                    : chrome.header.layout === 'center'
+                      ? `justify-center ${device === 'mobile' ? 'gap-2' : 'gap-6'}`
+                      : 'flex-col justify-center gap-2 py-3'
+                  : styleFor('siteTitle')?.align === 'center'
                   ? 'justify-center'
                   : styleFor('siteTitle')?.align === 'right'
                     ? 'justify-end'
@@ -1428,14 +1668,38 @@ export function StarterPagePreview({
                 type="button"
                 {...elementDragProps('siteTitle')}
                 title="Click to edit Site Title or drag to place in a section"
-                onClick={() => onSelectTarget({ kind: 'siteTitle' })}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onSelectTarget({ kind: 'siteTitle' });
+                }}
                 style={toReactStyle(styleFor('siteTitle'))}
                 className={`select-none cursor-grab active:cursor-grabbing px-2 py-1 text-left text-[18px] font-bold ${ringClass({ kind: 'siteTitle' })}`}
               >
                 {draft.siteTitle || 'Site Title'}
               </button>
+              {chrome && chrome.header.menu.length > 0 && (
+                device === 'mobile' ? (
+                  <span className="rounded-lg border border-[#e5e5e5] px-2.5 py-1 text-[13px] text-[#171717]">Menu</span>
+                ) : (
+                  <nav className="flex flex-wrap items-center gap-5 text-[15px] font-medium text-[#525252]" aria-label="Menu preview">
+                    {chrome.header.menu.map((l, i) => (
+                      <span key={`${l.href}-${i}`}>{l.label}</span>
+                    ))}
+                  </nav>
+                )
+              )}
+              {chrome?.header.button && (
+                <span
+                  className={`rounded-lg font-semibold ${device === 'mobile' ? 'whitespace-nowrap px-3 py-1.5 text-[12px]' : 'px-4 py-2 text-[14px]'}`}
+                  style={{ backgroundColor: accent, color: draft.design ? resolveStarterDesign(draft.design).onA : '#fff' }}
+                >
+                  {chrome.header.button.label}
+                </span>
+              )}
+              {outerDeleteBadge({ kind: 'headerSection' }, 'Header section')}
             </div>
           </header>
+          )}
 
           <main>
             {beforeHeroItems.length > 0 && (
@@ -1447,14 +1711,15 @@ export function StarterPagePreview({
                 {beforeHeroItems.map(({ s, idx }) => renderTopSection(s, [idx]))}
               </section>
             )}
+            {!styleFor('heroSection')?.hidden && (
             <section
               onClick={(e) => {
                 e.stopPropagation();
                 onSelectTarget({ kind: 'heroSection' });
               }}
               title="Click to edit outer Hero section (background, color, padding)"
-              style={toReactStyle(styleFor('heroSection'))}
-              className={`py-14 transition ${beforeHeroItems.length > 0 ? 'border-t border-[#e5e5e5]' : ''} ${sectionRingClass({ kind: 'heroSection' })} ${dropTargetIdx === 0 ? 'ring-2 ring-inset ring-[#D8EC36] bg-[#D8EC36]/5' : ''}`}
+              style={{ ...heroBox, ...toReactStyle(styleFor('heroSection')) }}
+              className={`relative group/outer ${heroV ? `zf-hv zf-hv-${heroV}${heroV === 'image' && mediaSrc ? ' zf-hv-photo' : ''}${device === 'mobile' ? ' zf-hv-m' : ''} ` : ''}py-14 transition ${beforeHeroItems.length > 0 ? 'border-t border-[#e5e5e5]' : ''} ${sectionRingClass({ kind: 'heroSection' })} ${dropTargetIdx === 0 ? 'ring-2 ring-inset ring-[#D8EC36] bg-[#D8EC36]/5' : ''}`}
               onDragOver={(e) => {
                 if (onDropWidget || dragFromIdxRef.current !== null) {
                   e.preventDefault();
@@ -1485,7 +1750,7 @@ export function StarterPagePreview({
                 }
               }}
             >
-              <div className="mx-auto max-w-[960px] px-6">
+              <div className={`${heroV ? 'zf-hv-inner ' : ''}mx-auto max-w-[960px] px-6`}>
                 <h1
                   {...elementDragProps('headline')}
                   onClick={(e) => {
@@ -1494,7 +1759,7 @@ export function StarterPagePreview({
                   }}
                   title="Click to edit Headline or drag into a container"
                   style={toReactStyle(styleFor('headline'))}
-                  className={`select-none cursor-grab active:cursor-grabbing mb-4 px-1.5 py-1 text-3xl font-bold leading-[1.1] tracking-tight sm:text-5xl ${ringClass({ kind: 'headline' })}`}
+                  className={`select-none cursor-grab active:cursor-grabbing mb-4 px-1.5 py-1 font-bold leading-[1.1] tracking-tight ${device === 'mobile' ? 'text-[28px]' : 'text-3xl sm:text-5xl'} ${ringClass({ kind: 'headline' })}`}
                 >
                   {draft.headline || 'Headline'}
                 </h1>
@@ -1546,7 +1811,13 @@ export function StarterPagePreview({
                   </div>
                 )}
 
-                {mediaSrc && (
+                {heroV === 'split' && !mediaSrc && (
+                  <div className="zf-hv-art" aria-hidden="true">
+                    {[...(draft.siteTitle.trim() || ' ')][0]!.toUpperCase()}
+                  </div>
+                )}
+
+                {mediaSrc && heroV !== 'minimal' && heroV !== 'image' && (
                   <div className="mt-7" style={{ textAlign: styleFor('media')?.align ?? 'left' }}>
                     <div
                       {...elementDragProps('media')}
@@ -1609,8 +1880,11 @@ export function StarterPagePreview({
                   </div>
                 )}
               </div>
+              {outerDeleteBadge({ kind: 'heroSection' }, 'Hero section')}
             </section>
+            )}
 
+            {!styleFor('descriptionSection')?.hidden && (
             <section
               onClick={(e) => {
                 e.stopPropagation();
@@ -1618,7 +1892,7 @@ export function StarterPagePreview({
               }}
               title="Click to edit outer Description section (background, color, padding)"
               style={toReactStyle(styleFor('descriptionSection'))}
-              className={`border-t border-[#e5e5e5] py-10 transition ${sectionRingClass({ kind: 'descriptionSection' })} ${
+              className={`relative group/outer border-t border-[#e5e5e5] py-10 transition ${sectionRingClass({ kind: 'descriptionSection' })} ${
                 dropTargetIdx === 0 ? 'ring-2 ring-inset ring-[#D8EC36] bg-[#D8EC36]/5' : ''
               }`}
               onDragOver={(e) => {
@@ -1660,12 +1934,20 @@ export function StarterPagePreview({
                 }}
                 title="Click to edit Description or drag into a container"
                 style={toReactStyle(styleFor('description'))}
-                className={`select-none cursor-grab active:cursor-grabbing max-w-[720px] p-1.5 text-[18px] leading-[1.6] text-[#525252] ${ringClass({ kind: 'description' })}`}
+                className={`select-none cursor-grab active:cursor-grabbing max-w-[720px] p-1.5 text-[18px] leading-[1.6] text-[#525252] ${
+                  styleFor('descriptionSection')?.align === 'center'
+                    ? 'mx-auto'
+                    : styleFor('descriptionSection')?.align === 'right'
+                      ? 'ml-auto'
+                      : ''
+                } ${ringClass({ kind: 'description' })}`}
               >
                 {draft.description || 'Click to add a description...'}
               </div>
+              {outerDeleteBadge({ kind: 'descriptionSection' }, 'Description section')}
               </div>
             </section>
+            )}
 
             {(() => {
               const groups: Array<Array<{ s: StarterPageSection; idx: number }>> = [[]];
@@ -1728,8 +2010,13 @@ export function StarterPagePreview({
                           onDropWidget(endGridIdx + 1, 'grid');
                         }
                       }}
-                      className={`border-t border-[#e5e5e5] py-12 ${sectionRingClass(target)}`}
+                      className={`relative group/outer border-t border-[#e5e5e5] py-12 ${sectionRingClass(target)}`}
                     >
+                      {outerDeleteBadge(
+                        target,
+                        'Outer section',
+                        group.map((g) => g.idx),
+                      )}
                       <div
                         className={`mx-auto grid max-w-[960px] gap-4 px-6 ${
                           device === 'mobile'
@@ -1750,7 +2037,7 @@ export function StarterPagePreview({
                 });
             })()}
 
-            {(() => {
+            {!styleFor('contactSection')?.hidden && (() => {
               const contactSectionSt = styleFor('contactSection');
               const contactSectionStyle = toReactStyle(contactSectionSt);
               return (
@@ -1761,7 +2048,7 @@ export function StarterPagePreview({
               }}
               title="Click to edit outer Contact section (background, color, padding)"
               style={contactSectionStyle}
-              className={`border-t border-[#e5e5e5] py-10 ${sectionRingClass({ kind: 'contactSection' })} ${
+              className={`relative group/outer border-t border-[#e5e5e5] py-10 ${sectionRingClass({ kind: 'contactSection' })} ${
                 dropTargetIdx === draft.sections.length ? 'ring-2 ring-inset ring-[#D8EC36] bg-[#D8EC36]/5' : ''
               }`}
               onDragOver={(e) => {
@@ -1800,7 +2087,7 @@ export function StarterPagePreview({
                   {...elementDragProps('contact')}
                   onClick={(e) => {
                     e.stopPropagation();
-                    onSelectTarget({ kind: 'contact' });
+                    selectWithSize({ kind: 'contact' }, e.currentTarget);
                   }}
                   title="Click to edit Get in touch or drag into a container"
                   style={toReactStyle(styleFor('contact'))}
@@ -1829,13 +2116,31 @@ export function StarterPagePreview({
                   {afterContactItems.map(({ s, idx }) => renderTopSection(s, [idx]))}
                 </div>
               )}
+              {outerDeleteBadge({ kind: 'contactSection' }, 'Contact section')}
             </section>
               );
             })()}
           </main>
 
+          {!styleFor('footerSection')?.hidden && (
           <footer
-            className={`border-t border-[#e5e5e5] py-6 text-[14px] text-[#525252] transition ${
+            onClick={(e) => {
+              e.stopPropagation();
+              onSelectTarget({ kind: 'footerSection' });
+            }}
+            title="Click to edit Footer & Social Links"
+            style={{
+              ...(chrome?.footer.layout === 'dark'
+                ? ({
+                    '--zf-bg': starterDarkFooterColours(draft.design).bg,
+                    '--zf-fg': starterDarkFooterColours(draft.design).fg,
+                    '--zf-mut': starterDarkFooterColours(draft.design).mut,
+                    '--zf-line': starterDarkFooterColours(draft.design).line,
+                  } as unknown as React.CSSProperties)
+                : {}),
+              ...toReactStyle(styleFor('footerSection')),
+            }}
+            className={`relative group/outer ${chrome?.footer.layout === 'dark' ? 'zf-fdark ' : ''}border-t border-[#e5e5e5] py-6 text-[14px] text-[#525252] transition ${sectionRingClass({ kind: 'footerSection' })} ${
               dropTargetIdx === draft.sections.length ? 'ring-2 ring-inset ring-[#D8EC36] bg-[#D8EC36]/5' : ''
             }`}
             onDragOver={(e) => {
@@ -1869,10 +2174,150 @@ export function StarterPagePreview({
               }
             }}
           >
-            <div className="mx-auto max-w-[960px] px-6">
-              &copy; {new Date().getFullYear()} {draft.siteTitle} &middot; {domainName ?? ''} &middot; Built with Zoiko Domains
-            </div>
+            {chrome && chrome.footer.layout !== 'simple' ? (
+              <div className={`mx-auto max-w-[960px] ${device === 'mobile' ? 'px-4' : 'px-6'}`}>
+                <div className={device === 'mobile' ? 'flex flex-col gap-5' : 'flex flex-wrap gap-7 [&>*]:min-w-[170px] [&>*]:flex-1'}>
+                  <div
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      selectWithSize({ kind: 'footerSection', part: 'brand' }, e.currentTarget);
+                    }}
+                    title="Click to edit Brand & About line"
+                    style={toReactStyle(styleFor('footer-brand'))}
+                    className={`cursor-pointer rounded p-1 -m-1 transition hover:ring-1 hover:ring-[#D8EC36] ${
+                      selectedTarget?.kind === 'footerSection' && selectedTarget.part === 'brand' ? 'ring-2 ring-[#D8EC36]' : ''
+                    }`}
+                  >
+                    <strong className={`mb-2 block text-[18px] ${(styleFor('footer-brand')?.color || styleFor('footerSection')?.color) ? 'text-inherit' : 'text-[#171717]'}`}>
+                      {chrome.footer.name}
+                    </strong>
+                    {chrome.footer.about && <p className="m-0 leading-relaxed">{chrome.footer.about}</p>}
+                  </div>
+                  {chrome.footer.links.length > 0 && (
+                    <div
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        selectWithSize({ kind: 'footerSection', part: 'explore' }, e.currentTarget);
+                      }}
+                      title="Click to edit Explore links"
+                      style={toReactStyle(styleFor('footer-explore'))}
+                      className={`cursor-pointer rounded p-1 -m-1 transition hover:ring-1 hover:ring-[#D8EC36] ${
+                        selectedTarget?.kind === 'footerSection' && selectedTarget.part === 'explore' ? 'ring-2 ring-[#D8EC36]' : ''
+                      }`}
+                    >
+                      <h4 className={`mb-2.5 text-[13px] font-semibold uppercase tracking-wider ${(styleFor('footer-explore')?.color || styleFor('footerSection')?.color) ? 'text-inherit' : 'text-[#171717]'}`}>
+                        {chrome.footer.exploreTitle}
+                      </h4>
+                      <ul className="m-0 grid list-none gap-1.5 p-0">
+                        {chrome.footer.links.map((l, i) => (
+                          <li key={`${l.href}-${i}`}>{l.label}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                  {chrome.footer.contact.length > 0 && (
+                    <div
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        selectWithSize({ kind: 'footerSection', part: 'contact' }, e.currentTarget);
+                      }}
+                      title="Click to edit Contact details"
+                      style={toReactStyle(styleFor('footer-contact'))}
+                      className={`cursor-pointer rounded p-1 -m-1 transition hover:ring-1 hover:ring-[#D8EC36] ${
+                        selectedTarget?.kind === 'footerSection' && selectedTarget.part === 'contact' ? 'ring-2 ring-[#D8EC36]' : ''
+                      }`}
+                    >
+                      <h4 className={`mb-2.5 text-[13px] font-semibold uppercase tracking-wider ${(styleFor('footer-contact')?.color || styleFor('footerSection')?.color) ? 'text-inherit' : 'text-[#171717]'}`}>
+                        {chrome.footer.contactTitle}
+                      </h4>
+                      <ul className="m-0 grid list-none gap-1.5 p-0">
+                        {chrome.footer.contact.map((r) => (
+                          <li key={r.kind}>{r.value}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                  {chrome.footer.social.length > 0 && (
+                    <div
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        selectWithSize({ kind: 'footerSection', part: 'follow' }, e.currentTarget);
+                      }}
+                      title="Click to edit Social links"
+                      style={toReactStyle(styleFor('footer-follow'))}
+                      className={`cursor-pointer rounded p-1 -m-1 transition hover:ring-1 hover:ring-[#D8EC36] ${
+                        selectedTarget?.kind === 'footerSection' && selectedTarget.part === 'follow' ? 'ring-2 ring-[#D8EC36]' : ''
+                      }`}
+                    >
+                      <h4 className={`mb-2.5 text-[13px] font-semibold uppercase tracking-wider ${(styleFor('footer-follow')?.color || styleFor('footerSection')?.color) ? 'text-inherit' : 'text-[#171717]'}`}>
+                        {chrome.footer.followTitle}
+                      </h4>
+                      <ul
+                        className={`m-0 flex list-none flex-wrap gap-2.5 p-0 ${
+                          (styleFor('footer-follow')?.align ?? styleFor('footerSection')?.align) === 'center'
+                            ? 'justify-center'
+                            : (styleFor('footer-follow')?.align ?? styleFor('footerSection')?.align) === 'right'
+                              ? 'justify-end'
+                              : ''
+                        }`}
+                      >
+                        {chrome.footer.social.map((x) => (
+                          <li key={x.platform}>
+                            <span
+                              title={x.platform}
+                              className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-current/30"
+                            >
+                              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-label={x.platform}>
+                                {SOCIAL_SVG_NODES[x.platform]}
+                              </svg>
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+                <div
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    selectWithSize({ kind: 'footerSection', part: 'copyright' }, e.currentTarget);
+                  }}
+                  title="Click to edit Copyright / bottom line"
+                  style={toReactStyle(styleFor('footer-copyright'))}
+                  className={`zf-fbase mt-7 cursor-pointer rounded border-t border-[#e5e5e5] pt-4 px-1 -mx-1 transition hover:ring-1 hover:ring-[#D8EC36] ${
+                    selectedTarget?.kind === 'footerSection' && selectedTarget.part === 'copyright' ? 'ring-2 ring-[#D8EC36]' : ''
+                  }`}
+                >
+                  {chrome.footer.copyright ? (
+                    chrome.footer.copyright
+                  ) : (
+                    <>
+                      &copy; {new Date().getFullYear()} {draft.siteTitle} &middot; {domainName ?? ''} &middot; Built with Zoiko Domains
+                    </>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div
+                onClick={(e) => {
+                  e.stopPropagation();
+                  selectWithSize({ kind: 'footerSection', part: 'copyright' }, e.currentTarget);
+                }}
+                title="Click to edit Copyright / bottom line"
+                className="mx-auto max-w-[960px] cursor-pointer rounded px-6 py-1 transition hover:ring-1 hover:ring-[#D8EC36]"
+              >
+                {chrome?.footer.copyright ? (
+                  chrome.footer.copyright
+                ) : (
+                  <>
+                    &copy; {new Date().getFullYear()} {draft.siteTitle} &middot; {domainName ?? ''} &middot; Built with Zoiko Domains
+                  </>
+                )}
+              </div>
+            )}
+            {outerDeleteBadge({ kind: 'footerSection' }, 'Footer section')}
           </footer>
+          )}
         </div>
       </div>
     );

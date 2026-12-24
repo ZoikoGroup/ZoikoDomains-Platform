@@ -3,6 +3,7 @@ import {
   STARTER_PAGE_EXPIRED_KEEP_DAYS,
   STARTER_PAGE_LAUNCH_CATEGORIES,
   STARTER_RULES_VERSION,
+  starterSampleBlocks,
   type AuthUser,
   type SiteConnectionDto,
   type StarterPageContent,
@@ -149,6 +150,16 @@ export class StarterPageService {
     // Checked again here: the rules may have changed since the draft was saved.
     const verdict = checkStarterContent(current.draft, domain.nameULabel);
     if (!verdict.ok) throw refused(verdict.violation!);
+    // Placeholder blocks (sample stats, prices, reviews) must be replaced or confirmed first.
+    const samples = starterSampleBlocks(current.draft.sections);
+    if (samples.length > 0) {
+      const names = samples.slice(0, 3).map((b) => `"${b.title}"`).join(', ');
+      throw new ProblemError(
+        422,
+        'SAMPLE_CONTENT',
+        `Replace or confirm the sample content before publishing (${samples.length} block${samples.length === 1 ? '' : 's'}: ${names}${samples.length > 3 ? ', ...' : ''}). Reviews must be your own real ones, or removed.`,
+      );
+    }
     // The customer must have agreed to the website rules (once per version of the rules). Checked here,
     // not only in the screen, so a direct request cannot skip it.
     const alreadyAccepted = current.rulesVersion === STARTER_RULES_VERSION;
