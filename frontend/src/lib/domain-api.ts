@@ -781,3 +781,7 @@ export async function declineInternalTransfer(id: string): Promise<InternalTrans
   return apiFetch(`/internal-transfers/${encodeURIComponent(id)}/decline`, { method: 'POST' });
 
 }
+
+export async function cancelInternalTransfer(id: string): Promise<InternalTransferDto> {
+  return apiFetch(`/internal-transfers/${encodeURIComponent(id)}/cancel`, { method: 'POST' });
+}

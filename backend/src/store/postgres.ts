@@ -1081,9 +1081,39 @@ export class PostgresStore implements Store {
     const res = await this.pool.query(
       `UPDATE internal_transfers
        SET status = $2, resolved_at = NOW()
-       WHERE id = $1
+       WHERE id = $1 AND status = 'PENDING'
        RETURNING *`,
       [id, status],
+    );
+    return res.rows[0] ? this.mapInternalTransferRow(res.rows[0]) : null;
+  }
+
+  async claimInternalTransfer(id: string): Promise<InternalTransferRecord | null> {
+    const res = await this.pool.query(
+      `UPDATE internal_transfers
+       SET status = 'ACCEPTED', resolved_at = NOW()
+       WHERE id = $1 AND status = 'PENDING'
+       RETURNING *`,
+      [id],
+    );
+    return res.rows[0] ? this.mapInternalTransferRow(res.rows[0]) : null;
+  }
+
+  async releaseInternalTransfer(id: string): Promise<InternalTransferRecord | null> {
+    const res = await this.pool.query(
+      `UPDATE internal_transfers
+       SET status = 'PENDING', resolved_at = NULL
+       WHERE id = $1 AND status = 'ACCEPTED'
+       RETURNING *`,
+      [id],
+    );
+    return res.rows[0] ? this.mapInternalTransferRow(res.rows[0]) : null;
+  }
+
+  async findPendingInternalTransferByDomain(domainId: string): Promise<InternalTransferRecord | null> {
+    const res = await this.pool.query(
+      `SELECT * FROM internal_transfers WHERE domain_id = $1 AND status = 'PENDING' ORDER BY created_at DESC LIMIT 1`,
+      [domainId],
     );
     return res.rows[0] ? this.mapInternalTransferRow(res.rows[0]) : null;
   }

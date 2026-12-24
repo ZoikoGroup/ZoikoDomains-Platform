@@ -28,14 +28,14 @@ import { introRequiredYears, maxDiscountMinor } from '../domain/margin-guard.js'
 import { taxForPartialMinor } from './tax-service.js';
 import { assessFraudRisk, matchBlocklist } from '../domain/fraud.js';
 import { RegistrarError, type AvailabilityResult, type ContactExtensionData, type RegistrarAdapter } from '../registrar/types.js';
-import { OpenOperationConflict, type DomainRecord, type Operation, type Store } from '../store/types.js';
+import { OpenOperationConflict, type DomainRecord, type InternalTransferRecord, type Operation, type Store } from '../store/types.js';
 import { transferRuleFor, type AddonKey, type QuoteAddonLineDto, type TransferCheckDto } from '@zoiko/shared';
 import { ProblemError } from './errors.js';
 import type { EmailService } from './email-service.js';
 import type { PaymentService } from './payment-service.js';
 import { calculateRetailMinor, type PricingService } from './pricing-service.js';
 import type { AddonService } from './addon-service.js';
-import { addonAvailability } from '../domain/addons.js';
+import { addonAvailability, requiresRegistrantTrade } from '../domain/addons.js';
 
 export interface RegisterInput {
   tenantId: string;
@@ -179,6 +179,13 @@ export class DomainService {
         `${domain.nameULabel} is under the ICANN 60-day lock until ${new Date(domain.transferLockUntil).toDateString()}, so the registrant cannot be changed yet. You can still transfer it without updating registrant details.`,
       );
     }
+    if (willChangeRegistrant && requiresRegistrantTrade(domain.nameULabel)) {
+      throw new ProblemError(
+        409,
+        'REGISTRANT_TRADE_REQUIRED',
+        `Changing the registrant for ${domain.nameULabel} requires a formal registry "trade" we can't complete automatically. Transfer it without updating registrant details, or contact support to change the owner at the registry.`,
+      );
+    }
   }
 
   async requestInternalTransfer(
@@ -215,6 +222,16 @@ export class DomainService {
       throw new ProblemError(409, 'CANNOT_TRANSFER_TO_SELF', 'You already own this domain.');
     }
 
+    // Block a second request while one is still open for this domain (#10).
+    const existingPending = await this.store.findPendingInternalTransferByDomain(domain.domainId);
+    if (existingPending) {
+      throw new ProblemError(
+        409,
+        'TRANSFER_ALREADY_PENDING',
+        `An internal transfer for ${domain.nameULabel} is already pending (to ${existingPending.recipientCustomerId}). Cancel it before sending another.`,
+      );
+    }
+
     const updateDetails = input.updateRegistrantDetails !== false;
     const reqRecord = await this.store.createInternalTransfer({
       domainId: domain.domainId,
@@ -238,7 +255,52 @@ export class DomainService {
       })
       .catch(() => undefined);
 
+    // Also email the recipient so the request isn't missed until they next log in (#12).
+    await this.emailService
+      ?.sendSecurityAlertEmail({
+        to: recipient.email,
+        name: recipient.firstName?.trim() || recipient.displayName || 'there',
+        domainName: domain.nameULabel,
+        actionTitle: 'Internal transfer request',
+        summary: `Another Zoiko Domains customer wants to transfer ${domain.nameULabel} to your account. Review and accept it under Transfers → Internal Transfer. It cannot be cancelled once you accept.`,
+        eventKey: 'security.ownership_changed',
+        userId: recipient.userId,
+      })
+      .catch(() => undefined);
+
     return reqRecord;
+  }
+
+  /**
+   * Sender cancels a still-pending internal transfer they initiated (#9). Only the sender's tenant,
+   * only while PENDING. Notifies the recipient so they stop seeing the request.
+   */
+  async cancelInternalTransfer(fromTenantId: string, transferId: string): Promise<InternalTransferRecord> {
+    const reqRecord = await this.store.getInternalTransfer(transferId);
+    if (!reqRecord) {
+      throw new ProblemError(404, 'INTERNAL_TRANSFER_NOT_FOUND', 'Internal transfer request not found.');
+    }
+    if (reqRecord.fromTenantId !== fromTenantId) {
+      throw new ProblemError(403, 'FORBIDDEN', 'Only the sender can cancel this internal transfer.');
+    }
+    if (reqRecord.status !== 'PENDING') {
+      throw new ProblemError(409, 'ALREADY_RESOLVED', `This transfer request is already ${reqRecord.status}.`);
+    }
+    const resolved = await this.store.resolveInternalTransfer(transferId, 'CANCELLED');
+    if (!resolved) {
+      throw new ProblemError(409, 'ALREADY_RESOLVED', 'This transfer request was just resolved. Refresh and try again.');
+    }
+    await this.store
+      .createNotification({
+        tenantId: reqRecord.toTenantId,
+        category: 'registration',
+        title: `Internal transfer of ${reqRecord.domainName} was cancelled`,
+        detail: `The sender cancelled the internal transfer of ${reqRecord.domainName}. No action is needed.`,
+        targetRoute: '/transfers?tab=push',
+        actionRequired: false,
+      })
+      .catch(() => undefined);
+    return resolved;
   }
 
   /**
@@ -304,6 +366,7 @@ export class DomainService {
     }
     let transferLockUntil = domain.transferLockUntil ?? null;
 
+    // Validate the registrant-update path BEFORE claiming (read-only; may legitimately reject).
     if (reqRecord.updateRegistrantDetails) {
       // Never publish placeholder WHOIS to ICANN — require a complete recipient profile first (#2).
       const missing = profileGaps(recipient);
@@ -316,8 +379,17 @@ export class DomainService {
       }
       const sixtyDaysMs = 60 * 24 * 60 * 60 * 1000;
       transferLockUntil = new Date(Date.now() + sixtyDaysMs).toISOString();
+    }
 
-      if (this.registrar.updateDomainContacts) {
+    // Claim the request atomically so two concurrent accepts can't both run the side effects (#11).
+    const claimed = await this.store.claimInternalTransfer(transferId);
+    if (!claimed) {
+      throw new ProblemError(409, 'ALREADY_RESOLVED', 'This transfer request was just resolved. Refresh and try again.');
+    }
+
+    let updated: DomainRecord;
+    try {
+      if (reqRecord.updateRegistrantDetails && this.registrar.updateDomainContacts) {
         const contact = {
           firstName: recipient.firstName!.trim(),
           lastName: recipient.lastName!.trim(),
@@ -354,13 +426,18 @@ export class DomainService {
           await this.store.updateUser(recipient.userId, { registrarContactHandle: newHandle }).catch(() => undefined);
         }
       }
-    }
 
-    const updated = await this.store.reassignDomainTenant(domain.domainId, recipientTenantId, transferLockUntil);
-    if (!updated) {
-      throw new ProblemError(404, 'DOMAIN_NOT_FOUND', 'Domain not found');
+      const reassigned = await this.store.reassignDomainTenant(domain.domainId, recipientTenantId, transferLockUntil);
+      if (!reassigned) {
+        throw new ProblemError(404, 'DOMAIN_NOT_FOUND', 'Domain not found');
+      }
+      updated = reassigned;
+    } catch (err) {
+      // Roll the claim back to PENDING so the recipient can retry after a registrar/store failure.
+      await this.store.releaseInternalTransfer(transferId).catch(() => undefined);
+      throw err;
     }
-    const resolved = await this.store.resolveInternalTransfer(transferId, 'ACCEPTED');
+    const resolved = claimed;
 
     await this.store
       .createDomainActivityLog({
@@ -387,11 +464,41 @@ export class DomainService {
         tenantId: reqRecord.fromTenantId,
         category: 'registration',
         title: `${domain.nameULabel} was transferred`,
-        detail: `${reqRecord.recipientCustomerId} accepted your internal transfer of ${domain.nameULabel}. It has left your account.`,
+        detail: `${reqRecord.recipientCustomerId} accepted your internal transfer of ${domain.nameULabel}. It has left your account. Any email mailboxes for this domain remain with you and were not transferred.`,
         targetRoute: '/transfers?tab=status',
         actionRequired: false,
       })
       .catch(() => undefined);
+
+    // Tell the new owner what moved and what didn't (email stays with the previous owner).
+    await this.store
+      .createNotification({
+        tenantId: recipientTenantId,
+        category: 'registration',
+        title: `${updated.nameULabel} is now in your account`,
+        detail: `The domain, its DNS and any website are now yours. Email mailboxes stay with the previous owner — set up fresh email for this domain if you need it.`,
+        targetRoute: `/domains/${updated.domainId}`,
+        actionRequired: false,
+      })
+      .catch(() => undefined);
+
+    // If the domain auto-renews but the new owner has no payment method, nudge them so renewal
+    // doesn't silently fail after the transfer (#13).
+    if (updated.autoRenew) {
+      const hasCard = await this.store.getDefaultPaymentMethod(recipientTenantId).catch(() => null);
+      if (!hasCard) {
+        await this.store
+          .createNotification({
+            tenantId: recipientTenantId,
+            category: 'renewal',
+            title: `Add a payment method for ${updated.nameULabel}`,
+            detail: `${updated.nameULabel} is set to auto-renew but your account has no saved card. Add one so it renews on time, or turn off auto-renew.`,
+            targetRoute: `/domains/${updated.domainId}`,
+            actionRequired: true,
+          })
+          .catch(() => undefined);
+      }
+    }
 
     return { transfer: resolved, domain: updated };
   }
@@ -408,6 +515,9 @@ export class DomainService {
       throw new ProblemError(409, 'ALREADY_RESOLVED', `This transfer request is already ${reqRecord.status}.`);
     }
     const resolved = await this.store.resolveInternalTransfer(transferId, 'DECLINED');
+    if (!resolved) {
+      throw new ProblemError(409, 'ALREADY_RESOLVED', 'This transfer request was just resolved. Refresh and try again.');
+    }
     // Tell the sender their transfer was declined (#8).
     await this.store
       .createNotification({

@@ -781,7 +781,7 @@ export class MemoryStore implements Store {
     status: 'ACCEPTED' | 'DECLINED' | 'CANCELLED',
   ): Promise<InternalTransferRecord | null> {
     const rec = this.internalTransfers.get(id);
-    if (!rec) return null;
+    if (!rec || rec.status !== 'PENDING') return null;
     const updated: InternalTransferRecord = {
       ...rec,
       status,
@@ -789,6 +789,29 @@ export class MemoryStore implements Store {
     };
     this.internalTransfers.set(id, updated);
     return { ...updated };
+  }
+
+  async claimInternalTransfer(id: string): Promise<InternalTransferRecord | null> {
+    const rec = this.internalTransfers.get(id);
+    if (!rec || rec.status !== 'PENDING') return null;
+    const updated: InternalTransferRecord = { ...rec, status: 'ACCEPTED', resolvedAt: new Date().toISOString() };
+    this.internalTransfers.set(id, updated);
+    return { ...updated };
+  }
+
+  async releaseInternalTransfer(id: string): Promise<InternalTransferRecord | null> {
+    const rec = this.internalTransfers.get(id);
+    if (!rec || rec.status !== 'ACCEPTED') return null;
+    const updated: InternalTransferRecord = { ...rec, status: 'PENDING', resolvedAt: null };
+    this.internalTransfers.set(id, updated);
+    return { ...updated };
+  }
+
+  async findPendingInternalTransferByDomain(domainId: string): Promise<InternalTransferRecord | null> {
+    const match = [...this.internalTransfers.values()]
+      .filter((t) => t.domainId === domainId && t.status === 'PENDING')
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
+    return match ? { ...match } : null;
   }
 
   async getDomain(tenantId: string, domainId: string): Promise<DomainRecord | null> {

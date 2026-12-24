@@ -29,6 +29,7 @@ import {
 } from '@/lib/domain-api';
 import {
   acceptInternalTransfer,
+  cancelInternalTransfer,
   checkTransfer,
   createQuote,
   declineInternalTransfer,
@@ -679,6 +680,7 @@ function TransfersContent() {
                   <li><strong>Irreversible once accepted:</strong> Once the recipient accepts the internal transfer, it cannot be cancelled or reversed.</li>
                   <li><strong>ICANN Change of Registrant:</strong> Updating registrant details triggers a 60-day transfer-out lock and requires the new owner to verify their email within 15 days.</li>
                   <li><strong>Eligibility:</strong> Only ACTIVE domains not under dispute or redemption can be transferred.</li>
+                  <li><strong>What moves:</strong> the domain, its DNS records and any website move to the new owner. <strong>Email mailboxes stay with you</strong> (the current owner) and are not handed over; the new owner can set up fresh email.</li>
                 </ul>
                 <label className="flex items-start gap-2 pt-1.5 text-[12.5px] font-medium text-[#171717]">
                   <input
@@ -723,7 +725,7 @@ function TransfersContent() {
                         Status: <strong>{t.status}</strong> · {new Date(t.createdAt).toLocaleString()}
                       </div>
                     </div>
-                    {t.status === 'PENDING' && (
+                    {t.status === 'PENDING' && t.toTenantId === user?.tenantId && (
                       <div className="flex gap-2">
                         <Button
                           type="button"
@@ -754,6 +756,23 @@ function TransfersContent() {
                           Decline
                         </Button>
                       </div>
+                    )}
+                    {t.status === 'PENDING' && t.fromTenantId === user?.tenantId && (
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        onClick={async () => {
+                          try {
+                            await cancelInternalTransfer(t.id);
+                            setPushSuccess(`Cancelled internal transfer for ${t.domainName}.`);
+                            void listInternalTransfers().then(setInternalTransfers).catch(() => undefined);
+                          } catch (err) {
+                            setPushError(err instanceof Error ? err.message : 'Unable to cancel transfer.');
+                          }
+                        }}
+                      >
+                        Cancel request
+                      </Button>
                     )}
                   </div>
                 ))}
