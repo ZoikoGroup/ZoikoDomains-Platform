@@ -336,6 +336,9 @@ export function buildApp(
   const monitoringService = opts.monitoringService;
   const allowedOrigins = new Set((opts.allowedOrigins ?? []).map((o) => o.replace(/\/$/, '').toLowerCase()));
   const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+  /** Per-domain cooldown (ms since epoch) for customer-triggered registrant-verification resends. */
+  const verificationResendAt = new Map<string, number>();
+  const VERIFICATION_RESEND_COOLDOWN_MS = 60_000;
   const bulkService = opts.store ? new BulkService(opts.store, service, domainDnsService) : undefined;
   const templates = opts.store && domainDnsService ? new DnsTemplateService(opts.store, domainDnsService) : undefined;
   const requireTemplates = () => {
@@ -2255,6 +2258,80 @@ export function buildApp(
     if (!domainDnsService) throw new ProblemError(503, 'DNS_UNAVAILABLE', 'DNS management not configured');
     const domainId = uuidParamSchema.parse(req.params.id);
     return domainDnsService.getManagementBundle(user.tenantId, domainId);
+  });
+
+  /** Domains owned by the signed-in tenant whose ICANN registrant email is still unverified. */
+  app.get('/v1/domains/registrant-verifications', async (req) => {
+    const user = await requireSession(req);
+    if (!domainDnsService) return { pending: [] };
+    const pending = await domainDnsService.listPendingVerifications(user.tenantId).catch(() => []);
+    return { pending };
+  });
+
+  /** Current registrant email-verification status for one domain (?refresh=1 forces a fresh registry read). */
+  app.get<{ Params: { id: string }; Querystring: { refresh?: string } }>(
+    '/v1/domains/:id/registrant-verification',
+    async (req) => {
+      const user = await requireSession(req);
+      if (!domainDnsService) throw new ProblemError(503, 'DNS_UNAVAILABLE', 'DNS management not configured');
+      const domainId = uuidParamSchema.parse(req.params.id);
+      const forceFresh = req.query.refresh === '1' || req.query.refresh === 'true';
+      try {
+        return await domainDnsService.getDomainVerification(user.tenantId, domainId, forceFresh);
+      } catch (err) {
+        if (err instanceof Error && err.message === 'DOMAIN_NOT_FOUND') {
+          throw new ProblemError(404, 'DOMAIN_NOT_FOUND', 'Domain not found');
+        }
+        throw err;
+      }
+    },
+  );
+
+  /** Customer-triggered: ask the registry to re-send the registrant email-verification link for a domain. */
+  app.post<{ Params: { id: string } }>('/v1/domains/:id/resend-registrant-verification', async (req) => {
+    const user = await requireSession(req);
+    if (!domainDnsService) throw new ProblemError(503, 'DNS_UNAVAILABLE', 'DNS management not configured');
+    const domainId = uuidParamSchema.parse(req.params.id);
+    const last = verificationResendAt.get(domainId) ?? 0;
+    if (Date.now() - last < VERIFICATION_RESEND_COOLDOWN_MS) {
+      throw new ProblemError(
+        429,
+        'RESEND_TOO_SOON',
+        'A verification email was just sent. Please wait a minute before requesting another.',
+      );
+    }
+    let result: { sentTo: string; domainName: string };
+    try {
+      result = await domainDnsService.resendRegistrantVerification(user.tenantId, domainId);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : '';
+      if (message === 'DOMAIN_NOT_FOUND') throw new ProblemError(404, 'DOMAIN_NOT_FOUND', 'Domain not found');
+      if (message === 'VERIFICATION_NOT_REQUIRED') {
+        throw new ProblemError(
+          400,
+          'VERIFICATION_NOT_REQUIRED',
+          'This domain does not require contact-email verification.',
+        );
+      }
+      if (message === 'RESEND_UNSUPPORTED') {
+        throw new ProblemError(503, 'RESEND_UNSUPPORTED', 'Resending verification is not available for this registrar.');
+      }
+      throw err;
+    }
+    verificationResendAt.set(domainId, Date.now());
+    if (opts.store) {
+      await opts.store
+        .createNotification({
+          tenantId: user.tenantId,
+          category: 'security',
+          title: `Verification email resent for ${result.domainName}`,
+          detail: `We asked the registry to resend the contact verification email to ${result.sentTo}. Click the link inside it (check spam) to confirm your contact details.`,
+          targetRoute: `/domains/${domainId}`,
+          actionRequired: true,
+        })
+        .catch(() => undefined);
+    }
+    return { ok: true, sentTo: result.sentTo };
   });
 
   app.put<{ Params: { id: string } }>('/v1/domains/:id/nameservers', async (req) => {

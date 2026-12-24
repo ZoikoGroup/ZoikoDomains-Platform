@@ -21,6 +21,7 @@ import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import {
   Activity,
   AlertCircle,
+  AlertTriangle,
   ArrowLeftRight,
   ArrowRight,
   BarChart3,
@@ -73,6 +74,10 @@ import {
   markNotificationRead,
   type ManagedDomainDto,
 } from '@/lib/domain-api';
+import {
+  listPendingRegistrantVerifications,
+  type PendingRegistrantVerification,
+} from '@/lib/domain-dns-api';
 
 export interface ToastMessage {
   id: string;
@@ -87,6 +92,9 @@ export interface PortalContextValue {
   refreshNotifications: () => Promise<void>;
   refreshUser: () => Promise<void>;
   notify: (toast: Omit<ToastMessage, 'id'>) => void;
+  /** Domains whose ICANN registrant email is not yet verified (drives verification banners). */
+  pendingVerifications: PendingRegistrantVerification[];
+  refreshVerifications: () => Promise<void>;
 }
 
 export const PortalContext = createContext<PortalContextValue | null>(null);
@@ -232,6 +240,15 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const [pendingVerifications, setPendingVerifications] = useState<PendingRegistrantVerification[]>([]);
+  const refreshVerifications = useCallback(async () => {
+    try {
+      setPendingVerifications(await listPendingRegistrantVerifications());
+    } catch {
+      // Best-effort; the per-domain page still shows its own status.
+    }
+  }, []);
+
   // Any link to the Website Builder editor opens the builder's own window, never this one.
   useEffect(() => {
     function onClick(e: MouseEvent) {
@@ -302,11 +319,12 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
         // Ignore storage errors
       }
       void refreshNotifications();
+      void refreshVerifications();
     });
     return () => {
       active = false;
     };
-  }, [router, refreshNotifications]);
+  }, [router, refreshNotifications, refreshVerifications]);
 
   useEffect(() => {
     if (user?.role === 'admin' && isCustomerOnlyRoute(pathname)) {
@@ -1204,6 +1222,8 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
         refreshNotifications,
         refreshUser,
         notify,
+        pendingVerifications,
+        refreshVerifications,
       }}
     >
       <Suspense fallback={null}>
@@ -1794,6 +1814,36 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
           </header>
 
           <main className="flex-1 px-4 pb-10 pt-5 sm:px-6">
+            {pendingVerifications.length > 0 && (() => {
+              const first = pendingVerifications[0];
+              const single = pendingVerifications.length === 1 ? first : null;
+              return (
+                <div className="mb-4 w-full rounded-[10px] border border-[#f5c2c2] bg-[#fef2f2] px-4 py-3 text-[13px] text-[#b91c1c]">
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 flex-shrink-0" />
+                    <div>
+                      <p className="font-semibold">
+                        {single
+                          ? `Verify the contact email for ${single.domainName}`
+                          : `${pendingVerifications.length} domains need contact-email verification`}
+                      </p>
+                      <p className="mt-0.5 text-[12.5px] text-[#991b1b]">
+                        ICANN requires the registrant email to be confirmed, or the registry may suspend the domain.{' '}
+                        {single ? (
+                          <Link href={`/domains/${single.domainId}`} className="font-semibold underline">
+                            Review &amp; resend
+                          </Link>
+                        ) : (
+                          <Link href="/domains" className="font-semibold underline">
+                            Review domains
+                          </Link>
+                        )}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
             <div className="w-full">{children}</div>
           </main>
         </div>

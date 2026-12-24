@@ -2,7 +2,8 @@ import React, { useId } from 'react';
 import { DateTimeInput } from '@/components/ui/DateTimeInput';
 
 interface InputProps extends React.InputHTMLAttributes<HTMLInputElement> {
-  label: string;
+  /** Visible field label. Omit for inputs in a repeated row where the header labels suffice (pair with aria-label). */
+  label?: string;
   labelRight?: React.ReactNode;
   error?: string;
   leftElement?: React.ReactNode;
@@ -25,15 +26,21 @@ export function Input({
 
   return (
     <div>
-      <div className="mb-1 flex items-center justify-between gap-2">
-        <label
-          htmlFor={inputId}
-          className="block text-[13px] font-semibold leading-[18px] text-[#171717]"
-        >
-          {label}
-        </label>
-        {labelRight}
-      </div>
+      {(label !== undefined || labelRight) && (
+        <div className="mb-1 flex items-center justify-between gap-2">
+          {label !== undefined ? (
+            <label
+              htmlFor={inputId}
+              className="block text-[13px] font-semibold leading-[18px] text-[#171717]"
+            >
+              {label}
+            </label>
+          ) : (
+            <span />
+          )}
+          {labelRight}
+        </div>
+      )}
       <div className="relative flex items-center">
         {leftElement && (
           <div className="pointer-events-none absolute left-3 flex items-center text-[#737373]">

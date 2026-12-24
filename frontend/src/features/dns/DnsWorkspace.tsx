@@ -1,6 +1,7 @@
 'use client';
 // Moved from app/dns-security/page.tsx: one domain's DNS, rendered section by section.
 
+import Link from 'next/link';
 import { Select } from '@/components/ui/ListSelect';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
@@ -49,6 +50,71 @@ const VERIFY_LABEL: Record<DnsRecordVerifyStatus, { text: string; cls: string }>
 
 export type DnsSection = 'dns' | 'templates' | 'nameservers' | 'subdomains' | 'child_ns' | 'redirects' | 'dnssec' | 'addons' | 'history' | 'logs';
 
+/** One editable row in the "Add DNS Record(s)" form — several can be added at once. */
+interface DnsDraftRow {
+  id: string;
+  type: DnsRecordType;
+  name: string;
+  value: string;
+  ttl: string;
+  priority: string;
+}
+
+/** Friendly DNS-host name from nameserver hostnames (e.g. huxley.ns.cloudflare.com -> "Cloudflare"). */
+function dnsProviderFromNameservers(nameservers: string[]): string | null {
+  const joined = nameservers.join(' ').toLowerCase();
+  const known: Array<[RegExp, string]> = [
+    [/cloudflare\./, 'Cloudflare'],
+    [/awsdns|amazonaws\./, 'Amazon Route 53'],
+    [/azure-dns\./, 'Microsoft Azure'],
+    [/domaincontrol\./, 'GoDaddy'],
+    [/googledomains\.|google\./, 'Google'],
+    [/registrar-servers\./, 'Namecheap'],
+    [/nsone\.net|ns1\.net/, 'NS1'],
+    [/dnsmadeeasy\./, 'DNS Made Easy'],
+    [/digitalocean\./, 'DigitalOcean'],
+    [/name-services\.|enom\./, 'Enom'],
+    [/dnsimple\./, 'DNSimple'],
+    [/dreamhost\./, 'DreamHost'],
+    [/bluehost\./, 'Bluehost'],
+    [/hostinger\./, 'Hostinger'],
+    [/wixdns\.|wix\./, 'Wix'],
+    [/squarespace|sqsp\./, 'Squarespace'],
+    [/vercel-dns\./, 'Vercel'],
+    [/netlify\./, 'Netlify'],
+  ];
+  for (const [re, label] of known) if (re.test(joined)) return label;
+  // Fallback: the registrable part of the first nameserver (ns1.example.com -> "Example").
+  const first = nameservers[0]?.toLowerCase().replace(/\.$/, '');
+  if (!first) return null;
+  const parts = first.split('.').filter(Boolean);
+  const core = parts.length >= 2 ? parts[parts.length - 2] : parts[0];
+  return core ? core.charAt(0).toUpperCase() + core.slice(1) : null;
+}
+
+/** True when the domain points at nameservers other than Zoiko's (DNS is hosted elsewhere). */
+function usesExternalDns(nameservers: string[] | undefined, defaultNs: string[]): boolean {
+  const ns = (nameservers ?? []).map((n) => n.toLowerCase().replace(/\.$/, ''));
+  if (ns.length === 0) return false; // empty = Zoiko default
+  const def = new Set(defaultNs.map((n) => n.toLowerCase().replace(/\.$/, '')));
+  if (def.size === 0) return true; // we know NS are set but not Zoiko's defaults (not loaded) -> treat as external
+  return !(ns.length === def.size && ns.every((n) => def.has(n)));
+}
+
+function makeDraftRow(): DnsDraftRow {
+  return {
+    id:
+      typeof crypto !== 'undefined' && 'randomUUID' in crypto
+        ? crypto.randomUUID()
+        : `row-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    type: 'A',
+    name: '@',
+    value: '',
+    ttl: '3600',
+    priority: '',
+  };
+}
+
 /**
  * DNS management for one domain. Each page of the domain workspace shows only its own sections
  * (records, nameservers, DNSSEC...), so nothing from other domains or other areas is mixed in.
@@ -69,11 +135,7 @@ export function DnsWorkspace({ domainId, sections }: { domainId: string; section
   useEffect(() => {
     getDefaultNameservers().then(setDefaultNs).catch(() => setDefaultNs([]));
   }, []);
-  const [recType, setRecType] = useState<DnsRecordType>('A');
-  const [recName, setRecName] = useState('@');
-  const [recValue, setRecValue] = useState('');
-  const [recTtl, setRecTtl] = useState('3600');
-  const [recPriority, setRecPriority] = useState('');
+  const [draftRows, setDraftRows] = useState<DnsDraftRow[]>(() => [makeDraftRow()]);
   const [subName, setSubName] = useState('');
   const [subType, setSubType] = useState<'A' | 'CNAME'>('A');
   const [subValue, setSubValue] = useState('');
@@ -168,6 +230,74 @@ export function DnsWorkspace({ domainId, sections }: { domainId: string; section
     }
   }
 
+  function updateDraftRow(id: string, patch: Partial<DnsDraftRow>) {
+    setDraftRows((rows) => rows.map((r) => (r.id === id ? { ...r, ...patch } : r)));
+  }
+
+  function addDraftRow() {
+    setDraftRows((rows) => [...rows, makeDraftRow()]);
+  }
+
+  function removeDraftRow(id: string) {
+    setDraftRows((rows) => (rows.length <= 1 ? rows : rows.filter((r) => r.id !== id)));
+  }
+
+  /** Add every filled-in draft row. Records are created one by one; partial success is reported. */
+  async function submitDraftRows(domainId: string) {
+    const rows = draftRows.filter((r) => r.name.trim() && r.value.trim());
+    if (rows.length === 0) {
+      notify({ type: 'error', message: 'Enter a host and value for at least one record.' });
+      return;
+    }
+    setBusy('add-dns');
+    const failures: string[] = [];
+    const failedIds = new Set<string>();
+    let added = 0;
+    for (const r of rows) {
+      try {
+        await createDnsRecord(domainId, {
+          type: r.type,
+          name: r.name.trim(),
+          value: r.value.trim(),
+          ttl: Number(r.ttl) || 3600,
+          priority: r.priority ? Number(r.priority) : null,
+        });
+        added += 1;
+      } catch (err) {
+        failedIds.add(r.id);
+        failures.push(`${r.type} ${r.name.trim()}: ${err instanceof Error ? err.message : 'failed'}`);
+      }
+    }
+    setVerify({}); // records changed: earlier Verify results no longer apply
+    try {
+      await loadBundle(domainId);
+      await refreshNotifications();
+    } catch {
+      /* reload is best-effort */
+    }
+    if (failures.length === 0) {
+      setDraftRows([makeDraftRow()]);
+      notify({
+        type: 'success',
+        message: added === 1 ? 'DNS record added.' : `${added} DNS records added.`,
+      });
+    } else {
+      // Keep only the rows that failed so the user can fix and retry them.
+      setDraftRows((prev) => {
+        const kept = prev.filter((r) => failedIds.has(r.id));
+        return kept.length > 0 ? kept : [makeDraftRow()];
+      });
+      notify({
+        type: 'error',
+        message:
+          added > 0
+            ? `${added} added, ${failures.length} failed: ${failures[0]}`
+            : `Could not add record: ${failures[0]}`,
+      });
+    }
+    setBusy(null);
+  }
+
   const domain = bundle?.domain;
 
   return (
@@ -176,8 +306,40 @@ export function DnsWorkspace({ domainId, sections }: { domainId: string; section
         <Loader />
       ) : (
         <>
-          {sections.includes('dns') && (
+          {sections.includes('dns') && (() => {
+            const externalDns = usesExternalDns(domain.nameservers, defaultNs);
+            const provider = externalDns ? dnsProviderFromNameservers(domain.nameservers ?? []) : null;
+            return (
             <div className="space-y-5">
+              {externalDns ? (
+              <div className="rounded-[10px] border border-[#e5e5e5] bg-white p-6">
+                <div className="flex items-start gap-3">
+                  <ShieldCheck className="mt-0.5 h-5 w-5 flex-shrink-0 text-[#737373]" />
+                  <div className="space-y-1.5">
+                    <h2 className="text-[16px] font-semibold text-[#171717]">
+                      DNS is managed by {provider ?? 'another DNS host'}
+                    </h2>
+                    <p className="text-[13.5px] text-[#525252]">
+                      This domain&apos;s nameservers point to {provider ?? 'an external DNS host'}, so its DNS records are
+                      managed there — not in Zoiko. To view and edit records, email and security here, move DNS to Zoiko.
+                    </p>
+                    {(domain.nameservers ?? []).length > 0 && (
+                      <ul className="mt-1 space-y-0.5 text-[12.5px] text-[#737373]">
+                        {(domain.nameservers ?? []).map((ns) => (
+                          <li key={ns} className="font-[family-name:var(--font-mono)]">{ns}</li>
+                        ))}
+                      </ul>
+                    )}
+                    <div className="pt-2">
+                      <Link href={`/domains/${domain.domainId}/nameservers`}>
+                        <Button type="button">Move DNS to Zoiko</Button>
+                      </Link>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              ) : (
+              <>
               <div className="rounded-[10px] border border-[#e5e5e5] bg-white p-5">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <h2 className="text-[16px] font-semibold text-[#171717]">DNS Zone Records ({domain.nameULabel})</h2>
@@ -346,49 +508,100 @@ export function DnsWorkspace({ domainId, sections }: { domainId: string; section
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
-                  void runAction(
-                    'add-dns',
-                    async () => {
-                      await createDnsRecord(domain.domainId, {
-                        type: recType,
-                        name: recName,
-                        value: recValue,
-                        ttl: Number(recTtl) || 3600,
-                        priority: recPriority ? Number(recPriority) : null,
-                      });
-                      setRecValue('');
-                      setRecPriority('');
-                    },
-                    'DNS record added.',
-                  );
+                  void submitDraftRows(domain.domainId);
                 }}
                 className="rounded-[10px] border border-[#e5e5e5] bg-white p-5"
               >
-                <h3 className="text-[15px] font-semibold text-[#171717]">Add DNS Record</h3>
-                <div className="mt-4 grid gap-4 sm:grid-cols-5">
-                  <div>
-                    <label className="mb-1 block text-[13px] font-medium text-[#171717]">Type</label>
-                    <Select
-                      value={recType}
-                      onChange={(e) => setRecType(e.target.value as DnsRecordType)}
-                      className="h-10 w-full rounded-[6px] border border-[#d4d4d4] bg-white px-3 text-[14px]"
-                    >
-                      {DNS_RECORD_TYPES.map((t) => (
-                        <option key={t} value={t}>{t}</option>
-                      ))}
-                    </Select>
-                  </div>
-                  <Input label="Host (@ or sub)" value={recName} onChange={(e) => setRecName(e.target.value)} required />
-                  <Input label="Value" value={recValue} onChange={(e) => setRecValue(e.target.value)} required />
-                  <Input label="TTL (s)" type="number" min="60" max="86400" value={recTtl} onChange={(e) => setRecTtl(e.target.value)} />
-                  <Input label="Priority" type="number" min="0" max="65535" value={recPriority} onChange={(e) => setRecPriority(e.target.value)} />
+                <div className="flex items-center justify-between">
+                  <h3 className="text-[15px] font-semibold text-[#171717]">
+                    {draftRows.length > 1 ? 'Add DNS Records' : 'Add DNS Record'}
+                  </h3>
+                  <span className="text-[12px] text-[#737373]">
+                    {draftRows.length > 1 ? `${draftRows.length} records to add` : 'Add one or more records'}
+                  </span>
                 </div>
-                <div className="mt-4">
-                  <Button type="submit" loading={busy === 'add-dns'}>Add Record</Button>
+
+                <div className="mt-4 space-y-3">
+                  {draftRows.map((row, idx) => (
+                    <div key={row.id} className="grid items-end gap-3 sm:grid-cols-[1fr_1fr_1.4fr_0.9fr_0.9fr_auto]">
+                      <div>
+                        {idx === 0 && (
+                          <label className="mb-1 block text-[13px] font-medium text-[#171717]">Type</label>
+                        )}
+                        <Select
+                          value={row.type}
+                          onChange={(e) => updateDraftRow(row.id, { type: e.target.value as DnsRecordType })}
+                          className="h-10 w-full rounded-[6px] border border-[#d4d4d4] bg-white px-3 text-[14px]"
+                          aria-label="Record type"
+                        >
+                          {DNS_RECORD_TYPES.map((t) => (
+                            <option key={t} value={t}>{t}</option>
+                          ))}
+                        </Select>
+                      </div>
+                      <Input
+                        label={idx === 0 ? 'Host (@ or sub)' : undefined}
+                        aria-label="Host"
+                        value={row.name}
+                        onChange={(e) => updateDraftRow(row.id, { name: e.target.value })}
+                        required
+                      />
+                      <Input
+                        label={idx === 0 ? 'Value' : undefined}
+                        aria-label="Value"
+                        value={row.value}
+                        onChange={(e) => updateDraftRow(row.id, { value: e.target.value })}
+                        required
+                      />
+                      <Input
+                        label={idx === 0 ? 'TTL (s)' : undefined}
+                        aria-label="TTL in seconds"
+                        type="number"
+                        min="60"
+                        max="86400"
+                        value={row.ttl}
+                        onChange={(e) => updateDraftRow(row.id, { ttl: e.target.value })}
+                      />
+                      <Input
+                        label={idx === 0 ? 'Priority' : undefined}
+                        aria-label="Priority"
+                        type="number"
+                        min="0"
+                        max="65535"
+                        value={row.priority}
+                        onChange={(e) => updateDraftRow(row.id, { priority: e.target.value })}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => removeDraftRow(row.id)}
+                        disabled={draftRows.length <= 1}
+                        aria-label="Remove this record row"
+                        className="h-10 rounded-[6px] border border-[#e5e5e5] px-3 text-[13px] text-[#737373] hover:border-[#d4d4d4] hover:text-[#171717] disabled:cursor-not-allowed disabled:opacity-40"
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="mt-4 flex flex-wrap items-center gap-3">
+                  <Button type="submit" loading={busy === 'add-dns'}>
+                    {draftRows.length > 1 ? `Add ${draftRows.length} Records` : 'Add Record'}
+                  </Button>
+                  <button
+                    type="button"
+                    onClick={addDraftRow}
+                    className="rounded-[6px] border border-[#d4d4d4] px-3 py-2 text-[13px] font-medium text-[#171717] hover:bg-[#f4f4f5]"
+                  >
+                    + Add another record
+                  </button>
                 </div>
               </form>
+              </>
+              )}
             </div>
-          )}
+            );
+          })()}
 
           {sections.includes('nameservers') && (
             <div className="rounded-[10px] border border-[#e5e5e5] bg-white p-5 space-y-4">

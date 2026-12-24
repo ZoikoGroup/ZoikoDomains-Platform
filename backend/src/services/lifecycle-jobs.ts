@@ -6,6 +6,7 @@ import type { DomainRecord, JobRunRecord, Operation, Store } from '../store/type
 import type { DomainService } from './domain-service.js';
 import type { EmailService } from './email-service.js';
 import type { PaymentService } from './payment-service.js';
+import { requiresRegistrantVerification } from '../domain/addons.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -664,7 +665,9 @@ export class LifecycleJobs {
    */
   private async remindRegistrantVerification(summary: JobRunSummary): Promise<void> {
     if (!this.registrar.listRegistrantVerifications) return;
-    const pending = (await this.registrar.listRegistrantVerifications()).filter((v) => v.status !== 'VERIFIED');
+    const pending = (await this.registrar.listRegistrantVerifications()).filter(
+      (v) => v.status !== 'VERIFIED' && requiresRegistrantVerification(v.domainName),
+    );
     if (pending.length === 0) return;
     const byName = new Map(
       (await this.store.listAllDomains(5000))

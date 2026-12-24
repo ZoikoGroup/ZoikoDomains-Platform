@@ -83,6 +83,10 @@ export interface RegistrarAdapter {
   getAuthCode?(name: string): Promise<string | null>;
   /** ICANN registrant email verification state for every domain in the account. */
   listRegistrantVerifications?(): Promise<RegistrantVerification[]>;
+  /** Fresh registrant email-verification state for ONE domain (cheap, no account-wide paging). */
+  getRegistrantVerification?(domainName: string): Promise<RegistrantVerification | null>;
+  /** Re-send the ICANN registrant email-verification message for one domain. Returns the recipient. */
+  restartRegistrantVerification?(domainName: string): Promise<{ sentTo: string }>;
   /** Wholesale price to transfer `domainName` in (includes the 1-year extension). */
   getTransferPrice?(domainName: string): Promise<Money | null>;
   /** Our cost to register for one year, from the price list (no registry availability lookup). */

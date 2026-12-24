@@ -398,8 +398,14 @@ class ApiAuthAdapter {
     if (!res.ok) throw await parseError(res, 'Unable to revoke social login');
   }
 
-  async getStepUpStatus(): Promise<StepUpStatusDto> {
-    const res = await fetch(`${API_BASE}/auth/step-up/status`, {
+  async getStepUpStatus(maxAgeSec?: number): Promise<StepUpStatusDto> {
+    // Some actions (e.g. domain transfers) demand a *fresh* step-up — pass maxAgeSec so the
+    // server only reports `verified: true` when the last verification is within that window.
+    const query =
+      typeof maxAgeSec === 'number' && Number.isFinite(maxAgeSec)
+        ? `?maxAgeSec=${Math.max(0, Math.floor(maxAgeSec))}`
+        : '';
+    const res = await fetch(`${API_BASE}/auth/step-up/status${query}`, {
       method: 'GET',
       credentials: 'include',
       cache: 'no-store',

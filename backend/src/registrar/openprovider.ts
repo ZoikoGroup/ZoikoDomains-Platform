@@ -337,18 +337,70 @@ export class OpenproviderAdapter implements RegistrarAdapter {
       }>('GET', `/domains?limit=${limit}&offset=${offset}&with_verification_email=true`);
       const batch = data.results ?? [];
       for (const d of batch) {
-        const name = extractDomainName(d);
-        if (!name) continue;
-        const raw = (d.verification_email_status ?? '').toLowerCase();
-        const status: RegistrantVerification['status'] =
-          raw === 'verified' || raw === '' ? 'VERIFIED' : raw === 'failed' ? 'FAILED' : 'PENDING';
-        const exp = d.verification_email_exp_date;
-        const deadline = exp && !exp.startsWith('0000') ? new Date(exp.replace(' ', 'T') + 'Z').toISOString() : null;
-        out.push({ domainName: name, status, deadline });
+        const v = normalizeVerification(d);
+        if (v) out.push(v);
       }
       if (batch.length < limit || (typeof data.total === 'number' && offset + limit >= data.total)) break;
     }
     return out;
+  }
+
+  /** Fresh registrant-verification state for ONE domain (cheap single call, no account-wide paging). */
+  async getRegistrantVerification(domainName: string): Promise<RegistrantVerification | null> {
+    const clean = domainName.trim().toLowerCase().replace(/\.$/, '');
+    const data = await this.call<{
+      results?: Array<
+        OpDomain & {
+          verification_email_status?: string;
+          verification_email_exp_date?: string;
+          owner_handle?: string;
+        }
+      >;
+    }>('GET', `/domains?full_name=${encodeURIComponent(clean)}&with_verification_email=true&limit=1`);
+    const match = (data.results ?? []).find((d) => extractDomainName(d) === clean) ?? data.results?.[0];
+    if (!match) return null;
+    const v = normalizeVerification(match);
+    if (!v || v.status === 'VERIFIED' || !match.owner_handle) return v;
+    // The domain-level flag can lag behind the owner contact's own email verification (the one the
+    // customer actually confirms via the link). Cross-check the customer record and upgrade to
+    // VERIFIED if that says the email is confirmed — never downgrade.
+    try {
+      const cust = await this.call<{ email_verification_status?: string }>(
+        'GET',
+        `/customers/${encodeURIComponent(match.owner_handle)}`,
+      );
+      const cs = (cust.email_verification_status ?? '').toLowerCase();
+      if (cs === 'act' || cs === 'active' || cs === 'verified') return { ...v, status: 'VERIFIED' };
+    } catch {
+      // Best-effort cross-check; keep the domain-level status on failure.
+    }
+    return v;
+  }
+
+  /**
+   * Ask the registry to (re)send the ICANN registrant email-verification message to the domain's
+   * owner contact. Uses Openprovider's "restart email verification" endpoint. Returns the address
+   * the verification link was sent to.
+   */
+  async restartRegistrantVerification(domainName: string): Promise<{ sentTo: string }> {
+    const raw = (await this.findRawDomain(domainName)) as (OpDomain & { owner_handle?: string }) | null;
+    if (!raw?.owner_handle) {
+      throw new RegistrarError('REJECTED', `${domainName} was not found at the registrar`, 404);
+    }
+    const customer = await this.call<{ email?: string }>(
+      'GET',
+      `/customers/${encodeURIComponent(raw.owner_handle)}`,
+    );
+    const email = customer.email?.trim();
+    if (!email) {
+      throw new RegistrarError('REJECTED', 'No owner email is on file at the registrar for this domain.', 422);
+    }
+    await this.call('POST', '/customers/verifications/emails/restart', {
+      email,
+      handle: raw.owner_handle,
+      language: 'en',
+    });
+    return { sentTo: email };
   }
 
   setCallObserver(observer: (entry: RegistrarCallLog) => void): void {
@@ -940,6 +992,20 @@ function extractDomainName(d?: OpDomain): string {
   const name = d?.domain?.name ?? d?.name;
   const extension = d?.domain?.extension ?? d?.extension;
   return name && extension ? `${name}.${extension}`.toLowerCase() : '';
+}
+
+/** Normalize one Openprovider domain record's email-verification fields into a RegistrantVerification. */
+function normalizeVerification(
+  d: OpDomain & { verification_email_status?: string; verification_email_exp_date?: string },
+): RegistrantVerification | null {
+  const name = extractDomainName(d);
+  if (!name) return null;
+  const raw = (d.verification_email_status ?? '').toLowerCase();
+  const status: RegistrantVerification['status'] =
+    raw === 'verified' || raw === '' ? 'VERIFIED' : raw === 'failed' ? 'FAILED' : 'PENDING';
+  const exp = d.verification_email_exp_date;
+  const deadline = exp && !exp.startsWith('0000') ? new Date(exp.replace(' ', 'T') + 'Z').toISOString() : null;
+  return { domainName: name, status, deadline };
 }
 
 function normalizeOpDate(raw?: string): string | undefined {
