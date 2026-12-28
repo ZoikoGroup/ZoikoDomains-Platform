@@ -1,4 +1,13 @@
 import { z } from 'zod';
+import { StarterDesignSchema } from './design.js';
+import { StarterChromeSchema } from './chrome.js';
+import { StarterLayoutSchema } from './layout.js';
+
+export * from './design.js';
+export * from './chrome.js';
+export * from './layout.js';
+export * from './blocks.js';
+export * from './design-font-files.js';
 
 /** Most domains one checkout / one card authorization can cover. */
 export const MAX_CHECKOUT_ITEMS = 50;
@@ -2643,6 +2652,10 @@ export const STARTER_WIDGET_KINDS = [
   'social_links',
   'gallery',
   'pricing_card',
+  'booking_band',
+  'stats',
+  'price_pills',
+  'reviews',
 ] as const;
 export type StarterWidgetKind = (typeof STARTER_WIDGET_KINDS)[number];
 
@@ -2757,6 +2770,7 @@ export const StarterBlockStyleSchema = z.object({
   imageFit: z.enum(['cover', 'contain']).optional(),
   borderRadiusPx: z.number().int().min(0).max(500).optional(),
   shadow: z.boolean().optional(),
+  hidden: z.boolean().optional(),
 });
 export type StarterBlockStyle = z.output<typeof StarterBlockStyleSchema>;
 
@@ -2769,9 +2783,21 @@ export interface StarterPageSection {
   priceLabel?: string;
   ctaLabel?: string;
   linkUrl?: string | null;
+  /** A small tag on a card, such as "Popular". */
+  badge?: string;
+  /** Which palette colour a strip uses. */
+  tone?: 'primary' | 'secondary' | 'highlight';
+  /** How a gallery's photos are arranged. */
+  galleryLayout?: 'grid' | 'feature';
+  /** A visitor can click a photo to see it larger. */
+  galleryZoom?: boolean;
+  /** Placeholder text the customer has not yet replaced or confirmed. Blocks publishing. */
+  sample?: boolean;
   imageDataUrl?: string | null;
+  /** What the picture shows, for people who cannot see it. */
+  imageAlt?: string;
   galleryColumns?: number;
-  galleryImages?: Array<{ imageDataUrl: string; caption?: string }>;
+  galleryImages?: Array<{ imageDataUrl: string; caption?: string; alt?: string }>;
   direction?: 'column' | 'row';
   gapPx?: number;
   justifyContent?: 'start' | 'center' | 'end' | 'between';
@@ -2804,6 +2830,16 @@ function starterSectionSchema(levelsBelow: number): z.ZodType<StarterPageSection
     icon: z.string().trim().max(30).default('star'),
     priceLabel: z.string().trim().max(30).optional(),
     ctaLabel: z.string().trim().max(30).optional(),
+    badge: z
+      .string()
+      .trim()
+      .max(20)
+      .refine((v) => !/[<>]/.test(v), 'Use plain text')
+      .optional(),
+    sample: z.boolean().optional(),
+    tone: z.enum(['primary', 'secondary', 'highlight']).optional(),
+    galleryLayout: z.enum(['grid', 'feature']).optional(),
+    galleryZoom: z.boolean().optional(),
     linkUrl: z
       .preprocess(
         (v) => (v === '' ? null : v),
@@ -2811,12 +2847,14 @@ function starterSectionSchema(levelsBelow: number): z.ZodType<StarterPageSection
       )
       .optional(),
     imageDataUrl: StarterImageDataUrlSchema,
+    imageAlt: z.string().trim().max(140).refine((v) => !/[<>]/.test(v), 'Use plain text').optional(),
     galleryColumns: z.number().int().min(2).max(4).optional(),
     galleryImages: z
       .array(
         z.object({
           imageDataUrl: z.string().trim().max(160_000).refine(isSafeStarterMediaDataUrl, 'Use a PNG, JPEG, or WebP image under 120 KB'),
           caption: z.string().trim().max(80).optional(),
+          alt: z.string().trim().max(140).refine((v) => !/[<>]/.test(v), 'Use plain text').optional(),
         }),
       )
       .max(4)
@@ -2846,6 +2884,105 @@ export function countStarterBlocks(sections: ReadonlyArray<StarterPageSection>):
     if (s.children) stack.push(...s.children);
   }
   return n;
+}
+
+// ---------------------------------------------------------------- guided questions (intake)
+
+/** Who supplied an intake answer: the customer typed it, or they pressed "Decide for me". */
+export const STARTER_INTAKE_SOURCES = ['customer', 'decided'] as const;
+export const STARTER_INTAKE_KEYS = ['name', 'location', 'focus', 'audience', 'goal', 'launch'] as const;
+export type StarterIntakeKey = (typeof STARTER_INTAKE_KEYS)[number];
+
+/** Plain text only: no markup and no control characters. */
+const intakeText = (max: number) =>
+  z
+    .string()
+    .trim()
+    .max(max)
+    .refine((s) => !/[<>]/.test(s) && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(s), 'Use plain text without < or >');
+
+export const StarterIntakeAnswerSchema = z.object({
+  key: z.enum(STARTER_INTAKE_KEYS),
+  /** Empty when the customer chose "Decide for me". */
+  value: intakeText(200).default(''),
+  source: z.enum(STARTER_INTAKE_SOURCES).default('customer'),
+});
+
+export const StarterIntakeSchema = z.object({
+  version: z.literal(1).default(1),
+  answers: z.array(StarterIntakeAnswerSchema).max(6).default([]),
+  /** Optional details the customer wants on the page. Never invented. */
+  contact: z
+    .object({
+      phone: intakeText(40).default(''),
+      address: intakeText(160).default(''),
+      hours: intakeText(160).default(''),
+    })
+    .optional(),
+});
+export type StarterIntake = z.output<typeof StarterIntakeSchema>;
+export type StarterIntakeAnswer = z.output<typeof StarterIntakeAnswerSchema>;
+
+export interface StarterIntakeQuestion {
+  key: StarterIntakeKey;
+  label: string;
+  placeholder: string;
+  /** Quick-pick answers; the customer can still type their own. */
+  choices?: readonly string[];
+}
+
+const BUSINESS_QUESTIONS: readonly StarterIntakeQuestion[] = [
+  { key: 'name', label: 'What is your business called?', placeholder: 'e.g. Paws & Polish' },
+  { key: 'location', label: 'Where are you located?', placeholder: 'e.g. Leeds, UK, or online only' },
+  { key: 'audience', label: 'Who are your main customers?', placeholder: 'e.g. busy families, local dog owners' },
+  {
+    key: 'goal',
+    label: 'What is the main goal of your site?',
+    placeholder: 'e.g. get more bookings',
+    choices: ['Get calls', 'Get bookings', 'Sell online', 'Get enquiries'],
+  },
+];
+
+/** Questions per website type. Types without their own list use the business questions. */
+export const STARTER_INTAKE_QUESTIONS: Partial<Record<StarterPageCategory, readonly StarterIntakeQuestion[]>> = {
+  business: BUSINESS_QUESTIONS,
+  portfolio: [
+    { key: 'name', label: 'Your name or studio name?', placeholder: 'e.g. Maya Rao Studio' },
+    { key: 'focus', label: 'What kind of work do you do?', placeholder: 'e.g. wedding photography, brand design' },
+    { key: 'audience', label: 'Who do you want to reach?', placeholder: 'e.g. couples, small businesses' },
+    {
+      key: 'goal',
+      label: 'What is the main goal of your site?',
+      placeholder: 'e.g. get hired for projects',
+      choices: ['Get hired', 'Show my work', 'Sell my work', 'Get enquiries'],
+    },
+  ],
+  blog: [
+    { key: 'name', label: 'What is your blog called?', placeholder: 'e.g. The Weekend Cook' },
+    { key: 'focus', label: 'What will you write about?', placeholder: 'e.g. home cooking, travel, personal finance' },
+    { key: 'audience', label: 'Who is it for?', placeholder: 'e.g. beginners, busy parents' },
+    {
+      key: 'goal',
+      label: 'What is the main goal of your blog?',
+      placeholder: 'e.g. grow my readers',
+      choices: ['Grow readers', 'Collect subscribers', 'Build authority', 'Share my story'],
+    },
+  ],
+  coming_soon: [
+    { key: 'name', label: 'What is your brand called?', placeholder: 'e.g. Northwind Coffee' },
+    { key: 'focus', label: 'What are you launching?', placeholder: 'e.g. a coffee subscription' },
+    { key: 'launch', label: 'Launch date, if you know it', placeholder: 'e.g. March 2027' },
+    {
+      key: 'goal',
+      label: 'What is the main goal of this page?',
+      placeholder: 'e.g. collect interest',
+      choices: ['Build interest', 'Get contacts', 'Announce the launch'],
+    },
+  ],
+};
+
+export function starterIntakeQuestions(category: StarterPageCategory): readonly StarterIntakeQuestion[] {
+  return STARTER_INTAKE_QUESTIONS[category] ?? BUSINESS_QUESTIONS;
 }
 
 export const StarterPageContentSchema = z.object({
@@ -2882,7 +3019,17 @@ export const StarterPageContentSchema = z.object({
       z.string().trim().max(160_000).refine(isSafeStarterMediaDataUrl, 'Use a PNG, JPEG, or WebP image under 120 KB').nullable(),
     )
     .optional(),
-  sections: z.array(StarterPageSectionSchema).max(12).default([]),
+  /** What the main picture shows, for people who cannot see it. */
+  mediaAlt: z.string().trim().max(140).refine((v) => !/[<>]/.test(v), 'Use plain text').optional(),
+  /** What the customer answered in the guided questions. Kept so later edits stay true to it. */
+  intake: StarterIntakeSchema.optional(),
+  /** The page's look: mood, font pair and five colours. Pages without it keep the original look. */
+  design: StarterDesignSchema.optional(),
+  /** The header and footer. Pages without it keep the original one-line header and footer. */
+  chrome: StarterChromeSchema.optional(),
+  /** How the page is laid out (hero style). Pages without it keep the original hero. */
+  layout: StarterLayoutSchema.optional(),
+  sections: z.array(StarterPageSectionSchema).max(24).default([]),
   styles: z.record(z.string(), StarterBlockStyleSchema).optional(),
 }).superRefine((c, ctx) => {
   if (countStarterBlocks(c.sections) > STARTER_MAX_BLOCKS) {
@@ -6411,3 +6558,94 @@ export interface AdminIcannDomainDto {
   verificationDeadline: string | null;
   lastWdrpSentAt: string | null;
 }
+
+// ---- Header and footer content, shared by the published page and the editor so they always agree ----
+
+/** Where the header menu links point. The published page and the editor both put these ids on the page. */
+export const STARTER_ANCHORS = { home: 'home', about: 'about', main: 'services', contact: 'contact' } as const;
+
+const MAIN_SECTION_LABEL: Record<string, string> = {
+  business: 'Services',
+  store: 'Products',
+  portfolio: 'Work',
+  blog: 'Posts',
+};
+
+export interface StarterChromeLink {
+  label: string;
+  href: string;
+}
+export interface StarterChromeContactRow {
+  kind: 'email' | 'phone' | 'address' | 'hours';
+  value: string;
+  /** A link the visitor can follow (phone only). Email is shown with the page's own protected link. */
+  href?: string;
+}
+export interface StarterChromeModel {
+  header: {
+    layout: 'left' | 'center' | 'stacked';
+    sticky: boolean;
+    menu: StarterChromeLink[];
+    button: { label: string; url: string } | null;
+  };
+  footer: {
+    layout: 'simple' | 'columns' | 'dark';
+    name: string;
+    about: string;
+    exploreTitle: string;
+    links: StarterChromeLink[];
+    contactTitle: string;
+    contact: StarterChromeContactRow[];
+    followTitle: string;
+    social: Array<{ platform: StarterSocialPlatform; url: string }>;
+    copyright?: string;
+  };
+}
+
+/** Everything the header and footer show, or null when the page has no header and footer settings. */
+export function starterChromeModel(c: StarterPageContent): StarterChromeModel | null {
+  const ch = c.chrome;
+  if (!ch) return null;
+  const hasMain = c.sections.some((s) => (!s.placement || s.placement === 'grid') && (s.kind ?? 'card') !== 'divider');
+  const nav: StarterChromeLink[] = [{ label: 'Home', href: `#${STARTER_ANCHORS.home}` }];
+  if (c.description) nav.push({ label: 'About', href: `#${STARTER_ANCHORS.about}` });
+  if (hasMain) nav.push({ label: MAIN_SECTION_LABEL[c.category] ?? 'Highlights', href: `#${STARTER_ANCHORS.main}` });
+  nav.push({ label: 'Contact', href: `#${STARTER_ANCHORS.contact}` });
+
+  const contact: StarterChromeContactRow[] = [];
+  if (ch.footer.contact) {
+    if (c.contactEmail) contact.push({ kind: 'email', value: c.contactEmail });
+    const k = c.intake?.contact;
+    if (k?.phone) {
+      const digits = k.phone.replace(/[^+\d]/g, '');
+      contact.push({ kind: 'phone', value: k.phone, ...(digits.replace(/\D/g, '').length >= 5 ? { href: `tel:${digits}` } : {}) });
+    }
+    if (k?.address) contact.push({ kind: 'address', value: k.address });
+    if (k?.hours) contact.push({ kind: 'hours', value: k.hours });
+  }
+  const btnLabel = (ch.header.buttonLabel ?? c.ctaLabel ?? '').trim();
+  const btnUrl = (ch.header.buttonUrl ?? c.ctaUrl ?? '').trim();
+  const safeBtnUrl = btnUrl && (btnUrl.startsWith('#') || isSafeStarterLink(btnUrl)) ? btnUrl : null;
+  const socialSection = c.sections.find((s) => s.kind === 'social_links');
+  return {
+    header: {
+      layout: ch.header.layout,
+      sticky: ch.header.sticky,
+      menu: ch.header.menu ? (ch.header.menuLinks ?? nav) : [],
+      button: ch.header.button && btnLabel && safeBtnUrl ? { label: btnLabel, url: safeBtnUrl } : null,
+    },
+    footer: {
+      layout: ch.footer.layout,
+      name: c.siteTitle,
+      about: (ch.footer.about || c.tagline || '').slice(0, 200),
+      exploreTitle: (ch.footer.exploreTitle || 'Explore').trim(),
+      links: ch.footer.links ? (ch.footer.customLinks ?? nav) : [],
+      contactTitle: (ch.footer.contactTitle || 'Contact').trim(),
+      contact,
+      followTitle: (ch.footer.followTitle || 'Follow').trim(),
+      social: ch.footer.social && socialSection ? parseSocialLinks(socialSection.body).slice(0, 6) : [],
+      ...(ch.footer.copyright ? { copyright: ch.footer.copyright } : {}),
+    },
+  };
+}
+

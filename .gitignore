@@ -64,3 +64,6 @@ Thumbs.db
 
 # Database backups (contain customer data)
 backups/
+
+# Font files copied from shared/fonts at dev/build time (scripts/sync-fonts.mjs)
+frontend/public/zf-fonts/

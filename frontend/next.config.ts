@@ -84,6 +84,14 @@ const nextConfig: NextConfig = {
   },
   async headers() {
     return [
+      // Fonts for generated websites; the sandboxed full-preview frame loads them cross-origin.
+      {
+        source: '/zf-fonts/:path*',
+        headers: [
+          { key: 'Access-Control-Allow-Origin', value: '*' },
+          { key: 'Cache-Control', value: 'public, max-age=31536000, immutable' },
+        ],
+      },
       { source: '/webmail', headers: webmailHeaders },
       { source: '/webmail/:path*', headers: webmailHeaders },
       { source: '/:path*', has: [{ type: 'host', value: webmailHost }], headers: webmailHeaders },

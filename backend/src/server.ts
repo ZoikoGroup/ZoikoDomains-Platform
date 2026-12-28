@@ -3,6 +3,7 @@ import { ForwardingService } from './services/forwarding-service.js';
 import { renderStarterPageHtml } from './services/starter-page-renderer.js';
 import { SiteContactService } from './services/site-contact-form.js';
 import { StarterPageGenerator } from './services/starter-page-generator.js';
+import { fillStarterPhotos } from './services/starter-media.js';
 import { makePublishedSiteProvider, StarterPageService } from './services/starter-page-service.js';
 import { createWebsiteAiProvider } from './services/website-ai-provider.js';
 import { buildApp } from './app.js';
@@ -240,7 +241,14 @@ async function main(): Promise<void> {
       priceInPerMtokUsd: config.WEBSITE_AI_PRICE_IN_PER_MTOK_USD,
       priceOutPerMtokUsd: config.WEBSITE_AI_PRICE_OUT_PER_MTOK_USD,
     },
-    { meter: zalfieMetering, log: (m) => console.warn(m) },
+    {
+      meter: zalfieMetering,
+      log: (m) => console.warn(m),
+      // Stock photos for new pages, only when a Pexels key is set.
+      ...(process.env.PEXELS_API_KEY?.trim()
+        ? { photos: (c) => fillStarterPhotos(c, { apiKey: process.env.PEXELS_API_KEY!.trim(), log: (m) => console.warn(m) }) }
+        : {}),
+    },
   );
   const addonService = new AddonService(store, domainDnsService);
   const domainService = new DomainService(

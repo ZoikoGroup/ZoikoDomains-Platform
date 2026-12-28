@@ -1,5 +1,7 @@
 import Fastify, { type FastifyInstance, type FastifyReply } from 'fastify';
 import type { ForwardingService } from './services/forwarding-service.js';
+import { readStarterFont } from './services/starter-fonts.js';
+import { parkedAsset, parkedFormAction, parkedPageHtml } from './parked-page.js';
 import {
   CONTACT_FORM_PATH,
   CONTACT_FORM_TOKEN_PLACEHOLDER,
@@ -11,47 +13,7 @@ import {
 const esc = (s: string) =>
   s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 
-export function parkedPageHtml(domainName: string, appUrl: string): string {
-  const d = esc(domainName);
-  const base = appUrl.replace(/\/$/, '');
-  const search = `${base}/domains/search?q=${encodeURIComponent(domainName.split('.')[0] ?? domainName)}`;
-  return `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="robots" content="noindex">
-<title>${d} - registered with Zoiko Domains</title>
-<style>
-  *{box-sizing:border-box}body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;
-  font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#f6f7f2;color:#171717;padding:24px}
-  .card{max-width:560px;width:100%;background:#fff;border:1px solid #e5e5e5;border-radius:16px;padding:40px 32px;text-align:center;
-  box-shadow:0 8px 30px rgba(0,0,0,.05)}
-  .tag{display:inline-block;background:#D8EC36;color:#181a15;font-size:12px;font-weight:600;letter-spacing:.04em;
-  text-transform:uppercase;border-radius:999px;padding:4px 12px}
-  h1{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:clamp(22px,5vw,32px);margin:18px 0 8px;word-break:break-all}
-  p{color:#525252;line-height:1.6;margin:0 0 6px}
-  .actions{display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin-top:24px}
-  a.btn{display:inline-block;padding:11px 18px;border-radius:9px;font-weight:600;font-size:14px;text-decoration:none}
-  a.primary{background:#181a15;color:#D8EC36}a.secondary{border:1px solid #d4d4d4;color:#171717}
-  footer{margin-top:28px;font-size:12px;color:#a3a3a3}
-</style>
-</head>
-<body>
-<main class="card">
-  <span class="tag">Parked domain</span>
-  <h1>${d}</h1>
-  <p>This domain is registered with Zoiko Domains and has not been set up yet.</p>
-  <p>If it is yours, sign in to connect a website, email or forwarding.</p>
-  <div class="actions">
-    <a class="btn primary" href="${esc(base)}/domains">Manage this domain</a>
-    <a class="btn secondary" href="${esc(search)}">Find a similar domain</a>
-  </div>
-  <footer>Zoiko Domains</footer>
-</main>
-</body>
-</html>`;
-}
+export { parkedPageHtml };
 
 /** The page a visitor sees after sending (or failing to send) the contact form. */
 function contactResultHtml(ok: boolean, message: string): string {
@@ -120,6 +82,31 @@ export function buildForwardingApp(
   });
 
   app.get('/_zoiko/health', async () => ({ ok: true }));
+
+  // The font and logo of the parked page, served from this host (its policy allows images and fonts from here only).
+  app.get('/_zoiko/parked/:file', async (req, reply) => {
+    const asset = await parkedAsset(String((req.params as { file?: string }).file ?? ''));
+    if (!asset) return reply.status(404).type('text/plain').send('Not found');
+    return reply
+      .type(asset.type)
+      .header('Cache-Control', 'public, max-age=86400')
+      .header('X-Content-Type-Options', 'nosniff')
+      .header('Content-Security-Policy', "default-src 'none'")
+      .send(asset.body);
+  });
+
+  // Self-hosted fonts for starter websites (the page CSP allows fonts from this host only).
+  app.get('/_zf/f/:file', async (req, reply) => {
+    const file = String((req.params as { file?: string }).file ?? '');
+    const buf = await readStarterFont(file);
+    if (!buf) return reply.status(404).type('text/plain').send('Not found');
+    return reply
+      .type('font/woff2')
+      .header('Cache-Control', 'public, max-age=31536000, immutable')
+      .header('X-Content-Type-Options', 'nosniff')
+      .header('Content-Security-Policy', "default-src 'none'")
+      .send(buf);
+  });
 
   // The contact form of a published website posts here (see SiteContactService). Plain form data, small.
   app.addContentTypeParser('application/x-www-form-urlencoded', { parseAs: 'string', bodyLimit: 16 * 1024 }, (_req, body, done) => {
@@ -228,7 +215,7 @@ export function buildForwardingApp(
         .header('Cache-Control', 'public, max-age=60')
         .header(
           'Content-Security-Policy',
-          `default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action ${hasForm && opts.contact ? "'self'" : "'none'"}`,
+          `default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src 'self'; base-uri 'none'; form-action ${hasForm && opts.contact ? "'self'" : "'none'"}`,
         )
         .header('X-Content-Type-Options', 'nosniff')
         .send(html);
@@ -238,7 +225,10 @@ export function buildForwardingApp(
       .type('text/html; charset=utf-8')
       .header('Cache-Control', 'public, max-age=300')
       .header('X-Robots-Tag', 'noindex')
-      .header('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'")
+      .header(
+        'Content-Security-Policy',
+        `default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; font-src 'self'; base-uri 'none'; form-action ${parkedFormAction(forwarding.appUrl)}`,
+      )
       .send(parkedPageHtml(decision.domainName, forwarding.appUrl));
   });
 

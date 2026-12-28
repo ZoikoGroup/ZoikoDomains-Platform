@@ -41,7 +41,7 @@ describe('Global Email Estate (Phases 1-7)', () => {
       expect(p.html).toContain('600px');
       expect(p.html).toContain('#D8EC36');
       expect(p.html).toContain('#252820');
-      expect(p.html).toContain('Zoiko Domains, a brand of Zoiko Tech Inc.');
+      expect(p.html).toContain('Zoiko Domains is a service of Zoiko Tech Inc.');
       expect(p.html).toContain('Notice ID:');
     }
   });

@@ -1,9 +1,23 @@
 import {
+  defaultStarterChrome,
+  isStarterSampleKind,
+  defaultStarterLayout,
+  pickStarterPreset,
+  repairStarterDesign,
+  resolveStarterDesign,
+  STARTER_DESIGN_FONTS,
+  STARTER_DESIGN_MOODS,
+  STARTER_HERO_VARIANTS,
   STARTER_PAGE_CATEGORIES,
   STARTER_PAGE_LAUNCH_CATEGORIES,
   STARTER_WIDGET_KINDS,
   StarterBlockStyleSchema,
+  StarterIntakeSchema,
+  starterIntakeQuestions,
   type AuthUser,
+  type StarterDesign,
+  type StarterIntake,
+  type StarterPageCategory,
   type StarterPageContent,
   type StarterPageDto,
   StarterPageContentSchema,
@@ -16,6 +30,7 @@ import type { Store } from '../store/types.js';
 import { ProblemError } from './errors.js';
 import type { StarterPageService } from './starter-page-service.js';
 import { DEFAULT_ACCENT, findAccent, STARTER_ICONS, templateContent } from './starter-page-templates.js';
+import { applyRecipe, DEFAULT_RECIPE_EXTRAS, parseRecipeExtras } from './starter-recipes.js';
 import type { AiTextProvider } from './website-ai-provider.js';
 import type { GenerationMeter, MeterContext, MeterTicket } from '../zalfie/metering.js';
 
@@ -50,6 +65,8 @@ export const GenerateInputSchema = z.object({
   siteTitle: z.string().trim().min(1, 'Enter a site or business name').max(80),
   description: z.string().trim().max(600).default(''),
   colorPreference: z.string().trim().max(40).default(''),
+  /** Answers to the guided questions asked before the first build. Optional, so older callers keep working. */
+  intake: StarterIntakeSchema.optional(),
   /** A change to ask for on an existing draft, e.g. "make the headline shorter". */
   instruction: z.string().trim().max(300).default(''),
   recentChat: z
@@ -80,6 +97,7 @@ const normalizeKind = (v: unknown) => {
   if (typeof v !== 'string') return v;
   const low = v.trim().toLowerCase();
   if ((STARTER_WIDGET_KINDS as readonly string[]).includes(low)) return low;
+  if (low.includes('band') || low.includes('booking')) return 'booking_band';
   if (low.includes('text') || low === 'paragraph') return 'text';
   if (low.includes('head')) return 'heading';
   if (low.includes('btn') || low.includes('button')) return 'button';
@@ -103,7 +121,15 @@ const aiSectionSchema = z.object({
   icon: z.preprocess((v) => (v === undefined || v === null || v === '' ? 'star' : v), z.enum(STARTER_ICONS)),
 });
 
+/** A business name the model chose. A bad one is dropped instead of throwing away the whole page. */
+const lenientTitle = z.preprocess((v) => (plain(80, 2).safeParse(v).success ? v : undefined), z.string().optional());
+
 export const AiReplySchema = z.object({
+  /** Only used when the customer chose "Decide for me" for the business name. */
+  siteTitle: lenientTitle,
+  /** Checked and repaired by `repairStarterDesign`, so its shape is not enforced here. */
+  design: z.unknown().optional(),
+  extras: z.unknown().optional(),
   headline: plain(80, 3),
   tagline: plain(140, 0),
   description: plain(500, 20),
@@ -207,9 +233,19 @@ const aiAddSectionSchema = aiReviseSectionSchema.extend({
   insertBeforeTitle: z.preprocess((v) => (v === undefined ? undefined : cleanReviseText(60)(v)), plain(60, 1)).optional(),
 });
 
+/** True when the customer asks to add a picture, photo or image (not to remove or restyle one). */
+export function wantsPictureBlock(text: string): boolean {
+  const t = text.toLowerCase();
+  if (/\b(remove|delete|replace|resize|crop)\b.*\b(img|image|photo|picture)\b/.test(t) && !/\badd\b/.test(t)) return false;
+  return /\b(add|insert|put|include|place|show)\b[^.]*\b(img|imgs|image|images|photo|photos|picture|pictures|pic)\b/.test(t);
+}
+
 const AiReviseReplySchema = z.object({
   noChange: z.boolean().optional(),
   reply: z.preprocess((v) => (v === undefined || v === null || v === '' ? undefined : cleanReviseText(400)(v)), plain(400, 1)).optional(),
+  siteTitle: lenientTitle,
+  design: z.unknown().optional(),
+  extras: z.unknown().optional(),
   headline: z.preprocess((v) => (v === undefined ? undefined : cleanReviseText(120)(v)), plain(120, 1)).optional(),
   tagline: z.preprocess((v) => (v === undefined ? undefined : cleanReviseText(200)(v)), plain(200, 0)).optional(),
   description: z.preprocess((v) => (v === undefined ? undefined : cleanReviseText(1000)(v)), plain(1000, 0)).optional(),
@@ -217,6 +253,7 @@ const AiReviseReplySchema = z.object({
   contactEmail: z.preprocess((v) => (v === '' ? null : v), z.string().trim().email().max(254).nullable()).optional(),
   accentColor: z.preprocess((v) => (v === null || v === '' ? undefined : v), z.string().trim().regex(/^#[0-9a-fA-F]{6}$/).optional()),
   gridColumns: z.preprocess((v) => (v === null || v === '' ? undefined : typeof v === 'string' ? Number(v) : v), z.number().int().min(1).max(4).optional()),
+  heroLayout: z.preprocess((v) => (typeof v === 'string' ? v.trim().toLowerCase() : undefined), z.enum(STARTER_HERO_VARIANTS).optional()),
   sections: z.preprocess(
     (v) => (Array.isArray(v) && v.length === 0 ? undefined : v),
     z.array(aiReviseSectionSchema).min(1).max(20).optional(),
@@ -573,6 +610,62 @@ function parseReply(
   }
 }
 
+const DESIGN_MOOD_LIST = STARTER_DESIGN_MOODS.join(', ');
+const DESIGN_FONT_LIST = STARTER_DESIGN_FONTS.map((f) => `${f.id} (${f.kind}${f.suits.length === 1 ? ', headings only' : ''})`).join(', ');
+
+/**
+ * The look for a new page: the model's own choices where they are usable, and a curated preset (picked from the
+ * model's mood, else from words in the description, else from the website type) for everything else. A colour
+ * the customer picked themselves becomes the primary colour; the default teal the screen always sends does not count.
+ */
+export function designForNewPage(
+  input: { category: string; siteTitle: string; description: string; intake?: StarterIntake },
+  raw: unknown,
+  preferredColour: string | null,
+): StarterDesign {
+  const mood = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as { mood?: unknown }).mood : undefined;
+  const said = (input.intake?.answers ?? []).filter((a) => a.source === 'customer').map((a) => a.value).join(' ');
+  const preset = pickStarterPreset({ category: input.category, mood, text: `${input.siteTitle} ${input.description} ${said}` });
+  const design = repairStarterDesign(raw, preset);
+  if (preferredColour && preferredColour.toLowerCase() !== DEFAULT_ACCENT) {
+    return { ...design, palette: { ...design.palette, primary: preferredColour.toLowerCase() } };
+  }
+  return design;
+}
+
+/** Every typed intake answer, so the same content screening that covers the description covers these. */
+export function intakeStrings(intake: StarterIntake | undefined): string[] {
+  if (!intake) return [];
+  return [
+    ...intake.answers.map((a) => a.value),
+    intake.contact?.phone ?? '',
+    intake.contact?.address ?? '',
+    intake.contact?.hours ?? '',
+  ].filter((s) => s.length > 0);
+}
+
+/**
+ * What the model sees of the intake. The question wording comes from our own list, never from the browser,
+ * so a crafted request cannot slip instructions in as a "question".
+ */
+export function intakeForModel(category: StarterPageCategory, intake: StarterIntake | undefined) {
+  if (!intake) return null;
+  const known = new Map(starterIntakeQuestions(category).map((q) => [q.key, q.label]));
+  const answers = intake.answers
+    .filter((a) => known.has(a.key))
+    .map((a) => ({
+      question: known.get(a.key)!,
+      answer: a.source === 'decided' ? '' : a.value,
+      source: a.source === 'decided' || !a.value ? 'decided' : 'customer',
+    }));
+  const c = intake.contact;
+  const contact = c && (c.phone || c.address || c.hours)
+    ? { ...(c.phone ? { phone: c.phone } : {}), ...(c.address ? { address: c.address } : {}), ...(c.hours ? { hours: c.hours } : {}) }
+    : undefined;
+  if (answers.length === 0 && !contact) return null;
+  return { answers, ...(contact ? { contact } : {}) };
+}
+
 const SYSTEM_PROMPT = `You write short website copy and structured Elementor-style page blocks for a small business homepage.
 Reply with one JSON object only, no other text, with exactly these keys:
 headline (3-80 characters), tagline (up to 140), description (20-500), ctaLabel (2-28, a short button label),
@@ -594,6 +687,11 @@ Available widget kinds for each section's "kind":
 - "accordion": collapsible FAQ item (title is question, body is answer)
 - "social_links": row of clickable social icons. "body" MUST ONLY use supported platform keys from [instagram, facebook, linkedin, x, youtube, whatsapp, github] (e.g. "instagram|@handle\nfacebook|pagename\nlinkedin|handle\nx|@handle\nyoutube|@handle\nwhatsapp|15551234567\ngithub|handle"). Use "x" for Twitter. When asked to add a platform without a handle, use a clear placeholder such as "facebook|yourpage" or "whatsapp|15551234567" and add the platform to the EXISTING social_links block instead of creating a duplicate.
 - "gallery": multi-image grid (2-4 photos side-by-side; title is gallery heading, body is optional subtitle)
+- "booking_band": a full-width coloured call-to-action strip (title is the short line, body is one supporting sentence, ctaLabel is the button, e.g. "Book a visit"). The button goes to the contact section, so never say visitors can book online
+- "stats": a row of 3 or 4 headline figures; each line of body is "value|label" (value up to 12 characters), e.g. "15+|Years in business"
+- "price_pills": a compact price list; each line of body is "Service|Price", and a line starting with * is the recommended one, e.g. "*Haircut|$25"
+- "reviews": up to 3 short customer quotes; each line of body is "quote|Name|rating 1-5"
+The "stats", "price_pills" and "reviews" blocks are only ever placeholders: add one only when the customer asks, write plausible generic sample text (no real people, brands or places), and the customer will be required to replace or confirm it before publishing. Everywhere else the rule below about not inventing figures still applies.
 - "pricing_card": pricing/package card (title is plan name, body has newline-separated features, optional priceLabel e.g. "$49/mo" and ctaLabel e.g. "Get Started")
 - "card": standard icon feature card (default)
 Allowed "icon" values (always include one on every section): star, heart, clock, map, mail, phone, book, camera, cart, leaf, shield, users, spark, code, briefcase, award, globe, rocket, layers, palette, check, message, trending, tag, gift, sun, lock, smile, send, bookmark.
@@ -608,13 +706,22 @@ When task is "create" (build a complete, modern homepage like GoDaddy Airo / Hos
 - Choose a specific, action-oriented "ctaLabel" for the business (e.g. "View Menu", "Explore Portfolio", "Get a Quote", "See Our Work") rather than generic "Learn More".
 - Pick a cohesive, dark-enough #RRGGBB "accentColor" suited to the industry (warm terracotta/espresso for food/bakery, deep navy/slate for consulting/services, forest/emerald for wellness/eco, indigo/charcoal for creative/tech).
 - Build a balanced 5 to 7 section layout using varied widget kinds instead of repeating identical cards: e.g. 3 core "card" or "points" feature blocks for services/offerings, a "quote" customer testimonial, an "accordion" FAQ (such as opening hours or how it works), and optionally a "social_links" block ("placement": "after_contact").
+- The message may include "intake": the customer's answers to guided questions, each {question, answer, source}. A "customer" answer is a fact to use: let the audience, location, launch details and goal shape the copy, and pick a "ctaLabel" that suits the goal and leads to the contact section (for example "Ask about a booking", "Get a quote", "See our work").
+- A "decided" answer (empty answer) means the customer left it to you: choose sensible wording from the category and description. Never invent facts such as an address, opening hours, prices, years in business or statistics, and if the location was decided do not name a place.
+- If the intake's name answer was decided, also return "siteTitle": a short, fitting business name (2 to 80 characters, plain text) based on the description. Otherwise do not return "siteTitle".
+- "intake.contact" holds details the customer gave for the page (phone, address, hours). You may quote them exactly in the description or a section, and hours suit an "accordion" item. Leave out any of them that are missing.
+- Also return "design", the look of the page: {"mood": one of ${DESIGN_MOOD_LIST}, "scheme": "light" or "dark", "radius": "sharp", "soft" or "round", "fonts": {"heading": <font id>, "body": <font id>}, "palette": {"primary", "secondary", "highlight", "background", "surface"} each a #RRGGBB colour}. Choose a look that suits this business and its customers. Font ids: ${DESIGN_FONT_LIST}. Pair a distinctive heading font with a calm body font, and never use a "headings only" font for the body. For a "light" scheme use a white or softly tinted "background" and a "surface" close to it; for "dark" use a very dark "background" and a slightly lighter "surface". "primary" is the strong brand colour for buttons and links, "secondary" and "highlight" are accents. Do not put text colours in the palette.
+- Also return "extras", the wording for the placeholder blocks a new page starts with: {"stats": [3 items {"value" (up to 12 characters, e.g. "10+"), "label" (up to 40 characters)}], "prices": [3 items {"label", "price" (e.g. "$40")}], "reviews": [2 items {"quote" (up to 120 characters), "name" (a generic placeholder such as "Customer name"), "rating": 5}], "band": {"title" (up to 60 characters), "body" (one sentence), "button" (up to 30 characters)}}. These are only samples: the customer must replace or confirm them before publishing. Keep them modest, generic and plausible for this kind of business. No real people, brands, places, awards, percentages or claims you cannot know, no web addresses, no "|" or "<" characters, and never promise online booking or payment (the band's button leads to the contact section).
 
 When task is "revise":
+- If "intake" is present, keep every change consistent with those answers.
+- Never return "design" or "extras" when revising: the look is changed by the customer, and the blocks are the customer's to edit.
 - If the customer's message is a greeting, general question, or off-topic chat (e.g. "where do you live", "hi", "what can you do", "how do I add a gallery") rather than a request to change the page, do NOT edit the page. Return ONLY {"noChange": true, "reply": "<short 1-2 sentence reply>"} (for off-topic questions like "where do you live", politely say you are the Website Builder assistant and only help build and edit their page, and suggest 1-2 page edits; for builder how-to questions, answer concisely).
 - Inspect "current" (including each section's "styleKey", "kind", "placement", "direction", "title", "body", "style", and "styles").
 - Choose the smallest, safest surgical update:
   * Style-only change (font, fontSizePx, bold/italic/underline, color, bgColor, padding, margin, alignment, borderRadiusPx, shadow): return ONLY "styles". Use "card-<idx>-title" for title/heading-only styling (so body/description text is NOT changed), "card-<idx>-body" for description-only styling, and "card-<idx>" for the block box.
   * When asked to style "all headings" / "all other headings" / "every heading" (even with typos like "heaing"), apply the style to "headline" AND to "card-<idx>-title" on every heading/text/card block in "current.sections" (do NOT color "card-<idx>" itself unless asked to color the body text too).
+  * The top hero area is NOT one of "sections". "current.heroLayout" is one of "centered", "split", "image", "minimal" and "current.heroHasPicture" says whether a picture is set. In "split" without a picture the hero shows a big coloured tile with the first letter of the business name (the "P block", "letter", "big square" or "colour panel" beside the headline). To remove that tile return {"heroLayout": "centered"} (or "minimal" for no picture area at all). Never choose "image" for this: it fills the whole hero with a flat colour. A picture itself cannot be created here, but a picture BLOCK can: when the customer asks to add an image, photo or picture (to the hero, the first section, or anywhere), ALWAYS also return an "addSections" item {"kind": "image", "title": a short caption, "body": "", "icon": "image", "placement": "main"} with "insertBeforeIndex": 0 when they say first section or hero (otherwise at the end of the main area), and say in "reply" that the block is added and the customer picks the picture in Edit Fields for that block. NEVER remove or replace a stats, price or other section just because the customer mentions the hero tile, the first section or a block of the hero.
   * Cards per row / columns on desktop (e.g. "4 cards in one line", "3 cards per row", "all 4 in one line"): set "gridColumns": 4 (1-4).
   * Hero button text change (e.g. adding an arrow/icon or changing the text of current.ctaLabel like "explore more after add right arrow"): update ONLY "ctaLabel" (e.g. {"ctaLabel": "Explore more →"}) — NEVER add a duplicate "button" via "addSections" when editing the existing hero CTA button.
   * Adding new block(s) (e.g. "Add an FAQ accordion section", "Add a quote", "Add 3 feature cards"): return ONLY "addSections": [{kind, placement, title, body, icon}]. Never overwrite or drop existing sections. When asked to add a block ABOVE or BEFORE an existing block (e.g. "add a divider above Our Bakery Gallery" or "outer section divider"), keep placement "grid" (NOT "before_hero") and include "insertBeforeIndex": <index of that block> so it splits the grid into separate outer sections right before that block.
@@ -728,7 +835,13 @@ export class StarterPageGenerator {
     private readonly pages: StarterPageService,
     private readonly provider: AiTextProvider | null,
     private readonly limits: WebsiteAiLimits,
-    private readonly opts: { now?: () => Date; log?: (message: string) => void; meter?: GenerationMeter } = {},
+    private readonly opts: {
+      now?: () => Date;
+      log?: (message: string) => void;
+      meter?: GenerationMeter;
+      /** Adds stock photos to a brand-new page. Never throws; returns the page unchanged when nothing was found. */
+      photos?: (content: StarterPageContent) => Promise<StarterPageContent>;
+    } = {},
   ) {}
 
   private now(): Date {
@@ -747,7 +860,13 @@ export class StarterPageGenerator {
     const today = this.now().toISOString().slice(0, 10);
 
     // 1. Refuse unsafe requests before anything is spent.
-    await this.pages.screenRequest(actor.tenantId, domainId, [input.siteTitle, input.description, input.colorPreference, input.instruction]);
+    await this.pages.screenRequest(actor.tenantId, domainId, [
+      input.siteTitle,
+      input.description,
+      input.colorPreference,
+      input.instruction,
+      ...intakeStrings(input.intake),
+    ]);
 
     const existing = await this.pages.get(actor.tenantId, domainId);
     const revising = Boolean(existing && input.instruction);
@@ -846,12 +965,14 @@ export class StarterPageGenerator {
     }
 
     // 4. Ask the AI, then check what came back.
+    const intakePayload = intakeForModel(input.category, (revising ? existing?.draft.intake : undefined) ?? input.intake ?? existing?.draft.intake);
     const userMessage = JSON.stringify({
       task: revising ? 'revise' : 'create',
       category: input.category,
       siteTitle: input.siteTitle,
       description: input.description,
       colorPreference: input.colorPreference,
+      ...(intakePayload ? { intake: intakePayload } : {}),
       ...(revising
         ? {
             instruction: input.instruction,
@@ -880,6 +1001,21 @@ export class StarterPageGenerator {
       return this.fallback(actor, domainId, input, 'BAD_REPLY', existing, today);
     }
     const { data: reply, styleResets } = parsedReply;
+    // Asked to add a picture: the page must get a picture block, whatever the AI chose to do.
+    if (revising && existing && wantsPictureBlock(input.instruction ?? '') && !reply.addSections?.some((x) => x.kind === 'image' || x.kind === 'image_card' || x.kind === 'gallery') && !reply.sections?.some((x) => x.kind === 'image' || x.kind === 'image_card' || x.kind === 'gallery')) {
+      const first = /\b(first|top|hero|beginning|start)\b/i.test(input.instruction ?? '');
+      reply.addSections = [
+        ...(reply.addSections ?? []),
+        {
+          kind: 'image',
+          title: 'Your picture',
+          body: '',
+          icon: 'star',
+          ...(first ? { insertBeforeIndex: 0 } : {}),
+        } as NonNullable<typeof reply.addSections>[number],
+      ];
+      if (!reply.reply) reply.reply = 'Added a picture block. Open Edit Fields for it to choose your picture.';
+    }
     const hasAnyPageMutation = Boolean(
       reply.headline !== undefined ||
         reply.tagline !== undefined ||
@@ -888,6 +1024,7 @@ export class StarterPageGenerator {
         reply.contactEmail !== undefined ||
         reply.accentColor !== undefined ||
         reply.gridColumns !== undefined ||
+        reply.heroLayout !== undefined ||
         reply.sections?.length ||
         reply.addSections?.length ||
         reply.patchSections?.length ||
@@ -977,17 +1114,15 @@ export class StarterPageGenerator {
       }
       if (reply.sections) {
         if (!allowSectionRemoval && reply.sections.length < base.sections.length) {
-          const returnedTitles = new Set(reply.sections.map((s) => s.title.trim().toLowerCase()));
-          const missing = list.filter((e) => !returnedTitles.has(e.item.title.trim().toLowerCase()));
           const returnedMapped = reply.sections.map((s) => {
             const match = base.sections.findIndex((b) => b.title.trim().toLowerCase() === s.title.trim().toLowerCase());
             return { item: s, prevIdx: match };
           });
+          // A short list is a partial answer: the blocks it names stay where they were, the rest are untouched.
+          const inPlace = new Map(returnedMapped.filter((r) => r.prevIdx >= 0).map((r) => [r.prevIdx, r]));
           list = [
-            ...missing.filter((e) => e.item.placement !== 'after_contact'),
-            ...returnedMapped.filter((e) => e.item.placement !== 'after_contact'),
-            ...missing.filter((e) => e.item.placement === 'after_contact'),
-            ...returnedMapped.filter((e) => e.item.placement === 'after_contact'),
+            ...list.map((e) => inPlace.get(e.prevIdx) ?? e),
+            ...returnedMapped.filter((r) => r.prevIdx < 0),
           ];
         } else {
           const usedPrev = new Set<number>();
@@ -1043,10 +1178,40 @@ export class StarterPageGenerator {
       });
       return Object.keys(next).length > 0 ? next : undefined;
     })();
+    // "Decide for me" on the name: the model suggests one. The customer can rename it afterwards.
+    const nameDecided = !revising && Boolean(input.intake?.answers.some((a) => a.key === 'name' && a.source === 'decided'));
+    const siteTitle = nameDecided && reply.siteTitle ? reply.siteTitle : input.siteTitle;
+    const intakeToKeep = (revising ? base?.intake : undefined) ?? input.intake ?? base?.intake;
+    // A new page gets a design (the model's, repaired, or a preset). An edit keeps the design the page already has.
+    // With no design from the model, its single accent colour (if it was usable) still colours the page.
+    const newDesign = revising
+      ? undefined
+      : designForNewPage({ ...input, siteTitle, intake: intakeToKeep }, reply.design, preferred ?? (reply.design === undefined ? aiAccent : null));
+    // An edit that changes the colour moves the design's main colour with it, so the page and the colour stay together.
+    const revisedAccent = revising && base?.design ? instructionAccent ?? null : null;
+    const design = revising
+      ? base?.design && revisedAccent
+        ? { ...base.design, palette: { ...base.design.palette, primary: revisedAccent.toLowerCase() } }
+        : base?.design
+      : newDesign;
+    // A new page gets the blocks its website type calls for around the model's cards; an edit never adds any.
+    const finishSections = (list: StarterPageContent['sections']) =>
+      revising ? list : applyRecipe(input.category, list, parseRecipeExtras(reply.extras));
     const content: StarterPageContent = {
       category: input.category,
-      siteTitle: input.siteTitle,
-      headline: reply.headline ?? base?.headline ?? input.siteTitle,
+      siteTitle,
+      ...(intakeToKeep ? { intake: intakeToKeep } : {}),
+      ...(design ? { design } : {}),
+      // A new page gets a header and footer; an edit keeps the page's own, and an older page stays as it was.
+      ...(revising ? (base?.chrome ? { chrome: base.chrome } : {}) : { chrome: defaultStarterChrome(input.category) }),
+      ...(revising
+        ? reply.heroLayout
+          ? { layout: { ...(base?.layout ?? defaultStarterLayout(input.category)), hero: reply.heroLayout } }
+          : base?.layout
+            ? { layout: base.layout }
+            : {}
+        : { layout: defaultStarterLayout(input.category) }),
+      headline: reply.headline ?? base?.headline ?? siteTitle,
       tagline: reply.tagline ?? base?.tagline ?? '',
       description: reply.description ?? base?.description ?? '',
       contactEmail: resolvedContactEmail,
@@ -1054,7 +1219,9 @@ export class StarterPageGenerator {
       ctaUrl: base?.ctaUrl ?? '#contact',
       themePreset: base?.themePreset ?? 'teal',
       accentColor:
+        (newDesign ? resolveStarterDesign(newDesign).a : null) ??
         instructionAccent ??
+        (revising && base?.design ? base.accentColor : null) ??
         (revising ? aiAccent ?? preferred ?? base?.accentColor : preferred ?? aiAccent ?? base?.accentColor) ??
         DEFAULT_ACCENT,
       ...(reply.gridColumns ? { gridColumns: reply.gridColumns } : base?.gridColumns ? { gridColumns: base.gridColumns } : {}),
@@ -1063,7 +1230,7 @@ export class StarterPageGenerator {
       ...(base?.backgroundImageDataUrl ? { backgroundImageDataUrl: base.backgroundImageDataUrl } : {}),
       ...(typeof base?.backgroundOverlayPct === 'number' ? { backgroundOverlayPct: base.backgroundOverlayPct } : {}),
       ...(base?.animation ? { animation: base.animation } : {}),
-      sections: resolvedSections.map(({ item: s, prevIdx }) => {
+      sections: finishSections(resolvedSections.map(({ item: s, prevIdx }) => {
         const prev = revising && prevIdx >= 0 ? base?.sections[prevIdx] : undefined;
         return {
           ...s,
@@ -1071,6 +1238,9 @@ export class StarterPageGenerator {
           ...(s.placement ? { placement: s.placement } : prev?.placement ? { placement: prev.placement } : {}),
           ...(s.priceLabel !== undefined ? { priceLabel: s.priceLabel } : prev?.priceLabel ? { priceLabel: prev.priceLabel } : {}),
           ...(s.ctaLabel !== undefined ? { ctaLabel: s.ctaLabel } : prev?.ctaLabel ? { ctaLabel: prev.ctaLabel } : {}),
+          ...(prev?.badge ? { badge: prev.badge } : {}),
+          // Placeholder blocks stay marked until the customer replaces or confirms them; text the model changed is a new placeholder.
+          ...(isStarterSampleKind(s.kind ?? prev?.kind) && (!prev || prev.title !== s.title || prev.body !== s.body || prev.sample) ? { sample: true } : {}),
           ...(prev?.imageDataUrl ? { imageDataUrl: prev.imageDataUrl } : {}),
           ...(typeof prev?.galleryColumns === 'number' ? { galleryColumns: prev.galleryColumns } : {}),
           ...(prev?.galleryImages?.length ? { galleryImages: prev.galleryImages } : {}),
@@ -1080,7 +1250,7 @@ export class StarterPageGenerator {
           ...(prev?.alignItems ? { alignItems: prev.alignItems } : {}),
           ...(prev?.children?.length ? { children: prev.children } : {}),
         };
-      }),
+      })),
       ...(remappedStyles ? { styles: remappedStyles } : {}),
     };
     if (revising && existing) {
@@ -1098,7 +1268,23 @@ export class StarterPageGenerator {
       }
     }
     try {
-      const page = await this.pages.saveDraft(actor, domainId, content);
+      // A brand-new page gets stock photos for its empty picture slots. A failure here never stops the page.
+      let toSave = content;
+      if (!revising && this.opts.photos) {
+        try {
+          toSave = await this.opts.photos(content);
+        } catch (err) {
+          this.opts.log?.(`Stock photos skipped: ${(err as Error).message}`);
+        }
+      }
+      let page;
+      try {
+        page = await this.pages.saveDraft(actor, domainId, toSave);
+      } catch (err) {
+        // The photos were an extra: if they are the reason the page is refused, save it without them.
+        if (toSave === content) throw err;
+        page = await this.pages.saveDraft(actor, domainId, content);
+      }
       const message = reply.reply || (revising && existing ? summarizeDraftChanges(existing.draft, page.draft) : undefined);
       return { page, source: 'ai', ...(message ? { message } : {}), usedToday: slot.used, dailyLimit: limit };
     } catch (err) {
@@ -1142,6 +1328,8 @@ export class StarterPageGenerator {
       ctaLabel: c.ctaLabel,
       contactEmail: c.contactEmail,
       ...(c.gridColumns ? { gridColumns: c.gridColumns } : {}),
+      heroLayout: c.layout?.hero ?? 'centered',
+      heroHasPicture: Boolean(c.mediaDataUrl),
       sections: c.sections.map((s, idx) => {
         const key = `card-${idx}`;
         const st = c.styles?.[key];
@@ -1221,7 +1409,7 @@ export class StarterPageGenerator {
       if (found) return { ...base, contactEmail: found };
     }
     const divAbove = t.match(/^(?:add|insert|put)\s+(?:a\s+)?divider(?:\s+(?:section|line|block))?\s+(?:above|before)\s+(?:the\s+)?(.+?)(?:\s+and\s+.*)?$/i);
-    if (divAbove?.[1] && base.sections.length > 0 && base.sections.length < 12) {
+    if (divAbove?.[1] && base.sections.length > 0 && base.sections.length < 24) {
       const needle = divAbove[1].trim().toLowerCase();
       const targetIdx = base.sections.findIndex(
         (s) => s.title.trim().toLowerCase() === needle || s.title.trim().toLowerCase().includes(needle),
@@ -1322,7 +1510,18 @@ export class StarterPageGenerator {
         message: 'We could not make that change right now, so your page has been left as it was. You can edit it by hand, or try again later.',
       };
     }
-    const page = await this.pages.saveDraft(actor, domainId, templateContent(input.category, input));
+    const template = templateContent(input.category, input);
+    // The standard text still gets a designed look, picked from the website type and the description.
+    const design = designForNewPage(input, undefined, findAccent(input.colorPreference));
+    const page = await this.pages.saveDraft(actor, domainId, {
+      ...template,
+      sections: applyRecipe(input.category, template.sections, DEFAULT_RECIPE_EXTRAS),
+      accentColor: resolveStarterDesign(design).a,
+      design,
+      chrome: defaultStarterChrome(input.category),
+      layout: defaultStarterLayout(input.category),
+      ...(input.intake ? { intake: input.intake } : {}),
+    });
     return {
       page, source: 'template', fallbackReason: reason, usedToday, dailyLimit: this.limits.dailyLimit,
       message: 'We have used our standard text for your page. You can change any of it.',

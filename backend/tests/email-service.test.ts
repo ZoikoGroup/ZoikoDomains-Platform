@@ -216,3 +216,55 @@ describe('EmailService & Preferences API', () => {
     });
   });
 });
+
+describe('the shared email layout and the order receipt', () => {
+  const make = (extra: { companyAddress?: string; taxId?: string } = {}) => {
+    const transport = { sent: [] as Array<{ html: string; text?: string; subject: string }>, async send(p: { html: string; text?: string; subject: string }) { this.sent.push(p); return { id: 'x' }; } };
+    const svc = new EmailService(new MemoryStore(), { from: 'Zoiko Domains <no-reply@zoikodomains.com>', replyTo: 'support@zoikodomains.com', appUrl: 'http://localhost:3001', transport: transport as never, ...extra });
+    return { svc, transport };
+  };
+  const input = { to: 'a@example.com', name: 'Lennox McLeod', domainName: 'zoikoenterprises.com', years: 1, totalFormatted: '$16.20', orderId: 'ord-1', paymentStatus: 'CAPTURED' };
+
+  it('shows the receipt the way the design describes, with only the details it has', async () => {
+    const { svc, transport } = make();
+    await svc.sendOrderReceiptEmail(input);
+    const html = transport.sent[0]!.html;
+    expect(html).toContain("Thank you, Lennox. We&#39;ve received your payment for");
+    expect(html).toContain('zoikoenterprises.com');
+    expect(html).toContain('Domain registration, 1 year');
+    expect(html).toContain('$16.20');
+    expect(html).toContain('View order');
+    expect(html).toContain('Download PDF receipt');
+    expect(html).toContain('Billed to');
+    expect(html).toContain('Put your domain to work');
+    expect(html).toContain('quote your order ID');
+    // Details that were not given are left out, never printed as blanks or brackets.
+    for (const gone of ['Includes', 'Paid with', 'Paid until', 'Renewal is', '[', 'Tax ID']) expect(html).not.toContain(gone);
+  });
+
+  it('adds tax, payment date, expiry and company details when they are given', async () => {
+    const { svc, transport } = make({ companyAddress: '1 Example Street, Sacramento', taxId: 'US-123' });
+    await svc.sendOrderReceiptEmail({ ...input, taxFormatted: '$1.20', paidOn: new Date('2026-12-24T10:00:00Z'), paidUntil: new Date('2027-12-24T00:00:00Z'), renewalFormatted: '$18.00' });
+    const html = transport.sent[0]!.html;
+    expect(html).toContain('Includes $1.20 tax');
+    expect(html).toContain('24 December 2026');
+    expect(html).toContain('Paid until 24 December 2027');
+    expect(html).toContain('Renewal is $18.00 a year');
+    expect(html).toContain('1 Example Street, Sacramento');
+    expect(html).toContain('Tax ID US-123');
+  });
+
+  it('gives every other email the same header, button and footer', () => {
+    const { svc } = make();
+    for (const layout of ['L1', 'L2', 'L3', 'L4', 'L5', 'L6'] as const) {
+      const html = svc.renderEmailLayout({ layout, heading: 'Hello <b>', bodyHtml: '<p>Body</p>', ctaLabel: 'Go', ctaUrl: 'https://x.test/' });
+      expect(html).toContain('://</span> Zoiko Domains');
+      expect(html).toContain('Hello &lt;b&gt;');
+      expect(html).toContain('display:block;min-height:48px');
+      expect(html).toContain('Contact support');
+      expect(html).toContain('We will never ask for your password or full card number');
+    }
+    expect(svc.renderEmailLayout({ layout: 'L4', heading: 'h', bodyHtml: '' })).toContain('Security alert');
+    expect(svc.renderEmailLayout({ layout: 'L2', heading: 'h', bodyHtml: '' })).not.toContain('Transaction confirmation');
+  });
+});

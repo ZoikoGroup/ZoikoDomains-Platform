@@ -2536,6 +2536,7 @@ export class DomainService {
                 paymentStatus: 'CAPTURED',
               });
             } else {
+              const domain = op.domainId ? await this.store.getDomain(tenantId, op.domainId) : null;
               await this.emailService.sendOrderReceiptEmail({
                 userId: owner.userId,
                 to: owner.email,
@@ -2545,8 +2546,10 @@ export class DomainService {
                 totalFormatted,
                 orderId: order.orderId,
                 paymentStatus: 'CAPTURED',
+                paidOn: new Date(),
+                ...(order.taxMinor ? { taxFormatted: formatMoneyMinor(order.taxMinor, order.currency) } : {}),
+                ...(domain?.expiresAt ? { paidUntil: new Date(domain.expiresAt) } : {}),
               });
-              const domain = op.domainId ? await this.store.getDomain(tenantId, op.domainId) : null;
               await this.emailService.sendDomainRegisteredEmail({
                 userId: owner.userId,
                 to: owner.email,

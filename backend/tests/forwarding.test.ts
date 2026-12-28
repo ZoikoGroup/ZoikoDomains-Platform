@@ -177,6 +177,13 @@ describe('parked pages', () => {
     expect(page.body).toContain('park-me.com');
     expect(page.headers['x-robots-tag']).toBe('noindex');
     expect(page.body).not.toContain('<script');
+    // The page's own font and logo load from the same host, under a policy that allows nothing else.
+    expect(page.headers['content-security-policy']).toContain("img-src 'self'; font-src 'self'");
+    const font = await visit(h, 'park-me.com', '/_zoiko/parked/manrope.woff2');
+    expect(font.statusCode).toBe(200);
+    expect(font.headers['content-type']).toContain('font/woff2');
+    expect((await visit(h, 'park-me.com', '/_zoiko/parked/logo.png')).statusCode).toBe(200);
+    expect((await visit(h, 'park-me.com', '/_zoiko/parked/secrets.txt')).statusCode).toBe(404);
 
     expect((await h.web.inject({ method: 'GET', url: '/_zoiko/tls-check?domain=park-me.com' })).statusCode).toBe(200);
     expect((await h.web.inject({ method: 'GET', url: '/_zoiko/tls-check?domain=random.example' })).statusCode).toBe(404);

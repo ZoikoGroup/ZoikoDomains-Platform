@@ -102,14 +102,34 @@ export interface EmailDetailRow {
   mono?: boolean;
 }
 
+export interface EmailReceiptBlock {
+  items: Array<{ label: string; note?: string; amount: string }>;
+  totalLabel?: string;
+  total: string;
+  /** Small line under the total, such as "Includes $1.20 tax". */
+  totalNote?: string;
+}
+
 export interface EmailLayoutInput {
   layout?: EmailLayoutKind;
   preheader?: string;
+  /** A short line above the heading in the dark top band, such as "Thank you, Lennox. We've received your payment for". */
+  lead?: string;
   heading: string;
   bodyHtml: string;
   details?: EmailDetailRow[];
   ctaLabel?: string;
   ctaUrl?: string;
+  /** A plain link under the button, such as "Download PDF receipt". */
+  secondaryLabel?: string;
+  secondaryUrl?: string;
+  /** Line items and a large total, shown above the details. */
+  receipt?: EmailReceiptBlock;
+  /** A highlighted box, such as "Paid until 24 December 2027". */
+  infoBox?: { title: string; body: string };
+  /** A "next steps" list: a heading and links, each with a short description. */
+  linksHeading?: string;
+  links?: Array<{ label: string; url: string; description?: string }>;
   securityNotice?: string;
   noticeId?: string;
   isOptional?: boolean;
@@ -177,6 +197,10 @@ export interface EmailServiceOptions {
   unsubscribeSecret?: string;
   /** Public API base for the one-click POST, e.g. https://app.example.com/api/v1 */
   apiPublicUrl?: string;
+  /** Registered company address for the email footer (EMAIL_COMPANY_ADDRESS). Left out when empty. */
+  companyAddress?: string;
+  /** Company tax ID for the email footer (EMAIL_TAX_ID). Left out when empty. */
+  taxId?: string;
 }
 
 export class EmailService {
@@ -187,6 +211,8 @@ export class EmailService {
   private readonly strictOtp: boolean;
   private readonly unsubscribeKey: Buffer;
   private readonly apiPublicUrl: string;
+  private readonly companyAddress: string;
+  private readonly taxId: string;
 
   constructor(
     private readonly store: Store,
@@ -200,6 +226,9 @@ export class EmailService {
       ? createHmac('sha256', 'zoiko-unsubscribe').update(opts.unsubscribeSecret).digest()
       : randomBytes(32);
     this.apiPublicUrl = (opts.apiPublicUrl ?? `${this.appUrl}/api/v1`).replace(/\/$/, '');
+    // Shown in the footer only when set, so no email carries a made-up address or tax number.
+    this.companyAddress = (opts.companyAddress ?? process.env.EMAIL_COMPANY_ADDRESS ?? '').trim().slice(0, 200);
+    this.taxId = (opts.taxId ?? process.env.EMAIL_TAX_ID ?? '').trim().slice(0, 60);
     if (opts.transport !== undefined) {
       this.transport = opts.transport;
     } else if (opts.apiKey && opts.apiKey.trim().length > 0) {
@@ -280,20 +309,73 @@ export class EmailService {
     const noticeId =
       input.noticeId ??
       `ZD-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+    const INK = '#252820';
+    const LIME = '#D8EC36';
+    const FONT = "-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif";
 
     const preheaderBlock = input.preheader
       ? `<div style="display:none;max-height:0;overflow:hidden;opacity:0;color:transparent;mso-hide:all;">${esc(input.preheader)}</div>`
       : '';
 
+    // Only the kinds that ask for attention show a label; the others stay quiet.
+    const showBadge = layout === 'L1' || layout === 'L3' || layout === 'L4';
+    const badgeBlock = showBadge
+      ? `<div style="margin:0 0 14px;"><span style="display:inline-block;padding:4px 10px;border-radius:999px;background:${badge.bg};color:${badge.color};font-size:11px;font-weight:700;">${esc(badge.label)}</span></div>`
+      : '';
+    const leadBlock = input.lead ? `<p style="margin:0 0 6px;font-size:18px;line-height:26px;color:#e4e4e7;">${esc(input.lead)}</p>` : '';
+
+    const receiptBlock = input.receipt
+      ? `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:0 0 4px;">
+          ${input.receipt.items
+            .map(
+              (it) => `<tr>
+              <td style="padding:6px 0 14px;font-size:16px;line-height:22px;color:${INK};font-weight:600;">${esc(it.label)}${
+                it.note ? `<div style="font-weight:400;font-size:14px;color:#525252;">${esc(it.note)}</div>` : ''
+              }</td>
+              <td align="right" valign="top" style="padding:6px 0 14px;font-size:16px;line-height:22px;color:${INK};">${esc(it.amount)}</td>
+            </tr>`,
+            )
+            .join('')}
+          <tr><td colspan="2" style="border-top:2px solid ${INK};font-size:0;line-height:0;height:14px;">&nbsp;</td></tr>
+          <tr>
+            <td style="font-size:16px;font-weight:700;color:${INK};">${esc(input.receipt.totalLabel ?? 'Total paid')}</td>
+            <td align="right" style="font-size:30px;line-height:36px;font-weight:700;color:${INK};">${esc(input.receipt.total)}</td>
+          </tr>
+          ${input.receipt.totalNote ? `<tr><td colspan="2" style="padding-top:2px;font-size:13px;color:#525252;">${esc(input.receipt.totalNote)}</td></tr>` : ''}
+        </table>`
+      : '';
+
     const detailRows =
       input.details && input.details.length > 0
-        ? `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:18px 0 0;border:1px solid #e5e5e5;border-radius:8px;background:#fafafa;border-collapse:separate;">
+        ? `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:${input.receipt ? '18px' : '20px'} 0 0;border-collapse:collapse;">
              ${input.details
                .map(
                  (row, idx) => `<tr>
-                   <td style="padding:10px 14px;font-size:13px;color:#525252;${idx > 0 ? 'border-top:1px solid #eeeeee;' : ''}">${esc(row.label)}</td>
-                   <td align="right" style="padding:10px 14px;font-size:13px;font-weight:600;color:#252820;${row.mono ? 'font-family:ui-monospace,SFMono-Regular,Menlo,monospace;' : ''}${idx > 0 ? 'border-top:1px solid #eeeeee;' : ''}">${esc(row.value)}</td>
+                   <td valign="top" style="padding:13px 12px 13px 0;font-size:14px;color:#525252;${idx > 0 || input.receipt ? 'border-top:1px solid #e9e9e7;' : ''}">${esc(row.label)}</td>
+                   <td valign="top" style="padding:13px 0 13px 12px;font-size:${row.mono ? '12' : '15'}px;line-height:20px;color:${INK};${row.mono ? 'font-family:ui-monospace,SFMono-Regular,Menlo,monospace;word-break:break-all;' : ''}${idx > 0 || input.receipt ? 'border-top:1px solid #e9e9e7;' : ''}">${esc(row.value)}</td>
                  </tr>`,
+               )
+               .join('')}
+           </table>`
+        : '';
+
+    const infoBlock = input.infoBox
+      ? `<div style="margin:22px 0 0;padding:16px 18px;background:#f5f5ee;border-radius:10px;">
+           <div style="font-size:16px;font-weight:700;color:${INK};">${esc(input.infoBox.title)}</div>
+           <div style="margin-top:6px;font-size:14px;line-height:21px;color:#525252;">${esc(input.infoBox.body)}</div>
+         </div>`
+      : '';
+
+    const linksBlock =
+      input.links && input.links.length > 0
+        ? `${input.linksHeading ? `<h2 style="margin:30px 0 4px;font-size:19px;line-height:26px;font-weight:700;color:${INK};">${esc(input.linksHeading)}</h2>` : ''}
+           <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
+             ${input.links
+               .map(
+                 (l, idx) => `<tr><td style="padding:14px 0;${idx > 0 ? 'border-top:1px solid #e9e9e7;' : ''}">
+                   <a href="${esc(l.url)}" style="font-size:16px;font-weight:700;color:${INK};text-decoration:none;border-bottom:3px solid ${LIME};">${esc(l.label)}</a>
+                   ${l.description ? `<div style="margin-top:6px;font-size:14px;line-height:21px;color:#525252;">${esc(l.description)}</div>` : ''}
+                 </td></tr>`,
                )
                .join('')}
            </table>`
@@ -301,68 +383,73 @@ export class EmailService {
 
     const ctaBlock =
       input.ctaLabel && input.ctaUrl
-        ? `<table role="presentation" cellspacing="0" cellpadding="0" style="margin:24px 0 0;">
+        ? `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:0 0 4px;">
              <tr>
-               <td align="center" style="background:#D8EC36;border-radius:8px;">
-                 <a href="${esc(input.ctaUrl)}" style="display:inline-block;min-height:44px;line-height:44px;padding:0 22px;font-size:14px;font-weight:700;color:#252820;text-decoration:none;">
+               <td align="center" style="background:${LIME};border-radius:8px;">
+                 <a href="${esc(input.ctaUrl)}" style="display:block;min-height:48px;line-height:48px;padding:0 22px;font-size:16px;font-weight:700;color:${INK};text-decoration:none;text-align:center;">
                    ${esc(input.ctaLabel)}
                  </a>
                </td>
              </tr>
-           </table>`
+           </table>
+           ${
+             input.secondaryLabel && input.secondaryUrl
+               ? `<p style="margin:14px 0 0;text-align:center;"><a href="${esc(input.secondaryUrl)}" style="font-size:15px;font-weight:600;color:${INK};text-decoration:underline;">${esc(input.secondaryLabel)}</a></p>`
+               : ''
+           }`
         : '';
 
     const noticeBlock = input.securityNotice
-      ? `<p style="margin:20px 0 0;padding:12px 14px;background:#f4f4f5;border:1px solid #e5e5e5;border-radius:8px;font-size:13px;line-height:19px;color:#525252;">
+      ? `<p style="margin:22px 0 0;padding:12px 14px;background:#f4f4f5;border-radius:8px;font-size:13px;line-height:19px;color:#525252;">
            ${esc(input.securityNotice)}
          </p>`
       : '';
 
     const prefsLink = input.isOptional
-      ? ` &middot; <a href="${UNSUBSCRIBE_PLACEHOLDER}" style="color:#3f6212;text-decoration:underline;">Unsubscribe</a>` +
-        ` &middot; <a href="${esc(`${this.appUrl}/account?tab=notifications`)}" style="color:#3f6212;text-decoration:underline;">Manage email preferences</a>`
+      ? `<div style="margin-top:8px;"><a href="${UNSUBSCRIBE_PLACEHOLDER}" style="color:#3f6212;text-decoration:underline;">Unsubscribe</a>` +
+        ` &middot; <a href="${esc(`${this.appUrl}/account?tab=notifications`)}" style="color:#3f6212;text-decoration:underline;">Manage email preferences</a></div>`
       : '';
+
+    const companyLine = [this.companyAddress, this.taxId ? `Tax ID ${this.taxId}` : ''].filter(Boolean).map(esc).join(' &middot; ');
 
     return `<!DOCTYPE html>
 <html lang="en">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
-<body style="margin:0;padding:0;background:#f4f5f4;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#252820;">
+<body style="margin:0;padding:0;background:#f4f5f4;font-family:${FONT};color:${INK};">
   ${preheaderBlock}
-  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="padding:24px 16px;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="padding:0;">
     <tr>
       <td align="center">
-        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:600px;background:#ffffff;border:1px solid #e5e5e5;border-radius:10px;overflow:hidden;">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:600px;background:#ffffff;">
           <tr>
-            <td style="background:#252820;padding:18px 24px;border-bottom:3px solid #D8EC36;">
-              <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
-                <tr>
-                  <td style="font-size:17px;font-weight:700;color:#ffffff;letter-spacing:-0.01em;">
-                    <span style="color:#D8EC36;">://</span> Zoiko Domains
-                  </td>
-                  <td align="right">
-                    <span style="display:inline-block;padding:4px 10px;border-radius:999px;background:${badge.bg};color:${badge.color};font-size:11px;font-weight:700;">
-                      ${esc(badge.label)}
-                    </span>
-                  </td>
-                </tr>
-              </table>
+            <td style="background:${INK};padding:26px 24px 30px;">
+              <div style="font-size:18px;font-weight:700;color:#ffffff;letter-spacing:-0.01em;margin:0 0 30px;">
+                <span style="color:${LIME};">://</span> Zoiko Domains
+              </div>
+              ${badgeBlock}
+              ${leadBlock}
+              <h1 style="margin:0;font-size:32px;line-height:38px;font-weight:700;color:#ffffff;word-break:break-word;">${esc(input.heading)}</h1>
             </td>
           </tr>
           <tr>
-            <td style="padding:26px 24px;">
-              <h1 style="margin:0 0 14px;font-size:24px;line-height:30px;font-weight:600;color:#252820;">${esc(input.heading)}</h1>
-              <div style="font-size:16px;line-height:24px;color:#3f3f46;">
+            <td style="padding:28px 24px 8px;">
+              ${ctaBlock}
+              <div style="margin:${ctaBlock ? '28px' : '0'} 0 0;font-size:16px;line-height:24px;color:#3f3f46;">
                 ${input.bodyHtml}
               </div>
+              <div style="margin-top:${receiptBlock ? '26px' : '0'};">${receiptBlock}</div>
               ${detailRows}
-              ${ctaBlock}
+              ${infoBlock}
+              ${linksBlock}
               ${noticeBlock}
             </td>
           </tr>
           <tr>
-            <td style="padding:16px 24px;border-top:1px solid #eeeeee;background:#fafafa;font-size:12px;line-height:18px;color:#737373;">
-              <div>Open ${esc(this.appUrl)} directly if unsure &middot; <a href="${esc(`${this.appUrl}/support`)}" style="color:#3f6212;text-decoration:underline;">Help</a> &middot; Notice ID: <span style="font-family:ui-monospace,monospace;">${esc(noticeId)}</span></div>
-              <div style="margin-top:4px;">Zoiko Domains, a brand of Zoiko Tech Inc.${prefsLink}</div>
+            <td style="padding:22px 24px 30px;font-size:13px;line-height:20px;color:#525252;">
+              <div style="border-top:1px solid #e9e9e7;padding-top:20px;font-size:15px;line-height:22px;color:${INK};">Something not right? <a href="${esc(`${this.appUrl}/support`)}" style="color:${INK};font-weight:700;text-decoration:underline;">Contact support</a>${input.receipt ? ' and quote your order ID' : ''}.</div>
+              <div style="margin-top:16px;font-size:12px;color:#737373;">We will never ask for your password or full card number by email. Open ${esc(this.appUrl)} directly if unsure.</div>
+              <div style="margin-top:12px;font-size:12px;color:#737373;">Zoiko Domains is a service of Zoiko Tech Inc.${companyLine ? ', ' + companyLine : ''}. Notice ID: <span style="font-family:ui-monospace,monospace;">${esc(noticeId)}</span></div>
+              ${prefsLink}
             </td>
           </tr>
         </table>
@@ -929,28 +1016,71 @@ export class EmailService {
     orderId: string;
     paymentStatus: string;
     userId?: string;
+    /** Optional extras. Each one is shown only when it is given. */
+    taxFormatted?: string;
+    paidOn?: Date;
+    paidWith?: string;
+    paidUntil?: Date | null;
+    renewalFormatted?: string;
   }): Promise<void> {
     const subject = `Receipt for ${input.domainName} — Zoiko Domains`;
-    const bodyHtml = `<p style="margin:0 0 12px;">Hi ${esc(input.name || 'there')},</p>
-      <p style="margin:0;">Thank you for your order with Zoiko Domains. You can view your order and download a PDF receipt anytime.</p>`;
+    const firstName = (input.name || '').trim().split(/\s+/)[0] || 'there';
+    const longDate = (d: Date) => d.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+    const term = `${input.years} year${input.years === 1 ? '' : 's'}`;
+    const orderUrl = `${this.appUrl}/billing/orders/${input.orderId}`;
+    const details: EmailDetailRow[] = [];
+    if (input.paidOn) details.push({ label: 'Paid on', value: longDate(input.paidOn) });
+    if (input.paidWith) details.push({ label: 'Paid with', value: input.paidWith });
+    if (input.name) details.push({ label: 'Billed to', value: input.name });
+    details.push({ label: 'Order ID', value: input.orderId, mono: true });
 
     const html = this.renderZoikoEmailLayout({
       layout: 'L2',
       preheader: `Thank you for your order for ${input.domainName}.`,
-      heading: 'Order receipt',
-      bodyHtml,
-      details: [
-        { label: 'Domain', value: input.domainName, mono: true },
-        { label: 'Term', value: `${input.years} year(s)` },
-        { label: 'Total paid', value: input.totalFormatted, mono: true },
-        { label: 'Payment status', value: input.paymentStatus },
-        { label: 'Order ID', value: input.orderId, mono: true },
+      lead: `Thank you, ${firstName}. We've received your payment for`,
+      heading: input.domainName,
+      bodyHtml: '',
+      ctaLabel: 'View order',
+      ctaUrl: orderUrl,
+      secondaryLabel: 'Download PDF receipt',
+      secondaryUrl: orderUrl,
+      receipt: {
+        items: [{ label: input.domainName, note: `Domain registration, ${term}`, amount: input.totalFormatted }],
+        total: input.totalFormatted,
+        ...(input.taxFormatted ? { totalNote: `Includes ${input.taxFormatted} tax` } : {}),
+      },
+      details,
+      ...(input.paidUntil
+        ? {
+            infoBox: {
+              title: `Paid until ${longDate(input.paidUntil)}`,
+              body: input.renewalFormatted
+                ? `Renewal is ${input.renewalFormatted} a year. We'll email you a reminder before it's due.`
+                : "We'll email you a reminder before it's due.",
+            },
+          }
+        : {}),
+      linksHeading: 'Put your domain to work',
+      links: [
+        { label: 'Connect a website', url: `${this.appUrl}/builder`, description: "Point your domain at a site you already have, or one you're building." },
+        { label: 'Set up email', url: `${this.appUrl}/dashboard`, description: `Use your own address at ${input.domainName}.` },
+        { label: 'Check your contact details', url: `${this.appUrl}/dashboard`, description: 'If we ask you to verify your email address, do it within 15 days. Unverified domains can be suspended.' },
       ],
-      ctaLabel: 'View Order & PDF Receipt',
-      ctaUrl: `${this.appUrl}/billing/orders/${input.orderId}`,
     });
 
-    const text = `Order receipt — ${input.domainName} (${input.years} year(s))\nTotal paid: ${input.totalFormatted}\nStatus: ${input.paymentStatus}\nOrder ID: ${input.orderId}`;
+    const text = [
+      `Thank you, ${firstName}. We've received your payment for ${input.domainName}.`,
+      `Domain registration, ${term}`,
+      `Total paid: ${input.totalFormatted}${input.taxFormatted ? ` (includes ${input.taxFormatted} tax)` : ''}`,
+      input.paidOn ? `Paid on: ${longDate(input.paidOn)}` : '',
+      input.paidWith ? `Paid with: ${input.paidWith}` : '',
+      `Status: ${input.paymentStatus}`,
+      `Order ID: ${input.orderId}`,
+      input.paidUntil ? `Paid until: ${longDate(input.paidUntil)}` : '',
+      `View your order and download the PDF receipt: ${orderUrl}`,
+    ]
+      .filter(Boolean)
+      .join('\n');
 
     await this.dispatch({
       userId: input.userId ?? null,

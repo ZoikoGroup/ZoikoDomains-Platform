@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { DAY, input, reply, trialHarness } from './helpers/zalfie-harness.js';
+import { clearSamples, DAY, input, reply, trialHarness } from './helpers/zalfie-harness.js';
 
 // Each call to the AI returns a changed headline so an edit counts as a real change.
 const changingProvider = () => {
@@ -221,6 +221,7 @@ describe('free preview: private', () => {
     const h = await trialHarness();
     const a = await h.owner('paying@example.com');
     await h.generator.generate(a.actor, a.domainId, h.ok(1));
+    await clearSamples(h, a);
     await h.paid(a);
     const res = await publish(h, a);
     expect(res.statusCode).toBe(200);
@@ -247,6 +248,7 @@ describe('free preview: private', () => {
     const h = await trialHarness({ publishGate: false });
     const a = await h.owner('nogate@example.com');
     await h.generator.generate(a.actor, a.domainId, h.ok(1));
+    await clearSamples(h, a);
     expect((await publish(h, a)).statusCode).toBe(200);
   });
 });

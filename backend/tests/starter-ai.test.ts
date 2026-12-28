@@ -200,7 +200,9 @@ describe('checking the reply', () => {
     const a = await h.owner('fence@example.com');
     const r = await h.generator.generate(a.actor, a.domainId, input);
     expect(r.source).toBe('ai');
-    expect(r.page.draft.accentColor).toBe('#0a7c78');
+    // The pale colour is ignored; the page gets its look from a preset, whose colour reads on white.
+    expect(r.page.draft.accentColor).not.toBe('#f5f5dc');
+    expect(r.page.draft.accentColor).toMatch(/^#[0-9a-f]{6}$/);
   });
 
   it('keeps the colour the customer asked for, over the AI colour', async () => {
@@ -311,22 +313,24 @@ describe('changes to an existing page', () => {
         };
       },
     });
+    // A blog page has no extra blocks, so block positions here are the model's own cards.
+    const blogInput = { ...input, category: 'blog' as const };
     const a = await h.owner('surgical@example.com');
-    await h.generator.generate(a.actor, a.domainId, input);
+    await h.generator.generate(a.actor, a.domainId, blogInput);
 
-    const added = await h.generator.generate(a.actor, a.domainId, { ...input, instruction: 'Add an FAQ accordion section' });
+    const added = await h.generator.generate(a.actor, a.domainId, { ...blogInput, instruction: 'Add an FAQ accordion section' });
     expect(added.source).toBe('ai');
     expect(added.page.draft.sections).toHaveLength(4);
     expect(added.page.draft.sections[3]).toMatchObject({ kind: 'accordion', title: 'Delivery FAQ' });
 
-    const patched = await h.generator.generate(a.actor, a.domainId, { ...input, instruction: 'Rename second card and style third' });
+    const patched = await h.generator.generate(a.actor, a.domainId, { ...blogInput, instruction: 'Rename second card and style third' });
     expect(patched.page.draft.sections[1]).toMatchObject({ title: 'Pastries & Cakes', kind: 'text' });
     expect(patched.page.draft.styles?.['card-2']).toMatchObject({ fontSizePx: 12, bold: true });
     expect(patched.page.draft.styles?.['card-2-title']).toMatchObject({ color: '#0a7c78' });
     expect(patched.message).toContain('Updated');
     expect(patched.message).toContain('#0a7c78');
 
-    const removed = await h.generator.generate(a.actor, a.domainId, { ...input, instruction: 'Remove first card and unbold third' });
+    const removed = await h.generator.generate(a.actor, a.domainId, { ...blogInput, instruction: 'Remove first card and unbold third' });
     expect(removed.page.draft.sections).toHaveLength(3);
     expect(removed.page.draft.sections[0]?.title).toBe('Pastries & Cakes');
     expect(removed.page.draft.styles?.['card-1']).toEqual({ fontSizePx: 12 });

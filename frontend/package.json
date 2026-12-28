@@ -4,7 +4,10 @@
   "private": true,
   "description": "Zoiko Domains web storefront and control panel",
   "scripts": {
+    "fonts:sync": "node scripts/sync-fonts.mjs",
+    "predev": "npm run fonts:sync",
     "dev": "next dev --turbopack --port 3001",
+    "prebuild": "npm run fonts:sync",
     "build": "next build",
     "start": "next start --port 3001",
     "typecheck": "tsc --noEmit"
