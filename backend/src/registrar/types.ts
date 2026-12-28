@@ -62,7 +62,8 @@ export interface RegistrarAdapter {
       dsRecords?: DnssecDsRecordDto[];
     },
   ): Promise<void>;
-  updateDomainContacts?(name: string, contacts: DomainContactsDto): Promise<void>;
+  /** Updates registrant/admin/tech/billing contacts; returns the new owner handle when one was created. */
+  updateDomainContacts?(name: string, contacts: DomainContactsDto): Promise<string | undefined>;
   syncDnsZone?(
     name: string,
     records: Array<{ type: string; name: string; value: string; ttl: number; priority?: number | null }>,

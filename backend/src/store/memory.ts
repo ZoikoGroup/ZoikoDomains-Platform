@@ -726,6 +726,20 @@ export class MemoryStore implements Store {
       ...(transferLockUntil !== undefined ? { transferLockUntil } : {}),
     };
     this.domains.set(domainId, updated);
+    // Move domain-attached resources keyed by tenant so the new owner sees them (parity with SQL store).
+    for (const r of this.dnsRecords.values()) {
+      if (r.domainId === domainId) r.tenantId = newTenantId;
+    }
+    for (const r of this.childNameservers.values()) {
+      if (r.domainId === domainId) r.tenantId = newTenantId;
+    }
+    for (const r of this.redirects.values()) {
+      if (r.domainId === domainId) r.tenantId = newTenantId;
+    }
+    const page = this.starterPages.get(domainId);
+    if (page && 'tenantId' in page) {
+      (page as { tenantId: string }).tenantId = newTenantId;
+    }
     return { ...updated };
   }
 
@@ -767,7 +781,7 @@ export class MemoryStore implements Store {
     status: 'ACCEPTED' | 'DECLINED' | 'CANCELLED',
   ): Promise<InternalTransferRecord | null> {
     const rec = this.internalTransfers.get(id);
-    if (!rec) return null;
+    if (!rec || rec.status !== 'PENDING') return null;
     const updated: InternalTransferRecord = {
       ...rec,
       status,
@@ -775,6 +789,29 @@ export class MemoryStore implements Store {
     };
     this.internalTransfers.set(id, updated);
     return { ...updated };
+  }
+
+  async claimInternalTransfer(id: string): Promise<InternalTransferRecord | null> {
+    const rec = this.internalTransfers.get(id);
+    if (!rec || rec.status !== 'PENDING') return null;
+    const updated: InternalTransferRecord = { ...rec, status: 'ACCEPTED', resolvedAt: new Date().toISOString() };
+    this.internalTransfers.set(id, updated);
+    return { ...updated };
+  }
+
+  async releaseInternalTransfer(id: string): Promise<InternalTransferRecord | null> {
+    const rec = this.internalTransfers.get(id);
+    if (!rec || rec.status !== 'ACCEPTED') return null;
+    const updated: InternalTransferRecord = { ...rec, status: 'PENDING', resolvedAt: null };
+    this.internalTransfers.set(id, updated);
+    return { ...updated };
+  }
+
+  async findPendingInternalTransferByDomain(domainId: string): Promise<InternalTransferRecord | null> {
+    const match = [...this.internalTransfers.values()]
+      .filter((t) => t.domainId === domainId && t.status === 'PENDING')
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
+    return match ? { ...match } : null;
   }
 
   async getDomain(tenantId: string, domainId: string): Promise<DomainRecord | null> {

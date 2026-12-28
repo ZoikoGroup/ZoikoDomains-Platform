@@ -763,6 +763,19 @@ export async function listInternalTransfers(): Promise<InternalTransferDto[]> {
   return apiFetch('/internal-transfers');
 }
 
+export interface InternalTransferRecipientDto {
+  customerId: string;
+  maskedName: string;
+}
+
+/** Verify a recipient Customer ID before sending an internal transfer; returns a masked name. */
+export async function lookupInternalTransferRecipient(
+  customerId: string,
+  signal?: AbortSignal,
+): Promise<InternalTransferRecipientDto> {
+  return apiFetch(`/internal-transfers/lookup?customerId=${encodeURIComponent(customerId)}`, { signal });
+}
+
 export async function acceptInternalTransfer(id: string): Promise<{ transfer: InternalTransferDto; domain: unknown }> {
   return apiFetch(`/internal-transfers/${encodeURIComponent(id)}/accept`, { method: 'POST' });
 }
@@ -770,4 +783,8 @@ export async function acceptInternalTransfer(id: string): Promise<{ transfer: In
 export async function declineInternalTransfer(id: string): Promise<InternalTransferDto> {
   return apiFetch(`/internal-transfers/${encodeURIComponent(id)}/decline`, { method: 'POST' });
 
+}
+
+export async function cancelInternalTransfer(id: string): Promise<InternalTransferDto> {
+  return apiFetch(`/internal-transfers/${encodeURIComponent(id)}/cancel`, { method: 'POST' });
 }

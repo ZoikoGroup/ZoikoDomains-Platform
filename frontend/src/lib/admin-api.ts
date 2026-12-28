@@ -272,6 +272,8 @@ export type AdminCustomer = AuthUser & {
   suspendedAt?: string | null;
   suspendedReason?: string | null;
   suspendedBy?: string | null;
+  /** Openprovider registrant contact handle (e.g. "AB123456-NL"), created on first registration. */
+  registrarContactHandle?: string | null;
 };
 
 export interface AdminCustomerDetail {

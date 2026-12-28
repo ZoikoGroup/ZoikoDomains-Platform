@@ -47,6 +47,27 @@ function Field({ label, value }: { label: string; value?: React.ReactNode }) {
   );
 }
 
+/** Monospace value with an inline copy button — used for identifiers admins reconcile across dashboards. */
+function CopyableMono({ value }: { value: string }) {
+  const [copied, setCopied] = React.useState(false);
+  return (
+    <span className="inline-flex items-center gap-1.5">
+      <span className="font-mono text-[13px]">{value}</span>
+      <button
+        type="button"
+        onClick={() => {
+          void navigator.clipboard?.writeText(value);
+          setCopied(true);
+          setTimeout(() => setCopied(false), 1500);
+        }}
+        className="rounded-[5px] border border-[#e5e5e5] px-1.5 py-0.5 text-[11px] font-medium text-[#4d7c0f] hover:bg-[#f4f4f5]"
+      >
+        {copied ? 'Copied' : 'Copy'}
+      </button>
+    </span>
+  );
+}
+
 function Section({ title, count, children }: { title: string; count?: number; children: React.ReactNode }) {
   return (
     <section className="rounded-[10px] border border-[#e5e5e5] bg-white p-5">
@@ -488,6 +509,10 @@ export function CustomerLookupPanel({ adminRole = 'super_admin' }: { adminRole?:
               <Field label="Mobile number" value={c.phone} />
               <Field label="Secondary phone" value={c.secondaryPhone} />
               <Field label="Customer ID" value={<span className="font-mono">{c.customerId}</span>} />
+              <Field
+                label="Openprovider handle"
+                value={c.registrarContactHandle ? <CopyableMono value={c.registrarContactHandle} /> : 'Not yet created'}
+              />
               <Field label="Username" value={c.username} />
               <Field label="Account type" value={c.accountType === 'business' ? 'Business' : 'Personal'} />
               <Field label="Company" value={c.companyName} />

@@ -49,6 +49,25 @@ export function requiresRegistrantVerification(domainName: string): boolean {
   return topLabel.length !== 2;
 }
 
+/**
+ * TLDs where a registrant (owner) change is a formal "trade" with its own registry procedure/fee,
+ * not a simple contact update. For these we cannot reliably complete an owner change via a plain
+ * owner-handle PUT, so we refuse the registrant-update path and let the user transfer without it
+ * (or contact support). Matched on the full ending ("co.uk") and the top label ("eu").
+ */
+const TRADE_REQUIRED_TLDS = new Set<string>([
+  'eu', 'be', 'fr', 'nl', 'it', 'es', 'de', 'dk', 'se', 'no', 'fi', 'pt',
+  'ch', 'li', 'at', 'pl', 'cz', 'sk', 'hu', 'lt', 'lv', 'ee', 'nz',
+  'com.au', 'net.au', 'org.au',
+]);
+
+export function requiresRegistrantTrade(domainName: string): boolean {
+  const ending = tldOf(domainName);
+  if (TRADE_REQUIRED_TLDS.has(ending)) return true;
+  const topLabel = ending.split('.').pop() ?? '';
+  return TRADE_REQUIRED_TLDS.has(topLabel);
+}
+
 export function privacyUnavailableReason(tld: string): string {
   return `WHOIS privacy is not available for .${tld} domains. The registry for this domain type does not allow it.`;
 }

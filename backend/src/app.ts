@@ -339,6 +339,10 @@ export function buildApp(
   /** Per-domain cooldown (ms since epoch) for customer-triggered registrant-verification resends. */
   const verificationResendAt = new Map<string, number>();
   const VERIFICATION_RESEND_COOLDOWN_MS = 60_000;
+  // Rate-limit internal-transfer sends per sender to curb spam/abuse (#15): recent send timestamps.
+  const internalTransferSends = new Map<string, number[]>();
+  const INTERNAL_TRANSFER_WINDOW_MS = 60_000;
+  const INTERNAL_TRANSFER_MAX_PER_WINDOW = 5;
   const bulkService = opts.store ? new BulkService(opts.store, service, domainDnsService) : undefined;
   const templates = opts.store && domainDnsService ? new DnsTemplateService(opts.store, domainDnsService) : undefined;
   const requireTemplates = () => {
@@ -2184,12 +2188,30 @@ export function buildApp(
         acceptedTerms: z.boolean(),
       })
       .parse(req.body);
-    return service.requestInternalTransfer(user.userId, user.tenantId, domainId, body);
+    // Per-sender rate limit (#15).
+    const now = Date.now();
+    const recent = (internalTransferSends.get(user.tenantId) ?? []).filter((t) => now - t < INTERNAL_TRANSFER_WINDOW_MS);
+    if (recent.length >= INTERNAL_TRANSFER_MAX_PER_WINDOW) {
+      throw new ProblemError(429, 'TOO_MANY_TRANSFER_REQUESTS', 'Too many internal transfer requests. Wait a minute and try again.');
+    }
+    const result = await service.requestInternalTransfer(user.userId, user.tenantId, domainId, body);
+    recent.push(now);
+    internalTransferSends.set(user.tenantId, recent);
+    return result;
   });
 
   app.get('/v1/internal-transfers', async (req) => {
     const user = await requireSession(req);
     return service.listInternalTransfers(user.tenantId);
+  });
+
+  // Verify an internal-transfer recipient by Customer ID before sending (shows a masked name).
+  app.get('/v1/internal-transfers/lookup', async (req) => {
+    const user = await requireSession(req);
+    const { customerId } = z
+      .object({ customerId: z.string().trim().min(1).max(32) })
+      .parse(req.query);
+    return service.lookupInternalTransferRecipient(user.tenantId, customerId);
   });
 
   app.post<{ Params: { id: string } }>('/v1/internal-transfers/:id/accept', async (req) => {
@@ -2202,6 +2224,13 @@ export function buildApp(
     const user = await requireSession(req);
     const transferId = uuidParamSchema.parse(req.params.id);
     return service.declineInternalTransfer(user.tenantId, transferId);
+  });
+
+  // Sender cancels a still-pending internal transfer they initiated (#9).
+  app.post<{ Params: { id: string } }>('/v1/internal-transfers/:id/cancel', async (req) => {
+    const user = await requireSession(req);
+    const transferId = uuidParamSchema.parse(req.params.id);
+    return service.cancelInternalTransfer(user.tenantId, transferId);
   });
 
   app.post<{ Params: { id: string } }>('/v1/domains/:id/push', async (req) => {
@@ -4331,7 +4360,7 @@ export function buildApp(
     const {
       passwordHash: _pw,
       stripeCustomerId: _sc,
-      registrarContactHandle: _rch,
+      registrarContactHandle,
       totpSecret,
       updatedAt: _updated,
       ...profile
@@ -4353,7 +4382,11 @@ export function buildApp(
       detail: { userId: user.userId, customerId: user.customerId },
     });
     return {
-      customer: { ...profile, totpConfigured: Boolean(totpSecret) },
+      customer: {
+        ...profile,
+        totpConfigured: Boolean(totpSecret),
+        registrarContactHandle: registrarContactHandle ?? null,
+      },
       domains,
       orders,
       tickets,

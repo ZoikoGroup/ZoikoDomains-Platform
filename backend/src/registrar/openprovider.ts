@@ -504,9 +504,9 @@ export class OpenproviderAdapter implements RegistrarAdapter {
     await this.call('PUT', `/domains/${existing.id}`, body);
   }
 
-  async updateDomainContacts(name: string, contacts: DomainContactsDto): Promise<void> {
+  async updateDomainContacts(name: string, contacts: DomainContactsDto): Promise<string | undefined> {
     const existing = await this.findRawDomain(name);
-    if (!existing?.id || !contacts.registrant) return;
+    if (!existing?.id || !contacts.registrant) return undefined;
     const ownerHandle = await this.createCustomerHandle(contacts.registrant);
     const adminHandle = contacts.admin ? await this.createCustomerHandle(contacts.admin) : ownerHandle;
     const techHandle = contacts.tech ? await this.createCustomerHandle(contacts.tech) : ownerHandle;
@@ -517,6 +517,7 @@ export class OpenproviderAdapter implements RegistrarAdapter {
       tech_handle: techHandle,
       billing_handle: billingHandle,
     });
+    return ownerHandle;
   }
 
   async syncDnsZone(

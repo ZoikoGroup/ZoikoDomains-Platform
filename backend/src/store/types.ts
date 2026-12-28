@@ -693,7 +693,14 @@ export interface Store {
   }): Promise<InternalTransferRecord>;
   listInternalTransfers(tenantId: string): Promise<InternalTransferRecord[]>;
   getInternalTransfer(id: string): Promise<InternalTransferRecord | null>;
+  /** Resolve only if still PENDING (conditional) — returns null if already resolved by a concurrent action. */
   resolveInternalTransfer(id: string, status: 'ACCEPTED' | 'DECLINED' | 'CANCELLED'): Promise<InternalTransferRecord | null>;
+  /** Atomically claim a PENDING transfer for acceptance (sets ACCEPTED); null if already resolved. */
+  claimInternalTransfer(id: string): Promise<InternalTransferRecord | null>;
+  /** Release a claimed (ACCEPTED) transfer back to PENDING if the accept could not complete. */
+  releaseInternalTransfer(id: string): Promise<InternalTransferRecord | null>;
+  /** The open (PENDING) internal transfer for a domain, if any — used to block duplicates. */
+  findPendingInternalTransferByDomain(domainId: string): Promise<InternalTransferRecord | null>;
   getDomain(tenantId: string, domainId: string): Promise<DomainRecord | null>;
   updateDomainSettings(
     tenantId: string,
