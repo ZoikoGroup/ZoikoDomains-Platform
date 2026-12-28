@@ -255,7 +255,9 @@ function CheckoutContent() {
             Review &amp; checkout
           </h1>
           <p className="mt-0.5 text-[13px] text-[#525252]">
-            Review your order and complete your purchase. All domain registrations and renewals are final — no cancellations or refunds, even for spelling or typing mistakes.
+            {isTransfer
+              ? 'Review your order and complete your purchase. A transfer that cannot complete is refunded automatically; once the domain has transferred in, the order is final.'
+              : 'Review your order and complete your purchase. All domain registrations and renewals are final — no cancellations or refunds, even for spelling or typing mistakes.'}
           </p>
         </div>
 
@@ -395,11 +397,13 @@ function CheckoutContent() {
                 </span>
               </span>
               <span className="text-[13px] leading-[19px] text-[#171717]">
-                I accept the Registration Agreement and understand that today&apos;s charge of{' '}
+                I accept the {isTransfer ? 'Transfer Agreement' : 'Registration Agreement'} and understand that today&apos;s charge of{' '}
                 <span className="font-semibold">
                   {formatMoneyMinor(appliedCoupon ? appliedCoupon.finalTotalMinor : quote.totalMinor, quote.currency)}
                 </span>{' '}
-                is final with no cancellations or refunds once completed (even for spelling or typing mistakes). Please verify the exact domain spelling above.
+                {isTransfer
+                  ? 'is charged now. A transfer that cannot complete is refunded automatically; once the domain has transferred in, the charge is final. Please verify the exact domain spelling above.'
+                  : 'is final with no cancellations or refunds once completed (even for spelling or typing mistakes). Please verify the exact domain spelling above.'}
               </span>
             </label>
 
@@ -524,6 +528,11 @@ function CheckoutContent() {
               loading={intentLoading}
               error={intentError}
               onBindConfirm={bindStripeConfirm}
+              note={
+                isTransfer
+                  ? 'Your card is only charged if the order goes through. A transfer that cannot complete is refunded automatically.'
+                  : undefined
+              }
             />
           </div>
 

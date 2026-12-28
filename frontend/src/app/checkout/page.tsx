@@ -270,7 +270,7 @@ function MultiCheckoutInner() {
     setSubmitError(null);
 
     if (!acceptedTerms) {
-      const msg = 'Please check the Registration Agreement box before confirming your order.';
+      const msg = 'Please check the agreement box before confirming your order.';
       setSubmitError(msg);
       notify({ type: 'error', message: msg });
       agreementRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -497,6 +497,23 @@ function MultiCheckoutInner() {
     .map((t) => formatDisplayMoneyMinor(t.totalMinor, t.currency, displayCurrency))
     .join(' + ');
 
+  // Cart composition drives the agreement/refund wording: transfers that cannot
+  // complete are refunded automatically, so the registration-only copy is wrong for them.
+  const hasTransfer = quotes.some((q) => q.operation === 'TRANSFER');
+  const hasNonTransfer = quotes.some((q) => q.operation !== 'TRANSFER');
+  const allTransfer = hasTransfer && !hasNonTransfer;
+  const agreementLabel = allTransfer ? 'Transfer Agreement' : 'Registration Agreement';
+  const headerFinePrint = allTransfer
+    ? 'Review your order and complete your purchase. A transfer that cannot complete is refunded automatically; once a domain has transferred in, the order is final.'
+    : hasTransfer
+      ? 'Review your order and complete your purchase. Registrations and renewals are final — no refunds, even for typos. A transfer that cannot complete is refunded automatically.'
+      : 'Review your order and complete your purchase. All domain registrations and renewals are final — no cancellations or refunds, even for spelling or typing mistakes.';
+  const consentFinePrint = allTransfer
+    ? 'is charged now. A transfer that cannot complete is refunded automatically; once a domain has transferred in, the charge is final. Please verify each domain spelling above.'
+    : hasTransfer
+      ? 'is charged now. Registrations and renewals are final with no refunds (even for typos); a transfer that cannot complete is refunded automatically. Please verify each domain spelling above.'
+      : 'is final with no cancellations or refunds once registered (even for spelling or typing mistakes). Please verify each domain spelling above.';
+
   return (
     <div className="mx-auto max-w-[1040px] space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-3 border-b border-[#e5e5e5] pb-4">
@@ -505,9 +522,7 @@ function MultiCheckoutInner() {
             <BackButton href="/cart" label="Back to your cart" />
             Checkout
           </h1>
-          <p className="mt-0.5 text-[13.5px] text-[#525252]">
-            Review your order and complete your purchase. All domain registrations and renewals are final — no cancellations or refunds, even for spelling or typing mistakes.
-          </p>
+          <p className="mt-0.5 text-[13.5px] text-[#525252]">{headerFinePrint}</p>
         </div>
 
         <div className="rounded-[8px] border border-[#e5e5e5] bg-white px-3.5 py-2 text-right">
@@ -678,6 +693,13 @@ function MultiCheckoutInner() {
             loading={intentLoading}
             error={intentError}
             onBindConfirm={bindStripeConfirm}
+            note={
+              allTransfer
+                ? 'Your card is only charged if the order goes through. A transfer that cannot complete is refunded automatically.'
+                : hasTransfer
+                  ? 'Your card is only charged if the order goes through. Registrations and renewals are final; a transfer that cannot complete is refunded automatically.'
+                  : undefined
+            }
           />
 
           <section
@@ -704,8 +726,8 @@ function MultiCheckoutInner() {
                 </span>
               </span>
               <span className="text-[13px] leading-[19px] text-[#171717]">
-                I accept the Registration Agreement and understand that today&apos;s charge of{' '}
-                <span className="font-semibold">{formattedTotal}</span> is final with no cancellations or refunds once registered (even for spelling or typing mistakes). Please verify each domain spelling above.
+                I accept the {agreementLabel} and understand that today&apos;s charge of{' '}
+                <span className="font-semibold">{formattedTotal}</span> {consentFinePrint}
               </span>
             </label>
 
