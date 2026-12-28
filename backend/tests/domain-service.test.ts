@@ -171,6 +171,112 @@ describe('DomainService.register', () => {
     expect(new Date(after.expiresAt!).getUTCFullYear()).toBe(new Date(before.expiresAt!).getUTCFullYear() + 1);
   });
 
+  it('charges the customer for a paid restore and reactivates the domain (no silent reseller debit)', async () => {
+    const { operation } = await ctx.service.register({ ...base, idempotencyKey: 'key-restore-1', domainName: 'restoreme.com' });
+    const domainId = operation.domainId!;
+    // Put the domain into redemption so it is restorable.
+    await ctx.store.updateDomainSettings('t1', domainId, { lifecycleState: 'DELETED' });
+
+    const quote = await ctx.service.createQuote({
+      tenantId: 't1',
+      userId: 'usr-1',
+      domainName: 'restoreme.com',
+      operation: 'RESTORE',
+      years: 1,
+    });
+    // Price comes from the registrar (fake restore wholesale 8000) — customer is charged, not free.
+    expect(quote.operation).toBe('RESTORE');
+    expect(quote.totalMinor).toBeGreaterThan(0);
+
+    const restored = await ctx.service.createOrderFromQuote({
+      tenantId: 't1',
+      userId: 'usr-1',
+      idempotencyKey: 'ord-restore-1',
+      quoteId: quote.quoteId,
+      acceptedTerms: true,
+      autoRenew: false,
+    });
+    expect(restored.order.paymentState).toBe('CAPTURED');
+    expect(restored.order.fulfillmentState).toBe('CONFIRMED');
+    expect(restored.operation?.action).toBe('restore');
+    expect((ctx.registrar as FakeRegistrarAdapter).lastRestore).toBe('restoreme.com');
+    const after = await ctx.service.getDomain('t1', domainId);
+    expect(after.lifecycleState).toBe('ACTIVE');
+  });
+
+  it('refuses to restore (fail closed) when the registrar does not quote a restore price', async () => {
+    const fake = new FakeRegistrarAdapter();
+    fake.restorePriceMinor = null;
+    ctx = await setup(fake);
+    const { operation } = await ctx.service.register({ ...base, idempotencyKey: 'key-restore-2', domainName: 'noprice.com' });
+    await ctx.store.updateDomainSettings('t1', operation.domainId!, { lifecycleState: 'DELETED' });
+    await expectProblem(
+      ctx.service.createQuote({ tenantId: 't1', userId: 'usr-1', domainName: 'noprice.com', operation: 'RESTORE', years: 1 }),
+      'PRICE_UNAVAILABLE',
+    );
+  });
+
+  it('refuses a restore quote for a domain that is not in redemption', async () => {
+    const { operation } = await ctx.service.register({ ...base, idempotencyKey: 'key-restore-3', domainName: 'active.com' });
+    void operation;
+    await expectProblem(
+      ctx.service.createQuote({ tenantId: 't1', userId: 'usr-1', domainName: 'active.com', operation: 'RESTORE', years: 1 }),
+      'NOT_IN_REDEMPTION',
+    );
+  });
+
+  it('renew reconcile REJECTS (does not confirm/charge) when the registry never advanced the expiry', async () => {
+    // Renew times out BEFORE the registry applies it: expiry unchanged, outcome ambiguous.
+    const fake = new FakeRegistrarAdapter({ failRenewBeforeCommit: () => true });
+    ctx = await setup(fake);
+    const { operation } = await ctx.service.register({ ...base, idempotencyKey: 'key-rn-1', domainName: 'renew-timeout.com' });
+    const domainId = operation.domainId!;
+    const before = await ctx.service.getDomain('t1', domainId);
+
+    const { operation: renewOp } = await ctx.service.renewDomain({
+      tenantId: 't1',
+      domainId,
+      idempotencyKey: 'op-rn-timeout',
+      years: 1,
+      expectedPriceMinor: 1299,
+      currency: 'USD',
+    });
+    expect(renewOp.state).toBe('UNKNOWN_OUTCOME');
+
+    const resolved = await ctx.service.reconcile('t1', renewOp.operationId);
+    // The domain still exists, but the expiry did not advance — must NOT be treated as a success.
+    expect(resolved.state).toBe('REJECTED');
+    const after = await ctx.service.getDomain('t1', domainId);
+    expect(after.expiresAt).toBe(before.expiresAt);
+  });
+
+  it('renew reconcile CONFIRMS when the registry did advance the expiry (lost response)', async () => {
+    // Renew applied at the registry (expiry advanced) but the response was lost → ambiguous.
+    // The flag is off during register so the domain is created, then on for the renew.
+    let ambiguousAfterCommit = false;
+    const fake = new FakeRegistrarAdapter({ failAfterCommit: () => ambiguousAfterCommit });
+    ctx = await setup(fake);
+    const { operation } = await ctx.service.register({ ...base, idempotencyKey: 'key-rn-2', domainName: 'renew-applied.com' });
+    const domainId = operation.domainId!;
+    const before = await ctx.service.getDomain('t1', domainId);
+    ambiguousAfterCommit = true;
+
+    const { operation: renewOp } = await ctx.service.renewDomain({
+      tenantId: 't1',
+      domainId,
+      idempotencyKey: 'op-rn-applied',
+      years: 1,
+      expectedPriceMinor: 1299,
+      currency: 'USD',
+    });
+    expect(renewOp.state).toBe('UNKNOWN_OUTCOME');
+
+    const resolved = await ctx.service.reconcile('t1', renewOp.operationId);
+    expect(resolved.state).toBe('CONFIRMED');
+    const after = await ctx.service.getDomain('t1', domainId);
+    expect(new Date(after.expiresAt!).getTime()).toBeGreaterThan(new Date(before.expiresAt!).getTime());
+  });
+
   it('reconciles linked order from UNKNOWN_OUTCOME to CONFIRMED without duplicating registration', async () => {
     const fake = new FakeRegistrarAdapter({ failAfterCommit: () => true });
     ctx = await setup(fake);

@@ -107,6 +107,8 @@ export interface RegistrarAdapter {
   ensureCustomerHandle?(contact: DomainContactDto, extensionData?: ContactExtensionData[]): Promise<string>;
   deleteDomain?(name: string): Promise<void>;
   restoreDomain?(name: string): Promise<{ expiresAt?: string }>;
+  /** Wholesale price to restore a domain from redemption/RGP, or null when the registry does not quote one. */
+  getRestorePrice?(domainName: string): Promise<Money | null>;
 }
 
 export interface ResellerStats {

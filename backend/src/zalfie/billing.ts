@@ -689,11 +689,24 @@ export class ZalfieBillingService {
     return lost;
   }
 
-  /** End the plan when this payment is the one the current plan period rests on; an older payment changes nothing. */
+  /**
+   * End the plan when the reversed payment is the one the current plan rests on. It rests on this
+   * charge when either (a) its period matches the entitlement's current period, or (b) no NEWER paid
+   * charge has since funded the plan. Only an upgrade/renewal that was itself paid (a newer PAID
+   * charge) keeps the plan alive — otherwise a customer could reverse the funding charge and keep an
+   * active plan with unspent credits. (Separately-purchased packs survive; see revokeDomainCredits.)
+   */
   private async endPlanIfResting(charge: ZalfieChargeRecord): Promise<void> {
     const now = this.now();
     const ent = await this.deps.entitlements.getEntitlementByDomain(charge.tenantId, charge.domainId);
-    if (ent && ent.source === 'purchase' && ent.periodEnd && new Date(ent.periodEnd).getTime() === new Date(charge.periodEnd).getTime()) {
+    if (!ent || ent.source !== 'purchase' || !ent.periodEnd) return;
+    const fundsCurrentPeriod = new Date(ent.periodEnd).getTime() === new Date(charge.periodEnd).getTime();
+    const chargeMs = new Date(charge.createdAt).getTime();
+    const recentCharges = await this.deps.charges.listChargesForDomain(charge.tenantId, charge.domainId, 50);
+    const supersededByPaidCharge = recentCharges.some(
+      (c) => c.chargeId !== charge.chargeId && c.status === 'PAID' && new Date(c.createdAt).getTime() > chargeMs,
+    );
+    if (fundsCurrentPeriod || !supersededByPaidCharge) {
       await this.deps.entitlements.upsertEntitlement({
         ...ent,
         status: 'lapsed',

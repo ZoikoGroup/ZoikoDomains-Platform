@@ -1432,48 +1432,9 @@ export class DomainDnsService {
     return updated;
   }
 
-  async restoreDomain(actor: AuthUser, domainId: string): Promise<DomainRecord> {
-    const domain = await this.requireDomain(actor.tenantId, domainId);
-    // A domain under an admin hold should not be customer-restored into an ACTIVE state.
-    this.assertNotOnHold(domain);
-    let expiresAt = domain.expiresAt;
-    if (this.registrar.restoreDomain) {
-      try {
-        const res = await this.registrar.restoreDomain(domain.nameALabel);
-        if (res.expiresAt) expiresAt = res.expiresAt;
-      } catch (err) {
-        if (this.isLiveRegistrar()) {
-          throw this.toWhiteLabelError(err, 'Unable to restore domain');
-        }
-      }
-    }
-    const updated = await this.store.updateDomainSettings(actor.tenantId, domainId, {
-      lifecycleState: 'ACTIVE',
-      expiresAt,
-    });
-    if (!updated) throw new ProblemError(404, 'DOMAIN_NOT_FOUND', 'Domain not found');
-
-    await this.store.createDomainActivityLog({
-      tenantId: actor.tenantId,
-      domainId,
-      actorUserId: actor.userId,
-      actorEmail: actor.email,
-      category: 'LIFECYCLE',
-      action: 'DOMAIN_RESTORED',
-      summary: `Restored domain ${domain.nameALabel} to ACTIVE`,
-      detail: { expiresAt },
-    });
-    this.notifyDomainSecurityWithRegistrant({
-      actor,
-      registrants: [updated.contacts?.registrant],
-      domainName: updated.nameALabel,
-      actionTitle: 'Domain Restored',
-      summary: `${updated.nameALabel} was restored to active status.`,
-      domainId,
-      eventKey: 'domain.deleted_restored',
-    });
-    return updated;
-  }
+  // NOTE: customer-facing restore lives in DomainService.restoreDomainPaid — it is a PAID operation
+  // (RESTORE quote + checkout) so the registry restore fee is charged. The old free restore here was
+  // removed because it silently debited the reseller balance. Admin restore uses the ICANN admin route.
 
   /**
    * Dispatches domain security notices to the account owner and, when the domain's saved

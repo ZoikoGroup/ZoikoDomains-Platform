@@ -164,6 +164,19 @@ describe('HTTP API', () => {
     expect(notifs.json().notifications.length).toBeGreaterThanOrEqual(2);
   });
 
+  it('refuses direct (unpaid) registration — registration must go through paid checkout', async () => {
+    const { app } = await makeApp();
+    const { cookie } = await signupAndGetCookie(app);
+    const res = await app.inject({
+      method: 'POST',
+      url: '/v1/domains/registrations',
+      headers: { cookie, 'idempotency-key': 'direct-reg-1' },
+      payload: { domainName: 'free-grab.com', years: 1, expectedPriceMinor: 1299, currency: 'USD' },
+    });
+    expect(res.statusCode).toBe(410);
+    expect(res.json().title).toBe('REGISTRATION_VIA_ORDER_REQUIRED');
+  });
+
   it('enforces .ai 2-year minimum term on server quotes', async () => {
     const { app } = await makeApp();
     const { cookie } = await signupAndGetCookie(app);

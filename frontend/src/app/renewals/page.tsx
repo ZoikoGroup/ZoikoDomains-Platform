@@ -18,7 +18,6 @@ import {
   type ManagedDomainDto,
   type OperationDto,
 } from '@/lib/domain-api';
-import { restoreManagedDomain } from '@/lib/domain-dns-api';
 
 type RenewalsTab = 'upcoming' | 'expired' | 'auto' | 'history';
 
@@ -122,14 +121,16 @@ function RenewalsContent() {
     setRestoringDomainId(domain.domainId);
     setError(null);
     try {
-      await restoreManagedDomain(domain.domainId);
-      notify({
-        type: 'success',
-        message: `${domain.nameULabel} restored to ACTIVE.`,
+      // Restore is paid (registry restore fee): quote it and send the customer to checkout,
+      // never restore for free (which would silently debit the reseller balance).
+      const quote = await createQuote({
+        domainName: domain.nameALabel,
+        operation: 'RESTORE',
+        years: 1,
       });
-      await Promise.all([refresh(), refreshNotifications()]);
+      router.push(`/checkout/${quote.quoteId}`);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Unable to restore domain';
+      const msg = err instanceof Error ? err.message : 'Unable to start restore quote';
       setError(msg);
       notify({ type: 'error', message: msg });
     } finally {

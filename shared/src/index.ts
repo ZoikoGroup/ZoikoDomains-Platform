@@ -1222,8 +1222,8 @@ export interface QuoteDto {
   domainName: string;
   displayName: string;
   tld: string;
-  /** ADDON: add-on services only, for a domain the customer already owns. */
-  operation: 'REGISTER' | 'RENEW' | 'ADDON' | 'TRANSFER';
+  /** ADDON: add-on services only, for a domain the customer already owns. RESTORE: redemption/RGP restore. */
+  operation: 'REGISTER' | 'RENEW' | 'ADDON' | 'TRANSFER' | 'RESTORE';
   years: number;
   unitPriceMinor: number;
   renewalMinor: number;
@@ -1310,7 +1310,7 @@ export interface OrderDto {
   operationId: string | null;
   domainId: string | null;
   /** What was bought (from the order's quote). */
-  orderType?: 'REGISTER' | 'RENEW' | 'ADDON' | 'TRANSFER';
+  orderType?: 'REGISTER' | 'RENEW' | 'ADDON' | 'TRANSFER' | 'RESTORE';
   stripePaymentIntentId?: string | null;
   /** Part of the card payment (price + tax) already refunded. Equals the full payment once REFUNDED. */
   refundedMinor?: number;
@@ -1336,7 +1336,7 @@ export interface NotificationDto {
 
 export const CreateQuoteRequestSchema = z.object({
   domainName: z.string().trim().min(1).max(300),
-  operation: z.enum(['REGISTER', 'RENEW', 'ADDON', 'TRANSFER']).default('REGISTER'),
+  operation: z.enum(['REGISTER', 'RENEW', 'ADDON', 'TRANSFER', 'RESTORE']).default('REGISTER'),
   years: z.number().int().min(1).max(10).default(1),
   selectedAddons: SelectedAddonsSchema.optional(),
 });

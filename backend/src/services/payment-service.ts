@@ -83,7 +83,7 @@ export interface StripeGateway {
     idempotencyKey: string;
   }): Promise<StripeIntentSnapshot>;
   retrievePaymentIntent(id: string): Promise<StripeIntentSnapshot>;
-  capturePaymentIntent(id: string, amountToCaptureMinor?: number): Promise<StripeIntentSnapshot>;
+  capturePaymentIntent(id: string, amountToCaptureMinor?: number, idempotencyKey?: string): Promise<StripeIntentSnapshot>;
   cancelPaymentIntent(id: string): Promise<StripeIntentSnapshot>;
   retrieveReceipt?(paymentIntentId: string): Promise<StripeReceiptInfo | null>;
   constructWebhookEvent(rawBody: Buffer, signature: string, secret: string): StripeWebhookEvent;
@@ -226,10 +226,11 @@ export class RealStripeGateway implements StripeGateway {
     return toSnapshot(pi);
   }
 
-  async capturePaymentIntent(id: string, amountToCaptureMinor?: number): Promise<StripeIntentSnapshot> {
+  async capturePaymentIntent(id: string, amountToCaptureMinor?: number, idempotencyKey?: string): Promise<StripeIntentSnapshot> {
     const pi = await this.client.paymentIntents.capture(
       id,
       amountToCaptureMinor !== undefined ? { amount_to_capture: amountToCaptureMinor } : {},
+      idempotencyKey ? { idempotencyKey } : undefined,
     );
     return toSnapshot(pi);
   }
@@ -907,10 +908,14 @@ export class PaymentService {
     }
   }
 
-  /** Capture `amountMinor` (tax included), then record the sale with Stripe Tax. */
-  async captureIntent(paymentIntentId: string, amountMinor: number): Promise<void> {
+  /**
+   * Capture `amountMinor` (tax included), then record the sale with Stripe Tax. Pass an
+   * `idempotencyKey` (e.g. `capture:<paymentIntentId>`) so two settlers racing on the same
+   * authorization dedupe at Stripe instead of the loser throwing an "unexpected state" error.
+   */
+  async captureIntent(paymentIntentId: string, amountMinor: number, idempotencyKey?: string): Promise<void> {
     if (!this.gateway) return;
-    await this.gateway.capturePaymentIntent(paymentIntentId, amountMinor);
+    await this.gateway.capturePaymentIntent(paymentIntentId, amountMinor, idempotencyKey);
     await this.recordTaxSale(paymentIntentId, amountMinor);
   }
 

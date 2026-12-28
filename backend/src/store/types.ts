@@ -68,7 +68,7 @@ export type OperationState =
   | 'REVIEW_REQUIRED'
   | 'CANCELED';
 
-export type OperationAction = 'register' | 'renew' | 'transfer';
+export type OperationAction = 'register' | 'renew' | 'transfer' | 'restore';
 
 export interface Operation {
   operationId: string;
@@ -301,7 +301,7 @@ export interface NewQuoteInput {
   domainALabel: string;
   domainULabel: string;
   tld: string;
-  operation: 'REGISTER' | 'RENEW' | 'ADDON' | 'TRANSFER';
+  operation: 'REGISTER' | 'RENEW' | 'ADDON' | 'TRANSFER' | 'RESTORE';
   years: number;
   unitPriceMinor: number;
   renewalMinor: number;

@@ -104,6 +104,7 @@ const RECON_LABELS: Record<string, string> = {
 function humanOrderType(type: OrderDto['orderType']): string {
   if (type === 'TRANSFER') return 'Transfer';
   if (type === 'RENEW') return 'Renewal';
+  if (type === 'RESTORE') return 'Restore';
   if (type === 'ADDON') return 'Add-on';
   if (type === 'REGISTER') return 'Registration';
   return '—';

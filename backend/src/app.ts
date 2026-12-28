@@ -2245,20 +2245,20 @@ export function buildApp(
     return service.pushDomainToCustomer(user.userId, user.tenantId, domainId, body);
   });
 
-  app.post('/v1/domains/registrations', async (req, reply) => {
-    const user = await requireSession(req);
-    const key = requireIdempotencyKey(req);
-    const body = registerBody.parse(req.body);
-    const { operation, replayed } = await service.register({
-      tenantId: user.tenantId,
-      idempotencyKey: key,
-      ...body,
-    });
-    const status = operation.state === 'CONFIRMED' && !replayed ? 201 : 200;
-    return reply
-      .status(status)
-      .header('Location', `/v1/operations/${operation.operationId}`)
-      .send(publicOp(operation));
+  // Direct registration is permanently closed: it called the registrar (a paid Openprovider op that
+  // debits the reseller balance) with only a session — no payment, no capture — so any logged-in user
+  // could register domains for free. Registration must go through checkout (POST /v1/quotes then
+  // POST /v1/orders), which authorizes and captures the customer's card before the registrar is touched.
+  // (requireSession / idempotency-key / body validation run first so the generic middleware contract is unchanged.)
+  app.post('/v1/domains/registrations', async (req) => {
+    await requireSession(req);
+    requireIdempotencyKey(req);
+    registerBody.parse(req.body);
+    throw new ProblemError(
+      410,
+      'REGISTRATION_VIA_ORDER_REQUIRED',
+      'Direct registration is closed. Register through checkout: create a quote, then place an order so the domain is paid for.',
+    );
   });
 
   app.get('/v1/domains', async (req) => {
@@ -2758,12 +2758,16 @@ export function buildApp(
     return { domain };
   });
 
+  // Restore is a paid operation: customers must go through a RESTORE quote + checkout so the
+  // registry restore fee is charged. The old free endpoint silently debited the reseller balance,
+  // so it is permanently closed. (Admins can still restore via the ICANN admin route.)
   app.post<{ Params: { id: string } }>('/v1/domains/:id/restore', async (req) => {
-    const user = await requireSession(req);
-    if (!domainDnsService) throw new ProblemError(503, 'DNS_UNAVAILABLE', 'DNS management not configured');
-    const domainId = uuidParamSchema.parse(req.params.id);
-    const domain = await domainDnsService.restoreDomain(user, domainId);
-    return { domain };
+    await requireSession(req);
+    throw new ProblemError(
+      410,
+      'RESTORE_REQUIRES_PAYMENT',
+      'Restoring a domain now requires payment of the registry restore fee. Start a restore from the domain page to see the price and pay at checkout.',
+    );
   });
 
   // Public HTTP redirect execution endpoint for Zoiko URL forwarding

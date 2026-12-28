@@ -348,13 +348,16 @@ describe('White-labeled DNS, Domain Management & Immutable Activity Logs', () =>
     expect(okDel.statusCode).toBe(200);
     expect(okDel.json().domain.lifecycleState).toBe('DELETED');
 
+    // Restore is now a paid operation (registry restore fee): the old free endpoint is permanently
+    // closed so it can never silently debit the reseller balance. Customers restore via a RESTORE
+    // quote + checkout instead.
     const restoreDomRes = await app.inject({
       method: 'POST',
       url: `/v1/domains/${owner.domainId}/restore`,
       headers: { cookie: owner.cookie },
     });
-    expect(restoreDomRes.statusCode).toBe(200);
-    expect(restoreDomRes.json().domain.lifecycleState).toBe('ACTIVE');
+    expect(restoreDomRes.statusCode).toBe(410);
+    expect(restoreDomRes.json().title).toBe('RESTORE_REQUIRES_PAYMENT');
 
     // IDOR on auth-code: the attacker passes their OWN step-up, so a 404 (not a step-up 403) proves
     // the cross-tenant ownership check still blocks them.

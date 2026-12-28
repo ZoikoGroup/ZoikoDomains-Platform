@@ -284,7 +284,9 @@ function CheckoutContent() {
                   ? 'Add-on services for your domain · 1 year'
                   : isTransfer
                     ? `Domain Transfer · ${transferRuleFor(quote.domainName).addsYear ? 'includes a 1-year extension' : 'expiry date unchanged'}`
-                    : `Term: ${quote.years} ${quote.years === 1 ? 'year' : 'years'} · Domain ${quote.operation === 'RENEW' ? 'Renewal' : 'Registration'}`}
+                    : quote.operation === 'RESTORE'
+                      ? 'Domain Restore · registry redemption fee'
+                      : `Term: ${quote.years} ${quote.years === 1 ? 'year' : 'years'} · Domain ${quote.operation === 'RENEW' ? 'Renewal' : 'Registration'}`}
               </p>
               {isTransfer && (
                 <p className="mt-1 text-[12.5px] text-[#4d7c0f]">

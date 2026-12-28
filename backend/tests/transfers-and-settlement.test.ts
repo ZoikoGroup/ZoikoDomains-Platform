@@ -1088,3 +1088,36 @@ describe('held orders and the card authorization', () => {
     }
   });
 });
+
+describe('held checkout: expired authorization re-check', () => {
+  it('does not register held domains when the live Stripe authorization has lapsed; voids them instead', async () => {
+    const h = await harness();
+    const u = await signUp(h, 'held-exp@zoiko.test');
+    const tenantId = await tenantOf(h, u.userId);
+    const q = await quote(h, u.cookie, { domainName: 'held-exp.com', operation: 'REGISTER', years: 1 });
+    const quoteId = (q.json().quote as { quoteId: string }).quoteId;
+    const total = (q.json().quote as { totalMinor: number }).totalMinor;
+    const auth = await authorize(h, u.cookie, [quoteId]);
+
+    // The order was placed on hold for review; its local state says AUTHORIZED.
+    const { order } = await h.store.createOrder({
+      tenantId, userId: u.userId, quoteId, idempotencyKey: 'held-exp-order',
+      domainName: 'held-exp.com', years: 1, totalMinor: total, currency: 'USD', autoRenew: false,
+      paymentState: 'AUTHORIZED', fulfillmentState: 'PENDING', consentVersion: 'v1',
+      stripePaymentIntentId: auth.paymentIntentId,
+    });
+    await h.store.updateOrder(tenantId, order.orderId, { fraudHold: true });
+
+    // Meanwhile the Stripe authorization lapsed (expired / canceled).
+    h.stripe.intents.get(auth.paymentIntentId)!.status = 'canceled';
+
+    await expect(
+      h.domains.releaseHeldCheckout({ tenantId, userId: u.userId, paymentIntentId: auth.paymentIntentId, orderIds: [order.orderId] }),
+    ).rejects.toMatchObject({ status: 409 });
+
+    // Nothing was registered at the registrar, and the order is voided (never charged).
+    expect((await h.store.listAllDomains()).length).toBe(0);
+    expect((await h.store.getOrder(tenantId, order.orderId))!.paymentState).toBe('VOIDED');
+    await h.app.close();
+  });
+});

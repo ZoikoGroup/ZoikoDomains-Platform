@@ -48,6 +48,7 @@ const OPERATION_LABEL: Record<NonNullable<OrderDto['orderType']>, string> = {
   RENEW: 'Domain renewal',
   TRANSFER: 'Domain transfer (includes 1 year)',
   ADDON: 'Domain services',
+  RESTORE: 'Domain restore (registry redemption)',
 };
 
 /** Orders that have been paid (a refunded order was paid first). */

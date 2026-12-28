@@ -55,7 +55,7 @@ export interface CreateQuoteInput {
   tenantId: string;
   userId: string;
   domainName: string;
-  operation: 'REGISTER' | 'RENEW' | 'ADDON' | 'TRANSFER';
+  operation: 'REGISTER' | 'RENEW' | 'ADDON' | 'TRANSFER' | 'RESTORE';
   years: number;
   selectedAddons?: AddonKey[];
 }
@@ -819,6 +819,7 @@ export class DomainService {
   async createQuote(input: CreateQuoteInput): Promise<QuoteDto> {
     const name = this.normalize(input.domainName);
     if (input.operation === 'ADDON') return this.createAddonOnlyQuote(input, name);
+    if (input.operation === 'RESTORE') return this.createRestoreQuote(input, name);
     // New domains are registered to the customer: stop before payment if the profile cannot be used.
     if (input.operation === 'TRANSFER') await this.assertTransferAttemptsAllowed(input.tenantId);
     if (input.operation === 'REGISTER' || input.operation === 'TRANSFER') {
@@ -1095,6 +1096,61 @@ export class DomainService {
       quoteHash: hashRequest({ tenantId: input.tenantId, domain: name.aLabel, op: 'ADDON', addons: keys }),
       expiresAt: new Date(Date.now() + STANDARD_QUOTE_TTL_MS).toISOString(),
       ...fields,
+    });
+  }
+
+  /**
+   * Redemption/RGP restore quote: the registrar's wholesale restore price plus the TLD commission,
+   * so the customer is charged (never the reseller balance silently). The domain must be ours and
+   * currently in the DELETED/redemption state.
+   */
+  private async createRestoreQuote(input: CreateQuoteInput, name: NormalizedName): Promise<QuoteDto> {
+    if (input.selectedAddons && input.selectedAddons.length > 0) {
+      throw new ProblemError(422, 'ADDONS_NOT_AVAILABLE_FOR_RESTORE', 'Add-ons can be turned on once the domain is restored.');
+    }
+    const owned = (await this.store.listDomains(input.tenantId)).find((d) => d.nameALabel === name.aLabel);
+    if (!owned) {
+      throw new ProblemError(404, 'DOMAIN_NOT_FOUND', `${name.uLabel} is not in this workspace`);
+    }
+    if (owned.lifecycleState !== 'DELETED') {
+      throw new ProblemError(409, 'NOT_IN_REDEMPTION', `${name.uLabel} is not in redemption, so it cannot be restored.`);
+    }
+    // Block a second restore order while one for this name is still being processed.
+    const open = await this.store.findOpenOperationByName(name.aLabel);
+    if (open && open.action === 'restore') {
+      throw new ProblemError(409, 'ORDER_IN_PROGRESS', `A restore of ${name.uLabel} is already being processed.`);
+    }
+    if (!this.registrar.getRestorePrice) {
+      throw new ProblemError(501, 'RESTORE_UNSUPPORTED', 'Domain restore is not available for this registrar.');
+    }
+    const wholesale = await this.callRegistrar(() => this.registrar.getRestorePrice!(name.aLabel));
+    if (!wholesale) {
+      // Fail closed: never restore (and debit the reseller balance) without a price to charge the customer.
+      throw new ProblemError(422, 'PRICE_UNAVAILABLE', `Restore pricing for ${name.uLabel} is unavailable. Please contact support.`);
+    }
+    const tld = `.${name.aLabel.split('.').slice(1).join('.')}`;
+    const currency = wholesale.currency;
+    const rule = this.pricingService ? await this.pricingService.resolveRuleForDomain(name.aLabel) : null;
+    const unitPriceMinor = rule ? calculateRetailMinor(wholesale.amountMinor, rule) : wholesale.amountMinor;
+    const commissionBps = rule ? rule.commissionBps : null;
+    return this.store.createQuote({
+      tenantId: input.tenantId,
+      userId: input.userId,
+      domainALabel: name.aLabel,
+      domainULabel: name.uLabel,
+      tld,
+      operation: 'RESTORE',
+      years: 1,
+      unitPriceMinor,
+      renewalMinor: unitPriceMinor,
+      wholesaleUnitMinor: this.pricingService ? wholesale.amountMinor : null,
+      commissionBps,
+      currency,
+      premium: false,
+      sponsorId: owned.sponsorId ?? this.registrar.sponsorId,
+      quoteHash: hashRequest({ tenantId: input.tenantId, domain: name.aLabel, op: 'RESTORE', totalMinor: unitPriceMinor, currency }),
+      expiresAt: new Date(Date.now() + STANDARD_QUOTE_TTL_MS).toISOString(),
+      ...(await this.addonQuoteFields([], currency, unitPriceMinor, name.aLabel)),
     });
   }
 
@@ -1405,6 +1461,20 @@ export class DomainService {
           currency: quote.currency,
           registryData: quote.registryData ?? null,
         });
+      } else if (quote.operation === 'RESTORE') {
+        const domain = (await this.store.listDomains(input.tenantId)).find(
+          (d) => d.nameALabel === quote.domainName,
+        );
+        if (!domain) throw new ProblemError(404, 'DOMAIN_NOT_FOUND', 'Domain no longer owned');
+        operation = (
+          await this.restoreDomainPaid({
+            tenantId: input.tenantId,
+            domainId: domain.domainId,
+            idempotencyKey: opKey,
+            expectedPriceMinor: registrarExpectedMinor,
+            currency: quote.currency,
+          })
+        ).operation;
       } else if (quote.operation === 'RENEW') {
         const domain = (await this.store.listDomains(input.tenantId)).find(
           (d) => d.nameALabel === quote.domainName,
@@ -1447,6 +1517,16 @@ export class DomainService {
       throw err;
     }
 
+    // Link the order to the operation RIGHT NOW — before add-on provisioning or capture, either of
+    // which can throw. The registrar may already have been debited (operation CONFIRMED), so the
+    // order must carry operationId/domainId; otherwise settlePayment's no-operation branch would
+    // treat a confirmed-but-unlinked order as "nothing delivered", void the authorization, and leave
+    // the registrar cost uncovered (money out, customer never charged).
+    await this.store.updateOrder(input.tenantId, order.orderId, {
+      operationId: operation.operationId,
+      domainId: operation.domainId,
+    });
+
     // Add-ons are delivered only once the domain is ours, and BEFORE capture so that only
     // what was actually delivered is charged.
     let chargeAddonsMinor = 0;
@@ -1462,13 +1542,13 @@ export class DomainService {
     if (!input.deferPaymentSettlement && input.paymentIntentId && this.paymentService?.isConfigured()) {
       if (operation.state === 'CONFIRMED') {
         const captureMinor = withTax(order, Math.max(0, domainSubtotalMinor + chargeAddonsMinor - discountMinor));
-        await this.paymentService.captureIntent(input.paymentIntentId, captureMinor);
+        await this.paymentService.captureIntent(input.paymentIntentId, captureMinor, `capture:${input.paymentIntentId}`);
         mapped = { paymentState: 'CAPTURED', fulfillmentState: 'CONFIRMED' };
       } else if (transferAccepted) {
         // The registrar accepted the transfer request: charge now (refunded automatically if
         // the transfer later fails). The authorization would expire before most transfers end.
         const captureMinor = withTax(order, Math.max(0, domainSubtotalMinor - discountMinor));
-        await this.paymentService.captureIntent(input.paymentIntentId, captureMinor);
+        await this.paymentService.captureIntent(input.paymentIntentId, captureMinor, `capture:${input.paymentIntentId}`);
         mapped = { paymentState: 'CAPTURED', fulfillmentState: 'PENDING' };
       } else if (operation.state === 'REJECTED') {
         await this.paymentService.cancelIntent(input.paymentIntentId);
@@ -1642,7 +1722,9 @@ export class DomainService {
 
     let total = 0;
     for (const i of items) if (i.charge) total += withTax(i.order, await this.chargeableMinorForOrder(i.order, true));
-    if (total > 0) await this.paymentService.captureIntent(paymentIntentId, total);
+    // One capture per authorization; the idempotency key makes a concurrent settler (reconciler vs.
+    // end-of-checkout) replay the same capture instead of erroring on the second call.
+    if (total > 0) await this.paymentService.captureIntent(paymentIntentId, total, `capture:${paymentIntentId}`);
     else await this.paymentService.cancelIntent(paymentIntentId);
     for (const i of items) {
       await this.store.updateOrder(tenantId, i.order.orderId, {
@@ -2085,6 +2167,85 @@ export class DomainService {
   }
 
   /**
+   * Paid restore: the customer has already been charged (via the RESTORE quote/order). This records a
+   * `restore` operation, calls the registrar's restore (which debits our reseller balance — now covered
+   * by the customer payment), and reactivates the domain. Mirrors `renewDomain`'s idempotency.
+   */
+  async restoreDomainPaid(input: {
+    tenantId: string;
+    domainId: string;
+    idempotencyKey: string;
+    expectedPriceMinor: number;
+    currency: string;
+  }): Promise<{ operation: Operation; replayed: boolean }> {
+    const domain = await this.store.getDomain(input.tenantId, input.domainId);
+    if (!domain) throw new ProblemError(404, 'DOMAIN_NOT_FOUND', 'Domain not found');
+
+    const requestHash = hashRequest({
+      action: 'restore',
+      domainId: domain.domainId,
+      name: domain.nameALabel,
+      price: input.expectedPriceMinor,
+      currency: input.currency,
+    });
+
+    const prior = await this.store.findOperationByKey(input.tenantId, input.idempotencyKey);
+    if (prior) return { operation: this.checkReplay(prior, requestHash), replayed: true };
+
+    const created = await this.store.createOperation({
+      tenantId: input.tenantId,
+      idempotencyKey: input.idempotencyKey,
+      requestHash,
+      action: 'restore',
+      nameALabel: domain.nameALabel,
+      domainId: domain.domainId,
+      accountId: this.registrar.accountId,
+      state: 'SUBMITTING',
+      years: 1,
+      priceMinor: input.expectedPriceMinor,
+      currency: input.currency,
+    });
+    if (!created.created) return { operation: this.checkReplay(created.op, requestHash), replayed: true };
+    const op = created.op;
+
+    try {
+      let expiresAt: string | undefined = domain.expiresAt ?? undefined;
+      if (this.registrar.restoreDomain) {
+        const res = await this.registrar.restoreDomain(domain.nameALabel);
+        if (res.expiresAt) expiresAt = res.expiresAt;
+      }
+      const confirmed = await this.store.confirmRenewal(
+        {
+          operationId: op.operationId,
+          domainId: domain.domainId,
+          externalRef: `restore:${domain.nameALabel}`,
+          expiresAt,
+        },
+        op.version,
+      );
+      // Reactivate the domain now that the registrar restore succeeded.
+      await this.store.updateDomainSettings(input.tenantId, input.domainId, {
+        lifecycleState: 'ACTIVE',
+        expiresAt,
+      });
+      return { operation: confirmed, replayed: false };
+    } catch (err) {
+      if (err instanceof RegistrarError && err.kind === 'REJECTED') {
+        const rejected = await this.store.updateOperation(op.operationId, op.version, {
+          state: 'REJECTED',
+          reason: err.message,
+        });
+        return { operation: rejected, replayed: false };
+      }
+      const reason = err instanceof RegistrarError ? err.message : 'Local failure after restore call';
+      const unknown = await this.store
+        .updateOperation(op.operationId, op.version, { state: 'UNKNOWN_OUTCOME', reason })
+        .catch(() => op);
+      return { operation: unknown, replayed: false };
+    }
+  }
+
+  /**
    * Support goodwill: renew at the registrar for `years` without charging the customer. The operation
    * records what Zoiko paid the registrar, so it still reconciles like any other renewal.
    */
@@ -2143,19 +2304,30 @@ export class DomainService {
         : null;
     let resolved: Operation;
     if (op.action === 'renew' && op.domainId) {
-      resolved = found
+      // A renewed domain ALWAYS still exists in our account, so "found" cannot prove the renewal
+      // applied. Confirm (and let the customer be charged) only when the registrar's expiry actually
+      // advanced past the pre-renewal expiry; otherwise the renewal never took effect (e.g. a timeout
+      // before the registry processed it) and we must not charge for it.
+      const priorDomain = await this.store.getDomain(tenantId, op.domainId);
+      const priorExpiryMs = priorDomain?.expiresAt ? new Date(priorDomain.expiresAt).getTime() : null;
+      const newExpiryMs = found?.expiresAt ? new Date(found.expiresAt).getTime() : null;
+      const renewApplied =
+        Boolean(found) && newExpiryMs !== null && (priorExpiryMs === null || newExpiryMs > priorExpiryMs);
+      resolved = renewApplied
         ? await this.store.confirmRenewal(
             {
               operationId: op.operationId,
               domainId: op.domainId,
               externalRef: op.externalRef ?? `domain:${op.nameALabel}`,
-              expiresAt: found.expiresAt,
+              expiresAt: found!.expiresAt,
             },
             op.version,
           )
         : await this.store.updateOperation(op.operationId, op.version, {
             state: 'REJECTED',
-            reason: 'Verified no effect: registrar account does not hold the domain',
+            reason: found
+              ? 'Verified no effect: renewal did not advance the expiry date'
+              : 'Verified no effect: registrar account does not hold the domain',
           });
     } else if (found) {
       const name = normalizeDomainName(op.nameALabel);
@@ -2484,17 +2656,23 @@ export class DomainService {
 
   private async recordOrderNotification(tenantId: string, order: OrderDto, op: Operation): Promise<void> {
     if (op.state === 'CONFIRMED') {
+      const titleByAction =
+        op.action === 'renew'
+          ? `Domain renewed: ${op.nameALabel}`
+          : op.action === 'restore'
+            ? `Domain restored: ${op.nameALabel}`
+            : `Domain registered: ${op.nameALabel}`;
+      const detailByAction =
+        op.action === 'renew'
+          ? `Renewal confirmed for ${op.years} ${op.years === 1 ? 'year' : 'years'}. All sales are final and non-refundable.`
+          : op.action === 'restore'
+            ? `Restore confirmed; your domain is active again. All sales are final and non-refundable.`
+            : `Registration confirmed. All domain purchases are final and non-refundable.`;
       await this.store.createNotification({
         tenantId,
         category: op.action === 'renew' ? 'renewal' : 'registration',
-        title:
-          op.action === 'renew'
-            ? `Domain renewed: ${op.nameALabel}`
-            : `Domain registered: ${op.nameALabel}`,
-        detail:
-          op.action === 'renew'
-            ? `Renewal confirmed for ${op.years} ${op.years === 1 ? 'year' : 'years'}. All sales are final and non-refundable.`
-            : `Registration confirmed. All domain purchases are final and non-refundable.`,
+        title: titleByAction,
+        detail: detailByAction,
         targetRoute: op.domainId ? `/domains/${op.domainId}` : `/billing/orders/${order.orderId}`,
         actionRequired: false,
       });
@@ -2807,6 +2985,25 @@ export class DomainService {
     orderIds: string[];
   }): Promise<OrderDto[]> {
     const held = await this.heldOrdersFor(review);
+    // Re-check the LIVE authorization before touching the registrar. A held order's local state can
+    // still say AUTHORIZED after Stripe's ~7-day auth has already expired; registering then would debit
+    // the reseller balance with nothing left to capture. If the hold is gone, void the orders instead.
+    if (review.paymentIntentId && this.paymentService?.isConfigured()) {
+      let liveStatus: string | null = null;
+      try {
+        liveStatus = (await this.paymentService.chargeIntentStatus(review.paymentIntentId, review.tenantId)).status;
+      } catch {
+        liveStatus = null;
+      }
+      if (liveStatus !== 'requires_capture') {
+        await this.rejectHeldCheckout(review);
+        throw new ProblemError(
+          409,
+          'AUTHORIZATION_EXPIRED',
+          'The card authorization is no longer valid (it likely expired), so nothing was registered. Ask the customer to check out again.',
+        );
+      }
+    }
     const userId = review.userId ?? (await this.store.findOwnerEmailByTenant(review.tenantId))?.userId;
     if (!userId) throw new ProblemError(409, 'NO_ACCOUNT_OWNER', 'The account for this order could not be found');
     const results: OrderDto[] = [];

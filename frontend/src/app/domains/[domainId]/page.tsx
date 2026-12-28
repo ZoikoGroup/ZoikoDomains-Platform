@@ -22,7 +22,6 @@ import {
   getDomainManagementBundle,
   getDomainVerificationStatus,
   resendRegistrantVerification,
-  restoreManagedDomain,
   updateDomainContacts,
   type DomainManagementBundleDto,
   type DomainVerificationStatus,
@@ -263,6 +262,23 @@ function DomainDetailContent() {
     }
   }
 
+  async function handleRestoreNow() {
+    if (!bundle) return;
+    setBusy('restore-domain');
+    try {
+      const quote = await createQuote({
+        domainName: bundle.domain.nameALabel,
+        operation: 'RESTORE',
+        years: 1,
+      });
+      router.push(`/checkout/${quote.quoteId}`);
+    } catch (err) {
+      notify({ type: 'error', message: err instanceof Error ? err.message : 'Unable to prepare restore quote' });
+    } finally {
+      setBusy(null);
+    }
+  }
+
   if (loading && !bundle) {
     return <Loader />;
   }
@@ -429,23 +445,15 @@ function DomainDetailContent() {
             <h2 className="text-[14.5px] font-semibold text-[#171717]">Domain Lifecycle</h2>
             <p className="text-[12.5px] text-[#525252]">
               {domain.lifecycleState === 'DELETED'
-                ? 'This domain is deleted/in redemption and can be restored.'
+                ? 'This domain is in redemption. Restoring it incurs a registry restore fee, shown at checkout before you pay.'
                 : 'Disable Domain Lock before deleting this domain.'}
             </p>
             {domain.lifecycleState === 'DELETED' ? (
               <Button
                 fullWidth
                 loading={busy === 'restore-domain'}
-                loadingText="Restoring"
-                onClick={() =>
-                  void runAction(
-                    'restore-domain',
-                    async () => {
-                      await restoreManagedDomain(domain.domainId);
-                    },
-                    'Domain restored to ACTIVE.',
-                  )
-                }
+                loadingText="Preparing"
+                onClick={() => void handleRestoreNow()}
               >
                 Restore Domain
               </Button>
