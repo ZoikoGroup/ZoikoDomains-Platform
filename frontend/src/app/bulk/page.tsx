@@ -11,6 +11,7 @@ import {
   DNS_RECORD_TYPES,
   MAX_CHECKOUT_ITEMS,
   formatDisplayMoneyMinor,
+  transferRuleFor,
   type BulkDnsRequest,
   type BulkJobDto,
   type BulkJobItemDto,
@@ -264,7 +265,10 @@ function BulkContent() {
       return notify({ type: 'error', message: `Up to ${MAX_CHECKOUT_ITEMS} domains per checkout. Split the list.` });
     }
     if (operation === 'TRANSFER') {
-      const missing = transferLines.filter((l) => l.code.length < 4);
+      // .uk endings (.co.uk, .org.uk…) move by IPS tag and have no auth code — don't require one.
+      const missing = transferLines.filter(
+        (l) => l.domain && transferRuleFor(l.domain).method === 'AUTH_CODE' && l.code.length < 4,
+      );
       if (missing.length > 0) {
         return notify({
           type: 'error',
@@ -565,7 +569,8 @@ function BulkContent() {
               One domain per line, followed by its authorization (EPP) code
             </label>
             <p className="mt-0.5 text-[12.5px] text-[#737373]">
-              Unlock each domain at its current registrar first. Each transfer includes a 1-year extension.
+              Unlock each domain at its current registrar first. Most transfers include a 1-year extension.
+              .uk domains (.co.uk, .org.uk…) move by IPS tag and need no code — enter them on a line on their own.
             </p>
             <textarea
               id="bulk-transfer"

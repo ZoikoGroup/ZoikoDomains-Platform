@@ -121,6 +121,7 @@ export async function updateAdminPricingRule(
   input: {
     commissionBps: number;
     minMarginMinor: number;
+    transferPriceMinor?: number | null;
     roundingMode: PricingRoundingMode;
     active: boolean;
   },

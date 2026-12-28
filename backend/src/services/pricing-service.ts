@@ -16,6 +16,7 @@ const DEFAULT_RULE: TldPricingRuleDto = {
   tld: '*',
   commissionBps: 3000, // 30% default markup
   minMarginMinor: 0,
+  transferPriceMinor: null,
   roundingMode: 'EXACT',
   active: true,
   updatedAt: new Date(0).toISOString(),
@@ -84,6 +85,7 @@ export class PricingService {
     tld: string;
     commissionBps: number;
     minMarginMinor: number;
+    transferPriceMinor?: number | null;
     roundingMode: PricingRoundingMode;
     active: boolean;
     updatedBy: string;

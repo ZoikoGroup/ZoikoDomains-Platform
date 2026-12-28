@@ -480,15 +480,37 @@ export class LifecycleJobs {
 
     // Same path as a customer checkout: verify authorization, renew at the registrar,
     // capture on success, release the hold on rejection, reconcile when ambiguous.
-    const { order, operation } = await this.domains.createOrderFromQuote({
-      tenantId: domain.tenantId,
-      userId: owner.userId,
-      idempotencyKey: `autorenew:${domain.domainId}:${expiresAt}:${attemptNo}`,
-      quoteId: quote.quoteId,
-      acceptedTerms: true,
-      autoRenew: true,
-      paymentIntentId: auth.paymentIntentId,
-    });
+    const orderKey = `autorenew:${domain.domainId}:${expiresAt}:${attemptNo}`;
+    let order: Awaited<ReturnType<typeof this.domains.createOrderFromQuote>>['order'];
+    let operation: Awaited<ReturnType<typeof this.domains.createOrderFromQuote>>['operation'];
+    try {
+      ({ order, operation } = await this.domains.createOrderFromQuote({
+        tenantId: domain.tenantId,
+        userId: owner.userId,
+        idempotencyKey: orderKey,
+        quoteId: quote.quoteId,
+        acceptedTerms: true,
+        autoRenew: true,
+        paymentIntentId: auth.paymentIntentId,
+      }));
+    } catch (err) {
+      // The renewal may have CONFIRMED at the registrar (expiry already advanced, reseller balance
+      // debited) and then a later step — most likely the card capture — threw. If so, the domain IS
+      // renewed: record RENEWED so no later pass renews it a SECOND time, and settle the already
+      // authorized payment (best effort; the stale-authorization job retries the capture otherwise).
+      const placed = await this.store.findOrderByKey(domain.tenantId, orderKey);
+      const confirmedOp = placed?.operationId
+        ? await this.store.getOperation(domain.tenantId, placed.operationId)
+        : null;
+      if (confirmedOp?.state === 'CONFIRMED') {
+        if (this.payments?.isConfigured()) {
+          await this.domains.settlePayment(domain.tenantId, auth.paymentIntentId, true).catch(() => undefined);
+        }
+        await record('RENEWED', 'Renewal confirmed at registrar; payment capture settled separately', placed?.orderId ?? null);
+        return 'RENEWED';
+      }
+      throw err;
+    }
 
     if (!operation) {
       await record('ERROR', 'Renewal order has no registrar operation', order.orderId);

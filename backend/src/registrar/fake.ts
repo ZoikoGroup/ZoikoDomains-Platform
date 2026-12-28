@@ -17,6 +17,8 @@ export interface FakeAdapterOptions {
   taken?: string[];
   /** Simulate a timeout AFTER the registration succeeded (lost response). */
   failAfterCommit?: (name: string) => boolean;
+  /** Simulate a renew that timed out BEFORE the registry applied it (expiry NOT advanced). */
+  failRenewBeforeCommit?: (name: string) => boolean;
 }
 
 /**
@@ -94,6 +96,10 @@ export class FakeRegistrarAdapter implements RegistrarAdapter {
     if (req.expectedPrice.amountMinor !== this.priceMinor * req.years) {
       throw new RegistrarError('REJECTED', 'Renewal price changed', 400);
     }
+    if (this.opts.failRenewBeforeCommit?.(req.domainName)) {
+      // Registry never applied the renewal: expiry stays put, response is ambiguous.
+      throw new RegistrarError('AMBIGUOUS', 'Simulated timeout before renewal applied');
+    }
     const baseDate = existing.expiresAt ? new Date(existing.expiresAt) : new Date();
     baseDate.setUTCFullYear(baseDate.getUTCFullYear() + req.years);
     existing.expiresAt = baseDate.toISOString();
@@ -142,6 +148,38 @@ export class FakeRegistrarAdapter implements RegistrarAdapter {
 
   async getTransferPrice(_domainName: string): Promise<Money | null> {
     return this.transferPriceMinor === null ? null : { amountMinor: this.transferPriceMinor, currency: 'USD' };
+  }
+
+  /** Wholesale renewal price (USD minor); null simulates a registry that does not quote one.
+   *  Used as the transfer-price fallback for registries that return 0 for transfer. */
+  renewalPriceMinor: number | null = 1099;
+
+  async getRenewalPrice(_domainName: string): Promise<Money | null> {
+    return this.renewalPriceMinor === null ? null : { amountMinor: this.renewalPriceMinor, currency: 'USD' };
+  }
+
+  /** Wholesale create price (USD minor); last-resort transfer-price fallback. */
+  createPriceMinor: number | null = 1099;
+
+  async getCreatePrice(_domainName: string): Promise<Money | null> {
+    return this.createPriceMinor === null ? null : { amountMinor: this.createPriceMinor, currency: 'USD' };
+  }
+
+  /** Wholesale restore price for tests; null simulates a registry that does not quote one. */
+  restorePriceMinor: number | null = 8000;
+
+  async getRestorePrice(_domainName: string): Promise<Money | null> {
+    return this.restorePriceMinor === null ? null : { amountMinor: this.restorePriceMinor, currency: 'USD' };
+  }
+
+  /** Records restore calls (tests) and reactivates the fake domain. */
+  lastRestore?: string;
+
+  async restoreDomain(name: string): Promise<{ expiresAt?: string }> {
+    this.lastRestore = name;
+    const existing = this.domains.get(name);
+    if (existing) existing.status = 'ACTIVE';
+    return { expiresAt: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString() };
   }
 
   /** Names whose inbound transfer the fake registrar refuses outright. */

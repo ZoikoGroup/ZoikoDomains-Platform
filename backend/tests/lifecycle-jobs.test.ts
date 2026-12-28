@@ -53,7 +53,13 @@ class OffSessionStripe implements StripeGateway {
   async retrievePaymentIntent(id: string): Promise<StripeIntentSnapshot> {
     return { ...this.intents.get(id)! };
   }
+  /** When >0, the next N capture calls throw (simulates a capture failure after a confirmed renew). */
+  failCaptureTimes = 0;
   async capturePaymentIntent(id: string): Promise<StripeIntentSnapshot> {
+    if (this.failCaptureTimes > 0) {
+      this.failCaptureTimes -= 1;
+      throw new Error('Simulated capture failure');
+    }
     const pi = this.intents.get(id)!;
     pi.status = 'succeeded';
     this.captured.push(id);
@@ -162,6 +168,29 @@ describe('auto-renew', () => {
 
     // Next run: expiry is a year out, nothing is charged again.
     await ctx.jobs().runOnce();
+    expect(ctx.stripe.offSessionCalls).toHaveLength(1);
+  });
+
+  it('does not double-renew when the card capture fails after the registrar already renewed', async () => {
+    await saveCard(ctx);
+    const domain = await ownDomain(ctx, 'capture-fail.com', 5, true);
+    // The registrar renew CONFIRMS (expiry advances), then the first capture throws.
+    ctx.stripe.failCaptureTimes = 1;
+
+    const summary = await ctx.jobs().runOnce();
+
+    // The renewal must be recorded as done (not ERROR), so no second run renews it again.
+    expect(summary.autoRenew.RENEWED).toBe(1);
+    expect(summary.autoRenew.ERROR).toBeUndefined();
+    // Registrar was called exactly once; expiry advanced by ~1 year.
+    const after = await ctx.store.getDomain(ctx.user.tenantId, domain.domainId);
+    expect(new Date(after!.expiresAt!).getTime()).toBeGreaterThan(new Date(domain.expiresAt!).getTime() + 360 * DAY);
+    // The settlement retry captured the already-authorized payment (no uncovered registrar cost).
+    expect(ctx.stripe.captured).toHaveLength(1);
+
+    // A second pass must not charge or renew again.
+    const second = await ctx.jobs().runOnce();
+    expect(second.autoRenew.RENEWED ?? 0).toBe(0);
     expect(ctx.stripe.offSessionCalls).toHaveLength(1);
   });
 

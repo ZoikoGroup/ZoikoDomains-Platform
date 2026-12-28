@@ -631,6 +631,38 @@ describe('Zalfie billing: refunds', () => {
     const r = await c.credits.reserve({ tenantId: 't-zb', domainId: c.domainId, idempotencyKey: 'after-refund', action: 'standard_edit', units: 1, now: c.now() });
     expect(r.kind).toBe('insufficient');
   });
+
+  it('a plan refund removes plan credits but keeps separately-purchased pack credits', async () => {
+    const c = await billingSetup();
+    const { done } = await c.buy('site', 'monthly');
+    // A separately-paid credit pack for the same site.
+    await c.credits.grant({ tenantId: 't-zb', domainId: c.domainId, kind: 'pack', units: 25, expiresAt: null, grantKey: 'pack-paid-1' });
+    expect(await c.balance()).toBe(40 + 43 + 25);
+
+    await c.billing.refund(done.charge.chargeId, 'refund the plan');
+    // Plan + trial credits are gone; the paid pack survives.
+    expect(await c.balance()).toBe(25);
+    const r = await c.credits.reserve({ tenantId: 't-zb', domainId: c.domainId, idempotencyKey: 'pack-after-refund', action: 'standard_edit', units: 1, now: c.now() });
+    expect(r.kind).not.toBe('insufficient');
+  });
+
+  it('a lost chargeback on the funding payment ends the plan and removes its credits', async () => {
+    const c = await billingSetup();
+    const { done } = await c.buy('site', 'monthly');
+    expect(await c.state()).toBe('paid');
+    await c.billing.chargebackLost(done.charge.chargeId);
+    expect(await c.state()).toBe('lapsed');
+    expect(await c.balance()).toBe(0);
+  });
+
+  it('a lost chargeback on an older payment does NOT end a plan a newer paid charge funds', async () => {
+    const c = await billingSetup();
+    const { done } = await c.buy('site', 'monthly');
+    c.advance(31 * DAY);
+    await c.billing.runBilling(); // renewal: a newer PAID charge now funds the plan
+    await c.billing.chargebackLost(done.charge.chargeId);
+    expect(await c.state()).toBe('paid');
+  });
 });
 
 describe('Zalfie billing: finance list', () => {

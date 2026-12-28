@@ -217,7 +217,7 @@ export class PostgresZalfieCreditStore implements ZalfieCreditStore {
       `UPDATE zalfie_credit_buckets b
        SET remaining = 0, expires_at = LEAST(COALESCE(b.expires_at, $3::timestamptz), $3::timestamptz)
        FROM (SELECT bucket_id, remaining FROM zalfie_credit_buckets
-             WHERE tenant_id = $1 AND domain_id = $2 AND remaining > 0 FOR UPDATE) o
+             WHERE tenant_id = $1 AND domain_id = $2 AND remaining > 0 AND kind <> 'pack' FOR UPDATE) o
        WHERE b.bucket_id = o.bucket_id
        RETURNING o.remaining AS removed`,
       [tenantId, domainId, now.toISOString()],

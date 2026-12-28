@@ -104,6 +104,7 @@ const RECON_LABELS: Record<string, string> = {
 function humanOrderType(type: OrderDto['orderType']): string {
   if (type === 'TRANSFER') return 'Transfer';
   if (type === 'RENEW') return 'Renewal';
+  if (type === 'RESTORE') return 'Restore';
   if (type === 'ADDON') return 'Add-on';
   if (type === 'REGISTER') return 'Registration';
   return '—';
@@ -175,6 +176,7 @@ function AdminConsoleContent() {
       {
         commissionPct: string;
         minMarginUsd: string;
+        transferUsd: string;
         roundingMode: PricingRoundingMode;
         active: boolean;
       }
@@ -201,6 +203,7 @@ function AdminConsoleContent() {
       next[r.tld] = {
         commissionPct: (r.commissionBps / 100).toString(),
         minMarginUsd: (r.minMarginMinor / 100).toFixed(2),
+        transferUsd: r.transferPriceMinor == null ? '' : (r.transferPriceMinor / 100).toFixed(2),
         roundingMode: r.roundingMode,
         active: r.active,
       };
@@ -370,6 +373,12 @@ function AdminConsoleContent() {
       setError('Minimum margin must be $0.00 or greater.');
       return;
     }
+    const transferTrim = d.transferUsd.trim();
+    const transferNum = transferTrim === '' ? null : Number(transferTrim);
+    if (transferNum !== null && (!Number.isFinite(transferNum) || transferNum < 0)) {
+      setError('Transfer price must be blank (auto) or $0.00 or greater.');
+      return;
+    }
     setSavingTld(tld);
     setError(null);
     setNotice(null);
@@ -377,6 +386,7 @@ function AdminConsoleContent() {
       await updateAdminPricingRule(tld, {
         commissionBps: Math.round(pct * 100),
         minMarginMinor: Math.round(minMargin * 100),
+        transferPriceMinor: transferNum === null ? null : Math.round(transferNum * 100),
         roundingMode: d.roundingMode,
         active: d.active,
       });
@@ -597,6 +607,8 @@ function AdminConsoleContent() {
             <p className="mt-1 text-[13px] text-[#525252]">
               Retail price is computed automatically from live Openprovider wholesale cost: wholesale × (1 + commission %). Applies to registrations, renewals and inbound transfers.
               If Openprovider raises a TLD from $10.00 to $11.00, a 30% rule updates retail from $13.00 to $14.30 automatically.
+              <br />
+              <strong>Transfer price (USD):</strong> leave blank for automatic. Set a fixed value for TLDs where the registry quotes no transfer fee (e.g. .pl returns $0) so transfers aren&apos;t blocked. It never sells below our cost.
             </p>
 
             <div className="mt-4 overflow-x-auto">
@@ -606,6 +618,7 @@ function AdminConsoleContent() {
                     <th className="py-2.5 pr-3">TLD</th>
                     <th className="py-2.5 pr-3">Commission %</th>
                     <th className="py-2.5 pr-3">Min Margin (USD)</th>
+                    <th className="py-2.5 pr-3">Transfer price (USD)</th>
                     <th className="py-2.5 pr-3">Rounding</th>
                     <th className="py-2.5 pr-3">Live Preview ($10 / $11 wholesale)</th>
                     <th className="py-2.5 pr-3">Active</th>
@@ -617,6 +630,7 @@ function AdminConsoleContent() {
                     const d = drafts[r.tld] ?? {
                       commissionPct: (r.commissionBps / 100).toString(),
                       minMarginUsd: (r.minMarginMinor / 100).toFixed(2),
+                      transferUsd: r.transferPriceMinor == null ? '' : (r.transferPriceMinor / 100).toFixed(2),
                       roundingMode: r.roundingMode,
                       active: r.active,
                     };
@@ -655,6 +669,23 @@ function AdminConsoleContent() {
                               setDrafts((prev) => ({
                                 ...prev,
                                 [r.tld]: { ...d, minMarginUsd: e.target.value },
+                              }))
+                            }
+                            className="h-9 w-24 rounded-[6px] border border-[#d4d4d4] px-2.5 text-[13.5px]"
+                          />
+                        </td>
+                        <td className="py-3 pr-3">
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            placeholder="auto"
+                            title="Fixed retail transfer price for this TLD. Leave blank for automatic (wholesale × margin, or renewal price when the registry quotes no transfer fee, e.g. .pl)."
+                            value={d.transferUsd}
+                            onChange={(e) =>
+                              setDrafts((prev) => ({
+                                ...prev,
+                                [r.tld]: { ...d, transferUsd: e.target.value },
                               }))
                             }
                             className="h-9 w-24 rounded-[6px] border border-[#d4d4d4] px-2.5 text-[13.5px]"

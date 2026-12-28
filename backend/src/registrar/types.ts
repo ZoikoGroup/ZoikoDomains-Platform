@@ -92,6 +92,9 @@ export interface RegistrarAdapter {
   getTransferPrice?(domainName: string): Promise<Money | null>;
   /** Our cost to register for one year, from the price list (no registry availability lookup). */
   getCreatePrice?(domainName: string): Promise<Money | null>;
+  /** Our cost to renew for one year, from the price list. Used to price a transfer when the
+   *  registry does not quote a transfer fee separately (e.g. NASK .pl returns 0 for transfer). */
+  getRenewalPrice?(domainName: string): Promise<Money | null>;
   transferDomain?(input: {
     domainName: string;
     /** EPP code; empty for IPS-tag endings (.uk), which have none. */
@@ -107,6 +110,8 @@ export interface RegistrarAdapter {
   ensureCustomerHandle?(contact: DomainContactDto, extensionData?: ContactExtensionData[]): Promise<string>;
   deleteDomain?(name: string): Promise<void>;
   restoreDomain?(name: string): Promise<{ expiresAt?: string }>;
+  /** Wholesale price to restore a domain from redemption/RGP, or null when the registry does not quote one. */
+  getRestorePrice?(domainName: string): Promise<Money | null>;
 }
 
 export interface ResellerStats {

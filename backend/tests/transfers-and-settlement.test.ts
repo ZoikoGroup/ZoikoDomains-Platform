@@ -161,6 +161,66 @@ describe('paid inbound transfers', () => {
     expect(legacy.statusCode).toBe(402);
   });
 
+  it('falls back to the renewal price when the registry does not quote a transfer fee (e.g. .pl)', async () => {
+    const h = await harness();
+    h.registrar.transferPriceMinor = 0; // NASK .pl returns 0 for transfer
+    h.registrar.renewalPriceMinor = 1099; // accurate yearly wholesale
+    const u = await signUp(h, 'plmover@zoiko.test');
+    const res = await quote(h, u.cookie, { domainName: 'move-me.com', operation: 'TRANSFER' });
+    expect(res.statusCode).toBe(201);
+    // Priced from the renewal wholesale, not £0 — no more "Contact support".
+    expect(res.json().quote).toMatchObject({ operation: 'TRANSFER', years: 1, totalMinor: TRANSFER_RETAIL });
+  });
+
+  it('uses the admin-set transfer price override when configured, never below our cost', async () => {
+    const h = await harness();
+    // Admin sets a fixed .com transfer price above the registrar wholesale (1099).
+    await h.store.upsertPricingRule({
+      tld: '.com', commissionBps: 3000, minMarginMinor: 0, transferPriceMinor: 2500,
+      roundingMode: 'EXACT', active: true, updatedBy: 'admin',
+    });
+    const u = await signUp(h, 'override@zoiko.test');
+    const res = await quote(h, u.cookie, { domainName: 'move-me.com', operation: 'TRANSFER' });
+    expect(res.statusCode).toBe(201);
+    expect(res.json().quote).toMatchObject({ operation: 'TRANSFER', totalMinor: 2500 });
+
+    // An override below our wholesale cost is floored to the wholesale (never sell at a loss).
+    await h.store.upsertPricingRule({
+      tld: '.com', commissionBps: 3000, minMarginMinor: 0, transferPriceMinor: 500,
+      roundingMode: 'EXACT', active: true, updatedBy: 'admin',
+    });
+    const u2 = await signUp(h, 'override2@zoiko.test');
+    const res2 = await quote(h, u2.cookie, { domainName: 'move-me.com', operation: 'TRANSFER' });
+    expect(res2.statusCode).toBe(201);
+    expect(res2.json().quote).toMatchObject({ operation: 'TRANSFER', totalMinor: 1099 });
+  });
+
+  it('prices a free-transfer TLD from the admin override even when wholesale is 0', async () => {
+    const h = await harness();
+    h.registrar.transferPriceMinor = 0; // .pl-style free transfer
+    h.registrar.renewalPriceMinor = 0;
+    h.registrar.createPriceMinor = 0;
+    await h.store.upsertPricingRule({
+      tld: '.com', commissionBps: 3000, minMarginMinor: 0, transferPriceMinor: 1800,
+      roundingMode: 'EXACT', active: true, updatedBy: 'admin',
+    });
+    const u = await signUp(h, 'plfixed@zoiko.test');
+    const res = await quote(h, u.cookie, { domainName: 'move-me.com', operation: 'TRANSFER' });
+    expect(res.statusCode).toBe(201);
+    expect(res.json().quote).toMatchObject({ operation: 'TRANSFER', totalMinor: 1800 });
+  });
+
+  it('fails closed when neither transfer nor renewal nor create price is available', async () => {
+    const h = await harness();
+    h.registrar.transferPriceMinor = 0;
+    h.registrar.renewalPriceMinor = null;
+    h.registrar.createPriceMinor = null;
+    const u = await signUp(h, 'noprice@zoiko.test');
+    const res = await quote(h, u.cookie, { domainName: 'move-me.com', operation: 'TRANSFER' });
+    expect(res.statusCode).toBe(422);
+    expect(res.json().title).toBe('PRICE_UNAVAILABLE');
+  });
+
   it('requires the auth code, charges once the registrar accepts, and confirms on completion', async () => {
     const h = await harness();
     const u = await signUp(h, 'mover@zoiko.test');
@@ -1086,5 +1146,38 @@ describe('held orders and the card authorization', () => {
     for (const id of review.orderIds) {
       expect(await h.store.getOrder(review.tenantId, id)).toMatchObject({ paymentState: 'VOIDED', fulfillmentState: 'FAILED' });
     }
+  });
+});
+
+describe('held checkout: expired authorization re-check', () => {
+  it('does not register held domains when the live Stripe authorization has lapsed; voids them instead', async () => {
+    const h = await harness();
+    const u = await signUp(h, 'held-exp@zoiko.test');
+    const tenantId = await tenantOf(h, u.userId);
+    const q = await quote(h, u.cookie, { domainName: 'held-exp.com', operation: 'REGISTER', years: 1 });
+    const quoteId = (q.json().quote as { quoteId: string }).quoteId;
+    const total = (q.json().quote as { totalMinor: number }).totalMinor;
+    const auth = await authorize(h, u.cookie, [quoteId]);
+
+    // The order was placed on hold for review; its local state says AUTHORIZED.
+    const { order } = await h.store.createOrder({
+      tenantId, userId: u.userId, quoteId, idempotencyKey: 'held-exp-order',
+      domainName: 'held-exp.com', years: 1, totalMinor: total, currency: 'USD', autoRenew: false,
+      paymentState: 'AUTHORIZED', fulfillmentState: 'PENDING', consentVersion: 'v1',
+      stripePaymentIntentId: auth.paymentIntentId,
+    });
+    await h.store.updateOrder(tenantId, order.orderId, { fraudHold: true });
+
+    // Meanwhile the Stripe authorization lapsed (expired / canceled).
+    h.stripe.intents.get(auth.paymentIntentId)!.status = 'canceled';
+
+    await expect(
+      h.domains.releaseHeldCheckout({ tenantId, userId: u.userId, paymentIntentId: auth.paymentIntentId, orderIds: [order.orderId] }),
+    ).rejects.toMatchObject({ status: 409 });
+
+    // Nothing was registered at the registrar, and the order is voided (never charged).
+    expect((await h.store.listAllDomains()).length).toBe(0);
+    expect((await h.store.getOrder(tenantId, order.orderId))!.paymentState).toBe('VOIDED');
+    await h.app.close();
   });
 });

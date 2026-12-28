@@ -223,7 +223,8 @@ export class MemoryZalfieCreditStore implements ZalfieCreditStore {
   async revokeDomainCredits(tenantId: string, domainId: string, now: Date): Promise<number> {
     let removed = 0;
     for (const b of this.buckets.values()) {
-      if (b.tenantId !== tenantId || b.domainId !== domainId || b.remaining <= 0) continue;
+      // Separately-purchased packs are paid for on their own and are NOT voided by a plan refund.
+      if (b.tenantId !== tenantId || b.domainId !== domainId || b.remaining <= 0 || b.kind === 'pack') continue;
       removed += b.remaining;
       b.remaining = 0;
       // Also expire it, so credits held by a job that finishes later cannot come back into a revoked bucket.
