@@ -184,7 +184,7 @@ export type BuilderEditTarget =
   | { kind: 'cta' }
   | { kind: 'media' }
   | { kind: 'description' }
-  | { kind: 'card'; index: number; childPath?: number[] }
+  | { kind: 'card'; index: number; childPath?: number[]; subTarget?: 'block' | 'icon' | 'title' | 'body' | 'button' }
   | { kind: 'contact' }
   | { kind: 'headerSection' }
   | { kind: 'heroSection' }
@@ -1422,6 +1422,16 @@ export function StarterPagePreview({
         const tk = draft.design ? resolveStarterDesign(draft.design) : null;
         const bandBg = tk && s.tone === 'secondary' ? tk.a2 : tk && s.tone === 'highlight' ? tk.hl : accent;
         const bandFg = tk && (s.tone === 'secondary' || s.tone === 'highlight') ? readableOn(bandBg) : tk ? tk.onA : '#ffffff';
+        const bandAlign = styleFor(styleKey)?.align;
+        const btnSt = styleFor(`${styleKey}-button`);
+        const btnStyle = toReactStyle(btnSt);
+        const flexDirClass =
+          bandAlign === 'center'
+            ? 'flex-col items-center text-center'
+            : bandAlign === 'right'
+              ? 'flex-col items-end text-right'
+              : 'flex-wrap items-center justify-between';
+        const cardTarget = target as Extract<BuilderEditTarget, { kind: 'card' }>;
         return (
           <div
             key={styleKey}
@@ -1429,33 +1439,64 @@ export function StarterPagePreview({
             {...dropProps}
             onClick={(e) => {
               e.stopPropagation();
-              selectWithSize(target, e.currentTarget);
+              selectWithSize({ ...cardTarget, subTarget: 'block' }, e.currentTarget);
             }}
             title={`Click to edit "${s.title}"`}
             style={{ background: bandBg, color: bandFg, ...blockStyle }}
-            className={`${spanClass} group/blk relative flex flex-wrap items-center justify-between gap-4 rounded-[18px] px-8 py-7 ${dragClass} ${dropHighlight} ${isDraggingThis} ${ringClass(target)}`}
+            className={`${spanClass} group/blk relative flex ${flexDirClass} gap-4 rounded-[18px] px-8 py-7 ${dragClass} ${dropHighlight} ${isDraggingThis} ${ringClass(target)}`}
           >
             {dupBadge}
             {blockMarks}
-            <div>
-              <h3 className="m-0 text-[24px] font-semibold" style={titleStyle}>
+            <div className={bandAlign === 'center' || bandAlign === 'right' ? 'w-full' : 'min-w-[200px] flex-1'}>
+              <h3
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onSelectTarget?.({ ...cardTarget, subTarget: 'title' });
+                }}
+                title="Click to edit Heading style & alignment"
+                className="m-0 cursor-pointer rounded px-1 -mx-1 text-[24px] font-semibold hover:ring-1 hover:ring-[#D8EC36]"
+                style={titleStyle}
+              >
                 {s.title}
               </h3>
               {s.body && (
-                <p className="m-0 mt-1 max-w-[560px] opacity-90" style={bodyStyle}>
+                <p
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onSelectTarget?.({ ...cardTarget, subTarget: 'body' });
+                  }}
+                  title="Click to edit Description style & alignment"
+                  className={`m-0 mt-1 max-w-[560px] cursor-pointer rounded px-1 -mx-1 opacity-90 hover:ring-1 hover:ring-[#D8EC36] ${
+                    bandAlign === 'center' || titleStyle?.textAlign === 'center' || bodyStyle?.textAlign === 'center' ? 'mx-auto' : ''
+                  }`}
+                  style={bodyStyle}
+                >
                   {s.body}
                 </p>
               )}
             </div>
-            <span className="inline-block whitespace-nowrap rounded-[8px] px-5 py-2.5 text-[14px] font-semibold" style={{ backgroundColor: bandFg, color: bandBg }}>
-              {s.ctaLabel || 'Get in touch'}
-            </span>
+            <div className={btnSt?.align ? 'w-full' : 'shrink-0'} style={btnSt?.align ? { textAlign: btnSt.align } : undefined}>
+              <span
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onSelectTarget?.({ ...cardTarget, subTarget: 'button' });
+                }}
+                title="Click to edit Button style & alignment"
+                className="inline-block cursor-pointer whitespace-nowrap rounded-[8px] px-5 py-2.5 text-[14px] font-semibold hover:ring-2 hover:ring-[#D8EC36]"
+                style={{ backgroundColor: bandFg, color: bandBg, ...btnStyle }}
+              >
+                {s.ctaLabel || 'Get in touch'}
+              </span>
+            </div>
           </div>
         );
       }
 
       if (kind === 'pricing_card') {
         const items = lines.length ? lines : s.body ? [s.body] : [];
+        const btnSt = styleFor(`${styleKey}-button`);
+        const btnStyle = toReactStyle(btnSt);
+        const cardTarget = target as Extract<BuilderEditTarget, { kind: 'card' }>;
         return (
           <article
             key={styleKey}
@@ -1463,7 +1504,7 @@ export function StarterPagePreview({
             {...dropProps}
             onClick={(e) => {
               e.stopPropagation();
-              selectWithSize(target, e.currentTarget);
+              selectWithSize({ ...cardTarget, subTarget: 'block' }, e.currentTarget);
             }}
             title={`Click to edit "${s.title}"`}
             style={blockStyle}
@@ -1471,7 +1512,14 @@ export function StarterPagePreview({
           >
             {dupBadge}
             {blockMarks}
-            <h3 className="m-0 text-[18px] font-semibold text-[#171717]" style={titleStyle}>
+            <h3
+              onClick={(e) => {
+                e.stopPropagation();
+                onSelectTarget?.({ ...cardTarget, subTarget: 'title' });
+              }}
+              className="m-0 cursor-pointer rounded px-1 -mx-1 text-[18px] font-semibold text-[#171717] hover:ring-1 hover:ring-[#D8EC36]"
+              style={titleStyle}
+            >
               {s.title}
             </h3>
             {s.priceLabel && (
@@ -1479,7 +1527,14 @@ export function StarterPagePreview({
                 {s.priceLabel}
               </div>
             )}
-            <ul className="mt-3 mb-4 list-none space-y-1.5 p-0 text-[15px] text-[#525252]" style={{ color: blockStyle?.color, ...bodyStyle }}>
+            <ul
+              onClick={(e) => {
+                e.stopPropagation();
+                onSelectTarget?.({ ...cardTarget, subTarget: 'body' });
+              }}
+              className="mt-3 mb-4 cursor-pointer list-none space-y-1.5 rounded p-1 -m-1 p-0 text-[15px] text-[#525252] hover:ring-1 hover:ring-[#D8EC36]"
+              style={{ color: blockStyle?.color, ...bodyStyle }}
+            >
               {items.map((item, i) => (
                 <li key={i} className="flex items-start gap-2">
                   <span className="font-bold" style={{ color: accent }}>&#10003;</span>
@@ -1487,10 +1542,14 @@ export function StarterPagePreview({
                 </li>
               ))}
             </ul>
-            <div className="mt-auto pt-2">
+            <div className="mt-auto pt-2" style={btnSt?.align ? { textAlign: btnSt.align } : undefined}>
               <span
-                className="inline-block w-full rounded-[8px] px-4 py-2.5 text-center text-[14px] font-semibold text-white"
-                style={{ backgroundColor: accent }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onSelectTarget?.({ ...cardTarget, subTarget: 'button' });
+                }}
+                className="inline-block w-full cursor-pointer rounded-[8px] px-4 py-2.5 text-center text-[14px] font-semibold text-white hover:ring-2 hover:ring-[#D8EC36]"
+                style={{ backgroundColor: accent, ...btnStyle }}
               >
                 {s.ctaLabel || 'Get Started'}
               </span>
@@ -1812,7 +1871,28 @@ export function StarterPagePreview({
                 )}
 
                 {heroV === 'split' && !mediaSrc && (
-                  <div className="zf-hv-art" aria-hidden="true">
+                  <div
+                    role="button"
+                    tabIndex={0}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      selectWithSize({ kind: 'media' }, e.currentTarget);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        selectWithSize({ kind: 'media' }, e.currentTarget);
+                      }
+                    }}
+                    title="Click to upload or edit Hero Image"
+                    style={{
+                      ...toReactStyle(styleFor('media')),
+                      ...toImageReactStyle(styleFor('media')),
+                      ...(styleFor('media')?.imageWidthPx || styleFor('media')?.imageHeightPx ? { aspectRatio: 'auto' } : {}),
+                    }}
+                    className={`zf-hv-art cursor-pointer transition ${ringClass({ kind: 'media' })}`}
+                  >
                     {[...(draft.siteTitle.trim() || ' ')][0]!.toUpperCase()}
                   </div>
                 )}

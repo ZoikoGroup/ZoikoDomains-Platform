@@ -150,7 +150,7 @@ describe('outer & inner container styles, width/height, and delete/hide', () => 
     expect(html).toContain('height:140px;overflow:auto');
     expect(html).toContain('width:520px;max-width:100%;flex:0 0 auto;grid-column:1 / -1');
     expect(html).toContain('.zf-grid{display:flex;flex-wrap:wrap;gap:28px}');
-    expect(html).toContain('@media (max-width:640px){.zf-grid{flex-direction:column}');
+    expect(html).toContain('.zf-grid{flex-direction:column}');
   });
 
   it('omits hidden outer sections when deleted', () => {

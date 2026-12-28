@@ -923,7 +923,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
   const [editOverviewTab, setEditOverviewTab] = useState<'widgets' | 'navigator'>('widgets');
   const [widgetSearch, setWidgetSearch] = useState('');
   const [inspectorTab, setInspectorTab] = useState<'content' | 'style' | 'advanced'>('content');
-  const [cardStyleSubTarget, setCardStyleSubTarget] = useState<'block' | 'icon' | 'title' | 'body'>('block');
+  const [cardStyleSubTarget, setCardStyleSubTarget] = useState<'block' | 'icon' | 'title' | 'body' | 'button'>('block');
   const [navDragIdx, setNavDragIdx] = useState<number | null>(null);
   const [navDropIdx, setNavDropIdx] = useState<number | null>(null);
   const [selectedTarget, setSelectedTarget] = useState<BuilderEditTarget | null>(null);
@@ -1556,6 +1556,9 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
   const hasIconStyleSplit =
     selectedTarget?.kind === 'card' &&
     ['card', 'bullets', 'points', 'image_card'].includes(activeCardSection?.kind ?? 'card');
+  const hasButtonStyleSplit =
+    selectedTarget?.kind === 'card' &&
+    ['booking_band', 'pricing_card'].includes(activeCardSection?.kind ?? 'card');
   const desktopStyleKey =
     baseSelectedStyleKey && hasTitleBodyStyleSplit && cardStyleSubTarget !== 'block'
       ? `${baseSelectedStyleKey}-${cardStyleSubTarget}`
@@ -1594,8 +1597,10 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
   })();
 
   useEffect(() => {
-    setCardStyleSubTarget('block');
-  }, [baseSelectedStyleKey]);
+    setCardStyleSubTarget(
+      selectedTarget?.kind === 'card' && selectedTarget.subTarget ? selectedTarget.subTarget : 'block',
+    );
+  }, [baseSelectedStyleKey, selectedTarget]);
 
   useEffect(() => {
     setFontSizeInput(String(activeElementStyle.fontSizePx ?? defaultFontSizePx));
@@ -3272,6 +3277,32 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                     More Style →
                                   </button>
                                 </div>
+                                {hasTitleBodyStyleSplit && (
+                                  <div className="flex flex-wrap items-center justify-between gap-1.5 rounded-md border border-neutral-200 bg-white p-1 dark:border-neutral-700 dark:bg-neutral-950">
+                                    {(
+                                      [
+                                        { id: 'block', label: 'Box' },
+                                        ...(hasIconStyleSplit ? ([{ id: 'icon', label: 'Icon' }] as const) : []),
+                                        { id: 'title', label: 'Title' },
+                                        { id: 'body', label: 'Description' },
+                                        ...(hasButtonStyleSplit ? ([{ id: 'button', label: 'Button' }] as const) : []),
+                                      ] as const
+                                    ).map((t) => (
+                                      <button
+                                        key={t.id}
+                                        type="button"
+                                        onClick={() => setCardStyleSubTarget(t.id)}
+                                        className={`flex-1 rounded px-2 py-1 text-[11px] font-medium transition ${
+                                          cardStyleSubTarget === t.id
+                                            ? 'bg-[#D8EC36] text-[#171717]'
+                                            : 'text-neutral-600 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-100'
+                                        }`}
+                                      >
+                                        {t.label}
+                                      </button>
+                                    ))}
+                                  </div>
+                                )}
                                 {(selectedTarget.kind === 'card' ||
                                   selectedTarget.kind === 'contact' ||
                                   (selectedTarget.kind === 'footerSection' && Boolean(selectedTarget.part))) && (
@@ -3514,13 +3545,14 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                               <span className="text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
                                 Style Target
                               </span>
-                              <div className={`grid ${hasIconStyleSplit ? 'grid-cols-4' : 'grid-cols-3'} gap-1 rounded-md border border-neutral-200 bg-white p-0.5 dark:border-neutral-700 dark:bg-neutral-950`}>
+                              <div className={`grid ${hasIconStyleSplit || hasButtonStyleSplit ? 'grid-cols-4' : 'grid-cols-3'} gap-1 rounded-md border border-neutral-200 bg-white p-0.5 dark:border-neutral-700 dark:bg-neutral-950`}>
                                 {(
                                   [
                                     { id: 'block', label: 'Box' },
                                     ...(hasIconStyleSplit ? ([{ id: 'icon', label: 'Icon' }] as const) : []),
                                     { id: 'title', label: 'Title' },
                                     { id: 'body', label: 'Description' },
+                                    ...(hasButtonStyleSplit ? ([{ id: 'button', label: 'Button' }] as const) : []),
                                   ] as const
                                 ).map((t) => (
                                   <button
@@ -3860,7 +3892,9 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                             ? 'Title Typography & Color'
                                             : cardStyleSubTarget === 'body'
                                               ? 'Description Typography & Color'
-                                              : 'Typography & Spacing'}
+                                              : cardStyleSubTarget === 'button'
+                                                ? 'Button Style & Alignment'
+                                                : 'Typography & Spacing'}
                                   </span>
                                   {selectedStyleKey && draft.styles?.[selectedStyleKey] && (
                                     <button
@@ -4579,6 +4613,32 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                     More Style →
                                   </button>
                                 </div>
+                                {hasTitleBodyStyleSplit && (
+                                  <div className="flex flex-wrap items-center justify-between gap-1.5 rounded-md border border-neutral-200 bg-white p-1 dark:border-neutral-700 dark:bg-neutral-950">
+                                    {(
+                                      [
+                                        { id: 'block', label: 'Box' },
+                                        ...(hasIconStyleSplit ? ([{ id: 'icon', label: 'Icon' }] as const) : []),
+                                        { id: 'title', label: 'Title' },
+                                        { id: 'body', label: 'Description' },
+                                        ...(hasButtonStyleSplit ? ([{ id: 'button', label: 'Button' }] as const) : []),
+                                      ] as const
+                                    ).map((t) => (
+                                      <button
+                                        key={t.id}
+                                        type="button"
+                                        onClick={() => setCardStyleSubTarget(t.id)}
+                                        className={`flex-1 rounded px-2 py-1 text-[11px] font-medium transition ${
+                                          cardStyleSubTarget === t.id
+                                            ? 'bg-[#D8EC36] text-[#171717]'
+                                            : 'text-neutral-600 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-100'
+                                        }`}
+                                      >
+                                        {t.label}
+                                      </button>
+                                    ))}
+                                  </div>
+                                )}
                                 {(selectedTarget.kind === 'card' ||
                                   selectedTarget.kind === 'contact' ||
                                   (selectedTarget.kind === 'footerSection' && Boolean(selectedTarget.part))) && (
@@ -6217,8 +6277,8 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
       )}
 
       {fullPreviewOpen && (previewMode === 'published' && publishedHtml ? publishedHtml : previewHtml) && (
-        <div className="fixed inset-0 z-50 flex flex-col bg-black/75 p-3 backdrop-blur-sm sm:p-6">
-          <div className="mx-auto flex w-full max-w-6xl items-center justify-between rounded-t-xl border border-b-0 border-neutral-200 bg-white px-4 py-2.5 dark:border-neutral-800 dark:bg-[#141414]">
+        <div className="fixed inset-0 z-50 flex flex-col bg-black/75 p-0 backdrop-blur-sm sm:p-6">
+          <div className="mx-auto flex w-full max-w-6xl items-center justify-between border border-b-0 border-neutral-200 bg-white px-4 py-2.5 sm:rounded-t-xl dark:border-neutral-800 dark:bg-[#141414]">
             <div className="flex items-center gap-2 text-xs font-semibold text-neutral-900 dark:text-neutral-100">
               <span>{selectedDomain?.nameULabel}</span>
               <span className="rounded-full bg-neutral-100 px-2 py-0.5 text-[11px] font-medium text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300">
@@ -6233,7 +6293,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
               <X className="h-3.5 w-3.5" /> Close
             </button>
           </div>
-          <div className="mx-auto w-full max-w-6xl flex-1 overflow-hidden rounded-b-xl border border-neutral-200 bg-white dark:border-neutral-800">
+          <div className="mx-auto w-full max-w-6xl flex-1 overflow-hidden border border-neutral-200 bg-white sm:rounded-b-xl dark:border-neutral-800">
             <iframe
               title="Full website preview"
               sandbox=""

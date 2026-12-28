@@ -331,7 +331,7 @@ const CHROME_CSS = [
   '.zf-grid a{text-decoration:none}.zf-grid a:hover{text-decoration:underline}',
   '.zf-base{border-top:1px solid var(--line);margin-top:28px;padding-top:16px}',
   '.zf-dark{background:var(--zf-bg);color:var(--zf-mut);border-top:0}.zf-dark .zf-name,.zf-dark h4{color:var(--zf-fg)}.zf-dark .zf-base{border-top-color:var(--zf-line)}.zf-dark .mail{color:var(--zf-fg)}.zf-dark .soc-btn{background:transparent;border-color:var(--zf-line);color:var(--zf-fg)}.zf-dark .soc-btn:hover{color:var(--zf-fg);border-color:var(--zf-fg)}',
-  '@media (max-width:640px){.nav-b{display:inline-block;border:1px solid var(--line);border-radius:8px;padding:6px 12px;cursor:pointer;font-size:14px;color:var(--fg)}.zh-nav{display:none;width:100%;flex-direction:column;gap:12px;order:5;padding:6px 0 12px}.nav-t:checked~.zh-nav{display:flex}.zh-stacked .zh-in{align-items:center}}',
+  '@media (max-width:640px){.nav-b{display:inline-block;border:1px solid var(--line);border-radius:8px;padding:6px 12px;cursor:pointer;font-size:14px;color:var(--fg)}.zh-in{gap:10px;padding-top:8px;padding-bottom:8px}.zh-cta{padding:7px 12px;font-size:13px}.zh-nav{display:none;width:100%;flex-direction:column;gap:12px;order:5;padding:6px 0 12px}.nav-t:checked~.zh-nav{display:flex}.zh-stacked .zh-in{align-items:center}}',
 ].join('\n');
 
 const hasBand = (list: StarterPageContent['sections']): boolean => list.some((x) => x.kind === 'booking_band' || (x.children ? hasBand(x.children) : false));
@@ -388,7 +388,7 @@ const LAYOUT_CSS = [
   '.hero-image-photo{color:#fff}.hero-image-photo .hero-bg{background-color:#111}',
   '.hero-image .wrap{position:relative}.hero-image h1{color:inherit}.hero-image p.tag{color:inherit;opacity:.92}',
   '.hero-image .btn{background:var(--on-a,#fff);color:var(--a)}.hero-image-photo .btn{background:#fff;color:var(--a)}',
-  '@media (max-width:640px){.hero-split .hero-grid{grid-template-columns:1fr}.hero-art-panel{min-height:180px}.hero-art-mark{font-size:80px}.hero-image{padding:64px 0 56px}}',
+  '@media (max-width:640px){.hero-split .hero-grid{grid-template-columns:minmax(0,1fr);gap:24px}.hero-art-panel{min-height:180px}.hero-art-mark{font-size:80px}.hero-image{padding:64px 0 56px}}',
 ].join('\n');
 
 export function renderStarterPageHtml(
@@ -542,7 +542,8 @@ export function renderStarterPageHtml(
       const href = s.linkUrl && isSafeStarterLink(s.linkUrl) ? s.linkUrl : '#contact';
       const ext = href !== '#contact' && !href.startsWith('mailto:');
       const safeHref = href.startsWith('mailto:') ? entities(href) : esc(href);
-      return `<div class="blk-full blk-band${c.design && s.tone === 'secondary' ? ' band-secondary' : c.design && s.tone === 'highlight' ? ' band-highlight' : ''}"${st}><div><h3${tSt}>${esc(s.title)}</h3>${s.body ? `<p${bSt}>${esc(s.body)}</p>` : ''}</div><a class="btn" href="${safeHref}"${ext ? ' rel="noopener noreferrer nofollow"' : ''}>${esc(s.ctaLabel || 'Get in touch')}</a></div>`;
+      const btnSt = key ? styleAttr(c.styles?.[`${key}-button`], `${key}-button`) : '';
+      return `<div class="blk-full blk-band${c.design && s.tone === 'secondary' ? ' band-secondary' : c.design && s.tone === 'highlight' ? ' band-highlight' : ''}"${st}><div><h3${tSt}>${esc(s.title)}</h3>${s.body ? `<p${bSt}>${esc(s.body)}</p>` : ''}</div><a class="btn" href="${safeHref}"${ext ? ' rel="noopener noreferrer nofollow"' : ''}${btnSt}>${esc(s.ctaLabel || 'Get in touch')}</a></div>`;
     }
     if (kind === 'pricing_card') {
       const items = (lines.length ? lines : [s.body]).filter(Boolean).map((l) => `<li><span class="pt-dot">&#10003;</span><span>${esc(l)}</span></li>`).join('');
@@ -551,7 +552,8 @@ export function renderStarterPageHtml(
       const ext = href !== '#contact' && !href.startsWith('mailto:');
       const safeHref = href.startsWith('mailto:') ? entities(href) : esc(href);
       const btnText = s.ctaLabel || 'Get Started';
-      return `<article class="card card-price${spanCls}"${st}><h3${tSt}>${esc(s.title)}</h3>${priceHtml}<ul class="wpts"${bSt}>${items}</ul><div class="price-cta"><a class="btn" href="${safeHref}"${ext ? ' rel="noopener noreferrer nofollow"' : ''}>${esc(btnText)}</a></div></article>`;
+      const btnSt = key ? styleAttr(c.styles?.[`${key}-button`], `${key}-button`) : '';
+      return `<article class="card card-price${spanCls}"${st}><h3${tSt}>${esc(s.title)}</h3>${priceHtml}<ul class="wpts"${bSt}>${items}</ul><div class="price-cta"><a class="btn" href="${safeHref}"${ext ? ' rel="noopener noreferrer nofollow"' : ''}${btnSt}>${esc(btnText)}</a></div></article>`;
     }
     return `<article class="card${spanCls}"${st}>${lead}<h3${tSt}>${esc(s.title)}</h3><p${bSt}>${esc(s.body)}</p></article>`;
   };
@@ -621,7 +623,7 @@ export function renderStarterPageHtml(
     const variant = c.layout?.hero;
     if (!variant) return `${head}${tail}<div class="wrap">\n${heroH1}\n${heroTag}\n${heroCta}\n${heroMedia}\n</div></section>`;
     if (variant === 'split') {
-      const art = mediaSrc ? heroMedia : `<div class="hero-art-panel" aria-hidden="true"><span class="hero-art-mark">${esc([...c.siteTitle.trim()][0]?.toUpperCase() ?? '')}</span></div>`;
+      const art = mediaSrc ? heroMedia : `<div class="hero-art-panel" aria-hidden="true"${imageStyleAttr(c.styles?.media)}><span class="hero-art-mark">${esc([...c.siteTitle.trim()][0]?.toUpperCase() ?? '')}</span></div>`;
       return `${head} hero-split${tail}<div class="wrap hero-grid"><div class="hero-copy">\n${heroH1}\n${heroTag}\n${heroCta}\n</div><div class="hero-art">${art}</div></div></section>`;
     }
     if (variant === 'image') {
@@ -697,7 +699,7 @@ export function renderStarterPageHtml(
     })
     .filter(Boolean)
     .join('');
-  const mobileMedia = `@media (max-width:640px){.zf-grid{flex-direction:column}.zf-grid>div{flex:1 1 auto}${mobileCssRules}}`;
+  const mobileMedia = `@media (max-width:640px){.wrap{padding:0 16px}.hero{padding:44px 0 36px}[data-sb]{max-width:100%!important}.zf-grid{flex-direction:column}.zf-grid>div{flex:1 1 auto;width:auto!important}${mobileCssRules}}`;
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -709,7 +711,7 @@ export function renderStarterPageHtml(
 :root{--a:${accent};--bg:#ffffff;--fg:#171717;--mut:#525252;--card:#f6f7f6;--line:#e5e5e5}
 @media (prefers-color-scheme:dark){:root{--bg:#121212;--fg:#f5f5f5;--mut:#b3b3b3;--card:#1c1c1c;--line:#2e2e2e}}
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.6 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+body{margin:0;overflow-x:hidden;background:var(--bg);color:var(--fg);font:16px/1.6 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
 ${pageBg}
 ${animCss}
 .wrap{max-width:960px;margin:0 auto;padding:0 24px}
@@ -727,7 +729,7 @@ header .wrap{display:flex;align-items:center;min-height:64px;font-weight:700;fon
 .about p{max-width:720px;margin:0}
 .sec-div{border-top:1px solid var(--line)}
 .grid{display:grid;gap:16px;grid-template-columns:${c.gridColumns ? `repeat(${c.gridColumns},minmax(0,1fr))` : 'repeat(auto-fit,minmax(240px,1fr))'};padding-bottom:56px}
-@media (max-width:640px){.grid{grid-template-columns:1fr}}
+@media (max-width:640px){.grid{grid-template-columns:minmax(0,1fr)}}
 .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:22px}
 .card h3{margin:12px 0 6px;font-size:18px}.card p{margin:0;color:var(--mut)}
 .card-pic{display:block;width:100%;height:160px;object-fit:cover;border-radius:8px;margin-bottom:4px}
