@@ -2296,6 +2296,82 @@ export const EXTENSIONS_CATALOG: DomainExtension[] = [
     description: 'Trusted namespace for communities, foundations, and organizations.',
   },
   {
+    tld: '.pl',
+    category: 'Country code',
+    // CONFIRM(pricing): retail below is a PROPOSAL from Openprovider Tier-1 wholesale
+    // (register 46.50 PLN, renew 118.80 PLN) at ~4.0 PLN/USD + margin. Adjust before/with go-live.
+    registrationMinor: 1499, // ≈ $14.99 (wholesale ~$11.6); CONFIRM retail
+    registrationTerm: 'USD · 1 year',
+    renewalMinor: 3499, // ≈ $34.99 (wholesale ~$29.7 — .pl renewal is high); CONFIRM retail
+    renewalTerm: 'USD · 1 year · may change',
+    transferMinor: 0, // .pl transfer is free at wholesale and adds NO year; CONFIRM whether to charge
+    transferTerm: 'USD · Auth-Info code · no year added',
+    minYears: 1, // Openprovider: 1–10 years
+    hasSpecialRequirements: true,
+    requirementSummary:
+      'Open worldwide (no local presence). Nameservers must resolve before registration/transfer. Transfers use an Auth-Info code, the registrant confirms by email within 5 days, and the expiry date does not change. Owner changes need both old and new registrant to confirm by email (handled by support).',
+    dnssecSupported: true,
+    graceDays: 0, // Openprovider: no soft/auto-renew grace for .pl
+    redemptionDays: 30, // Openprovider: 30-day redemption with a restore fee
+    description: "Poland's country-code extension, operated by NASK — strong recognition across the Polish market.",
+  },
+  {
+    // Second-level .pl (NASK). Same rules as .pl; Openprovider did not quote second-level wholesale,
+    // so the browse estimate below is provisional — the charged price comes from wholesale + admin margin.
+    tld: '.com.pl',
+    category: 'Country code',
+    registrationMinor: 1299, // estimate; CONFIRM via admin pricing / Openprovider CP
+    registrationTerm: 'USD · 1 year',
+    renewalMinor: 2999, // estimate; CONFIRM
+    renewalTerm: 'USD · 1 year · may change',
+    transferMinor: 0, // free at wholesale, no year added; CONFIRM
+    transferTerm: 'USD · Auth-Info code · no year added',
+    minYears: 1,
+    hasSpecialRequirements: true,
+    requirementSummary:
+      'Open worldwide (no local presence). Nameservers must resolve before registration/transfer. Transfers use an Auth-Info code, the registrant confirms by email within 5 days, and the expiry date does not change. Owner changes need both old and new registrant to confirm by email (handled by support).',
+    dnssecSupported: true,
+    graceDays: 0,
+    redemptionDays: 30,
+    description: 'Commercial second-level Polish extension — a .pl option when the exact name is taken.',
+  },
+  {
+    tld: '.net.pl',
+    category: 'Country code',
+    registrationMinor: 1299, // estimate; CONFIRM
+    registrationTerm: 'USD · 1 year',
+    renewalMinor: 2999, // estimate; CONFIRM
+    renewalTerm: 'USD · 1 year · may change',
+    transferMinor: 0, // free at wholesale, no year added; CONFIRM
+    transferTerm: 'USD · Auth-Info code · no year added',
+    minYears: 1,
+    hasSpecialRequirements: true,
+    requirementSummary:
+      'Open worldwide (no local presence). Nameservers must resolve before registration/transfer. Transfers use an Auth-Info code, the registrant confirms by email within 5 days, and the expiry date does not change. Owner changes need both old and new registrant to confirm by email (handled by support).',
+    dnssecSupported: true,
+    graceDays: 0,
+    redemptionDays: 30,
+    description: 'Network-oriented second-level Polish extension within the .pl namespace.',
+  },
+  {
+    tld: '.org.pl',
+    category: 'Country code',
+    registrationMinor: 1299, // estimate; CONFIRM
+    registrationTerm: 'USD · 1 year',
+    renewalMinor: 2999, // estimate; CONFIRM
+    renewalTerm: 'USD · 1 year · may change',
+    transferMinor: 0, // free at wholesale, no year added; CONFIRM
+    transferTerm: 'USD · Auth-Info code · no year added',
+    minYears: 1,
+    hasSpecialRequirements: true,
+    requirementSummary:
+      'Open worldwide (no local presence). Nameservers must resolve before registration/transfer. Transfers use an Auth-Info code, the registrant confirms by email within 5 days, and the expiry date does not change. Owner changes need both old and new registrant to confirm by email (handled by support).',
+    dnssecSupported: true,
+    graceDays: 0,
+    redemptionDays: 30,
+    description: 'Organization-oriented second-level Polish extension within the .pl namespace.',
+  },
+  {
     tld: '.shop',
     category: 'Business & commerce',
     registrationMinor: 499,
