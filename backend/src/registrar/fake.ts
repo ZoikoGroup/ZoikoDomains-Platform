@@ -150,6 +150,21 @@ export class FakeRegistrarAdapter implements RegistrarAdapter {
     return this.transferPriceMinor === null ? null : { amountMinor: this.transferPriceMinor, currency: 'USD' };
   }
 
+  /** Wholesale renewal price (USD minor); null simulates a registry that does not quote one.
+   *  Used as the transfer-price fallback for registries that return 0 for transfer. */
+  renewalPriceMinor: number | null = 1099;
+
+  async getRenewalPrice(_domainName: string): Promise<Money | null> {
+    return this.renewalPriceMinor === null ? null : { amountMinor: this.renewalPriceMinor, currency: 'USD' };
+  }
+
+  /** Wholesale create price (USD minor); last-resort transfer-price fallback. */
+  createPriceMinor: number | null = 1099;
+
+  async getCreatePrice(_domainName: string): Promise<Money | null> {
+    return this.createPriceMinor === null ? null : { amountMinor: this.createPriceMinor, currency: 'USD' };
+  }
+
   /** Wholesale restore price for tests; null simulates a registry that does not quote one. */
   restorePriceMinor: number | null = 8000;
 

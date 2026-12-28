@@ -733,6 +733,10 @@ export class OpenproviderAdapter implements RegistrarAdapter {
     return this.priceFor(domainName, 'transfer');
   }
 
+  async getRenewalPrice(domainName: string): Promise<Money | null> {
+    return this.priceFor(domainName, 'renew', 10_000);
+  }
+
   async getRestorePrice(domainName: string): Promise<Money | null> {
     return this.priceFor(domainName, 'restore');
   }
@@ -740,7 +744,7 @@ export class OpenproviderAdapter implements RegistrarAdapter {
   /** Price-list lookup only: fast and independent of the registry being reachable. */
   private async priceFor(
     domainName: string,
-    operation: 'create' | 'transfer' | 'restore',
+    operation: 'create' | 'transfer' | 'restore' | 'renew',
     timeoutMs?: number,
   ): Promise<Money | null> {
     const { name, extension } = splitDomain(domainName);

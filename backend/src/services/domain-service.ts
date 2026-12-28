@@ -1188,8 +1188,21 @@ export class DomainService {
       const blocker = check?.blockers[0];
       if (blocker) throw new ProblemError(422, 'TRANSFER_NOT_READY', blocker.message, { code: blocker.code });
     }
-    const price = await this.callRegistrar(() => this.registrar.getTransferPrice!(name.aLabel));
-    if (!price) {
+    let price = await this.callRegistrar(() => this.registrar.getTransferPrice!(name.aLabel));
+    if (!price || price.amountMinor <= 0) {
+      // Some registries (e.g. NASK .pl) do not quote a transfer fee separately and
+      // return 0. A transfer includes a 1-year extension, so fall back to the renewal
+      // price — the accurate yearly wholesale — and only then to the create price.
+      const fallback =
+        (this.registrar.getRenewalPrice
+          ? await this.callRegistrar(() => this.registrar.getRenewalPrice!(name.aLabel))
+          : null) ??
+        (this.registrar.getCreatePrice
+          ? await this.callRegistrar(() => this.registrar.getCreatePrice!(name.aLabel))
+          : null);
+      if (fallback && fallback.amountMinor > 0) price = fallback;
+    }
+    if (!price || price.amountMinor <= 0) {
       throw new ProblemError(422, 'PRICE_UNAVAILABLE', `Transfer pricing is unavailable for ${name.uLabel}`);
     }
     const rule = this.pricingService ? await this.pricingService.resolveRuleForDomain(name.aLabel) : null;

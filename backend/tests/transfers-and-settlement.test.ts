@@ -161,6 +161,28 @@ describe('paid inbound transfers', () => {
     expect(legacy.statusCode).toBe(402);
   });
 
+  it('falls back to the renewal price when the registry does not quote a transfer fee (e.g. .pl)', async () => {
+    const h = await harness();
+    h.registrar.transferPriceMinor = 0; // NASK .pl returns 0 for transfer
+    h.registrar.renewalPriceMinor = 1099; // accurate yearly wholesale
+    const u = await signUp(h, 'plmover@zoiko.test');
+    const res = await quote(h, u.cookie, { domainName: 'move-me.com', operation: 'TRANSFER' });
+    expect(res.statusCode).toBe(201);
+    // Priced from the renewal wholesale, not £0 — no more "Contact support".
+    expect(res.json().quote).toMatchObject({ operation: 'TRANSFER', years: 1, totalMinor: TRANSFER_RETAIL });
+  });
+
+  it('fails closed when neither transfer nor renewal nor create price is available', async () => {
+    const h = await harness();
+    h.registrar.transferPriceMinor = 0;
+    h.registrar.renewalPriceMinor = null;
+    h.registrar.createPriceMinor = null;
+    const u = await signUp(h, 'noprice@zoiko.test');
+    const res = await quote(h, u.cookie, { domainName: 'move-me.com', operation: 'TRANSFER' });
+    expect(res.statusCode).toBe(422);
+    expect(res.json().title).toBe('PRICE_UNAVAILABLE');
+  });
+
   it('requires the auth code, charges once the registrar accepts, and confirms on completion', async () => {
     const h = await harness();
     const u = await signUp(h, 'mover@zoiko.test');
