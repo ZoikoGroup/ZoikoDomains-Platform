@@ -2952,6 +2952,7 @@ export function buildApp(
       tld,
       commissionBps: body.commissionBps,
       minMarginMinor: body.minMarginMinor,
+      transferPriceMinor: body.transferPriceMinor,
       roundingMode: body.roundingMode,
       active: body.active,
       updatedBy: admin.userId,
@@ -2964,6 +2965,7 @@ export function buildApp(
       detail: {
         commissionBps: rule.commissionBps,
         minMarginMinor: rule.minMarginMinor,
+        transferPriceMinor: rule.transferPriceMinor,
         roundingMode: rule.roundingMode,
         active: rule.active,
       },

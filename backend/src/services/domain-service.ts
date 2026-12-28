@@ -1188,25 +1188,43 @@ export class DomainService {
       const blocker = check?.blockers[0];
       if (blocker) throw new ProblemError(422, 'TRANSFER_NOT_READY', blocker.message, { code: blocker.code });
     }
-    let price = await this.callRegistrar(() => this.registrar.getTransferPrice!(name.aLabel));
-    if (!price || price.amountMinor <= 0) {
-      // Some registries (e.g. NASK .pl) do not quote a transfer fee separately and
-      // return 0. A transfer includes a 1-year extension, so fall back to the renewal
-      // price — the accurate yearly wholesale — and only then to the create price.
-      const fallback =
-        (this.registrar.getRenewalPrice
-          ? await this.callRegistrar(() => this.registrar.getRenewalPrice!(name.aLabel))
-          : null) ??
-        (this.registrar.getCreatePrice
-          ? await this.callRegistrar(() => this.registrar.getCreatePrice!(name.aLabel))
-          : null);
-      if (fallback && fallback.amountMinor > 0) price = fallback;
-    }
-    if (!price || price.amountMinor <= 0) {
-      throw new ProblemError(422, 'PRICE_UNAVAILABLE', `Transfer pricing is unavailable for ${name.uLabel}`);
-    }
+    const transferWholesale = await this.callRegistrar(() => this.registrar.getTransferPrice!(name.aLabel));
+    // Our real cost to transfer (0 for registries like NASK .pl that quote no transfer fee).
+    const actualWholesaleMinor =
+      transferWholesale && transferWholesale.amountMinor > 0 ? transferWholesale.amountMinor : 0;
     const rule = this.pricingService ? await this.pricingService.resolveRuleForDomain(name.aLabel) : null;
-    const unitPriceMinor = rule ? calculateRetailMinor(price.amountMinor, rule) : price.amountMinor;
+
+    let unitPriceMinor: number;
+    let currency = transferWholesale?.currency ?? 'USD';
+    let wholesaleForRecord = actualWholesaleMinor;
+
+    if (rule && rule.transferPriceMinor != null) {
+      // Admin-set retail transfer price for this TLD takes precedence — but never below our cost.
+      unitPriceMinor = Math.max(rule.transferPriceMinor, actualWholesaleMinor);
+    } else {
+      // No admin override: price from the transfer wholesale, or fall back to the renewal
+      // (then create) price when the registry quotes no transfer fee (e.g. .pl returns 0).
+      let basis = transferWholesale;
+      if (!basis || basis.amountMinor <= 0) {
+        basis =
+          (this.registrar.getRenewalPrice
+            ? await this.callRegistrar(() => this.registrar.getRenewalPrice!(name.aLabel))
+            : null) ??
+          (this.registrar.getCreatePrice
+            ? await this.callRegistrar(() => this.registrar.getCreatePrice!(name.aLabel))
+            : null);
+      }
+      if (!basis || basis.amountMinor <= 0) {
+        throw new ProblemError(
+          422,
+          'PRICE_UNAVAILABLE',
+          `Transfer pricing is not set up for ${name.uLabel} yet. Contact support.`,
+        );
+      }
+      currency = basis.currency;
+      wholesaleForRecord = basis.amountMinor;
+      unitPriceMinor = rule ? calculateRetailMinor(basis.amountMinor, rule) : basis.amountMinor;
+    }
     if (unitPriceMinor <= 0) {
       throw new ProblemError(
         422,
@@ -1224,9 +1242,9 @@ export class DomainService {
       years: 1,
       unitPriceMinor,
       renewalMinor: unitPriceMinor,
-      wholesaleUnitMinor: this.pricingService ? price.amountMinor : null,
+      wholesaleUnitMinor: this.pricingService ? wholesaleForRecord : null,
       commissionBps: rule ? rule.commissionBps : null,
-      currency: price.currency,
+      currency,
       premium: false,
       sponsorId: this.registrar.sponsorId,
       quoteHash: hashRequest({ tenantId: input.tenantId, domain: name.aLabel, op: 'TRANSFER', totalMinor: unitPriceMinor }),

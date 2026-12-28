@@ -2382,7 +2382,7 @@ export class PostgresStore implements Store {
 
   async listPricingRules(): Promise<TldPricingRuleDto[]> {
     const r = await this.pool.query(
-      `SELECT tld, commission_bps, min_margin_minor, rounding_mode, active, updated_by, updated_at
+      `SELECT tld, commission_bps, min_margin_minor, transfer_price_minor, rounding_mode, active, updated_by, updated_at
        FROM tld_pricing_rules
        ORDER BY (tld = '*') DESC, tld ASC`,
     );
@@ -2393,23 +2393,25 @@ export class PostgresStore implements Store {
     tld: string;
     commissionBps: number;
     minMarginMinor: number;
+    transferPriceMinor?: number | null;
     roundingMode: PricingRoundingMode;
     active: boolean;
     updatedBy: string;
   }): Promise<TldPricingRuleDto> {
     const tld = input.tld === '*' ? '*' : `.${input.tld.trim().toLowerCase().replace(/^\.+/, '')}`;
     const r = await this.pool.query(
-      `INSERT INTO tld_pricing_rules (tld, commission_bps, min_margin_minor, rounding_mode, active, updated_by, updated_at)
-       VALUES ($1, $2, $3, $4, $5, $6, now())
+      `INSERT INTO tld_pricing_rules (tld, commission_bps, min_margin_minor, transfer_price_minor, rounding_mode, active, updated_by, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, now())
        ON CONFLICT (tld) DO UPDATE SET
          commission_bps = EXCLUDED.commission_bps,
          min_margin_minor = EXCLUDED.min_margin_minor,
+         transfer_price_minor = EXCLUDED.transfer_price_minor,
          rounding_mode = EXCLUDED.rounding_mode,
          active = EXCLUDED.active,
          updated_by = EXCLUDED.updated_by,
          updated_at = now()
-       RETURNING tld, commission_bps, min_margin_minor, rounding_mode, active, updated_by, updated_at`,
-      [tld, input.commissionBps, input.minMarginMinor, input.roundingMode, input.active, input.updatedBy],
+       RETURNING tld, commission_bps, min_margin_minor, transfer_price_minor, rounding_mode, active, updated_by, updated_at`,
+      [tld, input.commissionBps, input.minMarginMinor, input.transferPriceMinor ?? null, input.roundingMode, input.active, input.updatedBy],
     );
     return mapPricingRule(r.rows[0]!);
   }
@@ -4029,6 +4031,7 @@ function mapPricingRule(row: Record<string, unknown>): TldPricingRuleDto {
     tld: String(row.tld),
     commissionBps: Number(row.commission_bps),
     minMarginMinor: Number(row.min_margin_minor),
+    transferPriceMinor: row.transfer_price_minor == null ? null : Number(row.transfer_price_minor),
     roundingMode: (row.rounding_mode as PricingRoundingMode) ?? 'EXACT',
     active: Boolean(row.active),
     updatedAt: new Date(row.updated_at as string).toISOString(),

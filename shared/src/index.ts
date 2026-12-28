@@ -1549,6 +1549,10 @@ export interface TldPricingRuleDto {
   tld: string;
   commissionBps: number;
   minMarginMinor: number;
+  /** Admin-set retail transfer price (USD minor). When set it is used as the transfer
+   *  price for this TLD (never below our cost), overriding the wholesale×margin default.
+   *  Needed for registries that quote no transfer fee (e.g. NASK .pl returns 0). Null = auto. */
+  transferPriceMinor: number | null;
   roundingMode: PricingRoundingMode;
   active: boolean;
   updatedAt: string;
@@ -1557,6 +1561,7 @@ export interface TldPricingRuleDto {
 export const UpdateTldPricingRuleSchema = z.object({
   commissionBps: z.number().int().min(0, 'Commission cannot be negative').max(50000, 'Max 500%'),
   minMarginMinor: z.number().int().min(0).max(1_000_000).default(0),
+  transferPriceMinor: z.number().int().min(0).max(10_000_000).nullable().default(null),
   roundingMode: z.enum(['EXACT', 'CEIL_99']).default('EXACT'),
   active: z.boolean().default(true),
 });

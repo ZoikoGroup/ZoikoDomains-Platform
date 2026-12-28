@@ -945,6 +945,7 @@ export interface Store {
     tld: string;
     commissionBps: number;
     minMarginMinor: number;
+    transferPriceMinor?: number | null;
     roundingMode: PricingRoundingMode;
     active: boolean;
     updatedBy: string;

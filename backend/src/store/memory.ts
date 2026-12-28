@@ -173,6 +173,7 @@ export class MemoryStore implements Store {
       tld: '*',
       commissionBps: 3000,
       minMarginMinor: 0,
+      transferPriceMinor: null,
       roundingMode: 'EXACT',
       active: true,
       updatedAt: now,
@@ -1833,6 +1834,7 @@ export class MemoryStore implements Store {
     tld: string;
     commissionBps: number;
     minMarginMinor: number;
+    transferPriceMinor?: number | null;
     roundingMode: PricingRoundingMode;
     active: boolean;
     updatedBy: string;
@@ -1842,6 +1844,7 @@ export class MemoryStore implements Store {
       tld,
       commissionBps: input.commissionBps,
       minMarginMinor: input.minMarginMinor,
+      transferPriceMinor: input.transferPriceMinor ?? null,
       roundingMode: input.roundingMode,
       active: input.active,
       updatedAt: new Date().toISOString(),

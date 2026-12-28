@@ -172,6 +172,44 @@ describe('paid inbound transfers', () => {
     expect(res.json().quote).toMatchObject({ operation: 'TRANSFER', years: 1, totalMinor: TRANSFER_RETAIL });
   });
 
+  it('uses the admin-set transfer price override when configured, never below our cost', async () => {
+    const h = await harness();
+    // Admin sets a fixed .com transfer price above the registrar wholesale (1099).
+    await h.store.upsertPricingRule({
+      tld: '.com', commissionBps: 3000, minMarginMinor: 0, transferPriceMinor: 2500,
+      roundingMode: 'EXACT', active: true, updatedBy: 'admin',
+    });
+    const u = await signUp(h, 'override@zoiko.test');
+    const res = await quote(h, u.cookie, { domainName: 'move-me.com', operation: 'TRANSFER' });
+    expect(res.statusCode).toBe(201);
+    expect(res.json().quote).toMatchObject({ operation: 'TRANSFER', totalMinor: 2500 });
+
+    // An override below our wholesale cost is floored to the wholesale (never sell at a loss).
+    await h.store.upsertPricingRule({
+      tld: '.com', commissionBps: 3000, minMarginMinor: 0, transferPriceMinor: 500,
+      roundingMode: 'EXACT', active: true, updatedBy: 'admin',
+    });
+    const u2 = await signUp(h, 'override2@zoiko.test');
+    const res2 = await quote(h, u2.cookie, { domainName: 'move-me.com', operation: 'TRANSFER' });
+    expect(res2.statusCode).toBe(201);
+    expect(res2.json().quote).toMatchObject({ operation: 'TRANSFER', totalMinor: 1099 });
+  });
+
+  it('prices a free-transfer TLD from the admin override even when wholesale is 0', async () => {
+    const h = await harness();
+    h.registrar.transferPriceMinor = 0; // .pl-style free transfer
+    h.registrar.renewalPriceMinor = 0;
+    h.registrar.createPriceMinor = 0;
+    await h.store.upsertPricingRule({
+      tld: '.com', commissionBps: 3000, minMarginMinor: 0, transferPriceMinor: 1800,
+      roundingMode: 'EXACT', active: true, updatedBy: 'admin',
+    });
+    const u = await signUp(h, 'plfixed@zoiko.test');
+    const res = await quote(h, u.cookie, { domainName: 'move-me.com', operation: 'TRANSFER' });
+    expect(res.statusCode).toBe(201);
+    expect(res.json().quote).toMatchObject({ operation: 'TRANSFER', totalMinor: 1800 });
+  });
+
   it('fails closed when neither transfer nor renewal nor create price is available', async () => {
     const h = await harness();
     h.registrar.transferPriceMinor = 0;
