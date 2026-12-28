@@ -161,6 +161,7 @@ export function checkStarterContent(content: StarterPageContent, domainName?: st
       content.siteTitle, content.headline, content.tagline, content.description, content.ctaLabel,
       content.ctaUrl, content.contactEmail,
       ...collectSectionStrings(content.sections),
+      ...(content.pages ?? []).flatMap((p) => [p.title, p.path, p.headline, p.tagline, p.description, ...collectSectionStrings(p.sections)]),
     ],
     domainName,
   );

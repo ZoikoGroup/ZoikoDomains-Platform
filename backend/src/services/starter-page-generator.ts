@@ -8,6 +8,13 @@ import {
   STARTER_DESIGN_FONTS,
   STARTER_DESIGN_MOODS,
   STARTER_HERO_VARIANTS,
+  STARTER_MAX_SUBPAGES,
+  STARTER_PAGE_TEMPLATE_LABELS,
+  addStarterPageToSite,
+  isPageScopeQuestion,
+  pageScopeQuestion,
+  starterPageKindsInQuestion,
+  type StarterPageTemplateKind,
   STARTER_PAGE_CATEGORIES,
   STARTER_PAGE_LAUNCH_CATEGORIES,
   STARTER_WIDGET_KINDS,
@@ -233,11 +240,136 @@ const aiAddSectionSchema = aiReviseSectionSchema.extend({
   insertBeforeTitle: z.preprocess((v) => (v === undefined ? undefined : cleanReviseText(60)(v)), plain(60, 1)).optional(),
 });
 
+/**
+ * Which standard pages the customer asked for ("add an about page", "create privacy policy and terms"), leaving out
+ * any the site already has. Only a clear request to add counts, so "make the about text shorter" does nothing.
+ */
+export function wantedPageKinds(text: string, site: Pick<StarterPageContent, 'pages'>): StarterPageTemplateKind[] {
+  const t = text.toLowerCase();
+  if (!/\b(add|create|make|generate|need|want|build|include|new)\b/.test(t)) return [];
+  const have = new Set((site.pages ?? []).map((p) => p.path));
+  const out: StarterPageTemplateKind[] = [];
+  const ask = (kind: StarterPageTemplateKind, path: string, re: RegExp) => {
+    if (re.test(t) && !have.has(path)) out.push(kind);
+  };
+  ask('about', '/about', /\babout( us)?( page)?\b.*\bpage\b|\bpage\b.*\babout( us)?\b/);
+  ask('contact', '/contact', /\bcontact( us)?\b.*\bpage\b|\bpage\b.*\bcontact( us)?\b/);
+  ask('services', '/services', /\bservices?\b.*\bpage\b|\bpage\b.*\bservices?\b/);
+  ask('privacy', '/privacy', /\bprivacy( policy| page)?\b/);
+  ask('terms', '/terms', /\bterms( of (use|service)| and conditions| & conditions| page)?\b/);
+  return out.slice(0, STARTER_MAX_SUBPAGES);
+}
+
+/** Where the customer wants a standard page, when they say so: its own page, or a section of the home page. */
+export function pageScopeOf(text: string): 'separate' | 'home' | null {
+  const t = text.toLowerCase();
+  // "seperate", "separete" and the like count: any word that starts with "sep" and has a few more letters.
+  if (/\bsep[a-z]{2,}\b|\b(new|own|different|another|dedicated|individual)\b.*\bpage\b|\bpage of its own\b|\bnot (on )?the home ?page\b/.test(t)) return 'separate';
+  if (/\bhome\b|\b(same page|this page|one page|section|on the page|landing page)\b/.test(t)) return 'home';
+  return null;
+}
+
+
+/**
+ * Whether the message asks for a standard page, and where the customer wants it. A short answer to the chat's own
+ * question ("separate page") is read together with the request it answers.
+ */
+export function pageRequestOf(
+  instruction: string,
+  recentChat: Array<{ role: 'user' | 'assistant'; text: string }> | undefined,
+  site: Pick<StarterPageContent, 'pages'>,
+): { kinds: StarterPageTemplateKind[]; scope: 'separate' | 'home' | null; sourceText: string } {
+  const direct = wantedPageKinds(instruction, site);
+  if (direct.length > 0) return { kinds: direct, scope: pageScopeOf(instruction), sourceText: instruction };
+  const chat = recentChat ?? [];
+  const last = chat[chat.length - 1];
+  if (last && last.role === 'assistant' && isPageScopeQuestion(last.text)) {
+    const have = new Set((site.pages ?? []).map((p) => p.path));
+    const paths: Record<string, string> = { about: '/about', services: '/services', contact: '/contact', privacy: '/privacy', terms: '/terms' };
+    let kinds = starterPageKindsInQuestion(last.text).filter((k) => !have.has(paths[k] ?? ''));
+    if (kinds.length === 0 && last.text.startsWith('Should this go')) {
+      // The older question did not name the pages: find them in what the customer asked before.
+      for (const turn of [...chat.slice(0, -1)].reverse()) {
+        if (turn.role !== 'user') continue;
+        kinds = wantedPageKinds(turn.text, site);
+        if (kinds.length > 0) break;
+      }
+    }
+    if (kinds.length > 0) {
+      const names = kinds.map((k) => STARTER_PAGE_TEMPLATE_LABELS[k]).join(' and ');
+      return { kinds, scope: pageScopeOf(instruction), sourceText: `add the ${names} ${kinds.length > 1 ? 'pages' : 'page'}` };
+    }
+  }
+  return { kinds: [], scope: null, sourceText: instruction };
+}
+
+/** True when the customer asks to add a header, footer, menu or navigation. */
+export function wantsHeaderFooter(text: string): boolean {
+  const t = text.toLowerCase();
+  if (/\b(remove|delete|hide)\b/.test(t) && !/\badd\b/.test(t)) return false;
+  return /\b(header|footer|navbar|nav bar|navigation|menu)\b/.test(t) && /\b(add|create|need|want|include|put|generate|make|proper)\b/.test(t);
+}
+
 /** True when the customer asks to add a picture, photo or image (not to remove or restyle one). */
 export function wantsPictureBlock(text: string): boolean {
   const t = text.toLowerCase();
   if (/\b(remove|delete|replace|resize|crop)\b.*\b(img|image|photo|picture)\b/.test(t) && !/\badd\b/.test(t)) return false;
   return /\b(add|insert|put|include|place|show)\b[^.]*\b(img|imgs|image|images|photo|photos|picture|pictures|pic)\b/.test(t);
+}
+
+/** True when the customer asks to put photos into the gallery they already have (not to add a separate picture block). */
+export function wantsGalleryPhotos(text: string): boolean {
+  const t = text.toLowerCase();
+  return /\bgallery\b/.test(t) && /\b(img|imgs|image|images|photo|photos|picture|pictures|pics)\b/.test(t) && /\b(add|generate|fill|put|insert|use|get|find|create|upload|need)\b/.test(t);
+}
+
+/** True when the customer asks for a block to sit in its own outer section ("separate section", "its own section"). */
+export function wantsSeparateSection(text: string): boolean {
+  const t = text.toLowerCase();
+  return /\bsep\w{2,}\s+(outer\s+)?sections?\b/.test(t) || /\b(its|their|own)\s+own\s+(outer\s+)?sections?\b/.test(t) || /\bown\s+(outer\s+)?section\b/.test(t);
+}
+
+/** The run of top-level blocks (and a name for it) the customer is talking about, found from their words, else from the recent chat. */
+export function separateSectionTarget(
+  sections: Array<{ kind?: string; title: string; placement?: string }>,
+  text: string,
+  recent: string,
+): { from: number; to: number; label: string } | null {
+  const inGrid = (s: { placement?: string }) => !s.placement || s.placement === 'grid';
+  const range = (idxs: number[], label: string) => (idxs.length ? { from: Math.min(...idxs), to: Math.max(...idxs), label } : null);
+  const topics: Array<{ re: RegExp; pick: () => { from: number; to: number; label: string } | null }> = [
+    {
+      re: /\b(faq|faqs|frequently|questions?|accordion)\b/i,
+      pick: () =>
+        range(
+          sections.flatMap((s, i) => (inGrid(s) && (s.kind === 'accordion' || (s.kind === 'heading' && /faq|frequently|question/i.test(s.title))) ? [i] : [])),
+          'FAQ',
+        ),
+    },
+    { re: /\b(gallery|photos?|pictures?)\b/i, pick: () => range(sections.flatMap((s, i) => (inGrid(s) && s.kind === 'gallery' ? [i] : [])), 'gallery') },
+    { re: /\b(reviews?|testimonials?|quotes?)\b/i, pick: () => range(sections.flatMap((s, i) => (inGrid(s) && (s.kind === 'reviews' || s.kind === 'quote') ? [i] : [])), 'reviews') },
+    { re: /\b(pric\w*)\b/i, pick: () => range(sections.flatMap((s, i) => (inGrid(s) && (s.kind === 'price_pills' || s.kind === 'pricing_card') ? [i] : [])), 'pricing') },
+  ];
+  for (const source of [text, recent]) {
+    for (const t of topics) if (t.re.test(source)) {
+      const hit = t.pick();
+      if (hit) return hit;
+    }
+  }
+  // Otherwise a block whose title shares a word with what they wrote; a heading takes the blocks under it.
+  const wordsOf = (v: string) => new Set(v.toLowerCase().match(/[a-z]{4,}/g) ?? []);
+  for (const source of [text, recent]) {
+    const w = wordsOf(source);
+    const at = sections.findIndex((s) => inGrid(s) && s.kind !== 'divider' && [...wordsOf(s.title)].some((x) => w.has(x)));
+    if (at >= 0) {
+      let to = at;
+      if (sections[at]!.kind === 'heading') {
+        while (to + 1 < sections.length && inGrid(sections[to + 1]!) && sections[to + 1]!.kind !== 'heading' && sections[to + 1]!.kind !== 'divider') to++;
+      }
+      return { from: at, to, label: sections[at]!.title };
+    }
+  }
+  return null;
 }
 
 const AiReviseReplySchema = z.object({
@@ -253,6 +385,7 @@ const AiReviseReplySchema = z.object({
   contactEmail: z.preprocess((v) => (v === '' ? null : v), z.string().trim().email().max(254).nullable()).optional(),
   accentColor: z.preprocess((v) => (v === null || v === '' ? undefined : v), z.string().trim().regex(/^#[0-9a-fA-F]{6}$/).optional()),
   gridColumns: z.preprocess((v) => (v === null || v === '' ? undefined : typeof v === 'string' ? Number(v) : v), z.number().int().min(1).max(4).optional()),
+  addHeaderFooter: z.boolean().optional(),
   heroLayout: z.preprocess((v) => (typeof v === 'string' ? v.trim().toLowerCase() : undefined), z.enum(STARTER_HERO_VARIANTS).optional()),
   sections: z.preprocess(
     (v) => (Array.isArray(v) && v.length === 0 ? undefined : v),
@@ -722,6 +855,7 @@ When task is "revise":
   * Style-only change (font, fontSizePx, bold/italic/underline, color, bgColor, padding, margin, alignment, borderRadiusPx, shadow): return ONLY "styles". Use "card-<idx>-title" for title/heading-only styling (so body/description text is NOT changed), "card-<idx>-body" for description-only styling, and "card-<idx>" for the block box.
   * When asked to style "all headings" / "all other headings" / "every heading" (even with typos like "heaing"), apply the style to "headline" AND to "card-<idx>-title" on every heading/text/card block in "current.sections" (do NOT color "card-<idx>" itself unless asked to color the body text too).
   * The top hero area is NOT one of "sections". "current.heroLayout" is one of "centered", "split", "image", "minimal" and "current.heroHasPicture" says whether a picture is set. In "split" without a picture the hero shows a big coloured tile with the first letter of the business name (the "P block", "letter", "big square" or "colour panel" beside the headline). To remove that tile return {"heroLayout": "centered"} (or "minimal" for no picture area at all). Never choose "image" for this: it fills the whole hero with a flat colour. A picture itself cannot be created here, but a picture BLOCK can: when the customer asks to add an image, photo or picture (to the hero, the first section, or anywhere), ALWAYS also return an "addSections" item {"kind": "image", "title": a short caption, "body": "", "icon": "image", "placement": "main"} with "insertBeforeIndex": 0 when they say first section or hero (otherwise at the end of the main area), and say in "reply" that the block is added and the customer picks the picture in Edit Fields for that block. NEVER remove or replace a stats, price or other section just because the customer mentions the hero tile, the first section or a block of the hero.
+  * Header and footer: "current.hasHeaderFooter" says whether the page has its site header (name and menu) and footer. When it is false and the customer asks for a header, footer, menu or navigation, return {"addHeaderFooter": true} and say in "reply" that a header with menu links and a footer were added and can be changed under Edit Fields. When it is true, say that the page already has them and ask what to change; the wording of menu or footer links is changed by the customer under Edit Fields, not here. NEVER say a header or footer cannot be added.
   * Cards per row / columns on desktop (e.g. "4 cards in one line", "3 cards per row", "all 4 in one line"): set "gridColumns": 4 (1-4).
   * Hero button text change (e.g. adding an arrow/icon or changing the text of current.ctaLabel like "explore more after add right arrow"): update ONLY "ctaLabel" (e.g. {"ctaLabel": "Explore more →"}) — NEVER add a duplicate "button" via "addSections" when editing the existing hero CTA button.
   * Adding new block(s) (e.g. "Add an FAQ accordion section", "Add a quote", "Add 3 feature cards"): return ONLY "addSections": [{kind, placement, title, body, icon}]. Never overwrite or drop existing sections. When asked to add a block ABOVE or BEFORE an existing block (e.g. "add a divider above Our Bakery Gallery" or "outer section divider"), keep placement "grid" (NOT "before_hero") and include "insertBeforeIndex": <index of that block> so it splits the grid into separate outer sections right before that block.
@@ -841,6 +975,8 @@ export class StarterPageGenerator {
       meter?: GenerationMeter;
       /** Adds stock photos to a brand-new page. Never throws; returns the page unchanged when nothing was found. */
       photos?: (content: StarterPageContent) => Promise<StarterPageContent>;
+      /** Fills a gallery's empty slots with stock photos. Never throws; returns the page unchanged when nothing was found. */
+      galleryPhotos?: (content: StarterPageContent, hint: string) => Promise<StarterPageContent>;
     } = {},
   ) {}
 
@@ -966,6 +1102,17 @@ export class StarterPageGenerator {
 
     // 4. Ask the AI, then check what came back.
     const intakePayload = intakeForModel(input.category, (revising ? existing?.draft.intake : undefined) ?? input.intake ?? existing?.draft.intake);
+    const pageAsk = revising && existing ? pageRequestOf(input.instruction, input.recentChat, existing.draft) : null;
+    if (pageAsk && pageAsk.kinds.length > 0 && pageAsk.scope === null && (existing!.draft.pages?.length ?? 0) < STARTER_MAX_SUBPAGES) {
+      // Not said where it should go: ask, and change nothing yet.
+      await this.store.releaseWebsiteAiGeneration(actor.tenantId, today);
+      const usedNow = await this.store.getWebsiteAiUsed(actor.tenantId, today);
+      return { page: existing!, source: 'unchanged', usedToday: usedNow, dailyLimit: limit, message: pageScopeQuestion(pageAsk.kinds) };
+    }
+    const instructionForModel =
+      pageAsk && pageAsk.kinds.length > 0 && pageAsk.scope === 'home'
+        ? `${pageAsk.sourceText} (add it as a section of the home page, not as a separate page)`
+        : input.instruction;
     const userMessage = JSON.stringify({
       task: revising ? 'revise' : 'create',
       category: input.category,
@@ -975,7 +1122,7 @@ export class StarterPageGenerator {
       ...(intakePayload ? { intake: intakePayload } : {}),
       ...(revising
         ? {
-            instruction: input.instruction,
+            instruction: instructionForModel,
             ...(input.recentChat?.length ? { recentChat: input.recentChat } : {}),
             current: this.briefOf(existing!.draft),
           }
@@ -1001,8 +1148,48 @@ export class StarterPageGenerator {
       return this.fallback(actor, domainId, input, 'BAD_REPLY', existing, today);
     }
     const { data: reply, styleResets } = parsedReply;
+    // Asked for a header, footer or menu on a page that has none: give it the standard ones.
+    if (revising && existing && !existing.draft.chrome && !reply.addHeaderFooter && wantsHeaderFooter(input.instruction ?? '')) {
+      reply.addHeaderFooter = true;
+      if (!reply.reply || reply.noChange) reply.reply = 'Added a header with menu links and a footer. You can change them under Edit Fields.';
+      reply.noChange = undefined;
+    }
+    // Asked for standard pages (about, contact, privacy...): add them from the starting texts, whatever the model said.
+    let addPageKinds: StarterPageTemplateKind[] = [];
+    if (revising && existing && pageAsk && pageAsk.scope === 'separate' && (existing.draft.pages?.length ?? 0) < STARTER_MAX_SUBPAGES) {
+      addPageKinds = pageAsk.kinds;
+      if (addPageKinds.length > 0) {
+        reply.noChange = undefined;
+        const names = addPageKinds.map((k) => STARTER_PAGE_TEMPLATE_LABELS[k]).join(' and ');
+        reply.reply = `Added the ${names} ${addPageKinds.length === 1 ? 'page' : 'pages'}, with the site header and footer, linked from the menu. ${addPageKinds.length === 1 ? 'It is' : 'They are'} open in the Pages tab so you can edit ${addPageKinds.length === 1 ? 'it' : 'them'}.`;
+      }
+    }
+    // Asked for a block to be "in a separate section": dividers above and below make it its own outer section.
+    if (revising && existing && wantsSeparateSection(input.instruction ?? '')) {
+      const secs = existing.draft.sections;
+      const recentText = (input.recentChat ?? []).map((m) => m.text).join(' ');
+      const target = separateSectionTarget(secs, input.instruction ?? '', recentText);
+      if (target) {
+        const adds: NonNullable<typeof reply.addSections> = [];
+        const divider = (before: number | undefined) =>
+          ({ kind: 'divider', title: 'Divider', body: '', icon: 'star', placement: 'grid', ...(before !== undefined ? { insertBeforeIndex: before } : {}) }) as NonNullable<typeof reply.addSections>[number];
+        const prev = secs[target.from - 1];
+        const next = secs[target.to + 1];
+        if (target.from > 0 && prev?.kind !== 'divider') adds.push(divider(target.from));
+        if (next?.kind !== 'divider') adds.push(divider(next ? target.to + 1 : undefined));
+        reply.addSections = adds;
+        reply.noChange = undefined;
+        reply.reply = adds.length > 0 ? `Put the ${target.label} in its own outer section, with a divider around it. Click the band around it to change its background.` : `The ${target.label} is already in its own outer section.`;
+      }
+    }
+    // Asked for photos in the gallery: the gallery gets them, not separate picture blocks.
+    const galleryAsk = Boolean(revising && existing && wantsGalleryPhotos(input.instruction ?? '') && existing.draft.sections.some((s) => s.kind === 'gallery'));
+    if (galleryAsk && reply.addSections) {
+      const kept = reply.addSections.filter((x) => x.kind !== 'image' && x.kind !== 'image_card');
+      reply.addSections = kept.length > 0 ? kept : undefined;
+    }
     // Asked to add a picture: the page must get a picture block, whatever the AI chose to do.
-    if (revising && existing && wantsPictureBlock(input.instruction ?? '') && !reply.addSections?.some((x) => x.kind === 'image' || x.kind === 'image_card' || x.kind === 'gallery') && !reply.sections?.some((x) => x.kind === 'image' || x.kind === 'image_card' || x.kind === 'gallery')) {
+    if (revising && existing && !galleryAsk && wantsPictureBlock(input.instruction ?? '') && !reply.addSections?.some((x) => x.kind === 'image' || x.kind === 'image_card' || x.kind === 'gallery') && !reply.sections?.some((x) => x.kind === 'image' || x.kind === 'image_card' || x.kind === 'gallery')) {
       const first = /\b(first|top|hero|beginning|start)\b/i.test(input.instruction ?? '');
       reply.addSections = [
         ...(reply.addSections ?? []),
@@ -1025,13 +1212,19 @@ export class StarterPageGenerator {
         reply.accentColor !== undefined ||
         reply.gridColumns !== undefined ||
         reply.heroLayout !== undefined ||
+        reply.addHeaderFooter === true ||
+        addPageKinds.length > 0 ||
         reply.sections?.length ||
         reply.addSections?.length ||
         reply.patchSections?.length ||
         reply.removeSectionIndexes?.length ||
         reply.styles ||
-        Object.keys(styleResets).length > 0,
+        Object.keys(styleResets).length > 0 ||
+        (galleryAsk && Boolean(this.opts.galleryPhotos)),
     );
+    if (galleryAsk && !this.opts.galleryPhotos) {
+      reply.reply = 'Photo search is not switched on yet, so I could not add pictures. Click each "Photo" slot in the gallery to upload your own.';
+    }
     if (revising && existing && (reply.noChange || (reply.reply && !hasAnyPageMutation))) {
       await this.store.releaseWebsiteAiGeneration(actor.tenantId, today);
       const usedToday = await this.store.getWebsiteAiUsed(actor.tenantId, today);
@@ -1052,6 +1245,8 @@ export class StarterPageGenerator {
     const instructionAccent = revising ? findAccent(input.instruction) : null;
     const aiAccent = reply.accentColor && contrastWithWhite(reply.accentColor) >= 3 ? reply.accentColor : null;
     const base = existing?.draft;
+    // Standard pages the customer asked for: added with the header and footer, and linked from them.
+    const grown = addPageKinds.length > 0 && base ? addPageKinds.reduce((acc, kind) => addStarterPageToSite(acc, kind).site, base) : base;
     const emailPattern = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i;
     const instructionEmail = revising ? input.instruction.match(emailPattern)?.[0] ?? null : null;
     const contextEmail =
@@ -1203,7 +1398,13 @@ export class StarterPageGenerator {
       ...(intakeToKeep ? { intake: intakeToKeep } : {}),
       ...(design ? { design } : {}),
       // A new page gets a header and footer; an edit keeps the page's own, and an older page stays as it was.
-      ...(revising ? (base?.chrome ? { chrome: base.chrome } : {}) : { chrome: defaultStarterChrome(input.category) }),
+      ...(revising
+        ? grown?.chrome
+          ? { chrome: grown.chrome }
+          : reply.addHeaderFooter
+            ? { chrome: defaultStarterChrome(input.category) }
+            : {}
+        : { chrome: defaultStarterChrome(input.category) }),
       ...(revising
         ? reply.heroLayout
           ? { layout: { ...(base?.layout ?? defaultStarterLayout(input.category)), hero: reply.heroLayout } }
@@ -1211,6 +1412,7 @@ export class StarterPageGenerator {
             ? { layout: base.layout }
             : {}
         : { layout: defaultStarterLayout(input.category) }),
+      ...(revising && grown?.pages?.length ? { pages: grown.pages } : {}),
       headline: reply.headline ?? base?.headline ?? siteTitle,
       tagline: reply.tagline ?? base?.tagline ?? '',
       description: reply.description ?? base?.description ?? '',
@@ -1253,7 +1455,7 @@ export class StarterPageGenerator {
       })),
       ...(remappedStyles ? { styles: remappedStyles } : {}),
     };
-    if (revising && existing) {
+    if (revising && existing && !(galleryAsk && this.opts.galleryPhotos)) {
       const parsedNew = StarterPageContentSchema.safeParse(content);
       if (parsedNew.success && JSON.stringify(parsedNew.data) === JSON.stringify(existing.draft)) {
         await this.store.releaseWebsiteAiGeneration(actor.tenantId, today);
@@ -1277,6 +1479,20 @@ export class StarterPageGenerator {
           this.opts.log?.(`Stock photos skipped: ${(err as Error).message}`);
         }
       }
+      let galleryMessage: string | undefined;
+      if (galleryAsk && this.opts.galleryPhotos) {
+        try {
+          const filled = await this.opts.galleryPhotos(content, input.instruction ?? '');
+          if (filled !== content) {
+            toSave = filled;
+            galleryMessage = 'Added photos to your gallery. They are stock photos; click any photo to replace it with your own.';
+          } else {
+            galleryMessage = 'I could not find suitable photos just now. Click each "Photo" slot in the gallery to upload your own, or ask me again in a moment.';
+          }
+        } catch (err) {
+          this.opts.log?.(`Gallery photos skipped: ${(err as Error).message}`);
+        }
+      }
       let page;
       try {
         page = await this.pages.saveDraft(actor, domainId, toSave);
@@ -1285,7 +1501,7 @@ export class StarterPageGenerator {
         if (toSave === content) throw err;
         page = await this.pages.saveDraft(actor, domainId, content);
       }
-      const message = reply.reply || (revising && existing ? summarizeDraftChanges(existing.draft, page.draft) : undefined);
+      const message = galleryMessage || reply.reply || (revising && existing ? summarizeDraftChanges(existing.draft, page.draft) : undefined);
       return { page, source: 'ai', ...(message ? { message } : {}), usedToday: slot.used, dailyLimit: limit };
     } catch (err) {
       if (err instanceof ProblemError && err.code === 'CONTENT_NOT_ALLOWED') {
@@ -1330,6 +1546,7 @@ export class StarterPageGenerator {
       ...(c.gridColumns ? { gridColumns: c.gridColumns } : {}),
       heroLayout: c.layout?.hero ?? 'centered',
       heroHasPicture: Boolean(c.mediaDataUrl),
+      hasHeaderFooter: Boolean(c.chrome),
       sections: c.sections.map((s, idx) => {
         const key = `card-${idx}`;
         const st = c.styles?.[key];
@@ -1362,6 +1579,51 @@ export class StarterPageGenerator {
           return { ...base, [field]: bare };
         }
       }
+    }
+
+    // Hero button: "remove visit our bakery in first section", "remove the hero button" hide it (the text is kept).
+    {
+      const label = (base.ctaLabel ?? '').trim().toLowerCase();
+      const m = /^(?:please\s+)?(remove|delete|hide|take\s+off|add|show|bring\s+back)\s+(?:the\s+)?(.+?)(?:\s+button)?(?:\s+(?:in|from|on|of)\s+(?:the\s+)?(?:first|hero|top|main)(?:\s+section)?)?\s*\.?$/i.exec(t.trim());
+      if (m) {
+        const what = m[2]!.trim().toLowerCase().replace(/\s+button$/, '');
+        const heroScoped = /\b(?:first|hero|top|main)\b/i.test(t);
+        const isHeroButton = /^(?:hero|main|first|top|cta|call to action)$/.test(what) || (label.length > 0 && what === label);
+        if (isHeroButton && (heroScoped || /button/i.test(t) || what === label)) {
+          const hide = /^(remove|delete|hide|take)/i.test(m[1]!);
+          const styles = { ...(base.styles ?? {}), cta: { ...(base.styles?.cta ?? {}), hidden: hide ? true : undefined } };
+          return { ...base, styles };
+        }
+      }
+    }
+    // Header & footer toggles ("remove header button", "hide header menu", "remove footer social", etc.)
+    const ch = base.chrome ?? defaultStarterChrome(base.category);
+    if (/\b(?:remove|delete|hide|turn\s+off|disable)\s+(?:the\s+)?header\s+(?:cta\s+)?button\b/i.test(t)) {
+      return { ...base, chrome: { ...ch, header: { ...ch.header, button: false } } };
+    }
+    if (/\b(?:add|show|enable|turn\s+on)\s+(?:the\s+)?header\s+(?:cta\s+)?button\b/i.test(t)) {
+      return { ...base, chrome: { ...ch, header: { ...ch.header, button: true } } };
+    }
+    if (/\b(?:remove|delete|hide|turn\s+off|disable)\s+(?:the\s+)?header\s+(?:nav(?:igation)?\s*)?menu\b/i.test(t)) {
+      return { ...base, chrome: { ...ch, header: { ...ch.header, menu: false } } };
+    }
+    if (/\b(?:add|show|enable|turn\s+on)\s+(?:the\s+)?header\s+(?:nav(?:igation)?\s*)?menu\b/i.test(t)) {
+      return { ...base, chrome: { ...ch, header: { ...ch.header, menu: true } } };
+    }
+    if (/\b(?:make|keep|set)\s+(?:the\s+)?header\s+sticky\b/i.test(t)) {
+      return { ...base, chrome: { ...ch, header: { ...ch.header, sticky: true } } };
+    }
+    if (/\b(?:unstick|remove\s+sticky|disable\s+sticky)\s+(?:the\s+)?header\b/i.test(t)) {
+      return { ...base, chrome: { ...ch, header: { ...ch.header, sticky: false } } };
+    }
+    if (/\b(?:remove|delete|hide|turn\s+off)\s+(?:the\s+)?footer\s+(?:social(?:\s+links?)?|icons?)\b/i.test(t)) {
+      return { ...base, chrome: { ...ch, footer: { ...ch.footer, social: false } } };
+    }
+    if (/\b(?:remove|delete|hide|turn\s+off)\s+(?:the\s+)?footer\s+(?:quick\s+)?links?\b/i.test(t)) {
+      return { ...base, chrome: { ...ch, footer: { ...ch.footer, links: false } } };
+    }
+    if (/\b(?:remove|delete|hide|turn\s+off)\s+(?:the\s+)?footer\s+contact(?:\s+details)?\b/i.test(t)) {
+      return { ...base, chrome: { ...ch, footer: { ...ch.footer, contact: false } } };
     }
 
     // "make the headline uppercase / lowercase / title case / capital letters"

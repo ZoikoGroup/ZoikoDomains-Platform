@@ -97,6 +97,7 @@ import {
   normalizeTaxId,
   validateTaxId,
   StarterPageContentSchema,
+  starterSubPageContent,
   STARTER_PAGE_CATEGORY_INFO,
   STARTER_PAGE_EXPIRY_NOTICE,
   STARTER_PAGE_LAUNCH_CATEGORIES,
@@ -2654,6 +2655,23 @@ export function buildApp(
     const page = await pages.saveDraft(user, domainId, body, expected);
     const { previewHtml, publishedHtml } = await renderStarterPreview(req, user.tenantId, domainId, page);
     return { page, previewHtml, publishedHtml };
+  });
+
+  // Every page of the draft as it is in the editor (saved or not), so the full preview can follow links between pages.
+  app.post<{ Params: { id: string } }>('/v1/domains/:id/starter-page/preview-pages', async (req) => {
+    const user = await requireSession(req);
+    const domainId = uuidParamSchema.parse(req.params.id);
+    const body = StarterPageContentSchema.parse(req.body ?? {});
+    if (!opts.store) throw new ProblemError(503, 'PREVIEW_UNAVAILABLE', 'Preview is not available');
+    const domain = await opts.store.getDomain(user.tenantId, domainId);
+    if (!domain) throw new ProblemError(404, 'NOT_FOUND', 'Domain not found');
+    const renderOpts = {
+      reportUrl: `${resolveFrontendOrigin(req)}/abuse`,
+      fontUrl: (f: string) => `${resolveFrontendOrigin(req)}/zf-fonts/${f}`,
+    };
+    const pages: Record<string, string> = { '/': renderStarterPageHtml(body, domain.nameULabel, renderOpts) };
+    for (const p of body.pages ?? []) pages[p.path] = renderStarterPageHtml(starterSubPageContent(body, p), domain.nameULabel, renderOpts);
+    return { pages };
   });
 
   app.post<{ Params: { id: string } }>('/v1/domains/:id/starter-page/publish', async (req) => {

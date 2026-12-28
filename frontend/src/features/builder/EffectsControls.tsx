@@ -159,8 +159,11 @@ export function BlockEffectsControls({
   pickImage,
   onError,
   showBackground = true,
+  showAnimation = true,
 }: {
   showBackground?: boolean;
+  /** The header and the footer never animate, so their settings leave the choice out. */
+  showAnimation?: boolean;
   style: StarterBlockStyle;
   pageAnimation?: StarterAnimation;
   onChange: (patch: Partial<StarterBlockStyle>) => void;
@@ -169,6 +172,7 @@ export function BlockEffectsControls({
 }) {
   return (
     <div className="space-y-2">
+      {showAnimation && (
       <div>
         <label className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">Animation</label>
         <select
@@ -185,6 +189,7 @@ export function BlockEffectsControls({
           ))}
         </select>
       </div>
+      )}
       {showBackground && (
       <div>
         <label className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">Background picture</label>

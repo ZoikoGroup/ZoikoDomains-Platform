@@ -8,6 +8,7 @@ import type {
   ForwardingStatusDto,
   SiteConnectionDto,
 } from '@zoiko/shared';
+import { normalizeStarterPath } from '@zoiko/shared';
 import { matchBlocklist } from '../domain/fraud.js';
 import type { DomainRecord, Store } from '../store/types.js';
 import type { DomainDnsService } from './domain-dns-service.js';
@@ -19,9 +20,20 @@ const PARKED_HOSTS = ['@', 'www'];
 const WEB_TYPES = new Set(['A', 'AAAA', 'CNAME']);
 const CACHE_MS = 30_000;
 
+/** The sitemap of a published site: its home page and every extra page, on the host the visitor used. */
+function siteSitemap(host: string, paths: string[]): string {
+  const urls = ['/', ...paths.slice().sort()].map((p) => `  <url><loc>https://${host}${p}</loc></url>`).join('\n');
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls}\n</urlset>\n`;
+}
+
+/** Shown for an address a multi-page site does not have. Plain, with a way back to the home page. */
+const SITE_NOT_FOUND_HTML = '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><title>Page not found</title><style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#fafafa;color:#1a1a1a;text-align:center}main{padding:24px}h1{font-size:28px;margin:0 0 8px}p{margin:0 0 20px;color:#555}a{color:#0a7c78;font-weight:600}</style></head><body><main><h1>Page not found</h1><p>This page does not exist on this website.</p><a href="/">Go to the home page</a></main></body></html>';
+
 export type ForwardingDecision =
   | { kind: 'redirect'; status: 301 | 302; location: string }
-  | { kind: 'site'; html: string }
+  | { kind: 'site'; html: string; status?: 200 | 404 }
+  /** A file a published site answers on its own: its sitemap and robots.txt. */
+  | { kind: 'site-file'; contentType: string; body: string }
   | { kind: 'parked'; domainName: string }
   /** The domain is on hold, or its site is restricted: a neutral page, never the site. */
   | { kind: 'unavailable' }
@@ -29,7 +41,7 @@ export type ForwardingDecision =
 
 type HostRule =
   | { kind: 'redirect-rule'; redirect: DomainRedirectDto }
-  | { kind: 'site'; html: string }
+  | { kind: 'site'; html: string; pages?: Record<string, string> }
   | { kind: 'parked'; domainName: string }
   | { kind: 'unavailable' }
   | null;
@@ -40,7 +52,8 @@ type HostRule =
  * parked page, and Caddy's certificate check approves the host through the same lookup.
  * `{ blocked: true }` means a site exists but must not be shown (suspended by an admin).
  */
-export type PublishedSiteProvider = (domain: DomainRecord) => Promise<{ html: string } | { blocked: true } | null>;
+/** `pages` holds the extra pages of a multi-page site, by address (for example "/about"). */
+export type PublishedSiteProvider = (domain: DomainRecord) => Promise<{ html: string; pages?: Record<string, string> } | { blocked: true } | null>;
 
 /** Holds that take the whole domain off the web (registry-style clientHold / serverHold). */
 const WEB_BLOCKING_HOLDS = new Set(['CLIENT_HOLD', 'SERVER_HOLD']);
@@ -315,7 +328,17 @@ export class ForwardingService {
     if (host.split('.').length > 10) return null; // bounds the per-request lookups for random deep names
     const rule = await this.ruleFor(host);
     if (!rule) return null;
-    if (rule.kind === 'parked' || rule.kind === 'site' || rule.kind === 'unavailable') return rule;
+    if (rule.kind === 'site') {
+      // A single-page site shows its page for any address, as it always has. A multi-page site shows the page for the address.
+      const path = normalizeStarterPath(pathAndQuery);
+      if (path === '/sitemap.xml') return { kind: 'site-file', contentType: 'application/xml; charset=utf-8', body: siteSitemap(host, Object.keys(rule.pages ?? {})) };
+      if (path === '/robots.txt') return { kind: 'site-file', contentType: 'text/plain; charset=utf-8', body: `User-agent: *\nAllow: /\n\nSitemap: https://${host}/sitemap.xml\n` };
+      if (!rule.pages) return { kind: 'site', html: rule.html };
+      if (path === '/') return { kind: 'site', html: rule.html };
+      const page = Object.prototype.hasOwnProperty.call(rule.pages, path) ? rule.pages[path] : undefined;
+      return page !== undefined ? { kind: 'site', html: page } : { kind: 'site', html: SITE_NOT_FOUND_HTML, status: 404 };
+    }
+    if (rule.kind === 'parked' || rule.kind === 'unavailable') return rule;
     return { kind: 'redirect', status: rule.redirect.redirectType, location: buildLocation(rule.redirect, pathAndQuery) };
   }
 
@@ -389,7 +412,7 @@ export class ForwardingService {
         if (site) {
           // The hosted site is also hidden while the owner account is suspended (redirects above are not).
           if ('blocked' in site || (await this.ownerSuspended(domain))) return { kind: 'unavailable' as const };
-          return { kind: 'site' as const, html: site.html };
+          return { kind: 'site' as const, html: site.html, ...(site.pages ? { pages: site.pages } : {}) };
         }
       }
       if (PARKED_HOSTS.includes(sub) && (await this.store.getParking(domain.tenantId, domain.domainId))) {

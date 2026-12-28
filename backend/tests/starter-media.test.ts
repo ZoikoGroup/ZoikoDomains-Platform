@@ -199,3 +199,21 @@ describe('photos on a new page', () => {
     expect(page().mediaDataUrl).toBeNull();
   });
 });
+
+describe('gallery photos from the chat', () => {
+  it('fills the gallery slots, keeps pictures already there, and ignores pages without a gallery', async () => {
+    const { fillGalleryPhotos } = await import('../src/services/starter-media.js');
+    const { wantsGalleryPhotos } = await import('../src/services/starter-page-generator.js');
+    expect(wantsGalleryPhotos('in our bakery gallery section there are 3 images..generate images related to bakery and add')).toBe(true);
+    expect(wantsGalleryPhotos('add an image at the top')).toBe(false);
+    const f = fakePexels({ photos: [{ id: 1, alt: 'Fresh bread in a bakery' }, { id: 2, alt: 'Pastries in a bakery' }, { id: 3, alt: 'Bakery counter' }, { id: 4, alt: 'Croissants bakery' }] });
+    const withGallery = page({ sections: [{ kind: 'gallery', title: 'Our Bakery Gallery', body: '', icon: 'star' }] });
+    const out = await fillGalleryPhotos(withGallery, { apiKey: 'k', fetchImpl: f.fetchImpl }, 'generate images related to bakery');
+    expect(out.sections[0]!.galleryImages?.length).toBe(3);
+    expect(StarterPageContentSchema.safeParse(out).success).toBe(true);
+    const again = await fillGalleryPhotos(out, { apiKey: 'k', fetchImpl: f.fetchImpl }, 'bakery');
+    expect(again).toBe(out);
+    const plain = page();
+    expect(await fillGalleryPhotos(plain, { apiKey: 'k', fetchImpl: f.fetchImpl }, 'bakery')).toBe(plain);
+  });
+});

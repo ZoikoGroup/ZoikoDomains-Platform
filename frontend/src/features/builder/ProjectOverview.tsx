@@ -438,7 +438,24 @@ export function ProjectOverview() {
                   </h1>
                   <Pill tone={siteTone}>{siteStatusLabel}</Pill>
                 </div>
-                <p className="pt-px text-[17px] leading-[25.5px]">{domain.nameALabel}</p>
+                {domains.length > 1 ? (
+                  <div className="mt-1 flex items-center gap-2">
+                    <select
+                      aria-label="Switch domain"
+                      value={domain.domainId}
+                      onChange={(e) => selectDomain(e.target.value)}
+                      className="rounded-lg border border-neutral-300 bg-white px-2.5 py-1 text-[15px] font-medium text-neutral-900 focus:border-[#252820] focus:outline-none dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100"
+                    >
+                      {domains.map((d) => (
+                        <option key={d.domainId} value={d.domainId}>
+                          {d.nameALabel}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                ) : (
+                  <p className="pt-px text-[17px] leading-[25.5px]">{domain.nameALabel}</p>
+                )}
                 <p className="text-[13.5px] leading-[1.5]" style={{ color: inkMuted }}>
                   Domain status: {domain.lifecycleState.toLowerCase().replace(/_/g, ' ')}
                 </p>

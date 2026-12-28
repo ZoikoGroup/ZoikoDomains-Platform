@@ -430,6 +430,35 @@ html.dark:not(:has([data-no-ui-zoom])) .zoiko-auth-light-card textarea::placehol
   color: #8a93a0 !important;
 }
 
+/* Website Builder preview canvas renders the customer's site palette, not the dashboard dark theme. */
+html.dark [data-builder-preview="true"].bg-white,
+html.dark [data-builder-preview="true"] .bg-white,
+html.dark [data-builder-preview="true"] .bg-white\/95 {
+  background-color: #ffffff !important;
+}
+html.dark [data-builder-preview="true"]:not(.zf-root) {
+  background-color: #ffffff !important;
+  color: #171717 !important;
+}
+html.dark [data-builder-preview="true"].zf-root {
+  background-color: var(--zf-bg, #ffffff) !important;
+  color: var(--zf-fg, #171717) !important;
+}
+html.dark [data-builder-preview="true"] .text-\[\#171717\]:not(.zf-fdark):not(.zf-fdark *) {
+  color: #171717 !important;
+}
+html.dark [data-builder-preview="true"] .text-\[\#525252\]:not(.zf-fdark):not(.zf-fdark *) {
+  color: #525252 !important;
+}
+html.dark [data-builder-preview="true"].zf-root .zf-card {
+  background-color: var(--zf-card, #f6f7f6) !important;
+  color: var(--zf-fg, #171717) !important;
+}
+html.dark [data-builder-preview="true"] header .text-\[\#171717\],
+html.dark [data-builder-preview="true"] header button {
+  color: var(--zf-fg, #171717);
+}
+
 /*
  * Responsive UI scale: the design reads best at 125% browser zoom on wide desktop screens,
  * so scale the whole UI by screen width instead of asking users to zoom the browser.

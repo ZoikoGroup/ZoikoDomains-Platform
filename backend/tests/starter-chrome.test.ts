@@ -262,3 +262,66 @@ describe('new pages get a header and footer; older ones stay as they were', () =
     expect(edit.page.draft.chrome).toBeUndefined();
   });
 });
+
+describe('site logo in the header and footer', () => {
+  const PNG = 'data:image/png;base64,iVBORw0KGgo=';
+  const page = (header: object, footer: object) => {
+    const c = defaultStarterChrome('business');
+    return renderStarterPageHtml(withChrome({}, { ...c, header: { ...c.header, ...header }, footer: { ...c.footer, ...footer } }), 'fresh-bakes.com', { year: 2030 });
+  };
+  it('shows the uploaded logo in place of the name, and the name when no logo is chosen', () => {
+    const on = page({ brand: 'logo', logo: PNG, logoHeight: 48, logoAlt: 'Fresh Bakes' }, { brand: 'logo', logo: PNG });
+    expect(on).toContain('<img class="zh-logo"');
+    expect(on).toContain('height:48px');
+    expect(on).toContain('alt="Fresh Bakes"');
+    expect(on).toContain('<img class="zf-logo"');
+    const off = page({ brand: 'text', logo: PNG }, { brand: 'text', logo: PNG });
+    expect(off).not.toContain('zh-logo"');
+    expect(off).not.toContain('zf-logo"');
+  });
+  it('refuses an SVG or script as a logo', () => {
+    const c = defaultStarterChrome('business');
+    expect(() => StarterChromeSchema.parse({ ...c, header: { ...c.header, logo: 'data:image/svg+xml;base64,PHN2Zz4=' } })).toThrow();
+  });
+});
+
+describe('footer brand column can be discarded', () => {
+  it('leaves the brand column out when hidden', () => {
+    const c = defaultStarterChrome('business');
+    const on = renderStarterPageHtml(withChrome({}, c), 'fresh-bakes.com', { year: 2030 });
+    const off = renderStarterPageHtml(withChrome({}, { ...c, footer: { ...c.footer, hideBrand: true } }), 'fresh-bakes.com', { year: 2030 });
+    expect(on).toContain('class="zf-name"');
+    expect(off).not.toContain('class="zf-name"');
+  });
+});
+
+describe('footer location column', () => {
+  const build = (footer: object) => {
+    const c = defaultStarterChrome('business');
+    return renderStarterPageHtml(withChrome({}, { ...c, footer: { ...c.footer, ...footer } }), 'fresh-bakes.com', { year: 2030 });
+  };
+  it('links the address to a map, using the customer map link when there is one', () => {
+    const search = build({ location: true, locationAddress: '12 High Street, London' });
+    expect(search).toContain('https://www.google.com/maps/search/?api=1&amp;query=12%20High%20Street%2C%20London');
+    expect(search).toContain('Get directions');
+    const own = build({ location: true, locationAddress: '12 High Street', mapUrl: 'https://maps.app.goo.gl/abc123' });
+    expect(own).toContain('href="https://maps.app.goo.gl/abc123"');
+    expect(build({ location: true })).not.toContain('Get directions');
+    expect(build({})).not.toContain('Get directions');
+  });
+  it('refuses a map link from anywhere else', () => {
+    const c = defaultStarterChrome('business');
+    expect(() => StarterChromeSchema.parse({ ...c, footer: { ...c.footer, mapUrl: 'https://evil.example/maps' } })).toThrow();
+    expect(() => StarterChromeSchema.parse({ ...c, footer: { ...c.footer, mapUrl: 'javascript:alert(1)' } })).toThrow();
+  });
+});
+
+describe('header and footer never animate', () => {
+  it('leaves data-anim off them even when their style or the page asks for an animation', () => {
+    const c = withChrome({ animation: 'slide-up', styles: { headerSection: { animation: 'slide-up' }, footerSection: { animation: 'fade' }, 'footer-brand': { animation: 'fade' } } } as never);
+    const html = renderStarterPageHtml(c, 'fresh-bakes.com', { year: 2030 });
+    expect(html).not.toMatch(/<header[^>]*data-anim/);
+    expect(html).not.toMatch(/<footer[^>]*data-anim/);
+    expect(html).not.toMatch(/footer-brand"[^>]*data-anim/);
+  });
+});

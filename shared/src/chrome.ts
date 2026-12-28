@@ -25,6 +25,32 @@ export const StarterChromeLinkSchema = z.object({
     .refine((v) => !/[<>]/.test(v), 'Use plain text without < or >'),
 });
 
+/** A logo picture: PNG, JPEG or WebP only (never SVG), small enough to keep inside the page. */
+const logoUrl = z
+  .string()
+  .trim()
+  .max(160_000)
+  .refine((v) => /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(v), 'Use a PNG, JPEG, or WebP image under 120 KB');
+
+const MAP_HOSTS = ['google.com', 'www.google.com', 'maps.google.com', 'maps.app.goo.gl', 'goo.gl', 'maps.apple.com', 'www.openstreetmap.org', 'openstreetmap.org', 'bing.com', 'www.bing.com'];
+/** A link to a map page (https, from a well-known map service). */
+export function isSafeMapUrl(v: string): boolean {
+  try {
+    const u = new URL(v);
+    if (u.protocol !== 'https:' || !MAP_HOSTS.includes(u.hostname)) return false;
+    if ((u.hostname.endsWith('google.com') || u.hostname.endsWith('goo.gl') || u.hostname.endsWith('bing.com')) && !/maps|goo\.gl/.test(u.hostname + u.pathname)) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+/** Where an address leads: the customer's own map link, else a map search for the address. */
+export function starterMapHref(address: string, mapUrl?: string): string {
+  const own = mapUrl?.trim();
+  if (own && isSafeMapUrl(own)) return own;
+  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(address.trim())}`;
+}
+
 export const StarterChromeSchema = z.object({
   version: z.literal(1).default(1),
   header: z
@@ -36,6 +62,13 @@ export const StarterChromeSchema = z.object({
       menu: z.boolean().default(true),
       /** Optional custom menu links overriding the auto-generated anchor links. */
       menuLinks: z.array(StarterChromeLinkSchema).max(8).optional(),
+      /** Show the site name as text, or an uploaded logo picture instead. */
+      brand: z.enum(['text', 'logo']).optional(),
+      logo: logoUrl.optional(),
+      logoHeight: z.number().int().min(16).max(120).optional(),
+      logoAlt: plainText(80).optional(),
+      /** Where the logo or name leads. Set when a page is shown as a separate page, so it goes back to the home page. */
+      homeHref: z.literal('/').optional(),
       /** The page's main button, shown in the header. */
       button: z.boolean().default(true),
       /** Optional custom label/url for the header button. */
@@ -61,6 +94,20 @@ export const StarterChromeSchema = z.object({
       contactTitle: plainText(40).optional(),
       social: z.boolean().default(true),
       followTitle: plainText(40).optional(),
+      /** Footer-only social links (`platform|url` per line), independent of body social_links blocks. */
+      socialLinksBody: plainText(400).optional(),
+      /** Show the site name as text, or an uploaded logo picture instead. */
+      brand: z.enum(['text', 'logo']).optional(),
+      logo: logoUrl.optional(),
+      logoHeight: z.number().int().min(16).max(120).optional(),
+      logoAlt: plainText(80).optional(),
+      /** A Location column: an address that opens in a map. */
+      location: z.boolean().optional(),
+      locationTitle: plainText(40).optional(),
+      locationAddress: plainText(200).optional(),
+      mapUrl: z.string().trim().max(300).refine((v) => v === '' || isSafeMapUrl(v), 'Use a link from Google Maps, Apple Maps, OpenStreetMap or Bing Maps').optional(),
+      /** Leave the brand column (name, logo and About line) out of the footer. */
+      hideBrand: z.boolean().optional(),
       /** Optional custom copyright / bottom line. */
       copyright: plainText(160).optional(),
     })

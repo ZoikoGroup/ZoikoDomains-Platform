@@ -1,10 +1,11 @@
 import { z } from 'zod';
 import { StarterDesignSchema } from './design.js';
-import { StarterChromeSchema } from './chrome.js';
+import { defaultStarterChrome, StarterChromeSchema, starterMapHref } from './chrome.js';
 import { StarterLayoutSchema } from './layout.js';
 
 export * from './design.js';
 export * from './chrome.js';
+export * from './rich-text.js';
 export * from './layout.js';
 export * from './blocks.js';
 export * from './design-font-files.js';
@@ -2766,7 +2767,7 @@ export const StarterBlockStyleSchema = z.object({
   imageWidthPx: z.number().int().min(40).max(960).optional(),
   imageHeightPx: z.number().int().min(40).max(800).optional(),
   boxWidthPx: z.number().int().min(120).max(960).optional(),
-  boxHeightPx: z.number().int().min(80).max(800).optional(),
+  boxHeightPx: z.number().int().min(24).max(1200).optional(),
   imageFit: z.enum(['cover', 'contain']).optional(),
   borderRadiusPx: z.number().int().min(0).max(500).optional(),
   shadow: z.boolean().optional(),
@@ -2775,6 +2776,8 @@ export const StarterBlockStyleSchema = z.object({
 export type StarterBlockStyle = z.output<typeof StarterBlockStyleSchema>;
 
 export interface StarterPageSection {
+  /** Listed in the header menu under this name. */
+  navLabel?: string;
   kind?: StarterWidgetKind;
   placement?: 'before_hero' | 'grid' | 'after_contact';
   title: string;
@@ -2830,6 +2833,14 @@ function starterSectionSchema(levelsBelow: number): z.ZodType<StarterPageSection
     icon: z.string().trim().max(30).default('star'),
     priceLabel: z.string().trim().max(30).optional(),
     ctaLabel: z.string().trim().max(30).optional(),
+    /** When set, the block is listed in the header menu under this name. */
+    navLabel: z
+      .string()
+      .trim()
+      .min(1)
+      .max(24)
+      .refine((v) => !/[<>]/.test(v), 'Use plain text')
+      .optional(),
     badge: z
       .string()
       .trim()
@@ -2985,6 +2996,37 @@ export function starterIntakeQuestions(category: StarterPageCategory): readonly 
   return STARTER_INTAKE_QUESTIONS[category] ?? BUSINESS_QUESTIONS;
 }
 
+/** The most extra pages a site can have besides its home page. */
+export const STARTER_MAX_SUBPAGES = 12;
+
+/**
+ * One extra page of a site (About, Contact, Privacy...). It shares the site's look, header and footer; it has its own address
+ * and its own text and blocks. The home page stays the main content of the site.
+ */
+export const StarterSubPageSchema = z.object({
+  /** Where the page lives, for example /about. Lower case letters, numbers and dashes only. */
+  path: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .max(40)
+    .regex(/^\/[a-z0-9]+(?:-[a-z0-9]+)*$/, 'Use a short web address such as /about'),
+  /** The name shown in lists and in the browser tab. */
+  title: z.string().trim().min(1).max(60),
+  headline: z.string().trim().min(1).max(120),
+  tagline: z.string().trim().max(200).default(''),
+  description: z.string().trim().max(1000).default(''),
+  sections: z.array(StarterPageSectionSchema).max(24).default([]),
+  styles: z.record(z.string(), StarterBlockStyleSchema).optional(),
+  /** The title search engines and browser tabs show. Empty uses the page name and the site name. */
+  metaTitle: z.string().trim().max(70).optional(),
+  /** The short text search engines show under the title. Empty uses the line under the headline or the introduction. */
+  metaDescription: z.string().trim().max(160).optional(),
+  /** Show a contact form on this page. Empty follows the site's setting. Messages go to the account owner's email. */
+  contactForm: z.boolean().optional(),
+});
+export type StarterSubPage = z.output<typeof StarterSubPageSchema>;
+
 export const StarterPageContentSchema = z.object({
   category: z.enum(STARTER_PAGE_CATEGORIES),
   siteTitle: z.string().trim().min(1).max(80),
@@ -3031,7 +3073,35 @@ export const StarterPageContentSchema = z.object({
   layout: StarterLayoutSchema.optional(),
   sections: z.array(StarterPageSectionSchema).max(24).default([]),
   styles: z.record(z.string(), StarterBlockStyleSchema).optional(),
+  /** When the site has its own contact page: the short text and the button label the home page's contact section shows. */
+  contactHeading: z.string().trim().max(60).refine((v) => !/[<>]/.test(v), 'Use plain text').optional(),
+  contactSummary: z.string().trim().max(200).refine((v) => !/[<>]/.test(v), 'Use plain text').optional(),
+  contactButton: z.string().trim().max(24).refine((v) => !/[<>]/.test(v), 'Use plain text').optional(),
+  /** Names for the fixed header menu items, and which of them to leave out. */
+  menuNames: z
+    .object({
+      home: z.string().trim().min(1).max(24).refine((v) => !/[<>]/.test(v), 'Use plain text').optional(),
+      about: z.string().trim().min(1).max(24).refine((v) => !/[<>]/.test(v), 'Use plain text').optional(),
+      contact: z.string().trim().min(1).max(24).refine((v) => !/[<>]/.test(v), 'Use plain text').optional(),
+    })
+    .optional(),
+  menuHidden: z.array(z.enum(['home', 'about', 'contact'])).max(3).optional(),
+  /** Extra pages of the site, each at its own address. A site without them is one page, as before. */
+  pages: z.array(StarterSubPageSchema).max(STARTER_MAX_SUBPAGES).optional(),
+  /** Search title and description for this page. Extra pages set them from their own fields. */
+  metaTitle: z.string().trim().max(70).optional(),
+  metaDescription: z.string().trim().max(160).optional(),
 }).superRefine((c, ctx) => {
+  const seen = new Set<string>();
+  (c.pages ?? []).forEach((p, i) => {
+    if (seen.has(p.path)) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['pages', i, 'path'], message: `Two pages use the address ${p.path}. Give each page its own address.` });
+    }
+    seen.add(p.path);
+    if (countStarterBlocks(p.sections) > STARTER_MAX_BLOCKS) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['pages', i, 'sections'], message: `A page can hold up to ${STARTER_MAX_BLOCKS} blocks. Remove some blocks and try again.` });
+    }
+  });
   if (countStarterBlocks(c.sections) > STARTER_MAX_BLOCKS) {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
@@ -3041,6 +3111,50 @@ export const StarterPageContentSchema = z.object({
   }
 });
 export type StarterPageContent = z.output<typeof StarterPageContentSchema>;
+
+/** Normalises a request path for matching an extra page: no query, no trailing slash, lower case. "/" for the home page. */
+export function normalizeStarterPath(pathAndQuery: string): string {
+  const raw = (pathAndQuery.split(/[?#]/)[0] ?? '').toLowerCase();
+  const trimmed = raw.replace(/\/+$/, '');
+  return trimmed === '' ? '/' : trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
+}
+
+/** The content of one extra page as a full page: the site's look, header and footer with the page's own text and blocks. */
+export function starterSubPageContent(c: StarterPageContent, p: StarterSubPage): StarterPageContent {
+  const { pages: _pages, ...site } = c;
+  void _pages;
+  // Links to a spot on the home page (#about) must lead back to the home page from here (/#about).
+  const model = starterChromeModel(c);
+  const toHome = (l: StarterChromeLink): StarterChromeLink => (l.href.startsWith('#') ? { ...l, href: `/${l.href}` } : l);
+  const chrome =
+    c.chrome && model
+      ? {
+          ...c.chrome,
+          header: {
+            ...c.chrome.header,
+            homeHref: '/' as const,
+            ...(c.chrome.header.menu ? { menuLinks: model.header.menu.map(toHome) } : {}),
+            ...(model.header.button?.url.startsWith('#') ? { buttonUrl: `/${model.header.button.url}` } : {}),
+          },
+          footer: { ...c.chrome.footer, ...(c.chrome.footer.links ? { customLinks: model.footer.links.map(toHome) } : {}) },
+        }
+      : c.chrome;
+  return {
+    ...site,
+    ...(chrome ? { chrome } : {}),
+    headline: p.headline,
+    tagline: p.tagline,
+    description: p.description,
+    metaTitle: (p.metaTitle?.trim() || `${p.title} | ${c.siteTitle}`).slice(0, 70),
+    metaDescription: (p.metaDescription?.trim() || p.tagline || p.description || p.sections.find((s) => s.body.trim())?.body || '').trim().slice(0, 160) || undefined,
+    sections: p.sections,
+    styles: p.styles,
+    mediaDataUrl: null,
+    contactForm: p.contactForm ?? c.contactForm,
+    ...(c.contactHeading ? { contactHeading: c.contactHeading } : {}),
+    layout: { version: 1, hero: 'minimal' },
+  };
+}
 
 /** Version of the website rules the customer agrees to before publishing. Change it when the rules change, so everyone is asked again. */
 export const STARTER_RULES_VERSION = '2026-12-18';
@@ -6587,9 +6701,15 @@ export interface StarterChromeModel {
     sticky: boolean;
     menu: StarterChromeLink[];
     button: { label: string; url: string } | null;
+    /** Where the logo or site name leads: the top of this page, or the home page when this is a separate page. */
+    home: string;
+    logo?: { src: string; alt: string; height: number };
   };
   footer: {
     layout: 'simple' | 'columns' | 'dark';
+    hideBrand?: boolean;
+    location?: { title: string; address: string; href: string };
+    logo?: { src: string; alt: string; height: number };
     name: string;
     about: string;
     exploreTitle: string;
@@ -6602,15 +6722,331 @@ export interface StarterChromeModel {
   };
 }
 
+export const STARTER_PAGE_TEMPLATES = ['about', 'services', 'contact', 'privacy', 'terms', 'blank'] as const;
+export type StarterPageTemplateKind = (typeof STARTER_PAGE_TEMPLATES)[number];
+
+export const STARTER_PAGE_TEMPLATE_LABELS: Record<StarterPageTemplateKind, string> = {
+  about: 'About us',
+  services: 'Services',
+  contact: 'Contact',
+  privacy: 'Privacy Policy',
+  terms: 'Terms of Use',
+  blank: 'Blank page',
+};
+
+const TEMPLATE_PATH: Record<StarterPageTemplateKind, string> = {
+  about: '/about',
+  services: '/services',
+  contact: '/contact',
+  privacy: '/privacy',
+  terms: '/terms',
+  blank: '/page',
+};
+
+const clip = (v: string, max: number) => (v.length <= max ? v : `${v.slice(0, max - 1).trimEnd()}…`);
+
+/** An address that no other page of the site uses: /about, then /about-2, /about-3... */
+export function uniqueStarterPagePath(site: StarterPageContent, wanted: string): string {
+  const taken = new Set((site.pages ?? []).map((p) => p.path));
+  if (!taken.has(wanted)) return wanted;
+  for (let n = 2; n < 100; n++) {
+    const next = `${wanted}-${n}`;
+    if (!taken.has(next)) return next;
+  }
+  return `${wanted}-${Date.now() % 100000}`;
+}
+
+/**
+ * A starting page for the site, made from what the customer already gave: their description, contact details and blocks.
+ * The privacy and terms pages are plain starting text with the business name filled in; the customer must read and own them.
+ */
+export function starterPageTemplate(kind: StarterPageTemplateKind, site: StarterPageContent): StarterSubPage {
+  const name = site.siteTitle;
+  const email = site.contactEmail;
+  const text = (title: string, body: string) => ({ kind: 'text' as const, title: clip(title, 60), body: clip(body, 400), icon: 'star' as const });
+  const path = uniqueStarterPagePath(site, TEMPLATE_PATH[kind]);
+  const label = STARTER_PAGE_TEMPLATE_LABELS[kind];
+  const emailLine = email ? `Write to us at ${email}.` : 'Use the contact details on this website.';
+
+  if (kind === 'about') {
+    return {
+      path,
+      title: label,
+      headline: clip(`About ${name}`, 120),
+      tagline: '',
+      description: '',
+      sections: [text('Our story', site.description || 'Tell visitors who you are, what you do and why you do it.')],
+    };
+  }
+  if (kind === 'services') {
+    const main = site.sections.filter((s) => (!s.placement || s.placement === 'grid') && (s.kind ?? 'card') !== 'divider');
+    return {
+      path,
+      title: MAIN_SECTION_LABEL[site.category] ?? label,
+      headline: clip(MAIN_SECTION_LABEL[site.category] ?? label, 120),
+      tagline: '',
+      description: '',
+      sections: JSON.parse(JSON.stringify(main)) as StarterPageSection[],
+    };
+  }
+  if (kind === 'contact') {
+    const k = site.intake?.contact;
+    const rows = [
+      k?.phone ? text('Phone', k.phone) : null,
+      k?.address ? text('Address', k.address) : null,
+      k?.hours ? text('Opening hours', k.hours) : null,
+    ].filter((x): x is ReturnType<typeof text> => x !== null);
+    return { path, title: label, headline: 'Contact us', tagline: 'We would love to hear from you.', description: '', sections: rows, contactForm: true };
+  }
+  if (kind === 'privacy') {
+    return {
+      path,
+      title: label,
+      headline: 'Privacy Policy',
+      tagline: `How ${name} treats your information.`,
+      description: '',
+      sections: [
+        text('About this policy', `This policy explains what ${name} does with information you share through this website. By using the website you accept it.`),
+        text('What we collect', 'Only what you send us: for example your name, email address and message when you use the contact form or write to us. This website does not use cookies or tracking scripts.'),
+        text('How we use it', 'To reply to you and to run our business. We do not sell your information.'),
+        text('Who sees it', 'The people at our business who need it to reply, and the service providers who host this website and deliver email for us. We share it with others only when the law requires it.'),
+        text('How long we keep it', 'Only as long as we need it for the reason you gave it to us, or as the law requires.'),
+        text('Your choices', `You can ask us to show, correct or delete what we hold about you. ${emailLine}`),
+        text('Changes', 'We may update this policy. The current version is always on this page.'),
+      ],
+    };
+  }
+  if (kind === 'terms') {
+    return {
+      path,
+      title: label,
+      headline: 'Terms of Use',
+      tagline: `The rules for using the ${name} website.`,
+      description: '',
+      sections: [
+        text('Using this website', `By using the ${name} website you agree to these terms. If you do not agree, please do not use it.`),
+        text('What you may do', 'Read and share the pages for your own, lawful use. Do not misuse the website, try to break it, or copy it to pass off as your own.'),
+        text('Our content', `The text, images and design on this website belong to ${name} or are used with permission. You may not reuse them without asking first.`),
+        text('Information on the website', 'We take care to keep the website accurate, but it is provided as it is. Prices, times and details may change.'),
+        text('Our responsibility', 'To the extent the law allows, we are not responsible for losses that come from using this website or from links to other websites.'),
+        text('Changes', 'We may update these terms. The current version is always on this page.'),
+        text('Questions', emailLine),
+      ],
+    };
+  }
+  return { path, title: label, headline: 'New page', tagline: '', description: '', sections: [] };
+}
+
+/**
+ * Adds a standard page to the site and makes sure visitors can reach it: the site gets the standard header and footer if it
+ * had none, and the page is linked from them (it replaces the matching link to a spot on the page, such as "Contact").
+ */
+export function addStarterPageToSite(site: StarterPageContent, kind: StarterPageTemplateKind): { site: StarterPageContent; page: StarterSubPage } {
+  const page = starterPageTemplate(kind, site);
+  const withPage: StarterPageContent = { ...site, pages: [...(site.pages ?? []), page] };
+  const chrome = withPage.chrome ?? defaultStarterChrome(withPage.category);
+  const model = starterChromeModel({ ...withPage, chrome })!;
+  const anchor = kind === 'about' ? '#about' : kind === 'contact' ? '#contact' : kind === 'services' ? `#${STARTER_ANCHORS.main}` : null;
+  const link = (list: StarterChromeLink[]): StarterChromeLink[] => {
+    if (list.some((l) => l.href === page.path)) return list;
+    const i = anchor ? list.findIndex((l) => l.href === anchor) : -1;
+    if (i >= 0) return list.map((l, j) => (j === i ? { ...l, href: page.path } : l));
+    return list.length < 8 ? [...list, { label: page.title.slice(0, 40), href: page.path }] : list;
+  };
+  const legal = kind === 'privacy' || kind === 'terms';
+  const header = chrome.header.menu && !legal ? { ...chrome.header, menuLinks: link(chrome.header.menuLinks ?? model.header.menu) } : chrome.header;
+  const footer = chrome.footer.links ? { ...chrome.footer, customLinks: link(chrome.footer.customLinks ?? model.footer.links) } : chrome.footer;
+  return { site: { ...withPage, chrome: { ...chrome, header, footer } }, page };
+}
+
+export interface StarterPageWarning {
+  path: string;
+  title: string;
+  message: string;
+}
+
+/** Things worth fixing on the extra pages before publishing. They do not stop publishing. */
+export function starterPageWarnings(c: StarterPageContent): StarterPageWarning[] {
+  const out: StarterPageWarning[] = [];
+  const linked = new Set(
+    [
+      ...(c.chrome?.header.menu ? (c.chrome.header.menuLinks ?? []) : []),
+      ...(c.chrome?.footer.links ? (c.chrome.footer.customLinks ?? []) : []),
+    ]
+      .map((l) => starterLinkPagePath(l.href))
+      .filter((p): p is string => p !== null),
+  );
+  for (const p of c.pages ?? []) {
+    const hasText = p.description.trim() !== '' || p.sections.some((s) => s.title.trim() !== '' && (s.body.trim() !== '' || s.kind !== 'text'));
+    if (!hasText) out.push({ path: p.path, title: p.title, message: 'has no text yet. Add a block or an introduction.' });
+    if (c.chrome && !linked.has(p.path)) out.push({ path: p.path, title: p.title, message: 'is not linked from the header or footer, so visitors may not find it.' });
+  }
+  return out;
+}
+
+/**
+ * The question the chat asks before adding standard pages. It names the pages, so the answer ("separate page") can be
+ * understood from the question alone, however many messages came in between.
+ */
+export function pageScopeQuestion(kinds: readonly StarterPageTemplateKind[]): string {
+  const names = kinds.map((k) => STARTER_PAGE_TEMPLATE_LABELS[k]);
+  const list = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : (names[0] ?? 'page');
+  return `Should the ${list} ${names.length > 1 ? 'pages' : 'page'} go on the home page only, or on a separate page of its own? Reply "home page" or "separate page".`;
+}
+
+export function isPageScopeQuestion(text: string): boolean {
+  // "Should this go..." is the first wording of the question, still found in chats that were started with it.
+  return /^Should (the .+|this) go on the home page only, or on a separate page of its own\?/.test(text);
+}
+
+/** The standard pages a scope question is about. */
+export function starterPageKindsInQuestion(text: string): StarterPageTemplateKind[] {
+  const head = text.split(' go on the home page only')[0]!.toLowerCase();
+  return STARTER_PAGE_TEMPLATES.filter((k) => k !== 'blank' && head.includes(STARTER_PAGE_TEMPLATE_LABELS[k].toLowerCase()));
+}
+
+export type StarterLinkKind = 'section' | 'page' | 'external' | 'invalid';
+
+const PAGE_LINK = /^(\/(?:[a-z0-9]+(?:-[a-z0-9]+)*)?)(#[A-Za-z0-9_-]+)?$/;
+
+/** What a header or footer link points to: a spot on this page (#about), a page of the site (/about, or / for home), or a web address. */
+export function classifyStarterLink(href: string): StarterLinkKind {
+  const v = href.trim();
+  if (!v) return 'invalid';
+  if (/^#[A-Za-z0-9_-]+$/.test(v)) return 'section';
+  if (PAGE_LINK.test(v)) return 'page';
+  if (isSafeStarterLink(v) || /^tel:\+?[\d][\d\s-]{2,30}$/i.test(v)) return 'external';
+  return 'invalid';
+}
+
+/** The page address inside a page link ("/about"), or null when the link is not a page link. */
+export function starterLinkPagePath(href: string): string | null {
+  const m = PAGE_LINK.exec(href.trim());
+  return m ? m[1]! : null;
+}
+
+/** A link that is safe to put in a page; anything else becomes a plain "#". */
+export function safeStarterChromeHref(href: string): string {
+  return classifyStarterLink(href) === 'invalid' ? '#' : href.trim();
+}
+
+export interface StarterBrokenLink {
+  where: 'header menu' | 'footer links' | 'header button';
+  label: string;
+  href: string;
+}
+
+function chromeLinkRefs(c: StarterPageContent): Array<{ where: StarterBrokenLink['where']; label: string; href: string }> {
+  const ch = c.chrome;
+  if (!ch) return [];
+  return [
+    ...(ch.header.menu ? (ch.header.menuLinks ?? []).map((l) => ({ where: 'header menu' as const, label: l.label, href: l.href })) : []),
+    ...(ch.footer.links ? (ch.footer.customLinks ?? []).map((l) => ({ where: 'footer links' as const, label: l.label, href: l.href })) : []),
+    ...(ch.header.button && ch.header.buttonUrl ? [{ where: 'header button' as const, label: ch.header.buttonLabel ?? c.ctaLabel, href: ch.header.buttonUrl }] : []),
+  ];
+}
+
+/** Header and footer links that point to a page the site does not have. Publishing waits until these are fixed. */
+export function starterBrokenLinks(c: StarterPageContent): StarterBrokenLink[] {
+  const known = new Set((c.pages ?? []).map((p) => p.path));
+  return chromeLinkRefs(c).filter((l) => {
+    const path = starterLinkPagePath(l.href);
+    return path !== null && path !== '/' && !known.has(path);
+  });
+}
+
+/** Points every header and footer link that used the old address of a page at its new address. */
+export function renamePageLinks(c: StarterPageContent, from: string, to: string): StarterPageContent {
+  const ch = c.chrome;
+  if (!ch) return c;
+  const fix = (href: string) => {
+    const m = PAGE_LINK.exec(href.trim());
+    return m && m[1] === from ? `${to}${m[2] ?? ''}` : href;
+  };
+  const fixList = (links?: StarterChromeLink[]) => links?.map((l) => ({ ...l, href: fix(l.href) }));
+  return {
+    ...c,
+    chrome: {
+      ...ch,
+      header: {
+        ...ch.header,
+        ...(ch.header.menuLinks ? { menuLinks: fixList(ch.header.menuLinks) } : {}),
+        ...(ch.header.buttonUrl ? { buttonUrl: fix(ch.header.buttonUrl) } : {}),
+      },
+      footer: { ...ch.footer, ...(ch.footer.customLinks ? { customLinks: fixList(ch.footer.customLinks) } : {}) },
+    },
+  };
+}
+
+/** The id a headed home-page section carries, so the header menu can jump to it. */
+export const starterSectionAnchor = (idx: number) => `sec-${idx}`;
+/** Top-level blocks the customer ticked for the header menu, listed under the name they chose (up to 6). */
+export function starterHeadedSections(c: StarterPageContent): { idx: number; title: string }[] {
+  const out: { idx: number; title: string }[] = [];
+  c.sections.forEach((s, idx) => {
+    if (s.navLabel?.trim() && (!s.placement || s.placement === 'grid') && (s.kind ?? 'card') !== 'divider' && out.length < 6) {
+      out.push({ idx, title: s.navLabel.trim() });
+    }
+  });
+  return out;
+}
+
+/**
+ * Keeps a hand-edited (saved) header menu in step with the "Show in the header menu" options: adds, renames or
+ * removes the one link. A page whose menu is automatic needs nothing, because the menu is built from the options.
+ */
+export function syncStarterMenuLink(
+  c: StarterPageContent,
+  href: string,
+  label: string | null,
+  where: 'home' | 'about' | 'section' | 'contact',
+): StarterPageContent {
+  const ch = c.chrome;
+  const links = ch?.header.menuLinks;
+  if (!ch || !links) return c;
+  let next: StarterChromeLink[];
+  if (label === null) next = links.filter((l) => l.href !== href);
+  else if (links.some((l) => l.href === href)) next = links.map((l) => (l.href === href ? { ...l, label } : l));
+  else {
+    const item = { label, href };
+    const contactAt = links.findIndex((l) => l.href === `#${STARTER_ANCHORS.contact}` || /^\/contact\/?$/.test(l.href));
+    if (where === 'home') next = [item, ...links];
+    else if (where === 'about') {
+      const homeAt = links.findIndex((l) => l.href === `#${STARTER_ANCHORS.home}`);
+      next = [...links.slice(0, homeAt + 1), item, ...links.slice(homeAt + 1)];
+    } else if (where === 'contact') next = [...links, item];
+    else next = contactAt >= 0 ? [...links.slice(0, contactAt), item, ...links.slice(contactAt)] : [...links, item];
+  }
+  if (next.length > 8) return c;
+  return { ...c, chrome: { ...ch, header: { ...ch.header, menuLinks: next } } };
+}
+
+export const STARTER_CONTACT_SUMMARY = 'Questions, ideas or a special request? Send us a message and we will get back to you.';
+export const STARTER_CONTACT_BUTTON = 'Contact us';
+/** True when the site has a separate contact page, so the home page's contact section points to it. */
+export const starterHasContactPage = (c: Pick<StarterPageContent, 'pages'>): boolean => (c.pages ?? []).some((p) => p.path === '/contact');
+
 /** Everything the header and footer show, or null when the page has no header and footer settings. */
 export function starterChromeModel(c: StarterPageContent): StarterChromeModel | null {
   const ch = c.chrome;
   if (!ch) return null;
   const hasMain = c.sections.some((s) => (!s.placement || s.placement === 'grid') && (s.kind ?? 'card') !== 'divider');
-  const nav: StarterChromeLink[] = [{ label: 'Home', href: `#${STARTER_ANCHORS.home}` }];
-  if (c.description) nav.push({ label: 'About', href: `#${STARTER_ANCHORS.about}` });
-  if (hasMain) nav.push({ label: MAIN_SECTION_LABEL[c.category] ?? 'Highlights', href: `#${STARTER_ANCHORS.main}` });
-  nav.push({ label: 'Contact', href: `#${STARTER_ANCHORS.contact}` });
+  const nm = c.menuNames ?? {};
+  const hid = new Set(c.menuHidden ?? []);
+  const nav: StarterChromeLink[] = [];
+  if (!hid.has('home')) nav.push({ label: nm.home || 'Home', href: `#${STARTER_ANCHORS.home}` });
+  if (c.description && !hid.has('about')) nav.push({ label: nm.about || 'About', href: `#${STARTER_ANCHORS.about}` });
+  const headed = starterHeadedSections(c);
+  if (headed.length > 0) for (const h of headed) nav.push({ label: h.title.slice(0, 24), href: `#${starterSectionAnchor(h.idx)}` });
+  else if (hasMain) nav.push({ label: MAIN_SECTION_LABEL[c.category] ?? 'Highlights', href: `#${STARTER_ANCHORS.main}` });
+  if (!hid.has('contact')) nav.push({ label: nm.contact || 'Contact', href: `#${STARTER_ANCHORS.contact}` });
+  // Separate pages: a page with the same name replaces that spot of the home page, the rest follow Contact.
+  for (const p of c.pages ?? []) {
+    if (/^\/(privacy|terms)/.test(p.path)) continue;
+    const same = nav.findIndex((l) => l.label.toLowerCase() === p.title.trim().toLowerCase());
+    if (same >= 0) nav[same] = { label: nav[same]!.label, href: p.path };
+    else if (nav.length < 8) nav.push({ label: p.title.trim().slice(0, 24), href: p.path });
+  }
 
   const contact: StarterChromeContactRow[] = [];
   if (ch.footer.contact) {
@@ -6625,25 +7061,39 @@ export function starterChromeModel(c: StarterPageContent): StarterChromeModel | 
   }
   const btnLabel = (ch.header.buttonLabel ?? c.ctaLabel ?? '').trim();
   const btnUrl = (ch.header.buttonUrl ?? c.ctaUrl ?? '').trim();
-  const safeBtnUrl = btnUrl && (btnUrl.startsWith('#') || isSafeStarterLink(btnUrl)) ? btnUrl : null;
+  const safeBtnUrl = btnUrl && (btnUrl.startsWith('#') || classifyStarterLink(btnUrl) !== 'invalid') ? btnUrl : null;
   const socialSection = c.sections.find((s) => s.kind === 'social_links');
+  const footerSocialBody = ch.footer.socialLinksBody !== undefined ? ch.footer.socialLinksBody : socialSection?.body;
   return {
     header: {
       layout: ch.header.layout,
       sticky: ch.header.sticky,
-      menu: ch.header.menu ? (ch.header.menuLinks ?? nav) : [],
+      menu: ch.header.menu ? (ch.header.menuLinks ?? nav).map((l) => ({ ...l, href: safeStarterChromeHref(l.href) })) : [],
       button: ch.header.button && btnLabel && safeBtnUrl ? { label: btnLabel, url: safeBtnUrl } : null,
+      home: ch.header.homeHref ?? `#${STARTER_ANCHORS.home}`,
+      ...(ch.header.brand === 'logo' && ch.header.logo ? { logo: { src: ch.header.logo, alt: ch.header.logoAlt || c.siteTitle, height: ch.header.logoHeight ?? 40 } } : {}),
     },
     footer: {
       layout: ch.footer.layout,
+      ...(ch.footer.hideBrand ? { hideBrand: true } : {}),
+      ...(ch.footer.location && ch.footer.locationAddress?.trim()
+        ? {
+            location: {
+              title: (ch.footer.locationTitle || 'Find us').trim(),
+              address: ch.footer.locationAddress.trim(),
+              href: starterMapHref(ch.footer.locationAddress, ch.footer.mapUrl),
+            },
+          }
+        : {}),
+      ...(ch.footer.brand === 'logo' && ch.footer.logo ? { logo: { src: ch.footer.logo, alt: ch.footer.logoAlt || c.siteTitle, height: ch.footer.logoHeight ?? 40 } } : {}),
       name: c.siteTitle,
       about: (ch.footer.about || c.tagline || '').slice(0, 200),
       exploreTitle: (ch.footer.exploreTitle || 'Explore').trim(),
-      links: ch.footer.links ? (ch.footer.customLinks ?? nav) : [],
+      links: ch.footer.links ? (ch.footer.customLinks ?? nav).map((l) => ({ ...l, href: safeStarterChromeHref(l.href) })) : [],
       contactTitle: (ch.footer.contactTitle || 'Contact').trim(),
       contact,
       followTitle: (ch.footer.followTitle || 'Follow').trim(),
-      social: ch.footer.social && socialSection ? parseSocialLinks(socialSection.body).slice(0, 6) : [],
+      social: ch.footer.social && footerSocialBody ? parseSocialLinks(footerSocialBody).slice(0, 6) : [],
       ...(ch.footer.copyright ? { copyright: ch.footer.copyright } : {}),
     },
   };
