@@ -369,3 +369,40 @@ describe('White-labeled DNS, Domain Management & Immutable Activity Logs', () =>
     expect(idorAuthCode.statusCode).toBe(404);
   });
 });
+
+describe('Management bundle reflects live nameservers on first load', () => {
+  it('returns the registrar-reported nameservers the first time the overview is opened', async () => {
+    // Registrar whose live state reports external (Cloudflare) nameservers.
+    class LiveStateRegistrar extends FakeRegistrarAdapter {
+      async getDomainFullState(_name: string) {
+        return {
+          locked: true,
+          autorenew: false,
+          privacyEnabled: false,
+          dnssecEnabled: false,
+          nameservers: ['maria.ns.cloudflare.com', 'simon.ns.cloudflare.com'],
+          records: [],
+        };
+      }
+    }
+    const store = new MemoryStore();
+    await store.ensureAccount({
+      accountId: 'fake-a', providerId: 'fake', sponsorId: 'fake-sponsor-a', mode: 'SYNTHETIC', environment: 'TEST',
+    });
+    const registrar = new LiveStateRegistrar();
+    const auth = new AuthService(store, { exposeDevPreviewOtp: true });
+    const domainService = new DomainService(store, registrar);
+    const domainDnsService = new DomainDnsService(store, registrar);
+    const app = buildApp(domainService, auth, { domainDnsService, store, registrar });
+
+    const owner = await registerUserAndDomain(app, 'live@zoiko.test', 'livesite.com');
+
+    // First management fetch must already show the live external nameservers — no second
+    // visit required (previously the sync was fire-and-forget and the first load was stale).
+    const bundle = await app.inject({
+      method: 'GET', url: `/v1/domains/${owner.domainId}/management`, headers: { cookie: owner.cookie },
+    });
+    expect(bundle.statusCode).toBe(200);
+    expect(bundle.json().domain.nameservers).toEqual(['maria.ns.cloudflare.com', 'simon.ns.cloudflare.com']);
+  });
+});
