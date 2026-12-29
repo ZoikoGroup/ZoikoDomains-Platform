@@ -145,6 +145,9 @@ function TransfersContent() {
   }>({ status: 'idle' });
   const [pushUpdateContacts, setPushUpdateContacts] = useState(true);
   const [pushAcceptedTerms, setPushAcceptedTerms] = useState(false);
+  // Terms box: scrolled to and briefly highlighted if the user tries to submit without accepting.
+  const termsRef = useRef<HTMLDivElement>(null);
+  const [highlightTerms, setHighlightTerms] = useState(false);
   const [internalTransfers, setInternalTransfers] = useState<InternalTransferDto[]>([]);
   const [pushing, setPushing] = useState(false);
   const [pushError, setPushError] = useState<string | null>(null);
@@ -302,6 +305,10 @@ function TransfersContent() {
     }
     if (!pushAcceptedTerms) {
       setPushError('Please accept the Internal Transfer terms and conditions.');
+      // Bring the terms box into view and flash it, in case it was scrolled past.
+      termsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      setHighlightTerms(true);
+      window.setTimeout(() => setHighlightTerms(false), 1800);
       return;
     }
     setPushError(null);
@@ -734,19 +741,40 @@ function TransfersContent() {
                 )}
               </div>
 
-              <label className="flex items-start gap-2 text-[12.5px] text-[#525252]">
-                <input
-                  type="checkbox"
-                  checked={pushUpdateContacts}
-                  onChange={(e) => setPushUpdateContacts(e.target.checked)}
-                  className="mt-0.5"
-                />
-                <span>
-                  Update registrant contact details at Openprovider to the new owner (ICANN: applies a 60-day transfer-out lock and requires email verification within 15 days).
-                </span>
-              </label>
+              <div className="space-y-1">
+                <label className="flex items-start gap-2 text-[12.5px] text-[#525252]">
+                  <input
+                    type="checkbox"
+                    checked={pushUpdateContacts}
+                    onChange={(e) => setPushUpdateContacts(e.target.checked)}
+                    className="mt-0.5"
+                  />
+                  <span className="flex items-start gap-1.5">
+                    <span>
+                      Update registrant contact details at Openprovider to the new owner (ICANN: applies a 60-day
+                      transfer-out lock and requires email verification within 15 days).
+                    </span>
+                    <InfoHint title="When to leave this on" side="top">
+                      <b>Leave it on</b> if the new owner is a different person or company — ICANN requires the
+                      registrant (WHOIS) details to match the real owner. This is the normal case.
+                      <div className="mt-1"><b>Untick it only</b> if you&apos;re moving the domain between your own
+                      accounts and want to keep the current registrant details and avoid the 60-day transfer lock.</div>
+                    </InfoHint>
+                  </span>
+                </label>
+                <p className="pl-6 text-[11.5px] text-[#737373]">
+                  {pushUpdateContacts
+                    ? 'The new owner’s name, email, phone and address will become the registrant. Keep this on when transferring to someone else.'
+                    : 'Ownership moves, but the registrant (WHOIS) details stay as yours. Only do this for a move between your own accounts.'}
+                </p>
+              </div>
 
-              <div className="rounded-[8px] border border-[#e5e5e5] bg-[#fafafa] p-3.5 text-[12px] text-[#525252] space-y-1.5">
+              <div
+                ref={termsRef}
+                className={`scroll-mt-4 rounded-[8px] border bg-[#fafafa] p-3.5 text-[12px] text-[#525252] space-y-1.5 transition-shadow ${
+                  highlightTerms ? 'border-[#dc2626] ring-2 ring-[#dc2626]/30' : 'border-[#e5e5e5]'
+                }`}
+              >
                 <div className="font-semibold text-[#171717]">Internal Transfer Terms &amp; Conditions</div>
                 <ul className="list-disc pl-4 space-y-1">
                   <li><strong>Irreversible once accepted:</strong> Once the recipient accepts the internal transfer, it cannot be cancelled or reversed.</li>
@@ -769,7 +797,7 @@ function TransfersContent() {
                 type="button"
                 loading={pushing}
                 loadingText="Sending request..."
-                disabled={recipientLookup.status !== 'found' || !pushDomainId || !pushAcceptedTerms}
+                disabled={recipientLookup.status !== 'found' || !pushDomainId}
                 onClick={() => handleRequestInternalTransfer()}
               >
                 Request Internal Transfer
