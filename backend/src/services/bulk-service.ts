@@ -213,8 +213,29 @@ export class BulkService {
     const job = await this.store.getBulkJob(tenantId, jobId);
     if (!job) throw new ProblemError(404, 'BULK_JOB_NOT_FOUND', 'Bulk job not found');
     const updates: Array<{ seq: number; status: NewItem['status']; detail: string }> = [];
+    // Lines still awaiting checkout (priced, no order) whose domain is now in the account — e.g. it
+    // was transferred/registered by another path — would otherwise sit "in progress" forever. Resolve
+    // them so the job completes. Only fetch the account's domains if there is such a line.
+    const hasAwaitingCheckout = (job.items ?? []).some((i) => i.status === 'PENDING' && !i.orderId);
+    const ownedAlabels = hasAwaitingCheckout
+      ? new Set((await this.store.listDomains(tenantId)).map((d) => d.nameALabel))
+      : new Set<string>();
     for (const item of job.items ?? []) {
-      if (!item.orderId || item.status === 'FAILED') continue;
+      if (item.status === 'FAILED') continue;
+      if (!item.orderId) {
+        // Awaiting checkout: mark as skipped if the domain is already in the account.
+        if (item.status !== 'PENDING') continue;
+        let aLabel = item.subject;
+        try {
+          aLabel = this.domains.normalizeDomainName(item.subject).aLabel;
+        } catch {
+          /* leave as-is; a malformed subject simply won't match */
+        }
+        if (ownedAlabels.has(aLabel)) {
+          updates.push({ seq: item.seq, status: 'SKIPPED', detail: 'Already in your account' });
+        }
+        continue;
+      }
       const order = await this.store.getOrder(tenantId, item.orderId);
       if (!order) continue;
       const now = describeOrder(order, job.kind);

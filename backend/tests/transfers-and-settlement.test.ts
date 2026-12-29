@@ -665,6 +665,29 @@ describe('bulk registration and transfer', () => {
     expect(csv.body).toContain('"bulk-a.com","SUCCEEDED","Registered"');
   });
 
+  it('resolves a priced-but-unpurchased transfer line whose domain is already in the account', async () => {
+    const h = await harness();
+    const u = await signUp(h, 'bulk-stale@zoiko.test');
+    const tenantId = await tenantOf(h, u.userId);
+    const job = (await bulk(h, u.cookie, '/v1/bulk/quotes', {
+      operation: 'TRANSFER', domainNames: ['move-me.com'],
+    })).json().job as Job;
+    expect(job.items[0]).toMatchObject({ status: 'PENDING', detail: 'Priced - awaiting checkout' });
+
+    // The domain ends up in the account by another path (e.g. a single transfer), but this bulk job
+    // was never checked out. The stale "awaiting checkout" line must not sit in progress forever.
+    h.store.domains.set('dom-move-me', {
+      domainId: 'dom-move-me', tenantId, nameALabel: 'move-me.com', nameULabel: 'move-me.com',
+      lifecycleState: 'ACTIVE', expiresAt: new Date(Date.now() + 400 * 864e5).toISOString(),
+      sponsorId: null, accountId: null, epoch: null, autoRenew: true, registrarLock: true,
+      dnssecEnabled: false, privacyEnabled: false,
+    });
+
+    const after = await getJob(h, u.cookie, job.jobId);
+    expect(after.items[0]).toMatchObject({ status: 'SKIPPED', detail: 'Already in your account' });
+    expect(after).toMatchObject({ status: 'COMPLETED', pending: 0, skipped: 1 });
+  });
+
   it('transfers many domains on one payment: refused ones are not charged, a later failure refunds only that domain', async () => {
     const h = await harness();
     h.registrar.refuseTransfers.add('bad-code.com');
