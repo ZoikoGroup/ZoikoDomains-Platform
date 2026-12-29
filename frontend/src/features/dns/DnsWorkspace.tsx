@@ -890,6 +890,14 @@ export function DnsWorkspace({ domainId, sections }: { domainId: string; section
 
           {sections.includes('dnssec') && (
             <div className="rounded-[10px] border border-[#e5e5e5] bg-white p-5 space-y-4">
+              {externalDns && (
+                <p className="rounded-[8px] bg-[#fffbeb] px-3 py-2.5 text-[12.5px] leading-[18px] text-[#92400e]">
+                  Your DNS is managed by {externalDnsProvider ?? 'an external DNS host'}. Turn on DNSSEC there first — it
+                  will give you a DS record. Then paste that DS record below so it is published at the registry. Using
+                  the “Enable DNSSEC” button without {externalDnsProvider ?? 'your DNS host'}&apos;s DS record will break
+                  resolution.
+                </p>
+              )}
               <div className="flex items-center justify-between">
                 <div>
                   <h2 className="text-[16px] font-semibold text-[#171717]">DNSSEC &amp; DS Keys</h2>
