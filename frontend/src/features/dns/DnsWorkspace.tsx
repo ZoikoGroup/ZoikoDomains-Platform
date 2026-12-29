@@ -16,6 +16,7 @@ import { Button } from '@/components/ui/Button';
 import { Loader } from '@/components/ui/Loader';
 import { Input } from '@/components/ui/Input';
 import { InfoHint } from '@/components/ui/InfoHint';
+import { Pagination, usePagination } from '@/components/ui/Pagination';
 import { buildZonePrompt, copyText } from '@/lib/dns-prompt';
 import { DnsTemplatesPanel } from '@/features/dns/DnsTemplatesPanel';
 import { ForwardingPanel } from '@/features/forwarding/ForwardingPanel';
@@ -200,6 +201,10 @@ export function DnsWorkspace({ domainId, sections }: { domainId: string; section
     if (logCategory === 'ALL') return logs;
     return logs.filter((l) => l.category === logCategory);
   }, [bundle?.activityLogs, logCategory]);
+
+  // Pagination for the two growing, chronological lists in this workspace.
+  const logsPage = usePagination(filteredLogs, 10);
+  const historyPage = usePagination(bundle?.dnsHistory ?? [], 10);
 
   const [verify, setVerify] = useState<Record<string, DnsRecordVerifyDto>>({});
   const [verifyNote, setVerifyNote] = useState<string | null>(null);
@@ -1200,7 +1205,7 @@ export function DnsWorkspace({ domainId, sections }: { domainId: string; section
             <div className="rounded-[10px] border border-[#e5e5e5] bg-white p-5">
               <h2 className="text-[16px] font-semibold text-[#171717]">DNS Change History &amp; Snapshots</h2>
               <ul className="mt-3 divide-y divide-[#f0f0f0] text-[13.5px]">
-                {bundle.dnsHistory.map((h) => (
+                {historyPage.pageItems.map((h) => (
                   <li key={h.historyId} className="flex flex-wrap items-center justify-between gap-3 py-3">
                     <div>
                       <p className="font-medium text-[#171717]">{h.summary}</p>
@@ -1213,6 +1218,15 @@ export function DnsWorkspace({ domainId, sections }: { domainId: string; section
                 ))}
                 {bundle.dnsHistory.length === 0 && <li className="py-4 text-[#737373]">No DNS changes recorded yet.</li>}
               </ul>
+              <Pagination
+                page={historyPage.page}
+                pageCount={historyPage.pageCount}
+                onPageChange={historyPage.setPage}
+                total={historyPage.total}
+                from={historyPage.from}
+                to={historyPage.to}
+                label="snapshots"
+              />
             </div>
           )}
 
@@ -1255,7 +1269,7 @@ export function DnsWorkspace({ domainId, sections }: { domainId: string; section
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#f0f0f0]">
-                    {filteredLogs.map((log) => (
+                    {logsPage.pageItems.map((log) => (
                       <tr key={log.logId}>
                         <td className="py-2.5 pr-3 text-[#525252]">{new Date(log.createdAt).toLocaleString()}</td>
                         <td className="py-2.5 pr-3">
@@ -1279,7 +1293,7 @@ export function DnsWorkspace({ domainId, sections }: { domainId: string; section
                 {filteredLogs.length === 0 ? (
                   <p className="py-6 text-center text-[13px] text-[#737373]">No activity recorded yet.</p>
                 ) : (
-                  filteredLogs.map((log) => (
+                  logsPage.pageItems.map((log) => (
                     <div key={log.logId} className="rounded-[10px] border border-[#e5e5e5] bg-white p-3.5">
                       <div className="flex items-center justify-between gap-2">
                         <span className="inline-flex items-center gap-1 rounded-full bg-[#ecfccb] px-2 py-0.5 text-[11.5px] font-medium text-[#4d7c0f]">
@@ -1294,6 +1308,15 @@ export function DnsWorkspace({ domainId, sections }: { domainId: string; section
                   ))
                 )}
               </div>
+              <Pagination
+                page={logsPage.page}
+                pageCount={logsPage.pageCount}
+                onPageChange={logsPage.setPage}
+                total={logsPage.total}
+                from={logsPage.from}
+                to={logsPage.to}
+                label="events"
+              />
             </div>
           )}
         </>

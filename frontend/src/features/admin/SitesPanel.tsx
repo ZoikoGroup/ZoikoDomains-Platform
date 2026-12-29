@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { fetchAdminSites, setAdminSiteSuspended, type AdminSite, type AdminSiteStatus } from '@/lib/admin-api';
 import { Button } from '@/components/ui/Button';
+import { Pagination, usePagination } from '@/components/ui/Pagination';
 
 const dateTime = (iso?: string | null) => (iso ? new Date(iso).toLocaleString() : '—');
 const fieldClass =
@@ -107,6 +108,7 @@ export function SitesPanel({
   const [search, setSearch] = useState('');
   const [sites, setSites] = useState<AdminSite[] | null>(null);
   const [loading, setLoading] = useState(false);
+  const sitesPage = usePagination(sites ?? [], 10);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -170,7 +172,7 @@ export function SitesPanel({
         <p className="rounded-[10px] border border-dashed border-[#d4d4d4] bg-white p-6 text-center text-[13.5px] text-[#737373]">No websites found.</p>
       ) : (
         <ul className="space-y-3">
-          {sites.map((s) => (
+          {sitesPage.pageItems.map((s) => (
             <SiteCard
               key={s.domainId}
               site={s}
@@ -181,6 +183,15 @@ export function SitesPanel({
               }}
             />
           ))}
+          <Pagination
+            page={sitesPage.page}
+            pageCount={sitesPage.pageCount}
+            onPageChange={sitesPage.setPage}
+            total={sitesPage.total}
+            from={sitesPage.from}
+            to={sitesPage.to}
+            label="websites"
+          />
         </ul>
       )}
     </div>

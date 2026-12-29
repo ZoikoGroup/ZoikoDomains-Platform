@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from 'react';
 import { Button } from '@/components/ui/Button';
+import { Pagination, usePagination } from '@/components/ui/Pagination';
 import { zalfieApi } from '@/lib/zalfie-api';
 import type { AdminZalfieChargeDto, ZalfieChargeStatus } from '@/lib/zalfie-types';
 import { money, PLAN_NAME } from '@/features/zalfie/status';
@@ -17,6 +18,7 @@ export function ZalfiePaymentsPanel({ onNotice, onError }: { onNotice: (m: strin
   const [open, setOpen] = useState<string | null>(null);
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
+  const rowsPage = usePagination(rows ?? [], 10);
 
   const load = useCallback(() => {
     zalfieApi
@@ -82,7 +84,7 @@ export function ZalfiePaymentsPanel({ onNotice, onError }: { onNotice: (m: strin
               </tr>
             </thead>
             <tbody>
-              {rows.map((c) => (
+              {rowsPage.pageItems.map((c) => (
                 <React.Fragment key={c.chargeId}>
                   <tr className="border-t border-[#f0f0f0]">
                     <td className="px-3 py-2 text-[#404040]">{dateTime(c.paidAt ?? c.createdAt)}</td>
@@ -129,6 +131,9 @@ export function ZalfiePaymentsPanel({ onNotice, onError }: { onNotice: (m: strin
               ))}
             </tbody>
           </table>
+          <div className="px-3">
+            <Pagination page={rowsPage.page} pageCount={rowsPage.pageCount} onPageChange={rowsPage.setPage} total={rowsPage.total} from={rowsPage.from} to={rowsPage.to} label="payments" />
+          </div>
         </div>
       )}
     </section>

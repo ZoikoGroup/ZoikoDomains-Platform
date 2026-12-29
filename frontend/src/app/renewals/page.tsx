@@ -8,6 +8,7 @@ import { AlertTriangle, History, RefreshCw, RotateCw } from 'lucide-react';
 import { formatDisplayMoneyMinor } from '@zoiko/shared';
 import { Button } from '@/components/ui/Button';
 import { Loader } from '@/components/ui/Loader';
+import { Pagination, usePagination } from '@/components/ui/Pagination';
 import { PortalShell, usePortal } from '@/features/portal/PortalShell';
 import {
   createQuote,
@@ -191,6 +192,12 @@ function RenewalsContent() {
     (op) => op.action === 'renew' || String(op.action).toLowerCase() === 'restore',
   );
 
+  const expiredPage = usePagination(expiredDomains, 10);
+  const autoDomainsPage = usePagination(domains, 10);
+  const historyPage = usePagination(renewalOps, 10);
+  const upcomingDomainsPage = usePagination(domains, 10);
+  const operationsPage = usePagination(operations, 10);
+
   return (
     <div className="mx-auto w-full max-w-[1100px] space-y-5 px-0 py-5 sm:px-6 sm:py-8">
       <div className="flex flex-wrap items-center justify-between gap-4">
@@ -280,7 +287,7 @@ function RenewalsContent() {
                   </tr>
                 </thead>
                 <tbody>
-                  {expiredDomains.map((d) => (
+                  {expiredPage.pageItems.map((d) => (
                     <tr key={d.domainId} className="border-b border-[#f4f4f5] last:border-0">
                       <td className="py-3.5 pr-4 font-[family-name:var(--font-mono)] font-medium text-[#171717]">
                         <Link href={`/domains/${d.domainId}`} className="hover:underline">
@@ -324,6 +331,15 @@ function RenewalsContent() {
                   ))}
                 </tbody>
               </table>
+              <Pagination
+                page={expiredPage.page}
+                pageCount={expiredPage.pageCount}
+                onPageChange={expiredPage.setPage}
+                total={expiredPage.total}
+                from={expiredPage.from}
+                to={expiredPage.to}
+                label="domains"
+              />
             </div>
           )}
         </section>
@@ -362,7 +378,7 @@ function RenewalsContent() {
                   </tr>
                 </thead>
                 <tbody>
-                  {domains.map((d) => (
+                  {autoDomainsPage.pageItems.map((d) => (
                     <tr key={d.domainId} className="border-b border-[#f4f4f5] last:border-0">
                       <td className="py-3.5 pr-4 font-[family-name:var(--font-mono)] font-medium text-[#171717]">
                         <Link href={`/domains/${d.domainId}`} className="hover:underline">
@@ -397,6 +413,15 @@ function RenewalsContent() {
                   ))}
                 </tbody>
               </table>
+              <Pagination
+                page={autoDomainsPage.page}
+                pageCount={autoDomainsPage.pageCount}
+                onPageChange={autoDomainsPage.setPage}
+                total={autoDomainsPage.total}
+                from={autoDomainsPage.from}
+                to={autoDomainsPage.to}
+                label="domains"
+              />
             </div>
           )}
         </section>
@@ -431,7 +456,7 @@ function RenewalsContent() {
                   </tr>
                 </thead>
                 <tbody>
-                  {renewalOps.map((op) => (
+                  {historyPage.pageItems.map((op) => (
                     <tr key={op.id} className="border-b border-[#f4f4f5] last:border-0">
                       <td className="py-3 pr-4 font-[family-name:var(--font-mono)] font-medium text-[#171717]">
                         {op.domainName}
@@ -479,6 +504,15 @@ function RenewalsContent() {
                   ))}
                 </tbody>
               </table>
+              <Pagination
+                page={historyPage.page}
+                pageCount={historyPage.pageCount}
+                onPageChange={historyPage.setPage}
+                total={historyPage.total}
+                from={historyPage.from}
+                to={historyPage.to}
+                label="operations"
+              />
             </div>
           )}
         </section>
@@ -516,7 +550,7 @@ function RenewalsContent() {
                     </tr>
                   </thead>
                   <tbody>
-                    {domains.map((d) => (
+                    {upcomingDomainsPage.pageItems.map((d) => (
                       <tr key={d.domainId} className="border-b border-[#f4f4f5] last:border-0">
                         <td className="py-3 pr-4 font-[family-name:var(--font-mono)] font-medium text-[#171717]">
                           <Link href={`/domains/${d.domainId}`} className="hover:underline">
@@ -548,7 +582,7 @@ function RenewalsContent() {
               </div>
               {/* Mobile cards */}
               <div className="mt-4 space-y-2.5 md:hidden">
-                {domains.map((d) => (
+                {upcomingDomainsPage.pageItems.map((d) => (
                   <div key={d.domainId} className="rounded-[12px] border border-[#eeeeee] bg-white p-3.5">
                     <Link href={`/domains/${d.domainId}`} className="block break-all font-[family-name:var(--font-mono)] text-[13.5px] font-medium text-[#171717]">
                       {d.nameULabel}
@@ -577,6 +611,15 @@ function RenewalsContent() {
                   </div>
                 ))}
               </div>
+              <Pagination
+                page={upcomingDomainsPage.page}
+                pageCount={upcomingDomainsPage.pageCount}
+                onPageChange={upcomingDomainsPage.setPage}
+                total={upcomingDomainsPage.total}
+                from={upcomingDomainsPage.from}
+                to={upcomingDomainsPage.to}
+                label="domains"
+              />
               </>
             )}
           </section>
@@ -604,7 +647,7 @@ function RenewalsContent() {
                     </tr>
                   </thead>
                   <tbody>
-                    {operations.map((op) => (
+                    {operationsPage.pageItems.map((op) => (
                       <tr key={op.id} className="border-b border-[#f4f4f5] last:border-0">
                         <td className="py-3 pr-4 font-[family-name:var(--font-mono)] font-medium text-[#171717]">
                           {op.domainName}
@@ -647,6 +690,15 @@ function RenewalsContent() {
                     ))}
                   </tbody>
                 </table>
+                <Pagination
+                  page={operationsPage.page}
+                  pageCount={operationsPage.pageCount}
+                  onPageChange={operationsPage.setPage}
+                  total={operationsPage.total}
+                  from={operationsPage.from}
+                  to={operationsPage.to}
+                  label="operations"
+                />
               </div>
             )}
           </section>

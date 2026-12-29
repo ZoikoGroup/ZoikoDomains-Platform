@@ -7,6 +7,7 @@ import type { NotificationDto } from '@zoiko/shared';
 import { PortalShell, usePortal } from '@/features/portal/PortalShell';
 import { markAllNotificationsRead, markNotificationRead } from '@/lib/domain-api';
 import { timeAgo } from '@/lib/time-ago';
+import { Pagination, usePagination } from '@/components/ui/Pagination';
 
 function NotificationsContent() {
   const router = useRouter();
@@ -17,6 +18,8 @@ function NotificationsContent() {
     if (filter === 'action') return notifications.filter((n) => n.actionRequired);
     return notifications;
   }, [notifications, filter]);
+
+  const visiblePage = usePagination(visible, 10);
 
   async function handleOpen(item: NotificationDto) {
     if (!item.readAt) {
@@ -84,7 +87,7 @@ function NotificationsContent() {
             No notifications match this filter.
           </div>
         ) : (
-          visible.map((item) => {
+          visiblePage.pageItems.map((item) => {
             const unread = !item.readAt;
             return (
               <button
@@ -129,6 +132,16 @@ function NotificationsContent() {
           })
         )}
       </section>
+
+      <Pagination
+        page={visiblePage.page}
+        pageCount={visiblePage.pageCount}
+        onPageChange={visiblePage.setPage}
+        total={visiblePage.total}
+        from={visiblePage.from}
+        to={visiblePage.to}
+        label="notifications"
+      />
     </div>
   );
 }

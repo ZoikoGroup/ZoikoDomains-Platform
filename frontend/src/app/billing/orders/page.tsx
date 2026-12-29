@@ -17,6 +17,7 @@ import { Loader } from '@/components/ui/Loader';
 import { PortalShell, usePortal } from '@/features/portal/PortalShell';
 import { getPaymentConfig, listOrders } from '@/lib/domain-api';
 import { SavedCardsPanel } from '@/features/billing/SavedCardsPanel';
+import { Pagination, usePagination } from '@/components/ui/Pagination';
 
 type BillingTab = 'orders' | 'payment-methods' | 'tax-details' | 'refunds';
 
@@ -79,6 +80,9 @@ function OrdersContent() {
       o.paymentState === 'FAILED' ||
       o.paymentState === 'REFUNDED',
   );
+
+  const ordersPage = usePagination(orders, 10);
+  const releasedPage = usePagination(releasedOrders, 10);
 
   return (
     <div className="mx-auto w-full max-w-[1100px] space-y-5 px-0 py-5 sm:px-6 sm:py-8">
@@ -167,7 +171,7 @@ function OrdersContent() {
                   </tr>
                 </thead>
                 <tbody>
-                  {orders.map((order) => (
+                  {ordersPage.pageItems.map((order) => (
                     <tr key={order.orderId} className="border-b border-[#f4f4f5] last:border-0">
                       <td className="py-3 pr-4 font-[family-name:var(--font-mono)] font-medium text-[#171717]">
                         {order.domainName}
@@ -245,7 +249,7 @@ function OrdersContent() {
             </div>
             {/* Mobile cards */}
             <div className="space-y-2.5 md:hidden">
-              {orders.map((order) => {
+              {ordersPage.pageItems.map((order) => {
                 const paid =
                   order.paymentState === 'CAPTURED'
                     ? { label: 'Paid', cls: 'bg-[#ecfccb] text-[#4d7c0f]' }
@@ -291,6 +295,15 @@ function OrdersContent() {
                 );
               })}
             </div>
+            <Pagination
+              page={ordersPage.page}
+              pageCount={ordersPage.pageCount}
+              onPageChange={ordersPage.setPage}
+              total={ordersPage.total}
+              from={ordersPage.from}
+              to={ordersPage.to}
+              label="orders"
+            />
             </>
           )}
         </section>
@@ -450,7 +463,7 @@ function OrdersContent() {
                   </tr>
                 </thead>
                 <tbody>
-                  {releasedOrders.map((order) => (
+                  {releasedPage.pageItems.map((order) => (
                     <tr key={order.orderId} className="border-b border-[#f4f4f5] last:border-0">
                       <td className="py-3 pr-4 font-[family-name:var(--font-mono)] font-medium text-[#171717]">
                         {order.domainName}
@@ -500,7 +513,7 @@ function OrdersContent() {
             </div>
             {/* Mobile cards */}
             <div className="space-y-2.5 md:hidden">
-              {releasedOrders.map((order) => (
+              {releasedPage.pageItems.map((order) => (
                 <Link
                   key={order.orderId}
                   href={`/billing/orders/${order.orderId}`}
@@ -534,6 +547,15 @@ function OrdersContent() {
                 </Link>
               ))}
             </div>
+            <Pagination
+              page={releasedPage.page}
+              pageCount={releasedPage.pageCount}
+              onPageChange={releasedPage.setPage}
+              total={releasedPage.total}
+              from={releasedPage.from}
+              to={releasedPage.to}
+              label="orders"
+            />
             </>
           )}
         </section>

@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import type { SupportTicketDto } from '@zoiko/shared';
 import { fetchAdminSupportTickets, replyToAdminSupportTicket, updateAdminSupportTicketStatus } from '@/lib/admin-api';
+import { Pagination, usePagination } from '@/components/ui/Pagination';
 
 const STATUS_STYLE: Record<SupportTicketDto['status'], string> = {
   OPEN: 'bg-[#fef3c7] text-[#92400e]',
@@ -76,14 +77,16 @@ export function SupportTicketsPanel({
     }
   }
 
+  const shown = !tickets
+    ? []
+    : filter === 'open'
+      ? tickets.filter((t) => t.status === 'OPEN' || t.status === 'IN_PROGRESS')
+      : tickets;
+  const shownPage = usePagination(shown, 10);
+
   if (!tickets) {
     return <p className="text-[13px] text-[#737373]">Loading support tickets…</p>;
   }
-
-  const shown =
-    filter === 'open'
-      ? tickets.filter((t) => t.status === 'OPEN' || t.status === 'IN_PROGRESS')
-      : tickets;
 
   return (
     <section className="space-y-4">
@@ -126,7 +129,7 @@ export function SupportTicketsPanel({
         </div>
       ) : (
         <div className="space-y-3">
-          {shown.map((t) => (
+          {shownPage.pageItems.map((t) => (
             <div
               key={t.ticketId}
               className="space-y-3 rounded-[10px] border border-[#e5e5e5] bg-white p-4"
@@ -243,6 +246,15 @@ export function SupportTicketsPanel({
               </div>
             </div>
           ))}
+          <Pagination
+            page={shownPage.page}
+            pageCount={shownPage.pageCount}
+            onPageChange={shownPage.setPage}
+            total={shownPage.total}
+            from={shownPage.from}
+            to={shownPage.to}
+            label="tickets"
+          />
         </div>
       )}
     </section>

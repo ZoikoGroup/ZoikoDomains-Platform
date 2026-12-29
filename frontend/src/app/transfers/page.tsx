@@ -20,6 +20,7 @@ import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { InfoHint } from '@/components/ui/InfoHint';
 import { Loader } from '@/components/ui/Loader';
+import { Pagination, usePagination } from '@/components/ui/Pagination';
 import { PortalShell, usePortal } from '@/features/portal/PortalShell';
 import {
   listManagedDomains,
@@ -405,6 +406,8 @@ function TransfersContent() {
   const transferOps = operations.filter(
     (op) => String(op.action).toLowerCase() === 'transfer',
   );
+  const transferOpsPage = usePagination(transferOps, 10);
+  const lockDomainsPage = usePagination(domains, 10);
 
   return (
     <div className="mx-auto w-full max-w-[1100px] space-y-5 px-0 py-5 sm:px-6 sm:py-8">
@@ -1041,7 +1044,7 @@ function TransfersContent() {
                     </tr>
                   </thead>
                   <tbody>
-                    {transferOps.map((op) => (
+                    {transferOpsPage.pageItems.map((op) => (
                       <tr key={op.id} className="border-b border-[#f4f4f5] last:border-0">
                         <td className="py-3 pr-4 font-[family-name:var(--font-mono)] font-medium text-[#171717]">
                           {op.domainName}
@@ -1070,7 +1073,7 @@ function TransfersContent() {
               </div>
               {/* Mobile cards */}
               <div className="mt-4 space-y-2.5 md:hidden">
-                {transferOps.map((op) => (
+                {transferOpsPage.pageItems.map((op) => (
                   <div key={op.id} className="rounded-[12px] border border-[#eeeeee] bg-white p-3.5">
                     <div className="flex items-start justify-between gap-2">
                       <span className="min-w-0 break-all font-[family-name:var(--font-mono)] text-[13.5px] font-medium text-[#171717]">
@@ -1095,6 +1098,15 @@ function TransfersContent() {
                   </div>
                 ))}
               </div>
+              <Pagination
+                page={transferOpsPage.page}
+                pageCount={transferOpsPage.pageCount}
+                onPageChange={transferOpsPage.setPage}
+                total={transferOpsPage.total}
+                from={transferOpsPage.from}
+                to={transferOpsPage.to}
+                label="requests"
+              />
               </>
             )}
           </section>
@@ -1116,7 +1128,7 @@ function TransfersContent() {
               </div>
             ) : (
               <div className="divide-y divide-[#f4f4f5]">
-                {domains.map((d) => (
+                {lockDomainsPage.pageItems.map((d) => (
                   <div
                     key={d.domainId}
                     className="flex items-center justify-between gap-4 px-5 py-3.5"
@@ -1147,6 +1159,17 @@ function TransfersContent() {
                     </Link>
                   </div>
                 ))}
+                <div className="px-5">
+                  <Pagination
+                    page={lockDomainsPage.page}
+                    pageCount={lockDomainsPage.pageCount}
+                    onPageChange={lockDomainsPage.setPage}
+                    total={lockDomainsPage.total}
+                    from={lockDomainsPage.from}
+                    to={lockDomainsPage.to}
+                    label="domains"
+                  />
+                </div>
               </div>
             )}
           </section>

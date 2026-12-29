@@ -8,6 +8,7 @@ import {
   runAdminMonitoringProbe,
   type MonitoringSnapshotDto,
 } from '@/lib/admin-api';
+import { Pagination, usePagination } from '@/components/ui/Pagination';
 
 const STATUS_BADGE: Record<'operational' | 'degraded' | 'outage', string> = {
   operational: 'bg-[#ecfccb] text-[#4d7c0f]',
@@ -72,6 +73,9 @@ export function MonitoringPanel({
       setResolvingId(null);
     }
   }
+
+  const errorsPage = usePagination(snapshot?.errors ?? [], 10);
+  const alertsPage = usePagination(snapshot?.alerts ?? [], 10);
 
   if (!snapshot) {
     return <p className="text-[13px] text-[#737373]">Loading monitoring and error alerts…</p>;
@@ -169,7 +173,7 @@ export function MonitoringPanel({
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#f0f0f0]">
-                {snapshot.errors.map((err) => (
+                {errorsPage.pageItems.map((err) => (
                   <tr key={err.errorId} className={err.resolved ? 'opacity-60' : ''}>
                     <td className="py-2.5 pr-3 font-[family-name:var(--font-mono)] text-[11.5px] uppercase">
                       {err.source}
@@ -202,6 +206,15 @@ export function MonitoringPanel({
                 ))}
               </tbody>
             </table>
+            <Pagination
+              page={errorsPage.page}
+              pageCount={errorsPage.pageCount}
+              onPageChange={errorsPage.setPage}
+              total={errorsPage.total}
+              from={errorsPage.from}
+              to={errorsPage.to}
+              label="errors"
+            />
           </div>
         )}
       </div>
@@ -219,7 +232,7 @@ export function MonitoringPanel({
           <p className="mt-3 text-[13px] text-[#737373]">No downtime or error alerts triggered yet.</p>
         ) : (
           <div className="mt-3 divide-y divide-[#f0f0f0]">
-            {snapshot.alerts.slice(0, 20).map((a) => (
+            {alertsPage.pageItems.map((a) => (
               <div key={a.alertId} className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-[13px]">
                 <div>
                   <div className="font-medium text-[#171717]">{a.title}</div>
@@ -231,6 +244,15 @@ export function MonitoringPanel({
                 </div>
               </div>
             ))}
+            <Pagination
+              page={alertsPage.page}
+              pageCount={alertsPage.pageCount}
+              onPageChange={alertsPage.setPage}
+              total={alertsPage.total}
+              from={alertsPage.from}
+              to={alertsPage.to}
+              label="alerts"
+            />
           </div>
         )}
       </div>

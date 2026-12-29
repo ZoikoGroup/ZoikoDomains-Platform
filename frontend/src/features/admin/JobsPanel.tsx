@@ -13,6 +13,7 @@ import {
   type StuckOperation,
 } from '@/lib/admin-api';
 import { Button } from '@/components/ui/Button';
+import { Pagination, usePagination } from '@/components/ui/Pagination';
 
 const dateTime = (iso?: string | null) => (iso ? new Date(iso).toLocaleString() : '—');
 const fieldClass =
@@ -229,6 +230,10 @@ export function JobsPanel({
     void load();
   };
 
+  const runsPage = usePagination(data?.runs ?? [], 10);
+  const renewalsPage = usePagination(data?.failedRenewals ?? [], 10);
+  const stuckPage = usePagination(data?.stuckOperations ?? [], 10);
+
   if (!data) return <p className="text-[13.5px] text-[#737373]">{loading ? 'Loading…' : 'No data.'}</p>;
   const lastRun = data.runs[0];
   const lastIssue = data.runs.find((r) => r.status !== 'OK');
@@ -289,8 +294,9 @@ export function JobsPanel({
         (data.runs.length === 0 ? (
           <p className="text-[13.5px] text-[#737373]">Nothing recorded yet. Passes that do something, and manual runs, appear here for 30 days.</p>
         ) : (
+          <>
           <ul className="space-y-2">
-            {data.runs.map((r) => (
+            {runsPage.pageItems.map((r) => (
               <li key={r.runId} className="rounded-[10px] border border-[#e5e5e5] bg-white px-4 py-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <p className="text-[13.5px] font-medium text-[#171717]">
@@ -315,28 +321,60 @@ export function JobsPanel({
               </li>
             ))}
           </ul>
+          <Pagination
+            page={runsPage.page}
+            pageCount={runsPage.pageCount}
+            onPageChange={runsPage.setPage}
+            total={runsPage.total}
+            from={runsPage.from}
+            to={runsPage.to}
+            label="runs"
+          />
+          </>
         ))}
 
       {view === 'renewals' &&
         (data.failedRenewals.length === 0 ? (
           <div className="rounded-[10px] border border-[#e5e5e5] bg-white px-4 py-8 text-center text-[14px] font-medium text-[#171717]">No failed renewals.</div>
         ) : (
+          <>
           <ul className="space-y-3">
-            {data.failedRenewals.map((f) => (
+            {renewalsPage.pageItems.map((f) => (
               <RenewalRow key={`${f.domainId}|${f.expiresAt}`} item={f} canRun={data.canRun && data.runnerAvailable} onDone={afterAction} onError={onError} />
             ))}
           </ul>
+          <Pagination
+            page={renewalsPage.page}
+            pageCount={renewalsPage.pageCount}
+            onPageChange={renewalsPage.setPage}
+            total={renewalsPage.total}
+            from={renewalsPage.from}
+            to={renewalsPage.to}
+            label="renewals"
+          />
+          </>
         ))}
 
       {view === 'stuck' &&
         (data.stuckOperations.length === 0 ? (
           <div className="rounded-[10px] border border-[#e5e5e5] bg-white px-4 py-8 text-center text-[14px] font-medium text-[#171717]">No registrations are stuck.</div>
         ) : (
+          <>
           <ul className="space-y-3">
-            {data.stuckOperations.map((o) => (
+            {stuckPage.pageItems.map((o) => (
               <StuckRow key={o.operationId} item={o} canRun={data.canRun} onDone={afterAction} onError={onError} />
             ))}
           </ul>
+          <Pagination
+            page={stuckPage.page}
+            pageCount={stuckPage.pageCount}
+            onPageChange={stuckPage.setPage}
+            total={stuckPage.total}
+            from={stuckPage.from}
+            to={stuckPage.to}
+            label="registrations"
+          />
+          </>
         ))}
     </div>
   );

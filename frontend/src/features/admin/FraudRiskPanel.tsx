@@ -14,6 +14,7 @@ import {
 } from '@/lib/admin-api';
 import { Button } from '@/components/ui/Button';
 import { Select } from '@/components/ui/ListSelect';
+import { Pagination, usePagination } from '@/components/ui/Pagination';
 
 const dateTime = (iso?: string | null) => (iso ? new Date(iso).toLocaleString() : '—');
 const fieldClass =
@@ -177,6 +178,8 @@ export function FraudRiskPanel({
 
   const waiting = (reviews ?? []).filter((r) => r.status === 'PENDING').length;
   const shown = (reviews ?? []).filter((r) => filter === 'ALL' || r.status === 'PENDING');
+  const shownPage = usePagination(shown, 10);
+  const entriesPage = usePagination(entries ?? [], 10);
 
   async function add() {
     setAdding(true);
@@ -249,19 +252,30 @@ export function FraudRiskPanel({
               <p className="mt-1 text-[13px] text-[#737373]">Held orders appear here with the reason they were flagged.</p>
             </div>
           ) : (
-            <ul className="space-y-3">
-              {shown.map((r) => (
-                <ReviewCard
-                  key={r.reviewId}
-                  review={r}
-                  onError={onError}
-                  onDecided={(message) => {
-                    onNotice(message);
-                    void load();
-                  }}
-                />
-              ))}
-            </ul>
+            <>
+              <ul className="space-y-3">
+                {shownPage.pageItems.map((r) => (
+                  <ReviewCard
+                    key={r.reviewId}
+                    review={r}
+                    onError={onError}
+                    onDecided={(message) => {
+                      onNotice(message);
+                      void load();
+                    }}
+                  />
+                ))}
+              </ul>
+              <Pagination
+                page={shownPage.page}
+                pageCount={shownPage.pageCount}
+                onPageChange={shownPage.setPage}
+                total={shownPage.total}
+                from={shownPage.from}
+                to={shownPage.to}
+                label="reviews"
+              />
+            </>
           )}
         </div>
       )}
@@ -307,7 +321,7 @@ export function FraudRiskPanel({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#f0f0f0]">
-                    {entries.map((e) => (
+                    {entriesPage.pageItems.map((e) => (
                       <tr key={e.entryId}>
                         <td className="py-2.5 pr-3 text-[#525252]">{KIND_LABEL[e.kind]}</td>
                         <td className="py-2.5 pr-3 font-[family-name:var(--font-mono)] text-[#171717]">{e.value}</td>
@@ -325,6 +339,15 @@ export function FraudRiskPanel({
                     ))}
                   </tbody>
                 </table>
+                <Pagination
+                  page={entriesPage.page}
+                  pageCount={entriesPage.pageCount}
+                  onPageChange={entriesPage.setPage}
+                  total={entriesPage.total}
+                  from={entriesPage.from}
+                  to={entriesPage.to}
+                  label="entries"
+                />
               </div>
             )}
           </div>

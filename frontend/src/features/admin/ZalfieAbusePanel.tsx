@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from 'react';
 import { Button } from '@/components/ui/Button';
+import { Pagination, usePagination } from '@/components/ui/Pagination';
 import { zalfieApi } from '@/lib/zalfie-api';
 import type { ZalfieBlock, ZalfieFlag, ZalfieFlagStatus } from '@/lib/zalfie-types';
 
@@ -46,6 +47,8 @@ export function ZalfieAbusePanel({ onNotice, onError }: { onNotice: (m: string |
   const [value, setValue] = useState('');
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
+  const flagsPage = usePagination(flags ?? [], 10);
+  const blocksPage = usePagination(blocks ?? [], 10);
 
   const load = useCallback(() => {
     zalfieApi.adminFlags(status).then(setFlags).catch((e) => onError(e instanceof Error ? e.message : 'Unable to load flags'));
@@ -97,7 +100,7 @@ export function ZalfieAbusePanel({ onNotice, onError }: { onNotice: (m: string |
           <p className="text-[13px] text-[#737373]">Nothing here.</p>
         ) : (
           <ul className="space-y-2">
-            {flags.map((f) => {
+            {flagsPage.pageItems.map((f) => {
               const ip = f.kind === 'trial_ip_rate' && typeof f.detail.ipHash === 'string' ? f.detail.ipHash : null;
               return (
                 <li key={f.flagId} className="rounded-[10px] border border-[#e5e5e5] bg-white p-3">
@@ -132,6 +135,9 @@ export function ZalfieAbusePanel({ onNotice, onError }: { onNotice: (m: string |
               );
             })}
           </ul>
+        )}
+        {flags && flags.length > 0 && (
+          <Pagination page={flagsPage.page} pageCount={flagsPage.pageCount} onPageChange={flagsPage.setPage} total={flagsPage.total} from={flagsPage.from} to={flagsPage.to} label="flags" />
         )}
       </div>
 
@@ -186,7 +192,7 @@ export function ZalfieAbusePanel({ onNotice, onError }: { onNotice: (m: string |
                 </tr>
               </thead>
               <tbody>
-                {blocks.map((b) => (
+                {blocksPage.pageItems.map((b) => (
                   <tr key={b.blockId} className="border-t border-[#f0f0f0]">
                     <td className="px-3 py-2">{b.kind === 'domain' ? 'Domain' : 'Network'}</td>
                     <td className="px-3 py-2 font-mono text-[12px]">{b.kind === 'ip_hash' ? `${b.value.slice(0, 16)}…` : b.value}</td>
@@ -202,6 +208,9 @@ export function ZalfieAbusePanel({ onNotice, onError }: { onNotice: (m: string |
                 ))}
               </tbody>
             </table>
+            <div className="px-3">
+              <Pagination page={blocksPage.page} pageCount={blocksPage.pageCount} onPageChange={blocksPage.setPage} total={blocksPage.total} from={blocksPage.from} to={blocksPage.to} label="blocks" />
+            </div>
           </div>
         )}
       </div>

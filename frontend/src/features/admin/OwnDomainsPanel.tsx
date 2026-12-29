@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import type { AdminExternalDomainDto, ExternalDomainStage } from '@zoiko/shared';
 import { Button } from '@/components/ui/Button';
 import { activateOwnDomainAdmin, closeOwnDomainAdmin, fetchOwnDomainsAdmin, setOwnDomainActivationCodeAdmin } from '@/lib/admin-api';
+import { Pagination, usePagination } from '@/components/ui/Pagination';
 
 const inputCls =
   'h-9 w-full rounded-[8px] border border-[#d4d4d4] bg-white px-3 font-mono text-[12.5px] text-[#171717] focus:border-[#65a30d] focus:outline-none';
@@ -61,6 +62,15 @@ export function OwnDomainsPanel({ onNotice, onError }: { onNotice: (m: string) =
     );
   }, [rows, query]);
 
+  // One pagination hook per group (GROUPS is a fixed-length list, so hook order is stable).
+  const pagers = {
+    activation: usePagination(filtered.filter((r) => r.stage === 'ACTIVATION'), 10),
+    conflict: usePagination(filtered.filter((r) => r.stage === 'CONFLICT'), 10),
+    ownership: usePagination(filtered.filter((r) => r.stage === 'OWNERSHIP'), 10),
+    live: usePagination(filtered.filter((r) => r.stage === 'DNS' || r.stage === 'READY'), 10),
+    closed: usePagination(filtered.filter((r) => r.stage === 'CLOSED'), 10),
+  } as const;
+
   return (
     <div className="space-y-4">
       <div className={card}>
@@ -95,19 +105,19 @@ export function OwnDomainsPanel({ onNotice, onError }: { onNotice: (m: string) =
         <p className={`${card} text-[13px] text-[#737373]`}>Loading…</p>
       ) : (
         GROUPS.map((g) => {
-          const list = filtered.filter((r) => g.stages.includes(r.stage));
-          if (list.length === 0 && (g.id === 'closed' || g.id === 'conflict')) return null;
+          const pager = pagers[g.id as keyof typeof pagers];
+          if (pager.total === 0 && (g.id === 'closed' || g.id === 'conflict')) return null;
           return (
             <section key={g.id} className={card}>
               <h3 className="text-[14px] font-semibold text-[#171717]">
-                {g.title} ({list.length})
+                {g.title} ({pager.total})
               </h3>
               <p className="text-[12px] text-[#737373]">{g.hint}</p>
-              {list.length === 0 ? (
+              {pager.total === 0 ? (
                 <p className="mt-3 text-[13px] text-[#737373]">Nothing here.</p>
               ) : (
                 <div className="mt-3 divide-y divide-[#f4f4f5]">
-                  {list.map((r) => {
+                  {pager.pageItems.map((r) => {
                     const draft = codes[r.claimId] ?? r.activationRecord?.value ?? '';
                     return (
                       <div key={r.claimId} className="space-y-2 py-3">
@@ -205,6 +215,15 @@ export function OwnDomainsPanel({ onNotice, onError }: { onNotice: (m: string) =
                       </div>
                     );
                   })}
+                  <Pagination
+                    page={pager.page}
+                    pageCount={pager.pageCount}
+                    onPageChange={pager.setPage}
+                    total={pager.total}
+                    from={pager.from}
+                    to={pager.to}
+                    label="domains"
+                  />
                 </div>
               )}
             </section>

@@ -12,6 +12,7 @@ import {
   type AdminTransferDto,
   type TransferVerification,
 } from '@/lib/admin-api';
+import { Pagination, usePagination } from '@/components/ui/Pagination';
 
 type Filter = 'active' | 'all';
 
@@ -133,9 +134,15 @@ export function TransfersPanel({
     }
   }
 
+  const rows = transfers
+    ? filter === 'active'
+      ? transfers.filter((t) => t.operationState && ACTIVE_STATES.has(t.operationState))
+      : transfers
+    : [];
+  const rowsPage = usePagination(rows, 10);
+
   if (!transfers) return <p className="text-[13px] text-[#737373]">Loading transfers…</p>;
 
-  const rows = filter === 'active' ? transfers.filter((t) => t.operationState && ACTIVE_STATES.has(t.operationState)) : transfers;
   const counts = {
     active: transfers.filter((t) => t.operationState && ACTIVE_STATES.has(t.operationState)).length,
     review: transfers.filter((t) => t.operationState === 'REVIEW_REQUIRED').length,
@@ -211,7 +218,7 @@ export function TransfersPanel({
               </tr>
             </thead>
             <tbody>
-              {rows.map((t) => {
+              {rowsPage.pageItems.map((t) => {
                 const age = daysSince(t.createdAt);
                 const late = t.operationState === 'PENDING_EXTERNAL' && age > t.timeoutDays;
                 const v = verifications[t.orderId];
@@ -366,6 +373,17 @@ export function TransfersPanel({
               })}
             </tbody>
           </table>
+          <div className="px-4">
+            <Pagination
+              page={rowsPage.page}
+              pageCount={rowsPage.pageCount}
+              onPageChange={rowsPage.setPage}
+              total={rowsPage.total}
+              from={rowsPage.from}
+              to={rowsPage.to}
+              label="transfers"
+            />
+          </div>
         </div>
       )}
     </div>

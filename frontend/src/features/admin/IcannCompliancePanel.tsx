@@ -11,6 +11,7 @@ import {
 } from '@/lib/admin-api';
 import { Button } from '@/components/ui/Button';
 import { Select } from '@/components/ui/ListSelect';
+import { Pagination, usePagination } from '@/components/ui/Pagination';
 
 type IcannFilter = 'all' | 'holds' | 'unverified' | 'rgp';
 
@@ -157,6 +158,8 @@ export function IcannCompliancePanel({
   const unverifiedCount = (items ?? []).filter((d) => d.verificationStatus === 'PENDING' || d.verificationStatus === 'FAILED').length;
   const rgpCount = (items ?? []).filter((d) => ['EXPIRED', 'REDEMPTION', 'GRACE'].includes(d.lifecycleState)).length;
 
+  const itemsPage = usePagination(items ?? [], 10);
+
   return (
     <div className="space-y-5">
       <div className="rounded-[10px] border border-[#e5e5e5] bg-white p-5">
@@ -238,7 +241,7 @@ export function IcannCompliancePanel({
           ) : items.length === 0 ? (
             <p className="py-6 text-center text-[13.5px] text-[#737373]">No domains match this filter.</p>
           ) : (
-            items.map((d) => {
+            itemsPage.pageItems.map((d) => {
               const isRecoverable = ['EXPIRED', 'REDEMPTION', 'GRACE'].includes(d.lifecycleState);
               return (
                 <div
@@ -313,6 +316,17 @@ export function IcannCompliancePanel({
                 </div>
               );
             })
+          )}
+          {items && items.length > 0 && (
+            <Pagination
+              page={itemsPage.page}
+              pageCount={itemsPage.pageCount}
+              onPageChange={itemsPage.setPage}
+              total={itemsPage.total}
+              from={itemsPage.from}
+              to={itemsPage.to}
+              label="domains"
+            />
           )}
         </div>
       </div>

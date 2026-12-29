@@ -4,6 +4,7 @@ import { DateTimeInput } from '@/components/ui/DateTimeInput';
 import React, { useCallback, useEffect, useState } from 'react';
 import { formatMoneyMinor, type IntroOfferDto } from '@zoiko/shared';
 import { Button } from '@/components/ui/Button';
+import { Pagination, usePagination } from '@/components/ui/Pagination';
 import {
   deleteIntroOffer,
   fetchIntroOffers,
@@ -55,6 +56,7 @@ export function IntroOffersPanel({ onNotice, onError }: { onNotice: (m: string) 
   const [preview, setPreview] = useState<IntroOfferPreviewDto | null>(null);
   const [previewing, setPreviewing] = useState(false);
   const [saving, setSaving] = useState(false);
+  const offersPage = usePagination(offers, 10);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -258,7 +260,7 @@ export function IntroOffersPanel({ onNotice, onError }: { onNotice: (m: string) 
               </tr>
             </thead>
             <tbody>
-              {offers.map((o) => (
+              {offersPage.pageItems.map((o) => (
                 <tr key={o.tld} className="border-b border-[#f4f4f5]">
                   <td className="py-2 font-mono">{o.tld}</td>
                   <td className="py-2 font-mono">{formatMoneyMinor(o.firstYearMinor, o.currency)}</td>
@@ -281,6 +283,7 @@ export function IntroOffersPanel({ onNotice, onError }: { onNotice: (m: string) 
               ))}
             </tbody>
             </table>
+            <Pagination page={offersPage.page} pageCount={offersPage.pageCount} onPageChange={offersPage.setPage} total={offersPage.total} from={offersPage.from} to={offersPage.to} label="offers" />
           </div>
         )}
       </div>

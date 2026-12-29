@@ -20,6 +20,7 @@ import {
 import { ShieldAlert, ShieldCheck } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
+import { Pagination, usePagination } from '@/components/ui/Pagination';
 import { PortalShell, usePortal } from '@/features/portal/PortalShell';
 import { adminCanOpenTab } from '@/lib/admin-permissions';
 
@@ -360,6 +361,14 @@ function AdminConsoleContent() {
     );
   }, [domains, searchQuery]);
 
+  // Client-side pagination for the long/growing admin tables.
+  const rulesPage = usePagination(rules, 10);
+  const ordersPage = usePagination(orders, 10);
+  const auditPage = usePagination(auditLogs, 10);
+  const customersPage = usePagination(filteredCustomers, 10);
+  const couponsPage = usePagination(coupons, 10);
+  const reconIssuesPage = usePagination(recon?.issues ?? [], 10);
+
   async function handleSaveRule(tld: string) {
     const d = drafts[tld];
     if (!d) return;
@@ -626,7 +635,7 @@ function AdminConsoleContent() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#f0f0f0]">
-                  {rules.map((r) => {
+                  {rulesPage.pageItems.map((r) => {
                     const d = drafts[r.tld] ?? {
                       commissionPct: (r.commissionBps / 100).toString(),
                       minMarginUsd: (r.minMarginMinor / 100).toFixed(2),
@@ -738,6 +747,15 @@ function AdminConsoleContent() {
                 </tbody>
               </table>
             </div>
+            <Pagination
+              page={rulesPage.page}
+              pageCount={rulesPage.pageCount}
+              onPageChange={rulesPage.setPage}
+              total={rulesPage.total}
+              from={rulesPage.from}
+              to={rulesPage.to}
+              label="rules"
+            />
           </div>
 
           <form onSubmit={handleAddRule} className="rounded-[10px] border border-[#e5e5e5] bg-white p-5">
@@ -1366,7 +1384,7 @@ function AdminConsoleContent() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#f0f0f0]">
-                {orders.map((o) => {
+                {ordersPage.pageItems.map((o) => {
                   const wholesale = o.wholesaleTotalMinor ?? o.totalMinor;
                   const margin = o.totalMinor - wholesale;
                   return (
@@ -1425,6 +1443,15 @@ function AdminConsoleContent() {
               </tbody>
             </table>
           </div>
+          <Pagination
+            page={ordersPage.page}
+            pageCount={ordersPage.pageCount}
+            onPageChange={ordersPage.setPage}
+            total={ordersPage.total}
+            from={ordersPage.from}
+            to={ordersPage.to}
+            label="orders"
+          />
         </div>
       )}
 
@@ -1469,7 +1496,7 @@ function AdminConsoleContent() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#f0f0f0]">
-                  {recon.issues.map((i, idx) => (
+                  {reconIssuesPage.pageItems.map((i, idx) => (
                     <tr key={`${i.kind}-${i.subject}-${idx}`}>
                       <td className="py-3 pr-3">
                         <span
@@ -1486,6 +1513,15 @@ function AdminConsoleContent() {
                   ))}
                 </tbody>
               </table>
+              <Pagination
+                page={reconIssuesPage.page}
+                pageCount={reconIssuesPage.pageCount}
+                onPageChange={reconIssuesPage.setPage}
+                total={reconIssuesPage.total}
+                from={reconIssuesPage.from}
+                to={reconIssuesPage.to}
+                label="issues"
+              />
             </div>
           )}
         </div>
@@ -1512,7 +1548,7 @@ function AdminConsoleContent() {
               <span className="text-[11.5px] text-[#737373]">Newest first · auto-updates</span>
             </div>
             <ul className="mt-3 divide-y divide-[#f0f0f0] text-[13.5px]">
-              {filteredCustomers.map((c) => {
+              {customersPage.pageItems.map((c) => {
                 const isNew =
                   c.createdAt && Date.now() - new Date(c.createdAt).getTime() < 24 * 60 * 60 * 1000;
                 const location = [c.city, c.stateRegion, c.country].filter(Boolean).join(', ');
@@ -1611,6 +1647,15 @@ function AdminConsoleContent() {
                 );
               })}
             </ul>
+            <Pagination
+              page={customersPage.page}
+              pageCount={customersPage.pageCount}
+              onPageChange={customersPage.setPage}
+              total={customersPage.total}
+              from={customersPage.from}
+              to={customersPage.to}
+              label="customers"
+            />
           </div>
         </div>
       )}
@@ -1630,7 +1675,7 @@ function AdminConsoleContent() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#f0f0f0]">
-                {auditLogs.map((log) => (
+                {auditPage.pageItems.map((log) => (
                   <tr key={log.auditId}>
                     <td className="py-3 pr-4 align-top text-[#525252]">
                       {new Date(log.createdAt).toLocaleString()}
@@ -1646,6 +1691,15 @@ function AdminConsoleContent() {
               </tbody>
             </table>
           </div>
+          <Pagination
+            page={auditPage.page}
+            pageCount={auditPage.pageCount}
+            onPageChange={auditPage.setPage}
+            total={auditPage.total}
+            from={auditPage.from}
+            to={auditPage.to}
+            label="entries"
+          />
         </div>
       )}
 
@@ -1879,7 +1933,7 @@ function AdminConsoleContent() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#f0f0f0]">
-                    {coupons.map((c) => (
+                    {couponsPage.pageItems.map((c) => (
                       <tr key={c.couponId}>
                         <td className="py-3 pr-3 font-[family-name:var(--font-mono)] font-semibold text-[#171717]">
                           {c.code}
@@ -1935,6 +1989,15 @@ function AdminConsoleContent() {
                     ))}
                   </tbody>
                 </table>
+                <Pagination
+                  page={couponsPage.page}
+                  pageCount={couponsPage.pageCount}
+                  onPageChange={couponsPage.setPage}
+                  total={couponsPage.total}
+                  from={couponsPage.from}
+                  to={couponsPage.to}
+                  label="coupons"
+                />
               </div>
             )}
           </div>

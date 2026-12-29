@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { RefreshCw, Search } from 'lucide-react';
 import type { TldPricingRuleDto } from '@zoiko/shared';
+import { Pagination, usePagination } from '@/components/ui/Pagination';
 
 interface LiveExtensionRow {
   tld: string;
@@ -55,6 +56,8 @@ export function AdminLivePricesSection({ rules }: { rules: TldPricingRuleDto[] }
     if (!q) return extensions;
     return extensions.filter((r) => r.tld.toLowerCase().includes(q));
   }, [extensions, query]);
+
+  const pricesPage = usePagination(filtered, 10);
 
   return (
     <section className="rounded-[12px] border border-[#e5e5e5] bg-white p-6 space-y-4 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
@@ -121,7 +124,7 @@ export function AdminLivePricesSection({ rules }: { rules: TldPricingRuleDto[] }
                 </td>
               </tr>
             ) : (
-              filtered.map((row) => {
+              pricesPage.pageItems.map((row) => {
                 const cleanTld = row.tld.toLowerCase().replace(/^\./, '');
                 const rule = ruleMap.get(cleanTld) ?? ruleMap.get('*');
                 const commissionBps = rule?.commissionBps ?? 3000;
@@ -165,6 +168,9 @@ export function AdminLivePricesSection({ rules }: { rules: TldPricingRuleDto[] }
             )}
           </tbody>
         </table>
+        {!loading && filtered.length > 0 && (
+          <Pagination page={pricesPage.page} pageCount={pricesPage.pageCount} onPageChange={pricesPage.setPage} total={pricesPage.total} from={pricesPage.from} to={pricesPage.to} label="TLDs" />
+        )}
       </div>
     </section>
   );

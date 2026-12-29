@@ -11,6 +11,7 @@ import {
   type RegistrarSyncResult,
 } from '@/lib/admin-api';
 import { Button } from '@/components/ui/Button';
+import { Pagination, usePagination } from '@/components/ui/Pagination';
 
 const dateTime = (iso?: string | null) => (iso ? new Date(iso).toLocaleString() : '—');
 const ms = (n: number) => (n < 1000 ? `${n} ms` : `${(n / 1000).toFixed(1)} s`);
@@ -129,6 +130,8 @@ export function RegistrarPanel({
       setSyncBusy(null);
     }
   }
+
+  const callsPage = usePagination(calls ?? [], 10);
 
   if (!overview) return <p className="text-[13.5px] text-[#737373]">{loading ? 'Loading…' : 'No data.'}</p>;
   const { stats, balance } = overview;
@@ -312,7 +315,7 @@ export function RegistrarPanel({
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#f0f0f0]">
-                {calls.map((c) => (
+                {callsPage.pageItems.map((c) => (
                   <tr key={c.logId} className="align-top">
                     <td className="py-2 pr-3 whitespace-nowrap text-[12.5px] text-[#525252]">{dateTime(c.at)}</td>
                     <td className="py-2 pr-3 font-[family-name:var(--font-mono)] text-[12.5px] text-[#171717]">{c.operation}</td>
@@ -325,6 +328,15 @@ export function RegistrarPanel({
                 ))}
               </tbody>
             </table>
+            <Pagination
+              page={callsPage.page}
+              pageCount={callsPage.pageCount}
+              onPageChange={callsPage.setPage}
+              total={callsPage.total}
+              from={callsPage.from}
+              to={callsPage.to}
+              label="calls"
+            />
           </div>
         )}
       </div>

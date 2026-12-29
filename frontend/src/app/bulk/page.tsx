@@ -22,6 +22,7 @@ import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { InfoHint } from '@/components/ui/InfoHint';
 import { Loader } from '@/components/ui/Loader';
+import { Pagination, usePagination } from '@/components/ui/Pagination';
 import { PortalShell, usePortal } from '@/features/portal/PortalShell';
 import { addToCart, getCartItems } from '@/lib/cart-store';
 import { listManagedDomains, type ManagedDomainDto } from '@/lib/domain-api';
@@ -435,6 +436,10 @@ function BulkContent() {
   const [historyBusy, setHistoryBusy] = useState(false);
   const jobParam = params.get('job');
 
+  // Pagination for the (potentially long) history lists.
+  const jobsPage = usePagination(jobs ?? [], 10);
+  const openJobItemsPage = usePagination(openJob?.items ?? [], 10);
+
   // Bring each results panel into view when it appears after a button click.
   const searchResultRef = useRevealScroll<HTMLDivElement>(searchJob?.jobId);
   const quoteResultRef = useRevealScroll<HTMLDivElement>(quoteJob?.jobId);
@@ -805,7 +810,7 @@ function BulkContent() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#f0f0f0]">
-                    {jobs.map((j) => (
+                    {jobsPage.pageItems.map((j) => (
                       <tr key={j.jobId} className={openJob?.jobId === j.jobId ? 'bg-[#fafafa]' : ''}>
                         <td className="py-2.5 pr-3 text-[#525252]">{new Date(j.createdAt).toLocaleString()}</td>
                         <td className="py-2.5 pr-3 text-[#525252]">{j.kind.charAt(0) + j.kind.slice(1).toLowerCase()}</td>
@@ -832,7 +837,7 @@ function BulkContent() {
               </div>
               {/* Mobile cards */}
               <div className="mt-3 space-y-2.5 md:hidden">
-                {jobs.map((j) => (
+                {jobsPage.pageItems.map((j) => (
                   <div key={j.jobId} className={`rounded-[10px] border border-[#eeeeee] bg-white p-3.5 ${openJob?.jobId === j.jobId ? 'ring-1 ring-[#65a30d]' : ''}`}>
                     <div className="flex items-start justify-between gap-2">
                       <span className="min-w-0 text-[13px] font-medium text-[#171717]">{j.summary}</span>
@@ -853,6 +858,15 @@ function BulkContent() {
                   </div>
                 ))}
               </div>
+              <Pagination
+                page={jobsPage.page}
+                pageCount={jobsPage.pageCount}
+                onPageChange={jobsPage.setPage}
+                total={jobsPage.total}
+                from={jobsPage.from}
+                to={jobsPage.to}
+                label="runs"
+              />
               </>
             )}
           </div>
@@ -863,7 +877,16 @@ function BulkContent() {
                 {new Date(openJob.createdAt).toLocaleString()} · by {openJob.actorEmail}
               </p>
               <JobSummary job={openJob} />
-              <ItemsTable items={openJob.items ?? []} currency={currency} />
+              <ItemsTable items={openJobItemsPage.pageItems} currency={currency} />
+              <Pagination
+                page={openJobItemsPage.page}
+                pageCount={openJobItemsPage.pageCount}
+                onPageChange={openJobItemsPage.setPage}
+                total={openJobItemsPage.total}
+                from={openJobItemsPage.from}
+                to={openJobItemsPage.to}
+                label="domains"
+              />
             </div>
           )}
         </div>

@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { ABUSE_CATEGORIES, type AbuseReportDto, type AbuseReportStatus } from '@zoiko/shared';
 import { fetchAbuseReports, updateAbuseReport } from '@/lib/admin-api';
+import { Pagination, usePagination } from '@/components/ui/Pagination';
 
 const STATUS_STYLE: Record<AbuseReportStatus, string> = {
   OPEN: 'bg-[#fef3c7] text-[#92400e]',
@@ -57,8 +58,14 @@ export function AbuseReportsPanel({
     }
   }
 
+  const shown = reports
+    ? filter === 'open'
+      ? reports.filter((r) => r.status === 'OPEN' || r.status === 'IN_PROGRESS')
+      : reports
+    : [];
+  const shownPage = usePagination(shown, 10);
+
   if (!reports) return <p className="text-[13px] text-[#737373]">Loading abuse reports…</p>;
-  const shown = filter === 'open' ? reports.filter((r) => r.status === 'OPEN' || r.status === 'IN_PROGRESS') : reports;
 
   return (
     <section className="space-y-4">
@@ -97,7 +104,7 @@ export function AbuseReportsPanel({
 
       {shown.length === 0 && <p className="text-[13px] text-[#737373]">No reports.</p>}
 
-      {shown.map((r) => (
+      {shownPage.pageItems.map((r) => (
         <article key={r.reportId} className="rounded-[12px] border border-[#e5e5e5] bg-white p-5">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
@@ -154,6 +161,16 @@ export function AbuseReportsPanel({
           </div>
         </article>
       ))}
+
+      <Pagination
+        page={shownPage.page}
+        pageCount={shownPage.pageCount}
+        onPageChange={shownPage.setPage}
+        total={shownPage.total}
+        from={shownPage.from}
+        to={shownPage.to}
+        label="reports"
+      />
     </section>
   );
 }

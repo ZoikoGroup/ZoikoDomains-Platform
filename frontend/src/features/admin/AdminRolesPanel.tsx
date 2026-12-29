@@ -10,6 +10,7 @@ import {
   type AdminAccountRow,
 } from '@/lib/admin-api';
 import { ADMIN_ROLE_HELP, ADMIN_ROLE_LABEL, type AdminRole } from '@/lib/admin-permissions';
+import { Pagination, usePagination } from '@/components/ui/Pagination';
 
 const EMPTY_FORM = { firstName: '', lastName: '', email: '', password: '', adminRole: 'support' as AdminRole };
 
@@ -101,6 +102,7 @@ export function AdminRolesPanel({
   }
 
   const inputCls = 'h-9 w-full rounded-[8px] border border-[#e5e5e5] bg-white px-2.5 text-[13px] text-[#171717]';
+  const adminsPage = usePagination(admins ?? [], 10);
 
   return (
     <section className="rounded-[10px] border border-[#e5e5e5] bg-white p-5">
@@ -150,7 +152,7 @@ export function AdminRolesPanel({
         <p className="mt-4 text-[13px] text-[#737373]">Loading administrators…</p>
       ) : (
         <ul className="mt-4 divide-y divide-[#f0f0f0] rounded-[8px] border border-[#e5e5e5]">
-          {admins.map((a) => (
+          {adminsPage.pageItems.map((a) => (
             <li key={a.userId} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
               <span className="min-w-0">
                 <span className="block truncate text-[14px] font-medium text-[#171717]">{a.displayName}</span>
@@ -186,6 +188,17 @@ export function AdminRolesPanel({
             </li>
           ))}
         </ul>
+      )}
+      {admins && (
+        <Pagination
+          page={adminsPage.page}
+          pageCount={adminsPage.pageCount}
+          onPageChange={adminsPage.setPage}
+          total={adminsPage.total}
+          from={adminsPage.from}
+          to={adminsPage.to}
+          label="administrators"
+        />
       )}
     </section>
   );

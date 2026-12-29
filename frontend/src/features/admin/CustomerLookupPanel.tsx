@@ -23,6 +23,7 @@ import {
 import type { ManagedDomainDto } from '@/lib/domain-api';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
+import { Pagination, usePagination } from '@/components/ui/Pagination';
 
 const dateOnly = (iso?: string | null) => (iso ? new Date(iso).toLocaleDateString() : '—');
 const dateTime = (iso?: string | null) => (iso ? new Date(iso).toLocaleString() : '—');
@@ -106,6 +107,11 @@ export function CustomerLookupPanel({ adminRole = 'super_admin' }: { adminRole?:
   const [safetyError, setSafetyError] = useState<string | null>(null);
   const [allCustomers, setAllCustomers] = useState<AuthUser[] | null>(null);
   const [allDomains, setAllDomains] = useState<ManagedDomainDto[]>([]);
+
+  const allCustomersPage = usePagination(allCustomers ?? [], 10);
+  const resultsPage = usePagination(results ?? [], 10);
+  const detailDomainsPage = usePagination(detail?.domains ?? [], 10);
+  const detailOrdersPage = usePagination(detail?.orders ?? [], 10);
 
   function openManage(id: string) {
     setManageId((cur) => (cur === id ? null : id));
@@ -343,8 +349,9 @@ export function CustomerLookupPanel({ adminRole = 'super_admin' }: { adminRole?:
               No customers found yet.
             </p>
           ) : (
+            <>
             <ul className="divide-y divide-[#f0f0f0] rounded-[8px] border border-[#e5e5e5]">
-              {allCustomers.map((cust) => {
+              {allCustomersPage.pageItems.map((cust) => {
                 const isNew =
                   cust.createdAt &&
                   Date.now() - new Date(cust.createdAt).getTime() < 24 * 60 * 60 * 1000;
@@ -425,6 +432,16 @@ export function CustomerLookupPanel({ adminRole = 'super_admin' }: { adminRole?:
                 );
               })}
             </ul>
+            <Pagination
+              page={allCustomersPage.page}
+              pageCount={allCustomersPage.pageCount}
+              onPageChange={allCustomersPage.setPage}
+              total={allCustomersPage.total}
+              from={allCustomersPage.from}
+              to={allCustomersPage.to}
+              label="customers"
+            />
+            </>
           )}
         </div>
       )}
@@ -436,8 +453,9 @@ export function CustomerLookupPanel({ adminRole = 'super_admin' }: { adminRole?:
               No customer matches &ldquo;{query.trim()}&rdquo;. Check the spelling, or try the email or customer ID.
             </p>
           ) : (
+            <>
             <ul className="divide-y divide-[#f0f0f0] rounded-[8px] border border-[#e5e5e5]">
-              {results.map((r) => (
+              {resultsPage.pageItems.map((r) => (
                 <li key={r.userId}>
                   <button
                     type="button"
@@ -464,6 +482,16 @@ export function CustomerLookupPanel({ adminRole = 'super_admin' }: { adminRole?:
                 </li>
               ))}
             </ul>
+            <Pagination
+              page={resultsPage.page}
+              pageCount={resultsPage.pageCount}
+              onPageChange={resultsPage.setPage}
+              total={resultsPage.total}
+              from={resultsPage.from}
+              to={resultsPage.to}
+              label="results"
+            />
+            </>
           )}
         </div>
       )}
@@ -546,7 +574,7 @@ export function CustomerLookupPanel({ adminRole = 'super_admin' }: { adminRole?:
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#f0f0f0]">
-                    {detail.domains.map((d) => (
+                    {detailDomainsPage.pageItems.map((d) => (
                       <tr key={d.domainId}>
                         <td className="py-2.5 pr-3 font-medium text-[#171717]">{d.nameULabel || d.nameALabel}</td>
                         <td className="py-2.5 pr-3">
@@ -569,6 +597,15 @@ export function CustomerLookupPanel({ adminRole = 'super_admin' }: { adminRole?:
                     ))}
                   </tbody>
                 </table>
+                <Pagination
+                  page={detailDomainsPage.page}
+                  pageCount={detailDomainsPage.pageCount}
+                  onPageChange={detailDomainsPage.setPage}
+                  total={detailDomainsPage.total}
+                  from={detailDomainsPage.from}
+                  to={detailDomainsPage.to}
+                  label="domains"
+                />
               </div>
             )}
             {manageId && detail.domains.find((d) => d.domainId === manageId) && (() => {
@@ -783,7 +820,7 @@ export function CustomerLookupPanel({ adminRole = 'super_admin' }: { adminRole?:
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#f0f0f0]">
-                    {detail.orders.map((o) => (
+                    {detailOrdersPage.pageItems.map((o) => (
                       <tr key={o.orderId}>
                         <td className="py-2.5 pr-3 text-[#525252]">{dateOnly(o.createdAt)}</td>
                         <td className="py-2.5 pr-3 font-medium text-[#171717]">{o.domainName}</td>
@@ -802,6 +839,15 @@ export function CustomerLookupPanel({ adminRole = 'super_admin' }: { adminRole?:
                     ))}
                   </tbody>
                 </table>
+                <Pagination
+                  page={detailOrdersPage.page}
+                  pageCount={detailOrdersPage.pageCount}
+                  onPageChange={detailOrdersPage.setPage}
+                  total={detailOrdersPage.total}
+                  from={detailOrdersPage.from}
+                  to={detailOrdersPage.to}
+                  label="orders"
+                />
               </div>
             )}
           </Section>

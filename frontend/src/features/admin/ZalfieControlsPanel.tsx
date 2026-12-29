@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from 'react';
 import { Button } from '@/components/ui/Button';
+import { Pagination, usePagination } from '@/components/ui/Pagination';
 import { zalfieApi } from '@/lib/zalfie-api';
 import type { ZalfieChangeRequest, ZalfieCreditCost, ZalfieDispute, ZalfieReport, ZalfieTrialControlState } from '@/lib/zalfie-types';
 import { money } from '@/features/zalfie/status';
@@ -135,6 +136,7 @@ function Approvals({ onNotice, onError }: Props) {
   const { busy, run } = useRun(onNotice, onError, load);
   const pending = rows?.filter((r) => r.status === 'pending') ?? [];
   const past = rows?.filter((r) => r.status !== 'pending').slice(0, 15) ?? [];
+  const pendingPage = usePagination(pending, 10);
   return (
     <div className="space-y-3">
       <div>
@@ -149,7 +151,7 @@ function Approvals({ onNotice, onError }: Props) {
         <p className="text-[13px] text-[#737373]">Nothing is waiting.</p>
       ) : (
         <ul className="space-y-2">
-          {pending.map((r) => (
+          {pendingPage.pageItems.map((r) => (
             <li key={r.requestId} className={card}>
               <p className="text-[13.5px] font-medium text-[#171717]">{r.summary}</p>
               <p className="text-[12px] text-[#737373]">
@@ -173,6 +175,9 @@ function Approvals({ onNotice, onError }: Props) {
             </li>
           ))}
         </ul>
+      )}
+      {pending.length > 0 && (
+        <Pagination page={pendingPage.page} pageCount={pendingPage.pageCount} onPageChange={pendingPage.setPage} total={pendingPage.total} from={pendingPage.from} to={pendingPage.to} label="requests" />
       )}
       {past.length > 0 && (
         <details className="text-[13px] text-[#404040]">
@@ -284,6 +289,7 @@ function Disputes({ onError }: Pick<Props, 'onError'>) {
   useEffect(() => {
     zalfieApi.adminDisputes().then(setRows).catch((e) => onError(e instanceof Error ? e.message : 'Unable to load disputes'));
   }, [onError]);
+  const rowsPage = usePagination(rows ?? [], 10);
   return (
     <div className="space-y-3">
       <div>
@@ -309,7 +315,7 @@ function Disputes({ onError }: Pick<Props, 'onError'>) {
               </tr>
             </thead>
             <tbody>
-              {rows.map((d) => (
+              {rowsPage.pageItems.map((d) => (
                 <tr key={d.disputeId} className="border-t border-[#f0f0f0]">
                   <td className="px-3 py-2">{dateTime(d.openedAt)}</td>
                   <td className="px-3 py-2">{money(d.amountMinor, d.currency.toUpperCase())}</td>
@@ -320,6 +326,9 @@ function Disputes({ onError }: Pick<Props, 'onError'>) {
               ))}
             </tbody>
           </table>
+          <div className="px-3">
+            <Pagination page={rowsPage.page} pageCount={rowsPage.pageCount} onPageChange={rowsPage.setPage} total={rowsPage.total} from={rowsPage.from} to={rowsPage.to} label="disputes" />
+          </div>
         </div>
       )}
     </div>
