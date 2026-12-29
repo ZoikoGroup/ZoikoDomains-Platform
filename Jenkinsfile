@@ -71,11 +71,12 @@ pipeline {
           $SSH "set -e; cd /opt/zoiko
             gcloud auth configure-docker $REGION-docker.pkg.dev --quiet
             export REGISTRY=$REGISTRY TAG=$TAG
+            docker image prune -af
             docker compose pull
             docker compose --profile tools run --rm migrate
             docker compose up -d --remove-orphans
             docker compose exec -T caddy caddy reload --config /etc/caddy/Caddyfile
-            docker image prune -f"
+            docker image prune -af"
         '''
       }
     }
@@ -96,7 +97,7 @@ pipeline {
 
   post {
     always {
-      sh 'docker image prune -af --filter "until=24h" || true; docker builder prune -af --filter "until=24h" || true'
+      sh 'docker image prune -af || true; docker builder prune -af --keep-storage 8GB || true'
     }
 
     success {
