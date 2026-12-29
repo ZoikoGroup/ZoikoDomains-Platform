@@ -2272,18 +2272,9 @@ export function buildApp(
     // Receiver confirms they understand no email/mailboxes come with the domain, the registrant
     // details become theirs, and (for gTLDs) they must verify within the ICANN window.
     z.object({ acceptedTerms: z.literal(true) }).parse(req.body ?? {});
-    const result = await service.acceptInternalTransfer(user.userId, user.tenantId, transferId);
-    // Email does not move: permanently delete it from the previous owner's account so it is not left
-    // orphaned and billed. Best-effort — the domain has already changed hands.
-    if (opts.mailService) {
-      await opts.mailService
-        .purgeDomainEmail(
-          { tenantId: result.transfer.fromTenantId, userId: null },
-          result.transfer.domainName,
-        )
-        .catch((err: unknown) => app.log.error({ err, transferId }, 'failed to purge email after internal transfer'));
-    }
-    return result;
+    // Email purge runs inside acceptInternalTransfer (before the domain is reassigned) so the email's
+    // DNS records can be removed while the sender still owns the zone.
+    return service.acceptInternalTransfer(user.userId, user.tenantId, transferId);
   });
 
   app.post<{ Params: { id: string } }>('/v1/internal-transfers/:id/decline', async (req) => {

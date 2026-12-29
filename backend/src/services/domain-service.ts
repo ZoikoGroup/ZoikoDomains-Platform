@@ -393,6 +393,13 @@ export class DomainService {
     // the tenant reassign — otherwise the dashboard keeps showing the old owner (#4).
     let appliedContacts: DomainContactsDto | undefined;
     try {
+      // Email does not move with the domain. Purge the sender's email for it FIRST, while the sender
+      // still owns the domain — otherwise the email's DNS records (MX/SPF/DKIM) can't be removed from
+      // the zone and are left behind after the domain changes hands. The sender acknowledged this.
+      if (this.emailPurger) {
+        await this.emailPurger(reqRecord.fromTenantId, domain.nameALabel);
+      }
+
       if (reqRecord.updateRegistrantDetails && this.registrar.updateDomainContacts) {
         const contact = {
           firstName: recipient.firstName!.trim(),
@@ -690,6 +697,8 @@ export class DomainService {
   }
 
   private nsLookup?: NameserverLookup;
+  /** Purge a tenant's email (mailboxes + DNS) for a domain. Set by the server (Zoiko Mail). */
+  private emailPurger?: (tenantId: string, domainName: string) => Promise<void>;
   private transferChecker?: (domainName: string) => Promise<TransferCheckDto>;
 
   /** Pre-payment transfer check (registry lock, 60-day rule...). Without it, the registrar decides. */
@@ -789,6 +798,14 @@ export class DomainService {
   /** Inbound transfers keep the domain's current nameservers (looked up with this). */
   setNameserverLookup(lookup: NameserverLookup): void {
     this.nsLookup = lookup;
+  }
+
+  /**
+   * How to permanently delete a domain's email when it is transferred to another account. Must run
+   * while the sender still owns the domain, so the email's DNS records can be removed from the zone.
+   */
+  setEmailPurger(purge: (tenantId: string, domainName: string) => Promise<void>): void {
+    this.emailPurger = purge;
   }
 
   listCatalog() {
