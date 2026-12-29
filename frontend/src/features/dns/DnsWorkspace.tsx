@@ -143,7 +143,8 @@ export function DnsWorkspace({ domainId, sections }: { domainId: string; section
 
   // Forms
   const [nsMode, setNsMode] = useState<'ZOIKO_DEFAULT' | 'CUSTOM'>('ZOIKO_DEFAULT');
-  const [nsText, setNsText] = useState('');
+  // One entry per custom nameserver, shown as its own input box. Always at least two.
+  const [nsList, setNsList] = useState<string[]>(['', '']);
 
   const [defaultNs, setDefaultNs] = useState<string[]>([]);
   useEffect(() => {
@@ -174,7 +175,8 @@ export function DnsWorkspace({ domainId, sections }: { domainId: string; section
       // An empty list means the domain uses Zoiko's default nameservers.
       const ns = data.domain.nameservers ?? [];
       setNsMode(ns.length === 0 ? 'ZOIKO_DEFAULT' : 'CUSTOM');
-      setNsText(ns.join('\n'));
+      // Keep at least two input boxes; show every existing nameserver.
+      setNsList(ns.length >= 2 ? ns : [...ns, ...Array(2 - ns.length).fill('')]);
     } catch (err) {
       notify({ type: 'error', message: err instanceof Error ? err.message : 'Unable to load DNS configuration' });
     } finally {
@@ -702,7 +704,7 @@ export function DnsWorkspace({ domainId, sections }: { domainId: string; section
                     checked={nsMode === 'ZOIKO_DEFAULT'}
                     onChange={() => {
                       setNsMode('ZOIKO_DEFAULT');
-                      setNsText('');
+                      setNsList(['', '']);
                     }}
                   />
                   Zoiko Default Nameservers
@@ -718,19 +720,58 @@ export function DnsWorkspace({ domainId, sections }: { domainId: string; section
                 </label>
               </div>
               {nsMode === 'ZOIKO_DEFAULT' && defaultNs.length > 0 && (
-                <ul className="rounded-[8px] border border-[#e5e5e5] bg-[#fafafa] px-4 py-3 font-[family-name:var(--font-mono)] text-[13.5px] text-[#171717]">
-                  {defaultNs.map((ns) => (
-                    <li key={ns}>{ns}</li>
+                <div className="space-y-2">
+                  {defaultNs.map((ns, i) => (
+                    <div key={ns} className="space-y-1">
+                      <label className="text-[12px] text-[#737373]">Nameserver {i + 1}</label>
+                      <input
+                        type="text"
+                        value={ns}
+                        readOnly
+                        className="w-full rounded-[6px] border border-[#e5e5e5] bg-[#fafafa] px-3 py-2 font-[family-name:var(--font-mono)] text-[13.5px] text-[#171717]"
+                      />
+                    </div>
                   ))}
-                </ul>
+                </div>
               )}
               {nsMode === 'CUSTOM' && (
-                <textarea
-                  rows={4}
-                  value={nsText}
-                  onChange={(e) => setNsText(e.target.value)}
-                  className="w-full rounded-[6px] border border-[#d4d4d4] p-3 text-[13.5px]"
-                />
+                <div className="space-y-2">
+                  {nsList.map((ns, i) => (
+                    <div key={i} className="space-y-1">
+                      <label className="text-[12px] text-[#737373]">
+                        Nameserver {i + 1}
+                        {i < 2 ? <span className="text-[#dc2626]"> *</span> : null}
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          value={ns}
+                          placeholder={`ns${i + 1}.example.com`}
+                          onChange={(e) =>
+                            setNsList((prev) => prev.map((v, j) => (j === i ? e.target.value : v)))
+                          }
+                          className="w-full rounded-[6px] border border-[#d4d4d4] px-3 py-2 font-[family-name:var(--font-mono)] text-[13.5px]"
+                        />
+                        {nsList.length > 2 && (
+                          <button
+                            type="button"
+                            onClick={() => setNsList((prev) => prev.filter((_, j) => j !== i))}
+                            className="shrink-0 text-[12.5px] font-medium text-[#dc2626] hover:underline"
+                          >
+                            Remove
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => setNsList((prev) => [...prev, ''])}
+                    className="text-[12.5px] font-medium text-[#4d7c0f] hover:underline"
+                  >
+                    + Add another nameserver
+                  </button>
+                </div>
               )}
               <Button
                 loading={busy === 'ns'}
@@ -738,7 +779,7 @@ export function DnsWorkspace({ domainId, sections }: { domainId: string; section
                   void runAction(
                     'ns',
                     async () => {
-                      const list = nsText.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+                      const list = nsList.map((s) => s.trim()).filter(Boolean);
                       await updateDomainNameservers(domain.domainId, { mode: nsMode, ...(nsMode === 'CUSTOM' ? { nameservers: list } : {}) });
                     },
                     'Nameservers updated.',
