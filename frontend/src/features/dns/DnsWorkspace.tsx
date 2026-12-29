@@ -15,6 +15,7 @@ import { ClipboardCopy, Lock, ShieldCheck } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
 import { Loader } from '@/components/ui/Loader';
 import { Input } from '@/components/ui/Input';
+import { InfoHint } from '@/components/ui/InfoHint';
 import { buildZonePrompt, copyText } from '@/lib/dns-prompt';
 import { DnsTemplatesPanel } from '@/features/dns/DnsTemplatesPanel';
 import { ForwardingPanel } from '@/features/forwarding/ForwardingPanel';
@@ -556,7 +557,22 @@ export function DnsWorkspace({ domainId, sections }: { domainId: string; section
                     <div key={row.id} className="grid items-end gap-3 sm:grid-cols-[1fr_1fr_1.4fr_0.9fr_0.9fr_auto]">
                       <div>
                         {idx === 0 && (
-                          <label className="mb-1 block text-[13px] font-medium text-[#171717]">Type</label>
+                          <div className="mb-1 flex items-center gap-1.5">
+                            <label className="block text-[13px] font-medium text-[#171717]">Type</label>
+                            <InfoHint title="Record type" side="bottom">
+                              What kind of DNS record this is:
+                              <ul className="mt-1 list-disc space-y-0.5 pl-4">
+                                <li><b>A</b> — points a name to an IPv4 address</li>
+                                <li><b>AAAA</b> — points a name to an IPv6 address</li>
+                                <li><b>CNAME</b> — aliases a name to another hostname</li>
+                                <li><b>MX</b> — mail server for the domain</li>
+                                <li><b>TXT</b> — free text (SPF, verification)</li>
+                                <li><b>SRV</b> — service location (host + port)</li>
+                                <li><b>CAA</b> — which CAs may issue certificates</li>
+                                <li><b>NS</b> — delegates a subdomain to other nameservers</li>
+                              </ul>
+                            </InfoHint>
+                          </div>
                         )}
                         <Select
                           value={row.type}
@@ -571,6 +587,12 @@ export function DnsWorkspace({ domainId, sections }: { domainId: string; section
                       </div>
                       <Input
                         label={idx === 0 ? 'Host (@ or sub)' : undefined}
+                        labelRight={idx === 0 ? (
+                          <InfoHint title="Host" side="bottom">
+                            The name this record applies to. Use <b>@</b> for the domain itself (example.com), or a prefix
+                            like <b>www</b> or <b>blog</b> for a subdomain (www.example.com). <b>*</b> is a wildcard.
+                          </InfoHint>
+                        ) : undefined}
                         aria-label="Host"
                         value={row.name}
                         onChange={(e) => updateDraftRow(row.id, { name: e.target.value })}
@@ -578,6 +600,19 @@ export function DnsWorkspace({ domainId, sections }: { domainId: string; section
                       />
                       <Input
                         label={idx === 0 ? 'Value' : undefined}
+                        labelRight={idx === 0 ? (
+                          <InfoHint title="Value" side="bottom">
+                            What the record points to — the format depends on the type:
+                            <ul className="mt-1 list-disc space-y-0.5 pl-4">
+                              <li><b>A</b>: an IPv4, e.g. 192.0.2.1</li>
+                              <li><b>AAAA</b>: an IPv6, e.g. 2001:db8::1</li>
+                              <li><b>CNAME/MX/NS</b>: a hostname, e.g. target.example.com</li>
+                              <li><b>SRV</b>: weight port target, e.g. 5 5060 sip.example.com</li>
+                              <li><b>CAA</b>: flags tag value, e.g. 0 issue &quot;letsencrypt.org&quot;</li>
+                            </ul>
+                            For MX/SRV, set the priority in the Priority field.
+                          </InfoHint>
+                        ) : undefined}
                         aria-label="Value"
                         placeholder={VALUE_PLACEHOLDER[row.type]}
                         value={row.value}
@@ -587,6 +622,12 @@ export function DnsWorkspace({ domainId, sections }: { domainId: string; section
                       />
                       <Input
                         label={idx === 0 ? 'TTL (s)' : undefined}
+                        labelRight={idx === 0 ? (
+                          <InfoHint title="TTL (time to live)" side="bottom">
+                            How long (in seconds) resolvers may cache this record before checking again. 3600 = 1 hour is
+                            a safe default. Use a lower value (e.g. 300) shortly before you plan to change a record.
+                          </InfoHint>
+                        ) : undefined}
                         aria-label="TTL in seconds"
                         type="number"
                         min="60"
@@ -596,6 +637,12 @@ export function DnsWorkspace({ domainId, sections }: { domainId: string; section
                       />
                       <Input
                         label={idx === 0 ? 'Priority' : undefined}
+                        labelRight={idx === 0 ? (
+                          <InfoHint title="Priority" side="bottom">
+                            Only used by <b>MX</b> and <b>SRV</b> records. Lower numbers are tried first, so a backup mail
+                            server gets a higher number. Leave blank for other record types.
+                          </InfoHint>
+                        ) : undefined}
                         aria-label="Priority"
                         type="number"
                         min="0"
@@ -637,7 +684,17 @@ export function DnsWorkspace({ domainId, sections }: { domainId: string; section
 
           {sections.includes('nameservers') && (
             <div className="rounded-[10px] border border-[#e5e5e5] bg-white p-5 space-y-4">
-              <h2 className="text-[16px] font-semibold text-[#171717]">DNS Nameservers</h2>
+              <div className="flex items-center gap-1.5">
+                <h2 className="text-[16px] font-semibold text-[#171717]">DNS Nameservers</h2>
+                <InfoHint title="Nameservers" side="bottom">
+                  Nameservers decide <b>who answers DNS</b> for your domain — i.e. where your records live.
+                  <ul className="mt-1 list-disc space-y-0.5 pl-4">
+                    <li><b>Zoiko Default</b> — manage records here in Zoiko (recommended).</li>
+                    <li><b>Custom</b> — point to another host (e.g. Cloudflare). Records are then managed there, not here.</li>
+                  </ul>
+                  Changes can take a few hours to spread across the internet. Enter at least two nameservers for custom.
+                </InfoHint>
+              </div>
               <div className="flex flex-wrap gap-4">
                 <label className="flex cursor-pointer items-center gap-2 text-[14px]">
                   <input
@@ -716,11 +773,37 @@ export function DnsWorkspace({ domainId, sections }: { domainId: string; section
                 }}
                 className="rounded-[10px] border border-[#e5e5e5] bg-white p-5 space-y-4"
               >
-                <h2 className="text-[16px] font-semibold text-[#171717]">Create Subdomain</h2>
+                <div className="flex items-center gap-1.5">
+                  <h2 className="text-[16px] font-semibold text-[#171717]">Create Subdomain</h2>
+                  <InfoHint title="What is a subdomain?" side="bottom">
+                    A subdomain is a prefix in front of your domain, like <b>blog</b>.example.com or
+                    <b> shop</b>.example.com. Creating one adds a DNS record that points that prefix to a server (an IP)
+                    or another hostname. It usually goes live within a few minutes.
+                  </InfoHint>
+                </div>
                 <div className="grid gap-4 sm:grid-cols-3">
-                  <Input label={`Prefix (.${domain.nameALabel})`} placeholder="blog" value={subName} onChange={(e) => setSubName(e.target.value)} required />
+                  <Input
+                    label={`Prefix (.${domain.nameALabel})`}
+                    labelRight={(
+                      <InfoHint title="Prefix" side="bottom">
+                        The part before your domain. Enter <b>blog</b> to create blog.{domain.nameALabel}. Use letters,
+                        numbers and hyphens only.
+                      </InfoHint>
+                    )}
+                    placeholder="blog"
+                    value={subName}
+                    onChange={(e) => setSubName(e.target.value)}
+                    required
+                  />
                   <div>
-                    <label className="mb-1 block text-[13px] font-medium text-[#171717]">Type</label>
+                    <div className="mb-1 flex items-center gap-1.5">
+                      <label className="block text-[13px] font-medium text-[#171717]">Type</label>
+                      <InfoHint title="A vs CNAME" side="bottom">
+                        Choose <b>IP Address (A)</b> when you have a server IP (e.g. 192.0.2.1). Choose
+                        <b> Hostname (CNAME)</b> when a provider gives you a hostname to point at (e.g.
+                        shops.myshopify.com).
+                      </InfoHint>
+                    </div>
                     <Select value={subType} onChange={(e) => setSubType(e.target.value as 'A' | 'CNAME')} className="h-10 w-full rounded-[6px] border border-[#d4d4d4] bg-white px-3 text-[14px]">
                       <option value="A">IP Address (A)</option>
                       <option value="CNAME">Hostname (CNAME)</option>
@@ -728,6 +811,12 @@ export function DnsWorkspace({ domainId, sections }: { domainId: string; section
                   </div>
                   <Input
                     label="Target"
+                    labelRight={(
+                      <InfoHint title="Target" side="bottom">
+                        Where the subdomain points: an <b>IPv4 address</b> for an A record, or a <b>hostname</b> for a
+                        CNAME. Your hosting or app provider tells you which value to use.
+                      </InfoHint>
+                    )}
                     placeholder={VALUE_PLACEHOLDER[subType]}
                     value={subValue}
                     onChange={(e) => setSubValue(e.target.value)}
@@ -774,10 +863,45 @@ export function DnsWorkspace({ domainId, sections }: { domainId: string; section
                 }}
                 className="rounded-[10px] border border-[#e5e5e5] bg-white p-5 space-y-4"
               >
-                <h2 className="text-[16px] font-semibold text-[#171717]">Child Nameservers (Glue Records)</h2>
+                <div className="flex items-center gap-1.5">
+                  <h2 className="text-[16px] font-semibold text-[#171717]">Child Nameservers / Hostnames (Glue Records)</h2>
+                  <InfoHint title="Child nameservers (glue / hostnames)" side="bottom">
+                    This registers a hostname <b>inside your own domain</b> as a nameserver — e.g.
+                    <b> ns1.{domain.nameALabel}</b> → an IP. It&apos;s the registry &quot;glue&quot; that lets your
+                    domain act as its own (or others&apos;) DNS host.
+                    <div className="mt-1"><b>When you need it:</b> only if you run your own nameservers. Most people
+                    never do — to just use another DNS host (Cloudflare etc.), set their names in <b>Nameservers</b>
+                    above instead.</div>
+                    <div className="mt-1"><b>How:</b> enter a prefix (ns1, ns2…) and the server IP(s), then point your
+                    nameservers at ns1.{domain.nameALabel}.</div>
+                  </InfoHint>
+                </div>
                 <div className="grid gap-4 sm:grid-cols-2">
-                  <Input label={`Prefix (.${domain.nameALabel})`} value={childPrefix} onChange={(e) => setChildPrefix(e.target.value)} required />
-                  <Input label="IP Addresses (comma-separated)" placeholder="1.1.1.1" value={childIps} onChange={(e) => setChildIps(e.target.value)} required />
+                  <Input
+                    label={`Prefix (.${domain.nameALabel})`}
+                    labelRight={(
+                      <InfoHint title="Prefix" side="bottom">
+                        The hostname to create, e.g. <b>ns1</b> makes ns1.{domain.nameALabel}. Common values are
+                        ns1, ns2, ns3.
+                      </InfoHint>
+                    )}
+                    value={childPrefix}
+                    onChange={(e) => setChildPrefix(e.target.value)}
+                    required
+                  />
+                  <Input
+                    label="IP Addresses (comma-separated)"
+                    labelRight={(
+                      <InfoHint title="IP addresses" side="bottom">
+                        The server IP(s) this nameserver answers from. Enter one or more IPv4/IPv6 addresses separated
+                        by commas, e.g. 203.0.113.10, 2001:db8::1.
+                      </InfoHint>
+                    )}
+                    placeholder="1.1.1.1"
+                    value={childIps}
+                    onChange={(e) => setChildIps(e.target.value)}
+                    required
+                  />
                 </div>
                 <Button type="submit" loading={busy === 'add-cns'}>Save Child Nameserver</Button>
               </form>
@@ -850,12 +974,48 @@ export function DnsWorkspace({ domainId, sections }: { domainId: string; section
                 }}
                 className="rounded-[10px] border border-[#e5e5e5] bg-white p-5 space-y-4"
               >
-                <h2 className="text-[16px] font-semibold text-[#171717]">URL Redirects</h2>
+                <div className="flex items-center gap-1.5">
+                  <h2 className="text-[16px] font-semibold text-[#171717]">URL Redirects</h2>
+                  <InfoHint title="URL redirect (forwarding)" side="bottom">
+                    Sends visitors of one address to another URL — e.g. forward <b>{domain.nameALabel}</b> to your
+                    main site, or <b>shop</b>.{domain.nameALabel} to a store. Enter the source host and the full
+                    destination URL (including https://).
+                  </InfoHint>
+                </div>
                 <div className="grid gap-4 sm:grid-cols-3">
-                  <Input label="Source Host (@ or sub)" value={redirSource} onChange={(e) => setRedirSource(e.target.value)} required />
-                  <Input label="Destination URL" placeholder="https://example.com" value={redirTarget} onChange={(e) => setRedirTarget(e.target.value)} required />
+                  <Input
+                    label="Source Host (@ or sub)"
+                    labelRight={(
+                      <InfoHint title="Source host" side="bottom">
+                        Which address to forward. Use <b>@</b> for {domain.nameALabel} itself, or a prefix like
+                        <b> www</b> or <b>shop</b> for a subdomain.
+                      </InfoHint>
+                    )}
+                    value={redirSource}
+                    onChange={(e) => setRedirSource(e.target.value)}
+                    required
+                  />
+                  <Input
+                    label="Destination URL"
+                    labelRight={(
+                      <InfoHint title="Destination URL" side="bottom">
+                        The full web address visitors should land on, starting with <b>https://</b> or http://, e.g.
+                        https://www.example.com.
+                      </InfoHint>
+                    )}
+                    placeholder="https://example.com"
+                    value={redirTarget}
+                    onChange={(e) => setRedirTarget(e.target.value)}
+                    required
+                  />
                   <div>
-                    <label className="mb-1 block text-[13px] font-medium text-[#171717]">Type</label>
+                    <div className="mb-1 flex items-center gap-1.5">
+                      <label className="block text-[13px] font-medium text-[#171717]">Type</label>
+                      <InfoHint title="301 vs 302" side="bottom">
+                        <b>301 Permanent</b> — the move is permanent; browsers and search engines remember it (use this
+                        for a lasting redirect). <b>302 Temporary</b> — use when you&apos;ll switch it back later.
+                      </InfoHint>
+                    </div>
                     <Select value={redirType} onChange={(e) => setRedirType(Number(e.target.value) as 301 | 302)} className="h-10 w-full rounded-[6px] border border-[#d4d4d4] bg-white px-3 text-[14px]">
                       <option value={301}>301 Permanent</option>
                       <option value={302}>302 Temporary</option>
@@ -865,6 +1025,10 @@ export function DnsWorkspace({ domainId, sections }: { domainId: string; section
                 <label className="flex items-center gap-2 text-[13px] text-[#525252]">
                   <input type="checkbox" checked={redirForwardPath} onChange={(e) => setRedirForwardPath(e.target.checked)} />
                   Forward URL path
+                  <InfoHint title="Forward URL path" side="top">
+                    When on, the rest of the address is kept: example.com/<b>pricing</b> → destination/<b>pricing</b>.
+                    When off, every visitor lands on the destination&apos;s home page.
+                  </InfoHint>
                 </label>
                 <Button type="submit" loading={busy === 'add-redir'}>Save Redirect</Button>
               </form>
@@ -900,7 +1064,19 @@ export function DnsWorkspace({ domainId, sections }: { domainId: string; section
               )}
               <div className="flex items-center justify-between">
                 <div>
-                  <h2 className="text-[16px] font-semibold text-[#171717]">DNSSEC &amp; DS Keys</h2>
+                  <div className="flex items-center gap-1.5">
+                    <h2 className="text-[16px] font-semibold text-[#171717]">DNSSEC &amp; DS Keys</h2>
+                    <InfoHint title="What is DNSSEC?" side="bottom">
+                      DNSSEC adds a cryptographic signature to your DNS so attackers can&apos;t forge your records.
+                      <div className="mt-1"><b>How to set it up:</b></div>
+                      <ol className="mt-0.5 list-decimal space-y-0.5 pl-4">
+                        <li>Enable DNSSEC at whoever hosts your DNS (Zoiko, or Cloudflare etc.).</li>
+                        <li>They give you a <b>DS record</b> (key tag, algorithm, digest type, digest).</li>
+                        <li>Enter those values below — we publish them at the registry.</li>
+                      </ol>
+                      Mismatched DS values break your domain, so copy them exactly.
+                    </InfoHint>
+                  </div>
                   <p className="text-[13px] text-[#525252]">Status: {domain.dnssecEnabled ? 'Enabled' : 'Disabled'}</p>
                 </div>
                 <Button
@@ -927,10 +1103,45 @@ export function DnsWorkspace({ domainId, sections }: { domainId: string; section
                 }}
                 className="grid gap-3 border-t border-[#eeeeee] pt-4 sm:grid-cols-4"
               >
-                <Input label="Key Tag" type="number" min="1" max="65535" value={dsKeyTag} onChange={(e) => setDsKeyTag(e.target.value)} required />
-                <Input label="Algorithm" type="number" min="1" max="255" value={dsAlg} onChange={(e) => setDsAlg(e.target.value)} required />
-                <Input label="Digest Type" type="number" min="1" max="255" value={dsDigestType} onChange={(e) => setDsDigestType(e.target.value)} required />
-                <Input label="Digest (Hex)" value={dsDigest} onChange={(e) => setDsDigest(e.target.value)} required />
+                <Input
+                  label="Key Tag"
+                  labelRight={(
+                    <InfoHint title="Key Tag" side="bottom">
+                      A short number (1–65535) that identifies the signing key. Copy it from the DS record your DNS host
+                      gives you.
+                    </InfoHint>
+                  )}
+                  type="number" min="1" max="65535" value={dsKeyTag} onChange={(e) => setDsKeyTag(e.target.value)} required
+                />
+                <Input
+                  label="Algorithm"
+                  labelRight={(
+                    <InfoHint title="Algorithm" side="bottom">
+                      The signing algorithm number from the DS record — commonly <b>13</b> (ECDSA P-256) or <b>8</b>
+                      (RSA/SHA-256). Use exactly what your DNS host shows.
+                    </InfoHint>
+                  )}
+                  type="number" min="1" max="255" value={dsAlg} onChange={(e) => setDsAlg(e.target.value)} required
+                />
+                <Input
+                  label="Digest Type"
+                  labelRight={(
+                    <InfoHint title="Digest Type" side="bottom">
+                      How the digest was hashed — usually <b>2</b> (SHA-256). Copy it from the DS record.
+                    </InfoHint>
+                  )}
+                  type="number" min="1" max="255" value={dsDigestType} onChange={(e) => setDsDigestType(e.target.value)} required
+                />
+                <Input
+                  label="Digest (Hex)"
+                  labelRight={(
+                    <InfoHint title="Digest" side="bottom">
+                      The long hexadecimal fingerprint of the key from the DS record. Paste it exactly — a single wrong
+                      character breaks DNSSEC.
+                    </InfoHint>
+                  )}
+                  value={dsDigest} onChange={(e) => setDsDigest(e.target.value)} required
+                />
                 <div className="sm:col-span-4"><Button type="submit" loading={busy === 'add-ds'}>Add DS Key</Button></div>
               </form>
             </div>

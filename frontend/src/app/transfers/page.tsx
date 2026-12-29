@@ -18,6 +18,7 @@ import {
 import type { TransferCheckDto } from '@zoiko/shared';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
+import { InfoHint } from '@/components/ui/InfoHint';
 import { Loader } from '@/components/ui/Loader';
 import { PortalShell, usePortal } from '@/features/portal/PortalShell';
 import {
@@ -352,6 +353,12 @@ function TransfersContent() {
           <div className="grid gap-4 sm:grid-cols-2">
             <Input
               label="Domain Name"
+              labelRight={(
+                <InfoHint title="Which domain to transfer" side="bottom">
+                  Enter the full domain you already own elsewhere, e.g. example.com. Before it can move, it must be
+                  <b> unlocked</b> at your current registrar and (for most TLDs) <b>older than 60 days</b>.
+                </InfoHint>
+              )}
               placeholder="example.com"
               required
               value={transferDomain}
@@ -359,7 +366,19 @@ function TransfersContent() {
             />
             {transferRule?.method === 'IPS_TAG' ? (
               <div className="rounded-[10px] border border-[#d9f99d] bg-[#f7fee7] px-4 py-3 text-[12.5px] text-[#3f6212]">
-                <div className="font-semibold text-[#171717]">No authorization code needed</div>
+                <div className="flex items-center gap-1.5">
+                  <span className="font-semibold text-[#171717]">No authorization code needed</span>
+                  <InfoHint title="What is an IPS tag?" side="bottom">
+                    UK domains (.uk, .co.uk…) don&apos;t use an auth code. Instead, you move them by setting the
+                    domain&apos;s <b>IPS tag</b> to the new registrar&apos;s tag.
+                    <div className="mt-1"><b>How to do it:</b></div>
+                    <ol className="mt-0.5 list-decimal space-y-0.5 pl-4">
+                      <li>Place this transfer order first.</li>
+                      <li>Log in to your current registrar and change the IPS tag to <b>{transferRule.ipsTag}</b>.</li>
+                      <li>The transfer completes within a few hours of the change.</li>
+                    </ol>
+                  </InfoHint>
+                </div>
                 UK domains transfer with an IPS tag:{' '}
                 <code className="font-[family-name:var(--font-mono)] font-semibold">{transferRule.ipsTag}</code>
                 <div className="mt-1.5 font-semibold text-[#9a3412]">
@@ -369,6 +388,18 @@ function TransfersContent() {
             ) : (
               <Input
                 label="EPP / Authorization Code"
+                labelRight={(
+                  <InfoHint title="EPP / auth code" side="bottom">
+                    A password that authorizes a domain transfer (also called <b>auth code</b>, <b>EPP code</b> or
+                    <b> transfer key</b>).
+                    <div className="mt-1"><b>How to get it:</b></div>
+                    <ol className="mt-0.5 list-decimal space-y-0.5 pl-4">
+                      <li>Log in to your current registrar (where the domain is now).</li>
+                      <li>Unlock the domain and request the EPP / auth code.</li>
+                      <li>They show it on screen or email it — paste it here.</li>
+                    </ol>
+                  </InfoHint>
+                )}
                 placeholder="Enter auth code from current registrar"
                 required
                 value={authCode}

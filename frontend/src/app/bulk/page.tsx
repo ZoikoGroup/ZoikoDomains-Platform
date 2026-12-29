@@ -20,6 +20,7 @@ import {
 } from '@zoiko/shared';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
+import { InfoHint } from '@/components/ui/InfoHint';
 import { Loader } from '@/components/ui/Loader';
 import { PortalShell, usePortal } from '@/features/portal/PortalShell';
 import { addToCart, getCartItems } from '@/lib/cart-store';
@@ -568,9 +569,17 @@ function BulkContent() {
       {tab === 'transfer' && (
         <div className="space-y-4">
           <div className={card}>
-            <label className="text-[13px] font-medium text-[#171717]" htmlFor="bulk-transfer">
-              One domain per line, followed by its authorization (EPP) code
-            </label>
+            <span className="flex items-center gap-1.5">
+              <label className="text-[13px] font-medium text-[#171717]" htmlFor="bulk-transfer">
+                One domain per line, followed by its authorization (EPP) code
+              </label>
+              <InfoHint title="Auth / EPP code" side="bottom">
+                An auth code (also EPP code / transfer key) authorizes each domain&apos;s move.
+                <div className="mt-1"><b>How to get it:</b> log in to each domain&apos;s current registrar, unlock the
+                domain, and request its EPP / auth code.</div>
+                Write it after the domain on the same line, e.g. <b>example.com Ab3$kX9</b>. .uk domains need no code.
+              </InfoHint>
+            </span>
             <p className="mt-0.5 text-[12.5px] text-[#737373]">
               Unlock each domain at its current registrar first. Most transfers include a 1-year extension.
               .uk domains (.co.uk, .org.uk…) move by IPS tag and need no code — enter them on a line on their own.
