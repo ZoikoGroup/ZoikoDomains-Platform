@@ -41,6 +41,31 @@ export function DnsTemplatesPanel({
   const [copied, setCopied] = useState(false);
   const onErrorRef = useRef(onError);
   onErrorRef.current = onError;
+  const detailRef = useRef<HTMLDivElement>(null);
+  const previewRef = useRef<HTMLDivElement>(null);
+
+  // When a service is chosen, bring its (newly revealed) detail panel into view so the
+  // user doesn't have to scroll down to find the form that just appeared below the cards.
+  useEffect(() => {
+    if (!selected) return;
+    const el = detailRef.current;
+    if (!el) return;
+    const id = window.requestAnimationFrame(() => {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+    return () => window.cancelAnimationFrame(id);
+  }, [selected?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // After "Review changes", bring the proposed-changes table into view.
+  useEffect(() => {
+    if (!preview) return;
+    const el = previewRef.current;
+    if (!el) return;
+    const id = window.requestAnimationFrame(() => {
+      el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
+    return () => window.cancelAnimationFrame(id);
+  }, [preview]);
 
   useEffect(() => {
     listDnsTemplates()
@@ -126,7 +151,7 @@ export function DnsTemplatesPanel({
       </div>
 
       {selected && (
-        <div className="rounded-[10px] border border-[#e5e5e5] bg-white p-5">
+        <div ref={detailRef} className="scroll-mt-4 rounded-[10px] border border-[#e5e5e5] bg-white p-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-[15px] font-semibold text-[#171717]">{selected.name}</h3>
             <a
@@ -164,7 +189,7 @@ export function DnsTemplatesPanel({
           </div>
 
           {preview && (
-            <div className="mt-5 border-t border-[#eeeeee] pt-4">
+            <div ref={previewRef} className="mt-5 scroll-mt-4 border-t border-[#eeeeee] pt-4">
               {preview.externalNameservers && (
                 <p className="mb-3 flex items-start gap-2 rounded-[8px] bg-[#fffbeb] px-3 py-2 text-[12.5px] text-[#92400e]">
                   <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />

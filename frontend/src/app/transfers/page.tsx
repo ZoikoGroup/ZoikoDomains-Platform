@@ -1,7 +1,7 @@
 'use client';
 
 import { PageBackButton } from '@/components/ui/PageBackButton';
-import React, { Suspense, useEffect, useState } from 'react';
+import React, { Suspense, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
@@ -95,6 +95,18 @@ function TransfersContent() {
     };
   }, [transferDomain]);
   const blocked = (check?.blockers.length ?? 0) > 0;
+
+  // Once the registry eligibility check completes for a domain, bring its result (and the
+  // "Continue to Payment" button below it) into view — it can sit below the fold on laptops.
+  const checkResultRef = useRef<HTMLDivElement>(null);
+  const checkedName = check?.checked ? check.domainName : null;
+  useEffect(() => {
+    if (!checkedName) return;
+    const el = checkResultRef.current;
+    if (!el) return;
+    const id = window.requestAnimationFrame(() => el.scrollIntoView({ behavior: 'smooth', block: 'nearest' }));
+    return () => window.cancelAnimationFrame(id);
+  }, [checkedName]);
   const [lockBusyId, setLockBusyId] = useState<string | null>(null);
   const [authCodeBusyId, setAuthCodeBusyId] = useState<string | null>(null);
   const [revealedCodes, setRevealedCodes] = useState<Record<string, string>>({});
@@ -432,7 +444,7 @@ function TransfersContent() {
             </div>
           )}
           {!checking && check?.checked && (
-            <div className="space-y-2">
+            <div ref={checkResultRef} className="scroll-mt-4 space-y-2">
               {check.blockers.map((b) => (
                 <div key={b.code} className="flex gap-2 rounded-[10px] border border-[#fecaca] bg-[#fef2f2] px-4 py-3 text-[12.5px] text-[#991b1b]">
                   <XCircle className="mt-0.5 h-4 w-4 shrink-0" />

@@ -2,7 +2,7 @@
 
 import { Select } from '@/components/ui/ListSelect';
 import { PageBackButton } from '@/components/ui/PageBackButton';
-import React, { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Download, RefreshCw, ShoppingCart } from 'lucide-react';
 import {
@@ -62,6 +62,23 @@ const STATUS_LABEL: Record<string, string> = {
   PARTIAL: 'Partly done',
   RUNNING: 'In progress',
 };
+
+/**
+ * Returns a ref; whenever `key` changes to a new truthy value (e.g. a freshly
+ * loaded job's id), the referenced element is scrolled into view. Lets a results
+ * panel that appears after a button click come into view without manual scrolling.
+ */
+function useRevealScroll<T extends HTMLElement>(key: string | null | undefined) {
+  const ref = useRef<T>(null);
+  useEffect(() => {
+    if (!key) return;
+    const el = ref.current;
+    if (!el) return;
+    const id = window.requestAnimationFrame(() => el.scrollIntoView({ behavior: 'smooth', block: 'nearest' }));
+    return () => window.cancelAnimationFrame(id);
+  }, [key]);
+  return ref;
+}
 
 function Badge({ status }: { status: string }) {
   return (
@@ -309,7 +326,7 @@ function BulkContent() {
   function QuoteResult() {
     if (!quoteJob) return null;
     return (
-      <div className={card}>
+      <div ref={quoteResultRef} className={`${card} scroll-mt-4`}>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h3 className="text-[14.5px] font-semibold text-[#171717]">{quoteJob.summary}</h3>
@@ -418,6 +435,11 @@ function BulkContent() {
   const [historyBusy, setHistoryBusy] = useState(false);
   const jobParam = params.get('job');
 
+  // Bring each results panel into view when it appears after a button click.
+  const searchResultRef = useRevealScroll<HTMLDivElement>(searchJob?.jobId);
+  const quoteResultRef = useRevealScroll<HTMLDivElement>(quoteJob?.jobId);
+  const dnsResultRef = useRevealScroll<HTMLDivElement>(dnsJob?.jobId);
+
   const loadHistory = useCallback(async () => {
     setHistoryBusy(true);
     try {
@@ -491,7 +513,7 @@ function BulkContent() {
             </div>
           </div>
           {searchJob && (
-            <div className={card}>
+            <div ref={searchResultRef} className={`${card} scroll-mt-4`}>
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h3 className="text-[14.5px] font-semibold text-[#171717]">{searchJob.summary}</h3>
@@ -748,7 +770,7 @@ function BulkContent() {
           </div>
 
           {dnsJob && (
-            <div className={card}>
+            <div ref={dnsResultRef} className={`${card} scroll-mt-4`}>
               <h3 className="text-[14.5px] font-semibold text-[#171717]">{dnsJob.summary}</h3>
               <JobSummary job={dnsJob} />
               <ItemsTable items={dnsJob.items ?? []} currency={currency} />
