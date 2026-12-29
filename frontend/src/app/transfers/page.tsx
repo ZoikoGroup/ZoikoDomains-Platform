@@ -30,6 +30,7 @@ import {
 } from '@/lib/domain-api';
 import {
   acceptInternalTransfer,
+  ApiRequestError,
   cancelInternalTransfer,
   checkTransfer,
   createQuote,
@@ -148,6 +149,34 @@ function TransfersContent() {
   const [pushing, setPushing] = useState(false);
   const [pushError, setPushError] = useState<string | null>(null);
   const [pushSuccess, setPushSuccess] = useState<string | null>(null);
+  // The internal-transfer request currently being accepted/declined/cancelled, so its row's
+  // buttons disable while the call is in flight (prevents a double-click → 409 ALREADY_RESOLVED).
+  const [internalBusyId, setInternalBusyId] = useState<string | null>(null);
+
+  /**
+   * Run an accept/decline/cancel on an internal transfer, then refresh the list. If the request
+   * was already resolved elsewhere (or by a double-click), don't show a scary error — just refresh
+   * so the row reflects its real status and tell the user plainly.
+   */
+  async function resolveInternalTransfer(id: string, label: string, fn: () => Promise<unknown>, successMessage?: string) {
+    if (internalBusyId) return;
+    setInternalBusyId(id);
+    setPushError(null);
+    setPushSuccess(null);
+    try {
+      await fn();
+      if (successMessage) setPushSuccess(successMessage);
+    } catch (err) {
+      if (err instanceof ApiRequestError && err.code === 'ALREADY_RESOLVED') {
+        setPushSuccess(`This transfer request was already resolved. The list has been refreshed.`);
+      } else {
+        setPushError(err instanceof Error ? err.message : `Unable to ${label} transfer.`);
+      }
+    } finally {
+      await listInternalTransfers().then(setInternalTransfers).catch(() => undefined);
+      setInternalBusyId(null);
+    }
+  }
 
   function selectTab(tab: TransferTab) {
     router.push(tab === 'inbound' ? '/transfers' : `/transfers?tab=${tab}`, { scroll: false });
@@ -772,29 +801,27 @@ function TransfersContent() {
                       <div className="flex gap-2">
                         <Button
                           type="button"
-                          onClick={async () => {
-                            try {
-                              await acceptInternalTransfer(t.id);
-                              setPushSuccess(`Accepted internal transfer for ${t.domainName}.`);
-                              void listInternalTransfers().then(setInternalTransfers).catch(() => undefined);
-                            } catch (err) {
-                              setPushError(err instanceof Error ? err.message : 'Unable to accept transfer.');
-                            }
-                          }}
+                          loading={internalBusyId === t.id}
+                          loadingText="Accepting"
+                          disabled={internalBusyId !== null && internalBusyId !== t.id}
+                          onClick={() =>
+                            void resolveInternalTransfer(
+                              t.id,
+                              'accept',
+                              () => acceptInternalTransfer(t.id),
+                              `Accepted internal transfer for ${t.domainName}.`,
+                            )
+                          }
                         >
                           Accept
                         </Button>
                         <Button
                           type="button"
                           variant="secondary"
-                          onClick={async () => {
-                            try {
-                              await declineInternalTransfer(t.id);
-                              void listInternalTransfers().then(setInternalTransfers).catch(() => undefined);
-                            } catch (err) {
-                              setPushError(err instanceof Error ? err.message : 'Unable to decline transfer.');
-                            }
-                          }}
+                          disabled={internalBusyId !== null}
+                          onClick={() =>
+                            void resolveInternalTransfer(t.id, 'decline', () => declineInternalTransfer(t.id))
+                          }
                         >
                           Decline
                         </Button>
@@ -804,15 +831,17 @@ function TransfersContent() {
                       <Button
                         type="button"
                         variant="secondary"
-                        onClick={async () => {
-                          try {
-                            await cancelInternalTransfer(t.id);
-                            setPushSuccess(`Cancelled internal transfer for ${t.domainName}.`);
-                            void listInternalTransfers().then(setInternalTransfers).catch(() => undefined);
-                          } catch (err) {
-                            setPushError(err instanceof Error ? err.message : 'Unable to cancel transfer.');
-                          }
-                        }}
+                        loading={internalBusyId === t.id}
+                        loadingText="Cancelling"
+                        disabled={internalBusyId !== null && internalBusyId !== t.id}
+                        onClick={() =>
+                          void resolveInternalTransfer(
+                            t.id,
+                            'cancel',
+                            () => cancelInternalTransfer(t.id),
+                            `Cancelled internal transfer for ${t.domainName}.`,
+                          )
+                        }
                       >
                         Cancel request
                       </Button>
