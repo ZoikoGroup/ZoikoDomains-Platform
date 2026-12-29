@@ -698,7 +698,7 @@ describe('Zalfie billing: the public site follows the plan', () => {
   it('serves the site while paid or in grace, and shows the neutral page once the plan has ended', async () => {
     const c = await billingSetup();
     const page = { published: { headline: 'x' }, suspendedAt: null };
-    const fakeStore = { getStarterPage: async () => page } as unknown as import('../src/store/types.js').Store;
+    const fakeStore = { getStarterPageByDomain: async () => page } as unknown as import('../src/store/types.js').Store;
     const domain = (await c.store.getDomain('t-zb', c.domainId))!;
     const provider = makePublishedSiteProvider(fakeStore, () => '<html>live</html>', async (d) =>
       (await c.entitlementService.getEffective(d.tenantId, d.domainId)).access.siteLive);
@@ -716,7 +716,7 @@ describe('Zalfie billing: the public site follows the plan', () => {
   });
 
   it('without a plan check the site is served as before', async () => {
-    const fakeStore = { getStarterPage: async () => ({ published: { headline: 'x' }, suspendedAt: null }) } as unknown as import('../src/store/types.js').Store;
+    const fakeStore = { getStarterPageByDomain: async () => ({ published: { headline: 'x' }, suspendedAt: null }) } as unknown as import('../src/store/types.js').Store;
     const provider = makePublishedSiteProvider(fakeStore, () => '<html>old</html>');
     expect(await provider({ tenantId: 't', domainId: 'd', nameULabel: 'a.com' } as never)).toEqual({ html: '<html>old</html>' });
   });

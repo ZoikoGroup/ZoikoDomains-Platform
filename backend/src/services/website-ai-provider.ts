@@ -19,7 +19,7 @@ export interface AiTextResult {
 /** Returns null when no provider could answer (not configured, rate-limited, timed out, error). */
 export type AiTextProvider = (req: AiTextRequest) => Promise<AiTextResult | null>;
 
-const TIMEOUT_MS = 20_000;
+const TIMEOUT_MS = 40_000;
 
 async function withTimeout<T>(run: (signal: AbortSignal) => Promise<T>): Promise<T | null> {
   const controller = new AbortController();
@@ -44,8 +44,10 @@ async function callGroq(req: AiTextRequest, apiKey: string, allowModelFallback: 
         body: JSON.stringify({
           model,
           temperature: 0.25,
-          max_tokens: model.startsWith('openai/gpt-oss') ? 1800 : 1200,
-          ...(model.startsWith('openai/gpt-oss') ? { reasoning_effort: 'medium' } : {}),
+          // A full page (6 to 9 sections, a design and sample blocks) is long, and a reasoning model spends part of the
+          // allowance thinking first: too small a limit leaves it with no answer at all.
+          max_tokens: model.startsWith('openai/gpt-oss') ? 7000 : 3500,
+          ...(model.startsWith('openai/gpt-oss') ? { reasoning_effort: 'low' } : {}),
           ...(useJsonMode ? { response_format: { type: 'json_object' } } : {}),
           messages: [
             { role: 'system', content: req.system },
@@ -56,23 +58,32 @@ async function callGroq(req: AiTextRequest, apiKey: string, allowModelFallback: 
       if (!res.ok) {
         const errBody = await res.text().catch(() => '');
         console.warn(`[website-ai] Groq HTTP ${res.status}: ${errBody.slice(0, 200)}`);
-        return { errStatus: res.status } as const;
+        // Groq says how long to wait when a per-minute limit is hit ("try again in 157.5ms" / "2.4s").
+        const wait = /try again in ([\d.]+)(ms|s)\b/i.exec(errBody);
+        const waitMs = wait ? Math.ceil(parseFloat(wait[1]!) * (wait[2]!.toLowerCase() === 's' ? 1000 : 1)) : 0;
+        return { errStatus: res.status, waitMs } as const;
       }
       const json = (await res.json()) as {
-        choices?: Array<{ message?: { content?: string } }>;
+        choices?: Array<{ message?: { content?: string }; finish_reason?: string }>;
         usage?: { prompt_tokens?: number; completion_tokens?: number };
       };
       const text = json.choices?.[0]?.message?.content;
-      if (!text) return null;
+      if (!text) {
+        console.warn(`[website-ai] Groq returned no text (finish_reason: ${json.choices?.[0]?.finish_reason ?? 'unknown'})`);
+        return null;
+      }
       return { text, inputTokens: json.usage?.prompt_tokens, outputTokens: json.usage?.completion_tokens };
     });
 
   const sendModel = async (model: string): Promise<AiTextResult | { errStatus: number } | null> => {
-    const firstTry = await send(model, true);
-    if (firstTry && 'errStatus' in firstTry && firstTry.errStatus === 400) {
-      return send(model, false);
+    let attempt = await send(model, true);
+    if (attempt && 'errStatus' in attempt && attempt.errStatus === 400) attempt = await send(model, false);
+    // A short wait for the per-minute limit to clear is better than falling back to standard text.
+    for (let i = 0; i < 2 && attempt && 'errStatus' in attempt && attempt.errStatus === 429 && attempt.waitMs && attempt.waitMs <= 15_000; i++) {
+      await new Promise((r) => setTimeout(r, attempt && 'waitMs' in attempt ? attempt.waitMs! + 250 : 500));
+      attempt = await send(model, true);
     }
-    return firstTry;
+    return attempt;
   };
 
   const tryFallbacks = async () => {
@@ -107,7 +118,7 @@ async function callGemini(req: AiTextRequest, apiKey: string): Promise<AiTextRes
         body: JSON.stringify({
           systemInstruction: { parts: [{ text: req.system }] },
           contents: [{ role: 'user', parts: [{ text: req.user }] }],
-          generationConfig: { temperature: 0.5, maxOutputTokens: 1800, responseMimeType: 'application/json' },
+          generationConfig: { temperature: 0.5, maxOutputTokens: 4000, responseMimeType: 'application/json' },
         }),
       },
     );

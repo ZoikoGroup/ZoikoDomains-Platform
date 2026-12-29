@@ -397,7 +397,10 @@ export interface AutoRenewAttempt {
 
 /** A domain's starter website: the owner's draft and the version visitors see. */
 export interface StarterPageRecord {
-  domainId: string;
+  /** The project's own id (the same as `domainId` for sites made before projects existed). */
+  projectId: string;
+  /** Null while the project is only a draft; set when it is attached to a domain at publish. */
+  domainId: string | null;
   tenantId: string;
   draft: StarterPageContent;
   /** Null until first published, and again after unpublishing. */
@@ -415,6 +418,15 @@ export interface StarterPageRecord {
   /** Goes up on every change to the draft. */
   draftVersion: number;
   draftUpdatedAt: string;
+  updatedAt: string;
+}
+
+/** One line of the project list. */
+export interface StarterProjectRow {
+  projectId: string;
+  domainId: string | null;
+  siteTitle: string;
+  live: boolean;
   updatedAt: string;
 }
 
@@ -631,6 +643,16 @@ export interface Store {
   eraseStarterDataForTenant(tenantId: string): Promise<{ domainIds: string[]; usageRowsRemoved: number }>;
   /** Admin: any tenant's page by domain. */
   getStarterPageByDomain(domainId: string): Promise<StarterPageRecord | null>;
+  /** Every project of the account (drafts without a domain included), newest first. */
+  listStarterProjects(tenantId: string): Promise<StarterProjectRow[]>;
+  /** Attach a draft project to a domain of the same account. Returns null when the domain is already used by another project or is not theirs. */
+  attachStarterProject(tenantId: string, projectId: string, domainId: string): Promise<StarterPageRecord | null>;
+  /** Take a project off its domain again (used when publishing fails right after attaching). */
+  detachStarterProject(tenantId: string, projectId: string): Promise<void>;
+  /** Makes the project's one live share link (replacing an older one) and drops expired links. */
+  createStarterShareLink(tenantId: string, projectId: string, code: string, expiresAt: Date): Promise<void>;
+  /** A share link that has not expired, or null. */
+  getStarterShareLink(code: string): Promise<{ tenantId: string; projectId: string; expiresAt: Date } | null>;
   /** Admin: suspend (with who and why) or restore (null). Null when there is no page. */
   setStarterPageSuspension(domainId: string, suspension: { by: string; reason: string } | null): Promise<StarterPageRecord | null>;
   /** Websites on domains that are not active (expired, transferred away, released). */

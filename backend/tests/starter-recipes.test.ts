@@ -192,8 +192,8 @@ describe('a new page is built with its recipe', () => {
     const { actor, domainId } = await h.owner();
     const res = await h.generator.generate(actor, domainId, base);
     const sections = res.page.draft.sections;
-    expect(kinds(sections)).toEqual(['stats', 'card', 'card', 'card', 'price_pills', 'reviews', 'booking_band']);
-    expect(sections[0]!.body).toContain('12 yrs|Grooming dogs');
+    expect(kinds(sections).filter((k) => k !== 'divider')).toEqual(['stats', 'card', 'card', 'card', 'price_pills', 'reviews', 'booking_band']);
+    expect(sections.find((s) => s.kind === 'stats')!.body).toContain('12 yrs|Grooming dogs');
     expect(sections.at(-1)).toMatchObject({ title: 'Book a groom', ctaLabel: 'Ask about a slot' });
     expect(sections.find((s) => s.kind === 'price_pills')!.body).toContain('Standard|$40'); // not supplied: default
     expect(starterSampleBlocks(sections)).toHaveLength(3);

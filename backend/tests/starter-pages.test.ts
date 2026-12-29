@@ -153,7 +153,11 @@ describe('draft and published copies', () => {
     const b = await owner(h, 'b@zoiko.test', 'someone-else.com');
     await h.pages.saveDraft(a.actor, a.domainId, content('Private draft'));
     for (const call of [
-      () => h.pages.get(b.actor.tenantId, a.domainId),
+      async () => {
+        // Reading shows nothing at all (the same as a project that does not exist).
+        expect(await h.pages.get(b.actor.tenantId, a.domainId)).toBeNull();
+        throw Object.assign(new Error('x'), { status: 404 });
+      },
       () => h.pages.saveDraft(b.actor, a.domainId, content('Hijack')),
       () => h.pages.publish(b.actor, a.domainId, { acceptRules: true }),
       () => h.pages.unpublish(b.actor, a.domainId),
@@ -200,5 +204,78 @@ describe('draft and published copies', () => {
     expect(await h.pages.remove(u.actor, u.domainId)).toBe(false);
     const log = await h.store.listDomainActivityLogs(u.actor.tenantId, u.domainId, 50);
     expect(log.map((l) => l.action)).toEqual(expect.arrayContaining(['STARTER_PAGE_PUBLISHED', 'STARTER_PAGE_DELETED']));
+  });
+});
+
+describe('projects: drafts first, the domain is chosen when publishing', () => {
+  const projectId = () => crypto.randomUUID();
+
+  it('keeps any number of drafts that belong to no domain', async () => {
+    const h = await harness();
+    const u = await owner(h, 'many@zoiko.test', 'many-drafts.com');
+    const a = projectId();
+    const b = projectId();
+    const first = await h.pages.saveDraft(u.actor, a, content('First idea'));
+    await h.pages.saveDraft(u.actor, b, content('Second idea'));
+    expect(first.projectId).toBe(a);
+    expect(first.domainId).toBeNull();
+    const list = await h.pages.list(u.actor.tenantId);
+    expect(list.map((p) => p.projectId).sort()).toEqual([a, b].sort());
+    expect(list.every((p) => p.domainId === null && !p.live)).toBe(true);
+    expect((await live(h, u.name)).statusCode).toBe(404);
+    // Editing one draft never touches another.
+    await h.pages.saveDraft(u.actor, a, content('First idea, edited'));
+    expect((await h.pages.get(u.actor.tenantId, b))!.draft.headline).toBe('Second idea');
+  });
+
+  it('asks for a domain before publishing, then attaches it and goes live', async () => {
+    const h = await harness();
+    const u = await owner(h, 'attach@zoiko.test', 'attach-me.com');
+    const p = projectId();
+    await h.pages.saveDraft(u.actor, p, content('Hello world'));
+    await expect(h.pages.publish(u.actor, p, { acceptRules: true })).rejects.toMatchObject({ status: 409, code: 'DOMAIN_REQUIRED' });
+    const pub = await h.pages.publish(u.actor, p, { acceptRules: true, domainId: u.domainId });
+    expect(pub.page.status).toBe('PUBLISHED');
+    expect(pub.page.domainId).toBe(u.domainId);
+    expect((await live(h, u.name)).body).toContain('<h1>Hello world</h1>');
+  });
+
+  it('refuses a domain that is not the customer\'s, or that already has a website', async () => {
+    const h = await harness();
+    const a = await owner(h, 'one@zoiko.test', 'first-owner.com');
+    const b = await owner(h, 'two@zoiko.test', 'second-owner.com');
+    const p1 = projectId();
+    const p2 = projectId();
+    await h.pages.saveDraft(a.actor, p1, content('Site one'));
+    await h.pages.saveDraft(a.actor, p2, content('Site two'));
+    await expect(h.pages.publish(a.actor, p1, { acceptRules: true, domainId: b.domainId })).rejects.toMatchObject({ status: 404 });
+    await h.pages.publish(a.actor, p1, { acceptRules: true, domainId: a.domainId });
+    await expect(h.pages.publish(a.actor, p2, { acceptRules: true, domainId: a.domainId })).rejects.toMatchObject({ status: 409, code: 'DOMAIN_IN_USE' });
+    expect((await h.pages.get(a.actor.tenantId, p2))!.domainId).toBeNull();
+    expect((await live(h, a.name)).body).toContain('<h1>Site one</h1>');
+  });
+
+  it('leaves the draft without a domain when publishing fails', async () => {
+    const h = await harness();
+    const u = await owner(h, 'fail@zoiko.test', 'fail-publish.com');
+    const dns = (h.forwarding as unknown as { dns: DomainDnsService }).dns;
+    await dns.createDnsRecord(u.actor, u.domainId, { type: 'A', name: '@', value: '198.51.100.7', ttl: 3600 });
+    const p = projectId();
+    await h.pages.saveDraft(u.actor, p, content('Will not publish'));
+    await expect(h.pages.publish(u.actor, p, { acceptRules: true, domainId: u.domainId })).rejects.toMatchObject({ status: 409, code: 'DNS_CONFLICT' });
+    expect((await h.pages.get(u.actor.tenantId, p))!.domainId).toBeNull();
+  });
+
+  it('keeps another customer\'s drafts out of reach', async () => {
+    const h = await harness();
+    const a = await owner(h, 'own@zoiko.test', 'draft-owner.com');
+    const b = await owner(h, 'other@zoiko.test', 'draft-other.com');
+    const p = projectId();
+    await h.pages.saveDraft(a.actor, p, content('Mine'));
+    expect(await h.pages.get(b.actor.tenantId, p)).toBeNull();
+    await expect(h.pages.saveDraft(b.actor, p, content('Hijack'))).rejects.toMatchObject({ status: 404 });
+    await expect(h.pages.remove(b.actor, p)).rejects.toMatchObject({ status: 404 });
+    expect(await h.pages.list(b.actor.tenantId)).toEqual([]);
+    expect(await h.pages.remove(a.actor, p)).toBe(true);
   });
 });

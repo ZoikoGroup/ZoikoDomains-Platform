@@ -1,6 +1,13 @@
-import { STARTER_HERO_LABELS, STARTER_HERO_VARIANTS, defaultStarterLayout, type StarterHeroVariant, type StarterPageContent } from '@zoiko/shared';
+import {
+  STARTER_CARD_LABELS, STARTER_CARD_STYLES, STARTER_DENSITIES, STARTER_DENSITY_LABELS, STARTER_HEADING_LABELS, STARTER_HEADING_STYLES,
+  STARTER_HERO_LABELS, STARTER_HERO_VARIANTS, defaultStarterLayout,
+  type StarterCardStyle, type StarterDensity, type StarterHeadingStyle, type StarterHeroVariant, type StarterPageContent,
+} from '@zoiko/shared';
 
-export { STARTER_HERO_LABELS, STARTER_HERO_VARIANTS };
+export {
+  STARTER_CARD_LABELS, STARTER_CARD_STYLES, STARTER_DENSITIES, STARTER_DENSITY_LABELS, STARTER_HEADING_LABELS, STARTER_HEADING_STYLES,
+  STARTER_HERO_LABELS, STARTER_HERO_VARIANTS,
+};
 
 /** The page's layout, or the usual one for its type for a page that has none yet. */
 export const layoutOf = (draft: StarterPageContent) => draft.layout ?? defaultStarterLayout(draft.category);
@@ -10,6 +17,10 @@ export const setHero = (draft: StarterPageContent, hero: StarterHeroVariant): St
   layout: { ...layoutOf(draft), hero },
 });
 
+export const setCards = (draft: StarterPageContent, cards: StarterCardStyle): StarterPageContent => ({ ...draft, layout: { ...layoutOf(draft), cards } });
+export const setHeadings = (draft: StarterPageContent, headings: StarterHeadingStyle): StarterPageContent => ({ ...draft, layout: { ...layoutOf(draft), headings } });
+export const setDensity = (draft: StarterPageContent, density: StarterDensity): StarterPageContent => ({ ...draft, layout: { ...layoutOf(draft), density } });
+
 export const removeLayout = (draft: StarterPageContent): StarterPageContent => {
   const { layout: _drop, ...rest } = draft;
   void _drop;
@@ -18,6 +29,13 @@ export const removeLayout = (draft: StarterPageContent): StarterPageContent => {
 
 /** How the hero looks in the editor canvas. Mirrors the published page (see the renderer's hero styles). */
 export const HERO_VARIANT_CSS = `
+.zf-hv{position:relative;overflow:hidden;isolation:isolate}
+.zf-hv>.zf-hv-inner{position:relative;z-index:1}
+.zf-hv::before,.zf-hv::after{content:"";position:absolute;z-index:0;border-radius:50%;pointer-events:none;filter:blur(8px)}
+.zf-hv::before{width:460px;height:460px;top:-160px;right:-100px;background:radial-gradient(circle,color-mix(in srgb,var(--hv-a) 26%,transparent),transparent 68%);animation:zf-drift 14s ease-in-out infinite alternate}
+.zf-hv::after{width:380px;height:380px;bottom:-170px;left:-90px;background:radial-gradient(circle,color-mix(in srgb,var(--hv-a) 20%,transparent),transparent 68%);animation:zf-drift 18s ease-in-out -6s infinite alternate-reverse}
+@keyframes zf-drift{from{transform:translate(0,0) scale(1)}to{transform:translate(-36px,28px) scale(1.12)}}
+@media (prefers-reduced-motion:reduce){.zf-hv::before,.zf-hv::after{animation:none}}
 .zf-hv-centered .zf-hv-inner{text-align:center}
 .zf-hv-centered .zf-hv-inner h1,.zf-hv-centered .zf-hv-inner p{margin-left:auto;margin-right:auto}
 .zf-hv-minimal{padding-top:32px!important;padding-bottom:20px!important}

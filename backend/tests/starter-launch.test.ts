@@ -100,8 +100,8 @@ describe('the page we serve', () => {
 });
 
 describe('which website types are offered', () => {
-  it('starts with four types and names the store type as a landing page', () => {
-    expect([...STARTER_PAGE_LAUNCH_CATEGORIES]).toEqual(['business', 'blog', 'portfolio', 'coming_soon']);
+  it('offers every type and names the store type as a landing page', () => {
+    expect([...STARTER_PAGE_LAUNCH_CATEGORIES].sort()).toEqual([...STARTER_PAGE_CATEGORIES].sort());
     for (const id of STARTER_PAGE_CATEGORIES) expect(STARTER_PAGE_CATEGORY_INFO[id].id).toBe(id);
     expect(STARTER_PAGE_CATEGORY_INFO.store.label).toBe('Online Store (landing page)');
     expect(STARTER_PAGE_CATEGORY_INFO.store.description).toMatch(/does not include a cart or take payments/);
@@ -157,23 +157,16 @@ async function harness() {
 }
 
 describe('launch categories are enforced', () => {
-  it('refuses the types that are not switched on, when saving and when generating', async () => {
+  it('accepts every offered type, when saving and when generating', async () => {
     const h = await harness();
     const { id } = await h.site('cat-check.com', false);
-    for (const category of ['business', 'blog', 'portfolio', 'coming_soon']) {
+    for (const category of STARTER_PAGE_CATEGORIES) {
       await h.pages.saveDraft(h.actor, id, { category, siteTitle: 'T', headline: 'H', ctaLabel: 'Go' });
-    }
-    for (const category of ['store', 'agency', 'restaurant', 'healthcare', 'education']) {
-      await expect(h.pages.saveDraft(h.actor, id, { category, siteTitle: 'T', headline: 'H', ctaLabel: 'Go' })).rejects.toMatchObject({
-        status: 422, code: 'CATEGORY_NOT_AVAILABLE',
-      });
     }
     const provider = vi.fn(async () => null);
     const gen = new StarterPageGenerator(h.store, h.pages, provider, { dailyLimit: 5, monthlyCapUsd: 10, priceInPerMtokUsd: 0.15, priceOutPerMtokUsd: 0.6 });
-    await expect(gen.generate(h.actor, id, { category: 'store', siteTitle: 'Shop', description: '', colorPreference: '', instruction: '' })).rejects.toMatchObject({
-      code: 'CATEGORY_NOT_AVAILABLE',
-    });
-    expect(provider).not.toHaveBeenCalled();
+    const res = await gen.generate(h.actor, id, { category: 'restaurant', siteTitle: 'Shop', description: '', colorPreference: '', instruction: '' });
+    expect(res.page.draft.category).toBe('restaurant');
   });
 });
 

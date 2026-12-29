@@ -25,6 +25,7 @@ import {
   type StarterBlockStyle,
   type StarterPageContent,
   type StarterSocialPlatform,
+  layoutVariantCss,
 } from '@zoiko/shared';
 import { CONTACT_FORM_PATH, CONTACT_FORM_TOKEN_PLACEHOLDER, CONTACT_LIMITS } from './site-contact-form.js';
 import { DEFAULT_ACCENT } from './starter-page-templates.js';
@@ -197,6 +198,11 @@ const FONT_STACKS: Record<string, string> = {
   typewriter: '"Courier New",Courier,monospace',
   display: '"Impact","Arial Black",sans-serif',
   casual: '"Comic Sans MS","Segoe Print",cursive,sans-serif',
+  calibri: 'Calibri,Carlito,"Segoe UI",Lato,sans-serif',
+  arial: 'Arial,"Helvetica Neue",Helvetica,sans-serif',
+  verdana: 'Verdana,Geneva,"Segoe UI",sans-serif',
+  lucida: '"Lucida Sans","Lucida Grande","Lucida Sans Unicode",Verdana,sans-serif',
+  tahoma: 'Tahoma,"Segoe UI",Geneva,sans-serif',
 };
 
 const ANIM_TARGETS = '.hero h1,.hero p.tag,.hero .btn,.hero-media,.about,.card,.blk-container,.blk-quote,.blk-acc,.blk-gal,.blk-text,.blk-img,.blk-head,.blk-soc,#contact .wrap';
@@ -240,14 +246,14 @@ function styleParts(st?: StarterBlockStyle): string[] {
   if (st.underline) parts.push('text-decoration:underline');
   if (st.align === 'left' || st.align === 'center' || st.align === 'right') parts.push(`text-align:${st.align}`);
   if (typeof st.paddingPx === 'number' && st.paddingPx >= 0 && st.paddingPx <= 64) parts.push(`padding:${st.paddingPx}px`);
-  if (typeof st.paddingTopPx === 'number' && st.paddingTopPx >= 0 && st.paddingTopPx <= 120) parts.push(`padding-top:${st.paddingTopPx}px`);
-  if (typeof st.paddingRightPx === 'number' && st.paddingRightPx >= 0 && st.paddingRightPx <= 120) parts.push(`padding-right:${st.paddingRightPx}px`);
-  if (typeof st.paddingBottomPx === 'number' && st.paddingBottomPx >= 0 && st.paddingBottomPx <= 120) parts.push(`padding-bottom:${st.paddingBottomPx}px`);
-  if (typeof st.paddingLeftPx === 'number' && st.paddingLeftPx >= 0 && st.paddingLeftPx <= 120) parts.push(`padding-left:${st.paddingLeftPx}px`);
-  if (typeof st.marginTopPx === 'number' && st.marginTopPx >= 0 && st.marginTopPx <= 120) parts.push(`margin-top:${st.marginTopPx}px`);
-  if (typeof st.marginRightPx === 'number' && st.marginRightPx >= 0 && st.marginRightPx <= 120) parts.push(`margin-right:${st.marginRightPx}px`);
-  if (typeof st.marginBottomPx === 'number' && st.marginBottomPx >= 0 && st.marginBottomPx <= 120) parts.push(`margin-bottom:${st.marginBottomPx}px`);
-  if (typeof st.marginLeftPx === 'number' && st.marginLeftPx >= 0 && st.marginLeftPx <= 120) parts.push(`margin-left:${st.marginLeftPx}px`);
+  if (typeof st.paddingTopPx === 'number' && st.paddingTopPx >= 0 && st.paddingTopPx <= 500) parts.push(`padding-top:${st.paddingTopPx}px`);
+  if (typeof st.paddingRightPx === 'number' && st.paddingRightPx >= 0 && st.paddingRightPx <= 500) parts.push(`padding-right:${st.paddingRightPx}px`);
+  if (typeof st.paddingBottomPx === 'number' && st.paddingBottomPx >= 0 && st.paddingBottomPx <= 500) parts.push(`padding-bottom:${st.paddingBottomPx}px`);
+  if (typeof st.paddingLeftPx === 'number' && st.paddingLeftPx >= 0 && st.paddingLeftPx <= 500) parts.push(`padding-left:${st.paddingLeftPx}px`);
+  if (typeof st.marginTopPx === 'number' && st.marginTopPx >= 0 && st.marginTopPx <= 500) parts.push(`margin-top:${st.marginTopPx}px`);
+  if (typeof st.marginRightPx === 'number' && st.marginRightPx >= 0 && st.marginRightPx <= 500) parts.push(`margin-right:${st.marginRightPx}px`);
+  if (typeof st.marginBottomPx === 'number' && st.marginBottomPx >= 0 && st.marginBottomPx <= 500) parts.push(`margin-bottom:${st.marginBottomPx}px`);
+  if (typeof st.marginLeftPx === 'number' && st.marginLeftPx >= 0 && st.marginLeftPx <= 500) parts.push(`margin-left:${st.marginLeftPx}px`);
   if (st.color && /^#[0-9a-fA-F]{6}$/.test(st.color)) parts.push(`color:${st.color}`);
   if (st.bgColor && isSafeStarterBgColor(st.bgColor)) {
     if (st.bgColor.trim().toLowerCase().startsWith('linear-gradient(')) parts.push(`background-image:${st.bgColor}`);
@@ -257,6 +263,10 @@ function styleParts(st?: StarterBlockStyle): string[] {
   if (typeof st.borderRadiusPx === 'number' && st.borderRadiusPx >= 0 && st.borderRadiusPx <= 500) parts.push(`border-radius:${st.borderRadiusPx}px`);
   if (typeof st.boxWidthPx === 'number' && st.boxWidthPx >= 120 && st.boxWidthPx <= 960) {
     parts.push(`width:${st.boxWidthPx}px;max-width:100%;flex:0 0 auto${st.boxWidthPx > 460 ? ';grid-column:1 / -1' : ''}`);
+    if (st.marginLeftPx === undefined && st.marginRightPx === undefined) {
+      if (st.align === 'center') parts.push('margin-left:auto;margin-right:auto');
+      else if (st.align === 'right') parts.push('margin-left:auto;margin-right:0');
+    }
   }
   if (typeof st.boxHeightPx === 'number' && st.boxHeightPx >= 24 && st.boxHeightPx <= 1200) parts.push(`height:${st.boxHeightPx}px;overflow:auto`);
   return parts;
@@ -349,6 +359,23 @@ const hasBand = (list: StarterPageContent['sections']): boolean => list.some((x)
 const usesRichBlocks = (list: StarterPageContent['sections']): boolean =>
   list.some((x) => x.kind === 'stats' || x.kind === 'price_pills' || x.kind === 'reviews' || Boolean(x.badge) || (x.children ? usesRichBlocks(x.children) : false));
 
+/** Extra polish for designed pages: a larger tagline and heading scale, more room between bands, buttons with a soft glow. */
+const POLISH_CSS = [
+  '.hero h1{font-size:clamp(34px,6vw,60px);font-weight:800}.hero p.tag{font-size:22px}',
+  '.about{font-size:21px;line-height:1.65}.hero-centered+section>.about{text-align:center}',
+  '.grid{padding-bottom:72px}',
+  '.blk-stats h3,.blk-pills h3,.blk-reviews h3{font-size:clamp(24px,2.6vw,32px);font-weight:800}',
+  '.btn{box-shadow:0 10px 24px -10px color-mix(in srgb,var(--a) 75%,transparent);transition:transform .15s ease,box-shadow .15s ease}.btn:hover{transform:translateY(-2px)}',
+].join('\n');
+/** Exactly four blocks in a band sit in one row (two by two on tablets) instead of leaving one alone on a second row. */
+const FOUR = '.grid:not(:has(>.blk-head)):has(>:nth-child(4):last-child),.grid:has(>.blk-head:first-child+.card+.card+.card+.card:last-child)';
+const TWO = '.grid:has(>.blk-head:first-child+.card+.card:last-child),.grid:not(:has(>.blk-head)):has(>.card:first-child+.card:last-child)';
+const TWO_UP_CSS = `\n${TWO}{grid-template-columns:repeat(2,minmax(0,1fr))}@media (max-width:640px){${TWO}{grid-template-columns:minmax(0,1fr)}}`;
+/** A band with a single card gives it the full width instead of a lone third. */
+const ONE = '.grid:has(>.blk-head:first-child+.card:last-child),.grid:not(:has(>.blk-head)):has(>.card:first-child:last-child)';
+const ONE_UP_CSS = `\n${ONE}{grid-template-columns:minmax(0,1fr)}`;
+const FOUR_UP_CSS = `\n${FOUR}{grid-template-columns:repeat(4,minmax(0,1fr))}@media (max-width:900px){${FOUR}{grid-template-columns:repeat(2,minmax(0,1fr))}}@media (max-width:640px){${FOUR}{grid-template-columns:minmax(0,1fr)}}`;
+
 const RICH_CSS = [
   '.card{position:relative}.badge{position:absolute;top:14px;right:14px;font-size:12px;font-weight:700;letter-spacing:.02em;padding:3px 10px;border-radius:9999px;background:var(--a);color:var(--on-a,#fff)}',
   '.blk-stats h3,.blk-pills h3,.blk-reviews h3{margin:0 0 14px;font-size:20px}',
@@ -387,12 +414,25 @@ const BAND_CSS = [
 ].join('\n');
 
 const LAYOUT_CSS = [
+  // A slow, soft drift of colour behind the hero, in the page's own colours. It is switched off for visitors who prefer less motion.
+  '.hero{position:relative;overflow:hidden;isolation:isolate}.hero>.wrap{position:relative;z-index:1}',
+  '.hero::before,.hero::after{content:"";position:absolute;z-index:0;border-radius:50%;pointer-events:none;filter:blur(8px)}',
+  '.hero::before{width:460px;height:460px;top:-160px;right:-100px;background:radial-gradient(circle,color-mix(in srgb,var(--a) 26%,transparent),transparent 68%);animation:zf-drift 14s ease-in-out infinite alternate}',
+  '.hero::after{width:380px;height:380px;bottom:-170px;left:-90px;background:radial-gradient(circle,color-mix(in srgb,var(--a2,var(--a)) 24%,transparent),transparent 68%);animation:zf-drift 18s ease-in-out -6s infinite alternate-reverse}',
+  '@keyframes zf-drift{from{transform:translate(0,0) scale(1)}to{transform:translate(-36px,28px) scale(1.12)}}',
+  '@keyframes zf-bgshift{0%{background-position:0% 50%}50%{background-position:100% 50%}100%{background-position:0% 50%}}',
+  '.hero-image .hero-bg{background:linear-gradient(120deg,var(--a),color-mix(in srgb,var(--a2,var(--a)) 70%,#000),var(--a));background-size:220% 220%;animation:zf-bgshift 16s ease infinite}',
+  '.hero-image-photo .hero-bg{animation:none;background-size:cover}',
+  '@media (prefers-reduced-motion:reduce){.hero::before,.hero::after,.hero-image .hero-bg{animation:none}}',
   '.hero-centered .wrap{text-align:center}.hero-centered p.tag{margin-left:auto;margin-right:auto}.hero-centered .hero-media img{margin:0 auto}',
+  '[data-sb="heroSection"][style*="text-align:center"] p.tag{margin-left:auto;margin-right:auto}[data-sb="heroSection"][style*="text-align:right"] p.tag{margin-left:auto;margin-right:0}',
+  '[data-sb="heroSection"][style*="text-align:center"] .hero-media img{margin:0 auto}[data-sb="heroSection"][style*="text-align:right"] .hero-media img{margin-left:auto;margin-right:0}',
   '.hero-minimal{padding:44px 0 28px}',
   '.hero-split .hero-grid{display:grid;grid-template-columns:1.1fr .9fr;gap:40px;align-items:center}',
   '.hero-split .hero-media{margin:0}.hero-split .hero-media img{max-height:380px;width:100%}',
-  '.hero-art-panel{position:relative;min-height:280px;border-radius:calc(var(--r,14px) * 1.5);background:radial-gradient(circle at 85% 15%,rgba(255,255,255,.10),transparent 55%),var(--a);display:flex;align-items:center;justify-content:center;overflow:hidden}',
-  '.hero-art-mark{font-size:120px;font-weight:800;line-height:1;color:var(--on-a,#fff);opacity:.92;font-family:var(--hf,inherit)}',
+  '.hero-art-panel{position:relative;min-height:280px;border-radius:calc(var(--r,14px) * 1.5);background:radial-gradient(circle at 85% 15%,rgba(255,255,255,.18),transparent 55%),radial-gradient(circle at 12% 90%,rgba(0,0,0,.18),transparent 50%),linear-gradient(135deg,var(--a),var(--a2,var(--a)));display:flex;align-items:center;justify-content:center;overflow:hidden}',
+  '.hero-art-panel::before,.hero-art-panel::after{content:"";position:absolute;border-radius:50%;border:2px solid rgba(255,255,255,.22)}.hero-art-panel::before{width:240px;height:240px;top:-80px;right:-60px}.hero-art-panel::after{width:160px;height:160px;bottom:-50px;left:-40px}',
+  '.hero-art-mark{position:relative;font-size:120px;font-weight:800;line-height:1;color:var(--on-a,#fff);opacity:.92;font-family:var(--hf,inherit)}',
   '.hero-image{position:relative;overflow:hidden;padding:96px 0 84px;color:var(--on-a,#fff)}',
   '.hero-image .hero-bg{position:absolute;inset:0;background:radial-gradient(circle at 85% 15%,rgba(255,255,255,.10),transparent 55%),var(--a);background-size:cover;background-position:center}',
   '.hero-image-photo{color:#fff}.hero-image-photo .hero-bg{background-color:#111}',
@@ -627,16 +667,18 @@ export function renderStarterPageHtml(
 <p class="cf-note">Your name, email and message are sent to the owner of this website.</p>
 </form>`
     : '';
+  // The heading and the lines under it can each be styled on their own (styles `contact-title` and `contact-body`).
+  const cb = styleAttr(c.styles?.['contact-body'], 'contact-body');
   const contact = starterHasContactPage(c)
-    ? `<p>${esc(c.contactSummary || STARTER_CONTACT_SUMMARY)}</p>${c.contactEmail ? `<p>Email us at ${contactLink(c.contactEmail)}</p>` : ''}<p><a class="btn" href="/contact">${esc(c.contactButton || STARTER_CONTACT_BUTTON)}</a></p>`
+    ? `<p${cb}>${esc(c.contactSummary || STARTER_CONTACT_SUMMARY)}</p>${c.contactEmail ? `<p${cb}>Email us at ${contactLink(c.contactEmail)}</p>` : ''}<p><a class="btn" href="/contact">${esc(c.contactButton || STARTER_CONTACT_BUTTON)}</a></p>`
     : c.contactEmail
-      ? `<p>Email us at ${contactLink(c.contactEmail)}</p>${contactForm}`
-      : contactForm || '<p class="muted">Contact details will be added soon.</p>';
+      ? `<p${cb}>Email us at ${contactLink(c.contactEmail)}</p>${contactForm}`
+      : contactForm || `<p class="muted"${cb}>Contact details will be added soon.</p>`;
 
   const heroH1 = c.styles?.headline?.hidden ? '' : `<h1${styleAttr(c.styles?.headline, 'headline')}>${rich(c.headline)}</h1>`;
   const heroTag = c.tagline && !c.styles?.tagline?.hidden ? `<p class="tag"${styleAttr(c.styles?.tagline, 'tagline')}>${rich(c.tagline)}</p>` : '';
   const heroCta = ctaHref && !c.styles?.cta?.hidden
-    ? `<div style="text-align:${c.styles?.cta?.align ?? 'left'}"><a class="btn" href="${ctaHref}"${external ? ' rel="noopener noreferrer nofollow"' : ''}${styleAttr(c.styles?.cta, 'cta')}>${esc(c.ctaLabel)}</a></div>`
+    ? `<div style="text-align:${c.styles?.cta?.align ?? c.styles?.heroSection?.align ?? (c.layout?.hero === 'centered' ? 'center' : 'left')}"><a class="btn" href="${ctaHref}"${external ? ' rel="noopener noreferrer nofollow"' : ''}${styleAttr(c.styles?.cta, 'cta')}>${esc(c.ctaLabel)}</a></div>`
     : '';
   const heroMedia = mediaSrc
     ? `<div class="hero-media"${styleAttr(c.styles?.media, 'media')}><img src="${mediaSrc}" alt="${esc(c.mediaAlt || c.siteTitle)}"${imageStyleAttr(c.styles?.media)}></div>`
@@ -746,14 +788,14 @@ header{border-bottom:1px solid var(--line)}
 header .wrap{display:flex;align-items:center;min-height:64px;font-weight:700;font-size:18px}
 .hero{padding:72px 0 56px}
 .hero h1{font-size:clamp(30px,6vw,52px);line-height:1.1;margin:0 0 16px;letter-spacing:-.02em}
-.hero p.tag{font-size:20px;color:var(--mut);margin:0 0 28px;max-width:640px}
+.hero p.tag{font-size:20px;color:var(--mut);margin:0 0 28px}
 .btn{display:inline-block;background:var(--a);color:#fff;text-decoration:none;font-weight:600;padding:13px 24px;border-radius:8px}
 .cf{display:grid;gap:12px;max-width:520px;margin-top:14px}.cf label{display:grid;gap:4px;font-size:14px;font-weight:600}.cf input,.cf textarea{font:inherit;font-weight:400;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:#fff;color:var(--fg)}.cf button{border:0;cursor:pointer;justify-self:start;font:inherit;font-weight:600}.cf-note{margin:0;font-size:13px;color:var(--mut)}.cf-hp{position:absolute;left:-10000px;width:1px;height:1px;overflow:hidden}
 .btn:focus-visible,.mail:focus-visible{outline:3px solid var(--a);outline-offset:3px}
 .hero-media{margin-top:28px}
 .hero-media img{display:block;width:100%;max-height:360px;object-fit:cover;border-radius:14px;border:1px solid var(--line)}
 .about{padding-top:40px;padding-bottom:40px;color:var(--mut);font-size:18px}
-.about p{max-width:720px;margin:0}
+.about p{margin:0}
 .sec-div{border-top:1px solid var(--line)}
 .grid{display:grid;gap:16px;grid-template-columns:${c.gridColumns ? `repeat(${c.gridColumns},minmax(0,1fr))` : 'repeat(auto-fit,minmax(240px,1fr))'};padding-bottom:56px}
 @media (max-width:640px){.grid{grid-template-columns:minmax(0,1fr)}}
@@ -788,7 +830,23 @@ footer a{color:inherit}
 footer[style*="color"] .zf-name,footer[style*="color"] h4,footer[style*="color"] .zf-base,footer .zf-grid>div[style*="color"] h4,footer .zf-grid>div[style*="color"] .zf-name{color:inherit}
 footer[style*="text-align:center"] .soc-row,[data-sb="footer-follow"][style*="text-align:center"] .soc-row,.blk-soc[style*="text-align:center"] .soc-row{justify-content:center}
 footer[style*="text-align:right"] .soc-row,[data-sb="footer-follow"][style*="text-align:right"] .soc-row,.blk-soc[style*="text-align:right"] .soc-row{justify-content:flex-end}
-${designStyle}${chrome ? CHROME_CSS + '\n' : ''}${c.layout ? LAYOUT_CSS + '\n' : ''}${hasBand(c.sections) ? BAND_CSS + '\n' : ''}${usesRichBlocks(c.sections) ? RICH_CSS + '\n' : ''}${usesGalleryOptions(c.sections) ? GALLERY_CSS + '\n' : ''}${mobileMedia}
+header[data-sb="headerSection"][style*="text-align:center"] .zh-in{justify-content:center}
+header[data-sb="headerSection"][style*="text-align:center"] .zh-brand{margin-right:0}
+header[data-sb="headerSection"][style*="text-align:right"] .zh-in{justify-content:flex-end}
+header[data-sb="headerSection"][style*="text-align:right"] .zh-brand{margin-right:0}
+header.zh-stacked[data-sb="headerSection"][style*="text-align:center"] .zh-in{align-items:center}
+header.zh-stacked[data-sb="headerSection"][style*="text-align:right"] .zh-in{align-items:flex-end}
+[data-sb="descriptionSection"][style*="text-align:center"] .about p,[data-sb="description"][style*="text-align:center"] p{margin-left:auto;margin-right:auto}
+[data-sb="descriptionSection"][style*="text-align:right"] .about p,[data-sb="description"][style*="text-align:right"] p{margin-left:auto;margin-right:0}
+[data-sb^="footer-"][style*="font-size"] :is(h4,.zf-name,p,a,li,span){font-size:inherit}[data-sb^="footer-"][style*="font-weight"] :is(h4,.zf-name,a){font-weight:inherit}
+[data-sb="contact"][style*="font-size"] :is(h2,p){font-size:inherit}[data-sb="contact"][style*="color:"] :is(h2,p){color:inherit}
+[data-sb="contactSection"][style*="text-align:center"] .cf,[data-sb="contact"][style*="text-align:center"] .cf{margin-left:auto;margin-right:auto}
+[data-sb="contactSection"][style*="text-align:center"] .cf button,[data-sb="contact"][style*="text-align:center"] .cf button{justify-self:center}
+[data-sb="contactSection"][style*="text-align:right"] .cf,[data-sb="contact"][style*="text-align:right"] .cf{margin-left:auto;margin-right:0}
+[data-sb="contactSection"][style*="text-align:right"] .cf button,[data-sb="contact"][style*="text-align:right"] .cf button{justify-self:end}
+footer[style*="text-align:center"] .zf-logo,[data-sb="footer-brand"][style*="text-align:center"] .zf-logo{margin-left:auto;margin-right:auto}
+footer[style*="text-align:right"] .zf-logo,[data-sb="footer-brand"][style*="text-align:right"] .zf-logo{margin-left:auto;margin-right:0}
+${designStyle}${chrome ? CHROME_CSS + '\n' : ''}${c.layout ? LAYOUT_CSS + '\n' : ''}${c.siteFont && FONT_STACKS[c.siteFont] ? `html body,html body :is(h1,h2,h3,h4,h5,h6,p,a,li,span,div,button,input,textarea,label,summary,small,blockquote,figcaption,header .wrap){font-family:${FONT_STACKS[c.siteFont]}}\n` : ''}${hasBand(c.sections) ? BAND_CSS + '\n' : ''}${usesRichBlocks(c.sections) ? RICH_CSS + '\n' : ''}${usesGalleryOptions(c.sections) ? GALLERY_CSS + '\n' : ''}${c.layout ? layoutVariantCss(c.layout, { card: '.card', head: '.blk-head', icon: '.card .ic', rich: '.blk-stats h3,.blk-pills h3,.blk-reviews h3', v: (n) => `--${n}` }) + '\n' + POLISH_CSS + (c.gridColumns ? '' : FOUR_UP_CSS + TWO_UP_CSS + ONE_UP_CSS) + '\n' : ''}${mobileMedia}
 </style>
 </head>
 <body${pageAnim}>
@@ -798,7 +856,7 @@ ${beforeHero ? `<section class="wrap grid" style="padding-top:28px;padding-botto
 ${c.styles?.heroSection?.hidden ? '' : heroHtml}
 ${c.description ? `<section${anchor(STARTER_ANCHORS.about)} class="sec-div"${styleAttr(c.styles?.descriptionSection, 'descriptionSection')}><div class="wrap about"${styleAttr(c.styles?.description, 'description')}><p>${rich(c.description)}</p></div></section>` : ''}
 ${gridHtml}
-${c.styles?.contactSection?.hidden ? '' : `<section id="contact"${styleAttr(c.styles?.contactSection, 'contactSection')}><div class="wrap"${styleAttr(c.styles?.contact, 'contact')}><h2>${esc(c.contactHeading || 'Get in touch')}</h2>${contact}</div>${afterContact ? `<div class="wrap grid" style="padding-top:16px;padding-bottom:0">${afterContact}</div>` : ''}</section>`}
+${c.styles?.contactSection?.hidden ? '' : `<section id="contact"${styleAttr(c.styles?.contactSection, 'contactSection')}><div class="wrap"${styleAttr(c.styles?.contact, 'contact')}><h2${styleAttr(c.styles?.['contact-title'], 'contact-title')}>${esc(c.contactHeading || 'Get in touch')}</h2>${contact}</div>${afterContact ? `<div class="wrap grid" style="padding-top:16px;padding-bottom:0">${afterContact}</div>` : ''}</section>`}
 </main>
 ${footerHtml}
 </body>

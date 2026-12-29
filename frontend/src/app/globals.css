@@ -225,6 +225,10 @@ html.dark:not(:has([data-no-ui-zoom])) .text-\[\#334155\] {
 
 html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#D8EC36\],
 html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#D8EC36\] *,
+html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#d8ec36\],
+html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#d8ec36\] *,
+html.dark:not(:has([data-no-ui-zoom])) [style*="background:#d8ec36"],
+html.dark:not(:has([data-no-ui-zoom])) [style*="background: #d8ec36"],
 html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#cff104\],
 html.dark:not(:has([data-no-ui-zoom])) .bg-\[\#cff104\] * {
   color: #181a15 !important;
@@ -790,3 +794,35 @@ html.dark .zb-window .zb-edit [class*="focus-within:border"][class*="rounded"] {
 .zb-window .zb-edit label[class*="text-[11px]"] {
   letter-spacing: 0.01em;
 }
+
+/* With Edit off the preview looks like the finished page: no selection outlines or hover rings on elements. */
+[data-builder-preview][data-edit-off] .outline,
+[data-builder-preview][data-edit-off] [class*="hover:outline-"]:hover {
+  outline: none !important;
+}
+[data-builder-preview][data-edit-off] [class*="hover:ring-"]:hover,
+[data-builder-preview][data-edit-off] [class~="ring-4"],
+[data-builder-preview][data-edit-off] [class~="ring-2"] {
+  --tw-ring-shadow: 0 0 #0000 !important;
+  box-shadow: none !important;
+}
+[data-builder-preview][data-edit-off] [class*="bg-[#D8EC36]/5"] {
+  background-image: none !important;
+}
+
+/* The title, text or icon chosen inside a block while Edit is on. */
+[data-builder-preview]:not([data-edit-off]) .zf-part-sel {
+  outline: 2px solid #d8ec36;
+  outline-offset: 3px;
+  border-radius: 4px;
+}
+[data-builder-preview]:not([data-edit-off]) h1:hover,
+[data-builder-preview]:not([data-edit-off]) h2:hover,
+[data-builder-preview]:not([data-edit-off]) h3:hover,
+[data-builder-preview]:not([data-edit-off]) li:hover {
+  outline: 1px dashed #d8ec36;
+  outline-offset: 2px;
+}
+
+/* A size set on a footer column also applies to its heading, which has its own fixed size. */
+[data-builder-preview] footer [style*="font-size"] > h4 { font-size: inherit; }

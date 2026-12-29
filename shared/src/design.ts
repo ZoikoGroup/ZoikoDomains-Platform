@@ -151,6 +151,7 @@ const RADIUS_PX: Record<StarterDesignRadius, number> = { sharp: 3, soft: 12, rou
 export const STARTER_DESIGN_PRESET_IDS = [
   'modern-teal', 'warm-playful', 'elegant-serif', 'bold-contrast', 'minimal-mono',
   'dark-tech', 'fresh-green', 'ocean-trust', 'cafe-warm', 'midnight-luxe',
+  'sunset-pop', 'violet-pop', 'aqua-fresh', 'rose-bloom', 'neon-night', 'emerald-gold',
 ] as const;
 export type StarterDesignPresetId = (typeof STARTER_DESIGN_PRESET_IDS)[number];
 
@@ -237,6 +238,24 @@ export const STARTER_DESIGN_PRESETS: readonly StarterDesignPreset[] = [
   preset('midnight-luxe', 'Midnight luxe', 'elegant', 'dark', 'sharp', 'cormorant', 'dmsans', {
     primary: '#d4af37', secondary: '#a78bfa', highlight: '#f0abfc', background: '#14110f', surface: '#211c18',
   }),
+  preset('sunset-pop', 'Sunset pop', 'bold', 'light', 'round', 'poppins', 'nunito', {
+    primary: '#c2360b', secondary: '#f43f5e', highlight: '#fbbf24', background: '#fff7ed', surface: '#ffffff',
+  }),
+  preset('violet-pop', 'Violet pop', 'modern', 'light', 'round', 'poppins', 'inter', {
+    primary: '#7c3aed', secondary: '#ec4899', highlight: '#f59e0b', background: '#faf5ff', surface: '#ffffff',
+  }),
+  preset('aqua-fresh', 'Aqua fresh', 'modern', 'light', 'soft', 'dmsans', 'nunito', {
+    primary: '#0e7490', secondary: '#22d3ee', highlight: '#fb7185', background: '#ecfeff', surface: '#ffffff',
+  }),
+  preset('rose-bloom', 'Rose bloom', 'playful', 'light', 'round', 'fredoka', 'nunito', {
+    primary: '#be185d', secondary: '#f472b6', highlight: '#fcd34d', background: '#fff1f2', surface: '#ffffff',
+  }),
+  preset('neon-night', 'Neon night', 'dark', 'dark', 'round', 'montserrat', 'inter', {
+    primary: '#a3e635', secondary: '#22d3ee', highlight: '#f472b6', background: '#0b1020', surface: '#151b30',
+  }),
+  preset('emerald-gold', 'Emerald and gold', 'warm', 'light', 'soft', 'playfair', 'lora', {
+    primary: '#047857', secondary: '#34d399', highlight: '#f59e0b', background: '#f0fdf4', surface: '#ffffff',
+  }),
 ];
 
 const PRESET_BY_ID: ReadonlyMap<string, StarterDesignPreset> = new Map(STARTER_DESIGN_PRESETS.map((p) => [p.id, p]));
@@ -252,6 +271,28 @@ const CATEGORY_DEFAULT: Record<string, StarterDesignPresetId> = {
   coming_soon: 'dark-tech',
 };
 
+/**
+ * Looks that suit each kind of site. When the description does not point to one, a site picks among these by
+ * its own name and description, so two new sites of the same type do not come out the same.
+ */
+const CATEGORY_CHOICES: Record<string, readonly StarterDesignPresetId[]> = {
+  business: ['modern-teal', 'ocean-trust', 'sunset-pop', 'violet-pop', 'aqua-fresh', 'bold-contrast'],
+  blog: ['elegant-serif', 'rose-bloom', 'violet-pop', 'emerald-gold', 'sunset-pop'],
+  portfolio: ['violet-pop', 'neon-night', 'bold-contrast', 'dark-tech', 'sunset-pop', 'minimal-mono'],
+  store: ['sunset-pop', 'rose-bloom', 'violet-pop', 'aqua-fresh', 'emerald-gold'],
+  agency: ['violet-pop', 'neon-night', 'bold-contrast', 'sunset-pop', 'dark-tech'],
+  restaurant: ['cafe-warm', 'sunset-pop', 'emerald-gold', 'rose-bloom', 'warm-playful'],
+  healthcare: ['aqua-fresh', 'ocean-trust', 'fresh-green', 'emerald-gold', 'modern-teal'],
+  education: ['violet-pop', 'aqua-fresh', 'sunset-pop', 'ocean-trust', 'warm-playful'],
+  coming_soon: ['neon-night', 'dark-tech', 'violet-pop', 'sunset-pop', 'midnight-luxe'],
+};
+
+const hashText = (text: string): number => {
+  let h = 2166136261;
+  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 16777619);
+  return h >>> 0;
+};
+
 /** Words in the business description that point to a look. First match wins. */
 const KEYWORD_PRESETS: ReadonlyArray<readonly [RegExp, StarterDesignPresetId]> = [
   [/\b(dogs?|cats?|pets?|groom\w*|kids?|child\w*|toys?|nurser\w*|candy|sweets?|play\w*)\b/i, 'warm-playful'],
@@ -260,7 +301,7 @@ const KEYWORD_PRESETS: ReadonlyArray<readonly [RegExp, StarterDesignPresetId]> =
   [/\b(law\w*|legal|account\w*|financ\w*|consult\w*|insurance|clinic|dental|medical|advis\w*)\b/i, 'ocean-trust'],
   [/\b(tech\w*|software|apps?|startup|cyber|gam(?:e|es|ing)|ai|crypto|developer)\b/i, 'dark-tech'],
   [/\b(jewel\w*|wedding|boutique|luxury|salon|fashion|perfume)\b/i, 'midnight-luxe'],
-  [/\b(photo\w*|design\w*|studio|artist|art|illustrat\w*|architect\w*)\b/i, 'minimal-mono'],
+  [/\b(photo\w*|artist|illustrat\w*|architect\w*)\b/i, 'minimal-mono'],
 ];
 
 /**
@@ -275,6 +316,8 @@ export function pickStarterPreset(input: { category?: string; mood?: unknown; te
   if (input.text) {
     for (const [re, id] of KEYWORD_PRESETS) if (re.test(input.text)) return starterDesignPreset(id);
   }
+  const choices = CATEGORY_CHOICES[input.category ?? ''];
+  if (choices && input.text && input.text.trim()) return starterDesignPreset(choices[hashText(input.text.trim().toLowerCase()) % choices.length]!);
   return starterDesignPreset(CATEGORY_DEFAULT[input.category ?? ''] ?? 'modern-teal');
 }
 
