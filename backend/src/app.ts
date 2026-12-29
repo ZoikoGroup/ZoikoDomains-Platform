@@ -107,6 +107,7 @@ import type { BlocklistKind } from './store/types.js';
 import { brandedDefaultNameservers } from './domain/nameservers.js';
 import { z } from 'zod';
 import type { RegistrarAdapter } from './registrar/types.js';
+import { RegistrarError } from './registrar/types.js';
 import { addonAvailability } from './domain/addons.js';
 import type { MailService } from './mail/mail-service.js';
 import type { RegistrarDiagnostics } from './services/registrar-diagnostics.js';
@@ -491,6 +492,28 @@ export function buildApp(
         title: 'VALIDATION_ERROR',
         status: 422,
         detail: err.issues.map((i) => `${i.path.join('.') || 'body'}: ${i.message}`).join('; '),
+        instance: req.url,
+      });
+    }
+    // A registrar/registry failure is an upstream (502) condition, not an unexpected crash. Surface
+    // its reason (white-labelled for customers, raw on admin screens) instead of a bare 500 so the
+    // user — and our logs — see what the registry actually refused.
+    if (err instanceof RegistrarError) {
+      req.log.error(err);
+      monitoringService?.captureError({
+        source: 'backend',
+        route: req.url,
+        message: err.message,
+        statusCode: 502,
+        stack: err.stack ?? null,
+      });
+      return reply.status(502).type('application/problem+json').send({
+        type: 'https://zoikodomains.com/problems/registrar_error',
+        title: 'REGISTRAR_ERROR',
+        status: 502,
+        detail: req.url.startsWith('/v1/admin')
+          ? err.message
+          : whiteLabel(err.message) || 'The domain registry could not complete this request. Please try again shortly.',
         instance: req.url,
       });
     }
