@@ -438,15 +438,23 @@ export class DomainService {
       }
       updated = reassigned;
 
-      // Refresh our stored contact snapshot to match what we just wrote at the registry, now
-      // that the domain belongs to the recipient's tenant. Without this the dashboard would keep
-      // showing the previous owner even though the registry (source of truth) is correct.
-      if (appliedContacts) {
-        const refreshed = await this.store
-          .updateDomainSettings(recipientTenantId, domain.domainId, { contacts: appliedContacts })
-          .catch(() => null);
-        if (refreshed) updated = refreshed;
+      // Lock the domain once it has changed hands so it can't be transferred out again without the
+      // new owner deliberately unlocking it. Apply at the registry (best-effort — not every TLD
+      // supports a client lock) and record it locally.
+      if (this.registrar.updateDomainUpstream) {
+        await this.registrar.updateDomainUpstream(domain.nameALabel, { locked: true }).catch(() => undefined);
       }
+
+      // Refresh our stored snapshot now that the domain belongs to the recipient's tenant: the new
+      // contacts (so the dashboard doesn't keep showing the previous owner even though the registry
+      // is correct) and the registrar lock we just enabled.
+      const refreshed = await this.store
+        .updateDomainSettings(recipientTenantId, domain.domainId, {
+          registrarLock: true,
+          ...(appliedContacts ? { contacts: appliedContacts } : {}),
+        })
+        .catch(() => null);
+      if (refreshed) updated = refreshed;
     } catch (err) {
       // Roll the claim back to PENDING so the recipient can retry after a registrar/store failure.
       await this.store.releaseInternalTransfer(transferId).catch(() => undefined);
