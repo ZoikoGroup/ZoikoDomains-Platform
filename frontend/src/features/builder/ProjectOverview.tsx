@@ -23,10 +23,10 @@ const montserrat = Montserrat({ subsets: ['latin'], weight: ['700', '800'], disp
 
 const A = '/website-builder';
 /** The whole window is drawn a little smaller than the design so the editor fits without sideways scrolling. */
-const ZOOM = 0.85;
+const ZOOM = 0.8;
 /** The editor itself is drawn slightly larger than the surrounding header and menu. */
 const EDITOR_ZOOM = 1.08;
-const windowStyle = { zoom: ZOOM, minHeight: `${100 / ZOOM}vh` } as React.CSSProperties;
+const windowStyle = { minHeight: `${100 / ZOOM}vh` } as React.CSSProperties;
 const ink = 'var(--zb-ink, #252820)';
 const inkSoft = 'var(--zb-ink-soft, #3b4236)';
 const inkMuted = 'var(--zb-ink-muted, #53604e)';
@@ -129,7 +129,7 @@ function DarkButton({ children, href }: { children: React.ReactNode; href: strin
 
 /* ------------------------------- Header ------------------------------ */
 
-function Header({ user, onOpenMenu }: { user: AuthUser; onOpenMenu?: () => void }) {
+function Header({ user, onOpenMenu, startHref }: { user: AuthUser; onOpenMenu?: () => void; startHref?: string }) {
   return (
     <header className="sticky top-0 z-20 flex h-[76px] shrink-0 items-center gap-3 border-b bg-white px-4 sm:gap-[18px] sm:px-7" style={{ borderColor: line }}>
       {onOpenMenu && (
@@ -153,10 +153,21 @@ function Header({ user, onOpenMenu }: { user: AuthUser; onOpenMenu?: () => void 
       </NavLink>
       <span className="hidden h-[34px] w-px shrink-0 sm:block" style={{ background: line }} />
       <div className="hidden shrink-0 items-center gap-3 md:flex">
-        <span className="relative inline-flex" style={{ color: ink }}>
-          <span className={`${montserrat.className} text-[28px] font-extrabold leading-none tracking-[-0.56px]`}>Zalfie</span>
-          <span className={`${montserrat.className} absolute -right-3 top-0 text-[11px] font-bold leading-none`}>™</span>
-        </span>
+        {(() => {
+          const mark = (
+            <>
+              <span className={`${montserrat.className} text-[28px] font-extrabold leading-none tracking-[-0.56px]`}>Zalfie</span>
+              <span className={`${montserrat.className} absolute -right-3 top-0 text-[11px] font-bold leading-none`}>™</span>
+            </>
+          );
+          return startHref ? (
+            <NavLink href={startHref} aria-label="Zalfie, start a new conversation about your project" className="relative inline-flex" style={{ color: ink }}>
+              {mark}
+            </NavLink>
+          ) : (
+            <span className="relative inline-flex" style={{ color: ink }}>{mark}</span>
+          );
+        })()}
         <span className="pl-3 text-[17px] leading-[25.5px]" style={{ color: inkSoft }}>
           Digital Development &amp; Operations
         </span>
@@ -319,7 +330,7 @@ export function ProjectOverview() {
 
   if (!loaded) {
     return (
-      <div className={`${inter.className} flex min-h-screen items-center justify-center`} style={{ background: '#f1f3ed' }}>
+      <div className={`${inter.className} flex min-h-[125vh] items-center justify-center`} style={{ background: '#f1f3ed' }}>
         <Loader label="Loading Website Builder..." />
       </div>
     );
@@ -347,7 +358,7 @@ export function ProjectOverview() {
   /* No domains yet */
   if (!domain) {
     return (
-      <div className={`${inter.className} flex min-h-screen flex-col`} style={{ background: '#f1f3ed', color: ink }}>
+      <div className={`${inter.className} flex min-h-[125vh] flex-col`} style={{ background: '#f1f3ed', color: ink }}>
         <Header user={user} />
         <main className="mx-auto flex w-full max-w-[720px] flex-1 flex-col items-center justify-center gap-4 px-6 text-center">
           <h1 className={`${heading} text-[30px] leading-[1.2]`}>Add a domain to start your website</h1>
@@ -426,7 +437,7 @@ export function ProjectOverview() {
   return (
     <div className={`${inter.className} zb-window flex flex-col overflow-x-clip bg-white`} style={{ color: ink, ...windowStyle }}>
       <div className="flex flex-1 flex-col" style={{ background: 'var(--zb-bg, #f1f3ed)' }}>
-        <Header user={user} />
+        <Header user={user} startHref={`${builderHref}${selectedId ? '&' : '?'}start=1`} />
         <div className="flex flex-1">
           <main className="flex min-w-0 flex-1 flex-col gap-2.5 px-4 pb-10 pt-[22px] sm:px-8">
             {/* Title row */}
@@ -782,8 +793,17 @@ export function BuilderWindowEditor() {
 
   if (!loaded || !ctx) {
     return (
-      <div className={`${inter.className} zb-window flex min-h-screen items-center justify-center p-6`} style={{ background: 'var(--zb-bg, #f1f3ed)' }}>
-        <PreparingProjectScreen minHeightClass="min-h-[70vh] max-w-4xl" />
+      // Same frame as the editor (slim top bar, then the card), so nothing jumps when the editor takes over.
+      <div className={`${inter.className} zb-window flex flex-col overflow-x-clip bg-white lg:fixed lg:inset-0 lg:overflow-hidden`} style={{ color: ink }}>
+        <div className="flex min-h-0 flex-1 flex-col lg:h-full lg:overflow-hidden" style={{ background: 'var(--zb-bg, #f1f3ed)' }}>
+          <main className="flex min-h-0 min-w-0 flex-1 flex-col lg:overflow-hidden">
+            <div className="flex min-h-0 flex-1 flex-col">
+              <div className="flex flex-col gap-2 p-2 lg:min-h-0 lg:flex-1 lg:p-2 lg:overflow-hidden">
+                <PreparingProjectScreen />
+              </div>
+            </div>
+          </main>
+        </div>
       </div>
     );
   }

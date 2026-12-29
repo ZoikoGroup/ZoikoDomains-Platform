@@ -67,6 +67,7 @@ import {
   type AutoRenewAttemptRow,
   type JobRunRecord,
   type StarterPageRecord,
+  type StarterProjectRow,
   type AdminStarterPageRow,
   type StarterPageLifecycleRow,
   type RegistrarCallRecord,
@@ -252,11 +253,11 @@ export class MemoryStore implements Store {
   }
 
   readonly starterPages = new Map<string, StarterPageRecord>();
+  readonly starterShareLinks = new Map<string, { tenantId: string; projectId: string; expiresAt: Date }>();
 
-  async getStarterPage(tenantId: string, domainId: string): Promise<StarterPageRecord | null> {
-    if (!(await this.getDomain(tenantId, domainId))) return null;
-    const page = this.starterPages.get(domainId);
-    return page ? structuredClone(page) : null;
+  async getStarterPage(tenantId: string, projectId: string): Promise<StarterPageRecord | null> {
+    const page = this.starterPages.get(projectId);
+    return page && page.tenantId === tenantId ? structuredClone(page) : null;
   }
 
   async saveStarterDraft(
@@ -265,12 +266,16 @@ export class MemoryStore implements Store {
     content: StarterPageContent,
     expectedVersion?: number,
   ): Promise<StarterPageRecord | null | 'CONFLICT'> {
-    if (!(await this.getDomain(tenantId, domainId))) return null;
     const now = new Date().toISOString();
     const existing = this.starterPages.get(domainId);
+    if (existing && existing.tenantId !== tenantId) return null;
+    // A new project: the key is a domain of the account (an older site) or a fresh id (a draft with no domain yet).
+    const ownDomain = existing ? null : this.domains.get(domainId) ?? null;
+    if (!existing && ownDomain && ownDomain.tenantId !== tenantId) return null;
     if (existing && expectedVersion !== undefined && existing.draftVersion !== expectedVersion) return 'CONFLICT';
     const next: StarterPageRecord = {
-      domainId,
+      projectId: domainId,
+      domainId: existing ? existing.domainId : ownDomain ? ownDomain.domainId : null,
       tenantId,
       draft: structuredClone(content),
       published: existing?.published ?? null,
@@ -296,7 +301,7 @@ export class MemoryStore implements Store {
     opts: { rulesVersion?: string; keepPrevious?: boolean } = {},
   ): Promise<StarterPageRecord | null> {
     const page = await this.getStarterPage(tenantId, domainId);
-    if (!page) return null;
+    if (!page || !page.domainId) return null;
     const now = new Date().toISOString();
     const archive = Boolean(opts.keepPrevious && page.published);
     const next: StarterPageRecord = {
@@ -355,7 +360,7 @@ export class MemoryStore implements Store {
   async listStarterPagesOnInactiveDomains(): Promise<StarterPageLifecycleRow[]> {
     const rows: StarterPageLifecycleRow[] = [];
     for (const p of this.starterPages.values()) {
-      const d = this.domains.get(p.domainId);
+      const d = p.domainId ? this.domains.get(p.domainId) : undefined;
       if (d && d.lifecycleState !== 'ACTIVE') {
         rows.push({ domainId: d.domainId, tenantId: d.tenantId, nameALabel: d.nameALabel, lifecycleState: d.lifecycleState, expiresAt: d.expiresAt ?? null });
       }
@@ -397,18 +402,18 @@ export class MemoryStore implements Store {
   }
 
   async getStarterPageByDomain(domainId: string): Promise<StarterPageRecord | null> {
-    const page = this.starterPages.get(domainId);
-    return page ? structuredClone(page) : null;
+    for (const page of this.starterPages.values()) if (page.domainId === domainId) return structuredClone(page);
+    return null;
   }
 
   async setStarterPageSuspension(domainId: string, suspension: { by: string; reason: string } | null): Promise<StarterPageRecord | null> {
-    const page = this.starterPages.get(domainId);
+    const page = [...this.starterPages.values()].find((p) => p.domainId === domainId);
     if (!page) return null;
     const now = new Date().toISOString();
     const next: StarterPageRecord = suspension
       ? { ...page, suspendedAt: now, suspendedBy: suspension.by, suspendedReason: suspension.reason, updatedAt: now }
       : { ...page, suspendedAt: null, suspendedBy: null, suspendedReason: null, updatedAt: now };
-    this.starterPages.set(domainId, next);
+    this.starterPages.set(page.projectId, next);
     return structuredClone(next);
   }
 
@@ -416,14 +421,14 @@ export class MemoryStore implements Store {
     const needle = q.search?.trim().toLowerCase();
     const rows: AdminStarterPageRow[] = [];
     for (const p of this.starterPages.values()) {
-      const domain = this.domains.get(p.domainId);
+      const domain = p.domainId ? this.domains.get(p.domainId) : undefined;
       if (!domain) continue;
       const status = p.suspendedAt ? 'SUSPENDED' : p.published ? 'LIVE' : 'DRAFT';
       if (q.status && status !== q.status) continue;
       if (needle && !domain.nameULabel.toLowerCase().includes(needle)) continue;
       const shown = p.published ?? p.draft;
       rows.push({
-        domainId: p.domainId, tenantId: p.tenantId, domainName: domain.nameULabel, status,
+        domainId: p.domainId!, tenantId: p.tenantId, domainName: domain.nameULabel, status,
         siteTitle: shown.siteTitle, headline: shown.headline, publishedAt: p.publishedAt,
         suspendedAt: p.suspendedAt, suspendedBy: p.suspendedBy, suspendedReason: p.suspendedReason, updatedAt: p.updatedAt,
       });
@@ -431,10 +436,44 @@ export class MemoryStore implements Store {
     return rows.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, q.limit);
   }
 
+  async listStarterProjects(tenantId: string): Promise<StarterProjectRow[]> {
+    return [...this.starterPages.values()]
+      .filter((p) => p.tenantId === tenantId)
+      .map((p) => ({ projectId: p.projectId, domainId: p.domainId, siteTitle: (p.published ?? p.draft).siteTitle, live: p.published !== null, updatedAt: p.draftUpdatedAt }))
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  }
+
+  async attachStarterProject(tenantId: string, projectId: string, domainId: string): Promise<StarterPageRecord | null> {
+    const page = this.starterPages.get(projectId);
+    const domain = this.domains.get(domainId);
+    if (!page || page.tenantId !== tenantId || page.domainId !== null || !domain || domain.tenantId !== tenantId) return null;
+    if ([...this.starterPages.values()].some((p) => p.domainId === domainId)) return null;
+    const next = { ...page, domainId, updatedAt: new Date().toISOString() };
+    this.starterPages.set(projectId, next);
+    return structuredClone(next);
+  }
+
+  async createStarterShareLink(tenantId: string, projectId: string, code: string, expiresAt: Date): Promise<void> {
+    for (const [k, v] of [...this.starterShareLinks]) {
+      if (v.expiresAt.getTime() <= Date.now() || v.projectId === projectId) this.starterShareLinks.delete(k);
+    }
+    this.starterShareLinks.set(code, { tenantId, projectId, expiresAt });
+  }
+
+  async getStarterShareLink(code: string): Promise<{ tenantId: string; projectId: string; expiresAt: Date } | null> {
+    const v = this.starterShareLinks.get(code);
+    return v && v.expiresAt.getTime() > Date.now() ? { ...v } : null;
+  }
+
+  async detachStarterProject(tenantId: string, projectId: string): Promise<void> {
+    const page = this.starterPages.get(projectId);
+    if (page && page.tenantId === tenantId && page.published === null) this.starterPages.set(projectId, { ...page, domainId: null });
+  }
+
   async eraseStarterDataForTenant(tenantId: string): Promise<{ domainIds: string[]; usageRowsRemoved: number }> {
     const domainIds: string[] = [];
     for (const [domainId, page] of [...this.starterPages]) {
-      if (page.tenantId === tenantId) { this.starterPages.delete(domainId); domainIds.push(domainId); }
+      if (page.tenantId === tenantId) { this.starterPages.delete(domainId); if (page.domainId) domainIds.push(page.domainId); }
     }
     let usageRowsRemoved = 0;
     for (const key of [...this.websiteAiUsage.keys()]) {
@@ -443,9 +482,10 @@ export class MemoryStore implements Store {
     return { domainIds, usageRowsRemoved };
   }
 
-  async deleteStarterPage(tenantId: string, domainId: string): Promise<boolean> {
-    if (!(await this.getDomain(tenantId, domainId))) return false;
-    return this.starterPages.delete(domainId);
+  async deleteStarterPage(tenantId: string, projectId: string): Promise<boolean> {
+    const page = this.starterPages.get(projectId);
+    if (!page || page.tenantId !== tenantId) return false;
+    return this.starterPages.delete(projectId);
   }
 
   async findDomainByName(aLabel: string): Promise<DomainRecord | null> {

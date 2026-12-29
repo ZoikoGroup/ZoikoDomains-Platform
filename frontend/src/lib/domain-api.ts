@@ -614,6 +614,8 @@ export interface StarterPageGenerateResponse {
   publishedHtml: string | null;
   source: 'ai' | 'template' | 'unchanged';
   message?: string;
+  /** Where the editor should take the customer next. */
+  focus?: string;
   usedToday: number;
   dailyLimit: number;
 }
@@ -636,6 +638,10 @@ export async function generateStarterPage(
     /** Answers to the guided questions, sent with the first build only. */
     intake?: StarterIntake;
     instruction?: string;
+    /** The change is for this separate page (for example /about) instead of the home page. */
+    targetPage?: string;
+    /** The style key of the selected element, so a short message such as "center" is about it. */
+    selected?: string;
     recentChat?: Array<{ role: 'user' | 'assistant'; text: string }>;
     /** Credits (when switched on): one key per user action, and the most the customer was shown and agreed to. */
     idempotencyKey?: string;
@@ -675,14 +681,30 @@ export async function previewStarterPages(domainId: string, content: StarterPage
   return res.pages;
 }
 
+export interface StarterProjectDto {
+  projectId: string;
+  domainId: string | null;
+  siteTitle: string;
+  live: boolean;
+  updatedAt: string;
+}
+
+/** Every website project of the account, drafts without a domain included. */
+export async function listStarterProjects(): Promise<StarterProjectDto[]> {
+  const res = await apiFetch<{ projects: StarterProjectDto[] }>('/starter-projects', {}, 'Unable to load your projects');
+  return res.projects;
+}
+
+/** Publishes a project. A draft with no domain yet needs `attachDomainId`: the domain it will go on. */
 export async function publishStarterPage(
   domainId: string,
   replaceExisting = false,
   acceptRules = false,
+  attachDomainId?: string,
 ): Promise<{ page: StarterPageDto; connection: SiteConnectionDto; previewHtml: string | null; publishedHtml: string | null }> {
   return apiFetch<{ page: StarterPageDto; connection: SiteConnectionDto; previewHtml: string | null; publishedHtml: string | null }>(
     `/domains/${encodeURIComponent(domainId)}/starter-page/publish`,
-    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ replaceExisting, acceptRules }) },
+    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ replaceExisting, acceptRules, ...(attachDomainId ? { domainId: attachDomainId } : {}) }) },
     'Unable to publish starter website',
   );
 }
@@ -797,4 +819,29 @@ export async function declineInternalTransfer(id: string): Promise<InternalTrans
 
 export async function cancelInternalTransfer(id: string): Promise<InternalTransferDto> {
   return apiFetch(`/internal-transfers/${encodeURIComponent(id)}/cancel`, { method: 'POST' });
+}
+
+export interface StarterShareDto {
+  url: string;
+  qr: string;
+  expiresAt: string;
+  days: number;
+}
+
+/** Makes a link (and QR code) that shows the saved draft to anyone, for a few days. */
+export async function createStarterShare(domainId: string): Promise<StarterShareDto> {
+  return apiFetch<StarterShareDto>(
+    `/domains/${encodeURIComponent(domainId)}/starter-page/share`,
+    { method: 'POST' },
+    'Unable to make a preview link',
+  );
+}
+
+/** Public: the pages behind a shared preview link. */
+export async function getSharedPreview(token: string): Promise<{ title: string; pages: Record<string, string>; expiresAt: string }> {
+  return apiFetch<{ title: string; pages: Record<string, string>; expiresAt: string }>(
+    `/shared-preview/${encodeURIComponent(token)}`,
+    {},
+    'This preview link has expired',
+  );
 }

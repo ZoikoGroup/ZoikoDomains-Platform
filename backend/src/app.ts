@@ -3,6 +3,8 @@ import { readFileSync } from 'node:fs';
 
 import { whiteLabel } from './domain/white-label.js';
 import { buildInfo } from './build-info.js';
+import QRCode from 'qrcode';
+import { SHARE_LINK_DAYS, newShareCode, shareExpiry } from './services/preview-share.js';
 
 /** What has been refunded so far on an order (price + tax); legacy fully refunded orders count in full. */
 function refundedSoFar(o: { paymentState: string; totalMinor: number; taxMinor?: number; refundedMinor?: number }): number {
@@ -2582,17 +2584,25 @@ export function buildApp(
     page: Awaited<ReturnType<StarterPageService['get']>>,
   ): Promise<{ previewHtml: string | null; publishedHtml: string | null }> => {
     if (!page || !opts.store) return { previewHtml: null, publishedHtml: null };
-    const domain = await opts.store.getDomain(tenantId, domainId);
-    if (!domain) return { previewHtml: null, publishedHtml: null };
+    // A draft with no domain yet is shown with a stand-in name; the real one is chosen when it is published.
+    const domain = page.domainId ? await opts.store.getDomain(tenantId, page.domainId) : null;
+    const shownName = domain?.nameULabel ?? 'your-domain.com';
     const renderOpts = {
       reportUrl: `${resolveFrontendOrigin(req)}/abuse`,
       fontUrl: (f: string) => `${resolveFrontendOrigin(req)}/zf-fonts/${f}`,
     };
     return {
-      previewHtml: renderStarterPageHtml(page.draft, domain.nameULabel, renderOpts),
-      publishedHtml: page.published ? renderStarterPageHtml(page.published, domain.nameULabel, renderOpts) : null,
+      previewHtml: renderStarterPageHtml(page.draft, shownName, renderOpts),
+      publishedHtml: page.published ? renderStarterPageHtml(page.published, shownName, renderOpts) : null,
     };
   };
+
+  // The account's website projects, drafts without a domain included.
+  app.get('/v1/starter-projects', async (req) => {
+    const user = await requireSession(req);
+    const pages = requireStarterPages();
+    return { projects: await pages.list(user.tenantId) };
+  });
 
   app.get<{ Params: { id: string } }>('/v1/domains/:id/starter-page', async (req) => {
     const user = await requireSession(req);
@@ -2600,7 +2610,8 @@ export function buildApp(
     const domainId = uuidParamSchema.parse(req.params.id);
     const page = await pages.get(user.tenantId, domainId);
     const { previewHtml, publishedHtml } = await renderStarterPreview(req, user.tenantId, domainId, page);
-    const connection = forwarding ? await forwarding.siteConnection(user.tenantId, domainId) : null;
+    const attachedId = page?.domainId ?? (page ? null : await pages.attachedDomainId(user.tenantId, domainId));
+    const connection = forwarding && attachedId ? await forwarding.siteConnection(user.tenantId, attachedId) : null;
     return {
       page,
       previewHtml,
@@ -2617,19 +2628,20 @@ export function buildApp(
     const user = await requireSession(req);
     const pages = requireStarterPages();
     const domainId = uuidParamSchema.parse(req.params.id);
-    if (opts.zalfiePublishGate && opts.zalfieEntitlements) {
-      const e = await opts.zalfieEntitlements.getEffective(user.tenantId, domainId);
+    const exportPage = await pages.get(user.tenantId, domainId);
+    if (opts.zalfiePublishGate && opts.zalfieEntitlements && exportPage?.domainId) {
+      const e = await opts.zalfieEntitlements.getEffective(user.tenantId, exportPage.domainId);
       if (!e.canExport) {
         throw new ProblemError(403, 'ZALFIE_EXPORT_NOT_ALLOWED', 'Exporting your website needs an active plan, or a plan that ended recently. Your draft is saved.', { state: e.state });
       }
     }
-    const page = await pages.get(user.tenantId, domainId);
-    const domain = opts.store ? await opts.store.getDomain(user.tenantId, domainId) : null;
-    if (!page || !domain) throw new ProblemError(404, 'STARTER_PAGE_NOT_FOUND', 'There is no website to export on this domain yet');
-    const html = renderStarterPageHtml(page.published ?? page.draft, domain.nameULabel, { reportUrl: `${resolveFrontendOrigin(req)}/abuse`, fontUrl: starterFontDataUrl });
+    const page = exportPage;
+    const domain = page?.domainId && opts.store ? await opts.store.getDomain(user.tenantId, page.domainId) : null;
+    if (!page) throw new ProblemError(404, 'STARTER_PAGE_NOT_FOUND', 'There is no website to export yet');
+    const html = renderStarterPageHtml(page.published ?? page.draft, domain?.nameULabel ?? 'your-domain.com', { reportUrl: `${resolveFrontendOrigin(req)}/abuse`, fontUrl: starterFontDataUrl });
     return reply
       .header('Content-Type', 'text/html; charset=utf-8')
-      .header('Content-Disposition', `attachment; filename="${domain.nameALabel.replace(/[^a-z0-9.-]/gi, '_')}-website.html"`)
+      .header('Content-Disposition', `attachment; filename="${(domain?.nameALabel ?? 'my').replace(/[^a-z0-9.-]/gi, '_')}-website.html"`)
       .header('Cache-Control', 'private, no-store')
       .send(html);
   });
@@ -2663,23 +2675,62 @@ export function buildApp(
     const domainId = uuidParamSchema.parse(req.params.id);
     const body = StarterPageContentSchema.parse(req.body ?? {});
     if (!opts.store) throw new ProblemError(503, 'PREVIEW_UNAVAILABLE', 'Preview is not available');
-    const domain = await opts.store.getDomain(user.tenantId, domainId);
-    if (!domain) throw new ProblemError(404, 'NOT_FOUND', 'Domain not found');
+    const owned = await requireStarterPages().get(user.tenantId, domainId);
+    const domain = owned?.domainId ? await opts.store.getDomain(user.tenantId, owned.domainId) : await opts.store.getDomain(user.tenantId, domainId);
+    const shownName = domain?.nameULabel ?? 'your-domain.com';
     const renderOpts = {
       reportUrl: `${resolveFrontendOrigin(req)}/abuse`,
       fontUrl: (f: string) => `${resolveFrontendOrigin(req)}/zf-fonts/${f}`,
     };
-    const pages: Record<string, string> = { '/': renderStarterPageHtml(body, domain.nameULabel, renderOpts) };
-    for (const p of body.pages ?? []) pages[p.path] = renderStarterPageHtml(starterSubPageContent(body, p), domain.nameULabel, renderOpts);
+    const pages: Record<string, string> = { '/': renderStarterPageHtml(body, shownName, renderOpts) };
+    for (const p of body.pages ?? []) pages[p.path] = renderStarterPageHtml(starterSubPageContent(body, p), shownName, renderOpts);
     return { pages };
+  });
+
+  // A link anyone can open to see the saved draft, for a limited time, with a QR code for a phone.
+  app.post<{ Params: { id: string } }>('/v1/domains/:id/starter-page/share', async (req) => {
+    const user = await requireSession(req);
+    const projectId = uuidParamSchema.parse(req.params.id);
+    const page = await requireStarterPages().get(user.tenantId, projectId);
+    if (!page) throw new ProblemError(404, 'STARTER_PAGE_NOT_FOUND', 'Save your website first, then share it');
+    if (page.suspended) throw new ProblemError(403, 'STARTER_PAGE_SUSPENDED', 'This website is disabled and cannot be shared');
+    if (!opts.store) throw new ProblemError(503, 'PREVIEW_UNAVAILABLE', 'Sharing is not available');
+    const code = newShareCode();
+    const expiresAt = shareExpiry();
+    await opts.store.createStarterShareLink(user.tenantId, projectId, code, expiresAt);
+    const url = `${resolveFrontendOrigin(req)}/p/${code}`;
+    const qr = await QRCode.toDataURL(url, { width: 240, margin: 1 });
+    return { url, qr, expiresAt: expiresAt.toISOString(), days: SHARE_LINK_DAYS };
+  });
+
+  // Public: opens a shared preview from its link. Shows the draft as saved now, never anything else.
+  app.get<{ Params: { code: string } }>('/v1/shared-preview/:code', async (req, reply) => {
+    const code = String(req.params.code ?? '');
+    const link = /^[A-Za-z0-9]{6,32}$/.test(code) && opts.store ? await opts.store.getStarterShareLink(code) : null;
+    if (!link || !opts.store) throw new ProblemError(404, 'SHARE_LINK_INVALID', 'This preview link has expired or is not valid');
+    const page = await requireStarterPages().get(link.tenantId, link.projectId);
+    if (!page || page.suspended) throw new ProblemError(404, 'SHARE_LINK_INVALID', 'This preview link has expired or is not valid');
+    const domain = page.domainId ? await opts.store.getDomain(link.tenantId, page.domainId) : null;
+    const shownName = domain?.nameULabel ?? 'your-domain.com';
+    const renderOpts = {
+      reportUrl: `${resolveFrontendOrigin(req)}/abuse`,
+      fontUrl: (f: string) => `${resolveFrontendOrigin(req)}/zf-fonts/${f}`,
+    };
+    const pages: Record<string, string> = { '/': renderStarterPageHtml(page.draft, shownName, renderOpts) };
+    for (const p of page.draft.pages ?? []) pages[p.path] = renderStarterPageHtml(starterSubPageContent(page.draft, p), shownName, renderOpts);
+    reply.header('Cache-Control', 'private, no-store').header('X-Robots-Tag', 'noindex, nofollow');
+    return { title: page.draft.siteTitle, pages, expiresAt: link.expiresAt.toISOString() };
   });
 
   app.post<{ Params: { id: string } }>('/v1/domains/:id/starter-page/publish', async (req) => {
     const user = await requireSession(req);
     const pages = requireStarterPages();
     const domainId = uuidParamSchema.parse(req.params.id);
-    const body = z.object({ replaceExisting: z.boolean().optional(), acceptRules: z.boolean().optional() }).parse(req.body ?? {});
-    await opts.zalfiePublishGate?.assertCanPublish(user.tenantId, domainId); // free previews and lapsed plans cannot publish
+    const body = z.object({ replaceExisting: z.boolean().optional(), acceptRules: z.boolean().optional(), domainId: z.string().uuid().optional() }).parse(req.body ?? {});
+    // The plan check is made on the domain the website will go on: the one chosen now, or the one it is already on.
+    const existingPage = await pages.get(user.tenantId, domainId);
+    const targetDomainId = existingPage?.domainId ?? body.domainId ?? domainId;
+    await opts.zalfiePublishGate?.assertCanPublish(user.tenantId, targetDomainId); // free previews and lapsed plans cannot publish
     const result = await pages.publish(user, domainId, body);
     const { previewHtml, publishedHtml } = await renderStarterPreview(req, user.tenantId, domainId, result.page);
     return { ...result, previewHtml, publishedHtml };
@@ -2690,7 +2741,7 @@ export function buildApp(
     const pages = requireStarterPages();
     const domainId = uuidParamSchema.parse(req.params.id);
     const body = z.object({ replaceExisting: z.boolean().optional() }).parse(req.body ?? {});
-    await opts.zalfiePublishGate?.assertCanPublish(user.tenantId, domainId); // bringing an old version back is publishing
+    await opts.zalfiePublishGate?.assertCanPublish(user.tenantId, (await pages.get(user.tenantId, domainId))?.domainId ?? domainId); // bringing an old version back is publishing
     const result = await pages.restorePrevious(user, domainId, body);
     const { previewHtml, publishedHtml } = await renderStarterPreview(req, user.tenantId, domainId, result.page);
     return { ...result, previewHtml, publishedHtml };

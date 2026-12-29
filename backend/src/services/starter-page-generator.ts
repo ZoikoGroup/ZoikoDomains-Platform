@@ -21,6 +21,7 @@ import {
   StarterBlockStyleSchema,
   StarterIntakeSchema,
   starterIntakeQuestions,
+  starterSubPageContent,
   type AuthUser,
   type StarterDesign,
   type StarterIntake,
@@ -36,7 +37,7 @@ import { z } from 'zod';
 import type { Store } from '../store/types.js';
 import { ProblemError } from './errors.js';
 import type { StarterPageService } from './starter-page-service.js';
-import { DEFAULT_ACCENT, findAccent, STARTER_ICONS, templateContent } from './starter-page-templates.js';
+import { autoBands, DEFAULT_ACCENT, findAccent, STARTER_ICONS, templateContent, tintBands } from './starter-page-templates.js';
 import { applyRecipe, DEFAULT_RECIPE_EXTRAS, parseRecipeExtras } from './starter-recipes.js';
 import type { AiTextProvider } from './website-ai-provider.js';
 import type { GenerationMeter, MeterContext, MeterTicket } from '../zalfie/metering.js';
@@ -61,6 +62,8 @@ export interface GenerateResult {
   /** Why template text was used. For staff and logs; the customer is only shown `message`. */
   fallbackReason?: FallbackReason;
   message?: string;
+  /** Where the editor should take the customer next, e.g. the footer's social icons. */
+  focus?: string;
   usedToday: number;
   dailyLimit: number;
   /** Zalfie credits charged for this request and left afterwards. Only present when credits are switched on and were charged. */
@@ -76,6 +79,16 @@ export const GenerateInputSchema = z.object({
   intake: StarterIntakeSchema.optional(),
   /** A change to ask for on an existing draft, e.g. "make the headline shorter". */
   instruction: z.string().trim().max(300).default(''),
+  /** The style key of the element the customer has selected in the editor (for example "cta" or "card-2-title"), so "center" means that element. */
+  selected: z.string().trim().regex(/^[A-Za-z0-9-]{1,40}$/).optional(),
+  /** The change is for this separate page (for example /about) instead of the home page. */
+  targetPage: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .max(40)
+    .regex(/^\/[a-z0-9]+(?:-[a-z0-9]+)*$/)
+    .optional(),
   recentChat: z
     .array(z.object({ role: z.enum(['user', 'assistant']), text: z.string().trim().max(300) }))
     .max(6)
@@ -207,6 +220,32 @@ const cleanReviseText = (max: number) => (v: unknown) => {
   return v.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
 };
 
+/** Cuts long text at the end of a sentence (or at least a word), never in the middle of a word. */
+function clipAtBoundary(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const cut = text.slice(0, max);
+  const sentence = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('! '), cut.lastIndexOf('? '), cut.lastIndexOf('.\n'));
+  if (sentence >= max * 0.5) return cut.slice(0, sentence + 1).trim();
+  const space = cut.lastIndexOf(' ');
+  return (space > 0 ? cut.slice(0, space) : cut).replace(/[,;:\s]+$/, '').trim();
+}
+
+/**
+ * A block's body keeps its line breaks: price lists, stats, reviews, bullets and social links are one item per line.
+ * Spaces within a line are tidied and empty lines dropped, but lines are never joined into one.
+ */
+const cleanReviseBody = (max: number) => (v: unknown) => {
+  if (v === null || v === undefined) return '';
+  if (typeof v !== 'string') return v;
+  return v
+    .replace(/<[^>]*>/g, ' ')
+    .split(/\r?\n/)
+    .map((line) => line.replace(/[ \t\u00a0]+/g, ' ').trim())
+    .filter(Boolean)
+    .join('\n')
+    .replace(/^(.*)$/s, (all) => (all.includes('\n') ? all.slice(0, max) : clipAtBoundary(all, max)));
+};
+
 const aiReviseSectionSchema = z.object({
   kind: z.preprocess(normalizeKind, z.enum(STARTER_WIDGET_KINDS).optional()),
   placement: z.preprocess(
@@ -215,7 +254,7 @@ const aiReviseSectionSchema = z.object({
   ),
   direction: z.preprocess((v) => (v === null || v === '' ? undefined : v), z.enum(['row', 'column']).optional()),
   title: z.preprocess(cleanReviseText(60), plain(60, 1)),
-  body: z.preprocess(cleanReviseText(400), plain(400, 0)),
+  body: z.preprocess(cleanReviseBody(400), plain(400, 0)),
   priceLabel: z.preprocess((v) => (v === undefined ? undefined : cleanReviseText(30)(v)), plain(30, 0)).optional(),
   ctaLabel: z.preprocess((v) => (v === undefined ? undefined : cleanReviseText(30)(v)), plain(30, 0)).optional(),
   icon: z.preprocess(normalizeIcon, z.enum(STARTER_ICONS)),
@@ -231,7 +270,7 @@ const aiPatchSectionSchema = z.object({
   ),
   direction: z.preprocess((v) => (v === null || v === '' ? undefined : v), z.enum(['row', 'column']).optional()),
   title: z.preprocess((v) => (v === undefined ? undefined : cleanReviseText(60)(v)), plain(60, 1)).optional(),
-  body: z.preprocess((v) => (v === undefined ? undefined : cleanReviseText(400)(v)), plain(400, 0)).optional(),
+  body: z.preprocess((v) => (v === undefined ? undefined : cleanReviseBody(400)(v)), plain(400, 0)).optional(),
   icon: z.preprocess((v) => (v === undefined ? undefined : normalizeIcon(v)), z.enum(STARTER_ICONS)).optional(),
 });
 
@@ -490,16 +529,181 @@ const ORDINALS: Record<string, number> = {
   first: 0, '1st': 0, one: 0, second: 1, '2nd': 1, two: 1, third: 2, '3rd': 2, three: 2, fourth: 3, '4th': 3, four: 3,
   fifth: 4, '5th': 4, five: 4, sixth: 5, '6th': 5, six: 5, seventh: 6, '7th': 6, eighth: 7, '8th': 7, last: -1,
 };
+const THEME_HUES: Record<string, string> = {
+  yellow: '#ca8a04', cyan: '#0e7490', sky: '#0284c7', indigo: '#4338ca', violet: '#6d28d9', maroon: '#9f1239', coral: '#e11d48', magenta: '#a21caf',
+};
+const THEME_LIGHT = new Set(['white', 'light', 'cream', 'beige', 'ivory']);
+const THEME_DARK = new Set(['black', 'dark']);
+const THEME_FILLER = new Set([
+  'i', 'we', 'need', 'needs', 'want', 'wants', 'like', 'make', 'change', 'changed', 'set', 'use', 'using', 'give', 'switch', 'turn', 'update',
+  'the', 'my', 'our', 'a', 'an', 'it', 'its', 'to', 'in', 'into', 'and', 'with', 'on', 'of', 'for', 'be', 'should', 'would', 'could', 'can',
+  'please', 'pls', 'also', 'just', 'only', 'more', 'all', 'this', 'that', 'is', 'as', 'color', 'colors', 'colour', 'colours', 'scheme', 'theme', 'palette',
+  'website', 'site', 'page', 'pages', 'look', 'design', 'overall', 'whole', 'entire', 'everything', 'background', 'backgrounds', 'mode', 'style', 'tone', 'tones',
+]);
+
+const mixHex = (a: string, b: string, t: number): string => {
+  const c = (h: string, i: number) => parseInt(h.slice(1 + i * 2, 3 + i * 2), 16);
+  const m = (i: number) => Math.round(c(a, i) * (1 - t) + c(b, i) * t).toString(16).padStart(2, '0');
+  return `#${m(0)}${m(1)}${m(2)}`;
+};
+
+/**
+ * "i need white and blue", "make the website dark", "black and gold theme": a whole-site colour request, not a change to one
+ * block. It is a theme change: the colours of the design (and light or dark), with the page's section backgrounds refreshed.
+ * Anything that names a part of the page (headline, button, card, footer...) is left to the other handlers.
+ */
+function tryThemeRevision(base: StarterPageContent, text: string): { content: StarterPageContent; message: string } | null {
+  const words = text.toLowerCase().replace(/[.!?,]+/g, ' ').split(/\s+/).filter(Boolean);
+  if (words.length < 2 || words.length > 14) return null;
+  const colours: string[] = [];
+  const colourNames: string[] = [];
+  let light: string | null = null;
+  let dark: string | null = null;
+  for (const w of words) {
+    if (THEME_FILLER.has(w)) continue;
+    if (THEME_LIGHT.has(w)) { light ??= w; continue; }
+    if (THEME_DARK.has(w)) { dark ??= w; continue; }
+    const hex = THEME_HUES[w] ?? findAccent(w);
+    if (hex) { if (!colours.includes(hex)) { colours.push(hex); colourNames.push(w); } continue; }
+    return null; // a word that is not about colour: not a theme request
+  }
+  if (colours.length === 0 && !light && !dark) return null;
+  if (light && dark) return null;
+  const hasBg = words.some((w) => w === 'background' || w === 'backgrounds');
+  // "red background" with one colour and the word background alone is a page background request.
+  const design0 = base.design ?? designForNewPage({ category: base.category, siteTitle: base.siteTitle, description: base.description ?? '' }, undefined, null);
+  const scheme: 'light' | 'dark' = light ? 'light' : dark ? 'dark' : design0.scheme;
+  const primary = colours[0] ?? design0.palette.primary;
+  const secondary = colours[1] ?? (colours[0] ? mixHex(primary, scheme === 'dark' ? '#ffffff' : '#000000', 0.25) : design0.palette.secondary);
+  const background = light ? (light === 'cream' || light === 'beige' || light === 'ivory' ? '#fbf6ec' : '#ffffff') : dark ? '#0f1117' : scheme === design0.scheme ? design0.palette.background : scheme === 'dark' ? '#0f1117' : '#ffffff';
+  const surface = scheme === 'dark' ? mixHex(background, '#ffffff', 0.08) : mixHex(background, primary, 0.04);
+  if (hasBg && colours.length === 1 && !light && !dark) return null; // let the model colour one background
+  const design = { ...design0, scheme, palette: { ...design0.palette, primary, secondary, background, surface } };
+  // The theme wins over earlier outer-section colours, which would clash with it (white sections on a dark page).
+  const styles: Record<string, StarterBlockStyle> = { ...(base.styles ?? {}) };
+  for (const k of Object.keys(styles)) {
+    if (/^(heroSection|descriptionSection|contactSection|gridSection(-\d+)?)$/.test(k)) {
+      const { bgColor: _b, color: _c, ...rest } = styles[k]!;
+      if (Object.keys(rest).length) styles[k] = rest; else delete styles[k];
+    }
+  }
+  const themed = tintBands(
+    { ...base, design, accentColor: resolveStarterDesign(design).a, ...(Object.keys(styles).length ? { styles } : { styles: undefined }) } as StarterPageContent,
+    design.palette,
+  );
+  const bgWord = light ? (light === 'white' ? 'white' : 'light') : dark ? 'dark' : null;
+  const parts: string[] = [];
+  if (bgWord) parts.push(`a ${bgWord} background`);
+  if (colourNames[0]) parts.push(`${colourNames[0]} buttons and accents${colourNames[1] ? ` with ${colourNames[1]} as the second colour` : ''}`);
+  return {
+    content: themed,
+    message: `Changed the whole page to ${parts.join(' and ')}. Text colours adjust so everything stays readable.`,
+  };
+}
+
+type FontChoice = { kind: 'design'; id: string; label: string; suits: 'both' | 'heading' } | { kind: 'system'; id: string; label: string };
+const FONT_CHOICES: Record<string, FontChoice> = {
+  calibri: { kind: 'system', id: 'calibri', label: 'Calibri' }, arial: { kind: 'system', id: 'arial', label: 'Arial' },
+  verdana: { kind: 'system', id: 'verdana', label: 'Verdana' }, tahoma: { kind: 'system', id: 'tahoma', label: 'Tahoma' },
+  georgia: { kind: 'system', id: 'serif', label: 'Georgia' }, helvetica: { kind: 'system', id: 'grotesk', label: 'Helvetica' },
+  times: { kind: 'system', id: 'times', label: 'Times New Roman' }, timesnewroman: { kind: 'system', id: 'times', label: 'Times New Roman' },
+  comicsans: { kind: 'system', id: 'casual', label: 'Comic Sans' }, courier: { kind: 'system', id: 'typewriter', label: 'Courier' },
+  impact: { kind: 'system', id: 'display', label: 'Impact' },   segoe: { kind: 'system', id: 'sans', label: 'Segoe UI' }, lucida: { kind: 'system', id: 'lucida', label: 'Lucida Sans' }, lucidasans: { kind: 'system', id: 'lucida', label: 'Lucida Sans' },
+  trebuchet: { kind: 'system', id: 'rounded', label: 'Trebuchet MS' }, palatino: { kind: 'system', id: 'editorial', label: 'Palatino' }, garamond: { kind: 'system', id: 'baskerville', label: 'Garamond' },
+  cambria: { kind: 'system', id: 'serif', label: 'Cambria' }, consolas: { kind: 'system', id: 'mono', label: 'Consolas' },
+  inter: { kind: 'design', id: 'inter', label: 'Inter', suits: 'both' }, poppins: { kind: 'design', id: 'poppins', label: 'Poppins', suits: 'both' },
+  montserrat: { kind: 'design', id: 'montserrat', label: 'Montserrat', suits: 'both' }, lato: { kind: 'design', id: 'lato', label: 'Lato', suits: 'both' },
+  opensans: { kind: 'design', id: 'opensans', label: 'Open Sans', suits: 'both' }, raleway: { kind: 'design', id: 'raleway', label: 'Raleway', suits: 'both' },
+  nunito: { kind: 'design', id: 'nunito', label: 'Nunito', suits: 'both' }, dmsans: { kind: 'design', id: 'dmsans', label: 'DM Sans', suits: 'both' },
+  worksans: { kind: 'design', id: 'worksans', label: 'Work Sans', suits: 'both' }, playfair: { kind: 'design', id: 'playfair', label: 'Playfair Display', suits: 'heading' },
+  merriweather: { kind: 'design', id: 'merriweather', label: 'Merriweather', suits: 'both' }, lora: { kind: 'design', id: 'lora', label: 'Lora', suits: 'both' },
+  cormorant: { kind: 'design', id: 'cormorant', label: 'Cormorant Garamond', suits: 'heading' }, fredoka: { kind: 'design', id: 'fredoka', label: 'Fredoka', suits: 'heading' },
+  firacode: { kind: 'design', id: 'firacode', label: 'Fira Code', suits: 'both' },
+};
+const FONT_LIST_TEXT = 'Calibri, Arial, Verdana, Tahoma, Lucida Sans, Trebuchet, Palatino, Garamond, Cambria, Consolas, Georgia, Times New Roman, Helvetica, Inter, Poppins, Montserrat, Lato, Open Sans, Raleway, Nunito, DM Sans, Work Sans, Playfair Display, Merriweather, Lora, Cormorant, Fredoka and Fira Code';
+
+/** "need calibri font", "use Poppins for the headings", "change the font to Georgia": the whole site, or just headings or just text. */
+function tryFontRevision(base: StarterPageContent, text: string): { content: StarterPageContent; message: string } | null {
+  const t = text.toLowerCase().replace(/[.!?,]+/g, ' ').trim();
+  const words = t.split(/\s+/).filter(Boolean);
+  // A message that is only a font's name ("times new roman", "use Georgia") counts too.
+  const onlyName = words.length <= 5 && !!FONT_CHOICES[words.filter((w) => !['use', 'the', 'a', 'please', 'change', 'to', 'make', 'it', 'in', 'with', 'i', 'want', 'need', 'set', 'as'].includes(w)).join('')];
+  if (!/\b(?:fonts?|typeface)\b/.test(t) && !onlyName) return null;
+  if (words.length > 16) return null;
+  // Size, weight and colour changes to a font are handled elsewhere.
+  if (words.some((w) => ['bigger', 'larger', 'big', 'large', 'smaller', 'small', 'bold', 'bolder', 'italic', 'underline', 'underlined', 'size', 'increase', 'decrease', 'colour', 'color', 'thicker', 'thinner'].includes(w) || w in TEXT_COLORS)) return null;
+  // The font name is the word (or two) next to "font": "calibri font", "font to calibri", "font calibri".
+  const stop = new Set(['the', 'a', 'an', 'my', 'this', 'new', 'different', 'another', 'other', 'better', 'nice', 'good', 'same', 'whole', 'all', 'site', 'website', 'page', 'to', 'as', 'in', 'of', 'for', 'use', 'using', 'change', 'make', 'set', 'need', 'want', 'i', 'it', 'be', 'should', 'please', 'with', 'and', 'on', 'text', 'headings', 'heading', 'headline', 'headlines', 'titles', 'title', 'body', 'paragraph', 'paragraphs', 'description', 'fonts', 'font', 'typeface', 'style']);
+  const candidates: string[] = [];
+  for (let i = 0; i < words.length; i++) {
+    if (stop.has(words[i]!)) continue;
+    candidates.push(words[i]!);
+    if (i + 1 < words.length && !stop.has(words[i + 1]!)) candidates.push(words[i]! + words[i + 1]!);
+    if (i + 2 < words.length && !stop.has(words[i + 1]!) && !stop.has(words[i + 2]!)) candidates.push(words[i]! + words[i + 1]! + words[i + 2]!);
+  }
+  if (candidates.length === 0) return null;
+  let choice: FontChoice | null = null;
+  for (const c of candidates) {
+    if (FONT_CHOICES[c]) { choice = FONT_CHOICES[c]!; break; }
+  }
+  if (!choice) {
+    for (const c of candidates) {
+      if (c.length < 5) continue;
+      const hit = Object.keys(FONT_CHOICES).find((k) => k.length >= 5 && editDistance(c, k) <= (k.length > 7 ? 2 : 1));
+      if (hit) { choice = FONT_CHOICES[hit]!; break; }
+    }
+  }
+  if (!choice) {
+    const named = candidates[0]!;
+    return { content: base, message: `I can't use "${named}" as a font yet. These are available: ${FONT_LIST_TEXT}. Tell me one and I'll apply it.` };
+  }
+  const headingOnly = /\b(?:headings?|headlines?|titles?)\b/.test(t) && !/\b(?:body|text|paragraphs?|description)\b/.test(t);
+  const bodyOnly = /\b(?:body|paragraphs?|description)\b/.test(t) && !/\b(?:headings?|headlines?|titles?)\b/.test(t);
+  const scope = headingOnly ? 'the headings' : bodyOnly ? 'the body text' : 'the whole site';
+  if (choice.kind === 'design') {
+    const design0 = base.design ?? designForNewPage({ category: base.category, siteTitle: base.siteTitle, description: base.description ?? '' }, undefined, null);
+    const forBody = choice.suits === 'both';
+    const fonts = {
+      heading: bodyOnly ? design0.fonts.heading : (choice.id as typeof design0.fonts.heading),
+      body: headingOnly || !forBody ? design0.fonts.body : (choice.id as typeof design0.fonts.body),
+    };
+    const note = !forBody && !headingOnly ? ` ${choice.label} is a headings font, so the body text keeps its font.` : '';
+    const { siteFont: _sf, ...baseNoSite } = base;
+    return { content: { ...baseNoSite, design: { ...design0, fonts } }, message: `Changed the font of ${headingOnly || !forBody ? 'the headings' : scope} to ${choice.label}.${note}` };
+  }
+  if (!headingOnly && !bodyOnly) {
+    // The whole site: one page-wide font (header, menu and footer included). Fonts set earlier on single blocks are cleared so they do not hide it.
+    const cleaned: Record<string, StarterBlockStyle> = {};
+    for (const [k, v] of Object.entries(base.styles ?? {})) {
+      const { fontFamily: _f, ...rest } = v;
+      if (Object.keys(rest).length) cleaned[k] = rest;
+    }
+    const { styles: _s, ...noStyles } = base;
+    return { content: { ...noStyles, ...(Object.keys(cleaned).length ? { styles: cleaned } : {}), siteFont: choice.id as StarterPageContent['siteFont'] }, message: `Changed the font of the whole site, menu and footer included, to ${choice.label}. Visitors see it if their device has it; otherwise a similar font is used.` };
+  }
+  const keys: string[] = [];
+  const headKeys = ['siteTitle', 'headline', ...base.sections.map((_, i) => `card-${i}-title`)];
+  const bodyKeys = ['tagline', 'description', 'cta', 'contact', ...base.sections.map((_, i) => `card-${i}-body`)];
+  if (!bodyOnly) keys.push(...headKeys);
+  if (!headingOnly) keys.push(...bodyKeys);
+  const styles: Record<string, StarterBlockStyle> = { ...(base.styles ?? {}) };
+  for (const k of keys) styles[k] = { ...(styles[k] ?? {}), fontFamily: choice.id as StarterBlockStyle['fontFamily'] };
+  return { content: { ...base, styles }, message: `Changed the font of ${scope} to ${choice.label}. Visitors see it if their device has it; otherwise a similar font is used.` };
+}
+
 function tryBulkStyleRevision(
   base: StarterPageContent,
   text: string,
   recentChat?: Array<{ role: 'user' | 'assistant'; text: string }>,
+  selected?: string,
 ): { content: StarterPageContent; message: string } | null {
   const t = text.trim().replace(/[.!]+$/, '');
   const words = t.toLowerCase().split(/[^a-z#0-9]+/).filter(Boolean);
-  if (words.length < 2 || words.length > 16) return null;
+  if (words.length < 1 || words.length > 16 || (words.length < 2 && !selected)) return null;
   // Changing the words themselves, or adding/removing/moving blocks, is not a style request.
-  if (words.some((w) => ['add', 'remove', 'delete', 'move', 'replace', 'rewrite', 'translate', 'insert', 'create'].includes(w))) return null;
+  // "move it to the centre" is an alignment; "move the card up" is not.
+  const moveIsAlign = words.some((w) => ['left', 'center', 'centre', 'centered', 'centred', 'right'].includes(w));
+  if (words.some((w) => ['add', 'remove', 'delete', 'replace', 'rewrite', 'translate', 'insert', 'create'].includes(w) || (w === 'move' && !moveIsAlign))) return null;
   if (/\b(?:to|into|as)\s+["'“].+["'”]/.test(t)) return null;
   const near = (w: string, target: string) => w.length >= 4 && editDistance(w, target) <= (target.length > 6 ? 2 : 1);
   const has = (...targets: string[]) => words.some((w) => targets.some((x) => near(w, x)));
@@ -582,6 +786,13 @@ function tryBulkStyleRevision(
       }
     }
   }
+  // Nothing named: the change is for the element the customer has selected ("center", "bigger", "make it bold").
+  if (keys.length === 0 && selected && /^[A-Za-z0-9-]+$/.test(selected) && (selected in (base.styles ?? {}) || /^(?:cta|headline|tagline|description|siteTitle|contact|card-\d+(?:-(?:title|body|icon))?)$/.test(selected))) {
+    keys.push(selected);
+    const m = selected.match(/^card-(\d+)(?:-(title|body|icon))?$/);
+    const sec = m ? base.sections[Number(m[1])] : undefined;
+    what = m ? `${sec?.title ? `"${sec.title}"` : `block ${Number(m[1]) + 1}`}${m[2] ? ` ${m[2] === 'body' ? 'text' : m[2]}` : ''}` : selected === 'cta' ? 'the main button' : selected === 'siteTitle' ? 'the site name' : `the ${selected}`;
+  }
   if (keys.length === 0) return null;
   if (alignWord && !/\b(?:arrow|side|corner)\b/i.test(t)) {
     patch.align = alignWord.startsWith('cent') ? 'center' : (alignWord as 'left' | 'right');
@@ -652,10 +863,15 @@ function tryEffectsRevision(base: StarterPageContent, text: string): { content: 
 
 /**
  * "add facebook and whatsapp icons in social links" / "remove facebook from social links".
- * Done exactly and immediately instead of asking the model, which used to drop platforms it did not expect.
+ * Social links are the icons in the footer. Platforms already there are not added again: the reply says so and
+ * the editor opens the footer's social icons, where the real links are entered.
  */
-function trySocialRevision(base: StarterPageContent, text: string, accountEmail: string): { content: StarterPageContent; message: string } | null {
-  const where = String.raw`(?:the\s+|my\s+|your\s+)?(?:social(?:\s+media)?|follow(?:\s+us)?)(?:\s+(?:links?|icons?|media|section|profiles?|widget|block|buttons?))?`;
+function trySocialRevision(
+  base: StarterPageContent,
+  text: string,
+  accountEmail: string,
+): { content: StarterPageContent; message: string; focus?: string } | null {
+  const where = String.raw`(?:the\s+|my\s+|your\s+)?(?:footer\s+)?(?:social(?:\s+media)?|follow(?:\s+us)?)(?:\s+(?:links?|icons?|media|section|profiles?|widget|block|buttons?))?`;
   const add = text.match(new RegExp(String.raw`^(?:please\s+)?(?:add|include|show|put|insert)\s+(.+?)(?:\s+(?:icons?|links?|buttons?|logos?))?\s+(?:in|into|to|on|under)\s+${where}\.?$`, 'i'));
   const remove = text.match(new RegExp(String.raw`^(?:please\s+)?(?:remove|delete|hide|take\s+off)\s+(.+?)(?:\s+(?:icons?|links?|buttons?|logos?))?\s+(?:from|in|off)\s+${where}\.?$`, 'i'));
   const m = add ?? remove;
@@ -663,43 +879,103 @@ function trySocialRevision(base: StarterPageContent, text: string, accountEmail:
   const platforms = listPlatforms(m[1]!);
   if (!platforms) return null;
 
-  const sections = [...base.sections];
-  let idx = sections.findIndex((s) => s.kind === 'social_links');
+  const ch = base.chrome ?? defaultStarterChrome(base.category);
+  const socialSection = base.sections.find((s) => s.kind === 'social_links');
+  const body = ch.footer.socialLinksBody !== undefined ? ch.footer.socialLinksBody : (socialSection?.body ?? '');
+  const lines = body.split(/\r?\n/).filter((l) => l.trim());
+  const withFooter = (next: string[], social: boolean): StarterPageContent => ({
+    ...base,
+    chrome: { ...ch, footer: { ...ch.footer, socialLinksBody: next.join('\n').slice(0, 400), social } },
+  });
+  const names = (list: StarterSocialPlatform[]) => joinNames(list.map((p) => SOCIAL_LABELS[p]));
 
   if (remove) {
-    if (idx < 0) return null;
-    const keep = sections[idx]!.body
-      .split(/\r?\n/)
-      .filter((l) => l.trim() && !platforms.some((p) => lineKey(l) === p));
-    const names = joinNames(platforms.map((p) => SOCIAL_LABELS[p]));
-    sections[idx] = { ...sections[idx]!, body: keep.join('\n') };
-    return { content: { ...base, sections }, message: `Removed ${names} from your social links.` };
+    const keep = lines.filter((l) => !platforms.some((p) => lineKey(l) === p));
+    if (keep.length === lines.length) return { content: base, message: `${names(platforms)} ${platforms.length > 1 ? 'are' : 'is'} not in your footer social icons.` };
+    return { content: withFooter(keep, ch.footer.social), message: `Removed ${names(platforms)} from your footer social icons.` };
   }
 
-  const existingLines = idx >= 0 ? sections[idx]!.body.split(/\r?\n/).filter((l) => l.trim()) : [];
-  const have = new Set(existingLines.map(lineKey));
+  const have = new Set(lines.map(lineKey));
+  const already = platforms.filter((p) => have.has(p));
   const toAdd = platforms.filter((p) => !have.has(p));
-  const names = (list: StarterSocialPlatform[]) => joinNames(list.map((p) => SOCIAL_LABELS[p]));
+  const plural = (list: StarterSocialPlatform[]) => (list.length > 1 ? 'are' : 'is');
   if (toAdd.length === 0) {
-    return { content: { ...base }, message: `${names(platforms)} ${platforms.length > 1 ? 'are' : 'is'} already in your social links.` };
+    return {
+      content: ch.footer.social ? base : withFooter(lines, true),
+      message: `${names(already)} ${plural(already)} already in your footer social icons. I have opened them for you: enter your real ${already.length > 1 ? 'links' : 'link'} there.`,
+      focus: 'footer-social',
+    };
   }
-  const lines = [...existingLines, ...toAdd.map((p) => `${p}|${p === 'email' ? (base.contactEmail ?? accountEmail) : SOCIAL_PLACEHOLDERS[p]}`)];
-  if (idx >= 0) {
-    sections[idx] = { ...sections[idx]!, body: lines.join('\n') };
-  } else {
-    sections.push({ kind: 'social_links', title: 'Follow Us', body: lines.join('\n'), icon: 'users' });
-    idx = sections.length - 1;
-  }
+  const next = [...lines, ...toAdd.map((p) => `${p}|${p === 'email' ? (base.contactEmail ?? accountEmail) : SOCIAL_PLACEHOLDERS[p]}`)];
   const needsDetails = toAdd.filter((p) => p !== 'email');
+  const alreadyNote = already.length > 0 ? ` ${names(already)} ${plural(already)} already there.` : '';
   const emailNote = toAdd.includes('email') ? ` Email uses ${base.contactEmail ?? accountEmail}.` : '';
   const detailNote =
     needsDetails.length === 0
       ? ''
-      : ` The ${names(needsDetails)} link${needsDetails.length > 1 ? 's are' : ' is a'} placeholder${needsDetails.length > 1 ? 's' : ''}: click the Social Links block and enter your real ${needsDetails.length > 1 ? 'pages and number' : needsDetails[0] === 'whatsapp' ? 'number' : 'page'} before you publish.`;
+      : ` The ${names(needsDetails)} ${needsDetails.length > 1 ? 'links are placeholders' : 'link is a placeholder'}: I have opened the footer social icons so you can enter your real ${needsDetails.length > 1 ? 'links' : 'link'} before you publish.`;
   return {
-    content: { ...base, sections },
-    message: `Added ${names(toAdd)} to your social links.${emailNote}${detailNote}`,
+    content: withFooter(next, true),
+    message: `Added ${names(toAdd)} to your footer social icons.${alreadyNote}${emailNote}${detailNote}`,
+    ...(needsDetails.length > 0 ? { focus: 'footer-social' as const } : {}),
   };
+}
+
+/**
+ * "I need About us as a separate page" when the site already has that page: nothing new is added. Anything the home
+ * page holds under that name moves into the existing page, and the reply says what was found and where it is.
+ */
+function tryExistingPageRequest(
+  base: StarterPageContent,
+  text: string,
+): { content: StarterPageContent; message: string; focus: string } | null {
+  const pages = base.pages ?? [];
+  // Only a request for the page itself. "Add more detail in the About us page" is an edit of that page, not a request for it.
+  const t = text.toLowerCase();
+  const forThePage = /\b(?:separate|seperate|own|new|dedicated)\s+page\b|\bas\s+(?:a\s+)?page\b/.test(t);
+  const aboutContent = /\b(?:more|detail\w*|content|contnet|text|longer|lengthy|paragraphs?|info\w*|write|rewrite|expand|section|describe|description)\b/.test(t);
+  if (!forThePage && aboutContent) return null;
+  const paths: Record<string, string> = { about: '/about', services: '/services', contact: '/contact', privacy: '/privacy', terms: '/terms' };
+  const asked = wantedPageKinds(text, { pages: [] }).find((k) => paths[k] && pages.some((p) => p.path === paths[k]));
+  if (!asked) return null;
+  const path = paths[asked]!;
+  const label = STARTER_PAGE_TEMPLATE_LABELS[asked];
+  const pageIdx = pages.findIndex((p) => p.path === path);
+  const sub = pages[pageIdx]!;
+
+  // What the home page holds under this name (for About: "About Us", "Our story") moves into the page.
+  const nameRe = asked === 'about' ? /^(about( us)?|our story|who we are)$/i : asked === 'services' ? /^(our )?services$/i : null;
+  const moving = nameRe ? base.sections.map((s, i) => ({ s, i })).filter(({ s }) => nameRe.test(s.title.trim()) && (s.kind ?? 'card') !== 'divider') : [];
+  let content: StarterPageContent = base;
+  let moved = 0;
+  if (moving.length > 0) {
+    const haveTitles = new Set(sub.sections.map((x) => x.title.trim().toLowerCase()));
+    const added = moving.filter(({ s }) => s.body.trim() && !haveTitles.has(s.title.trim().toLowerCase())).map(({ s }) => ({ kind: 'text' as const, title: s.title, body: s.body, icon: s.icon }));
+    moved = added.length;
+    const drop = new Set(moving.map((m) => m.i));
+    const keptIdx = base.sections.map((_, i) => i).filter((i) => !drop.has(i));
+    const styles: NonNullable<StarterPageContent['styles']> = {};
+    for (const [k, v] of Object.entries(base.styles ?? {})) {
+      const m = /^(card-)(\d+)(-(?:title|body))?$/.exec(k);
+      if (!m) { styles[k] = v; continue; }
+      const at = keptIdx.indexOf(Number(m[2]));
+      if (at >= 0) styles[`card-${at}${m[3] ?? ''}`] = v;
+    }
+    const nextPages = pages.map((p, i) => (i === pageIdx ? { ...p, sections: [...p.sections, ...added].slice(0, 24) } : p));
+    content = { ...base, sections: keptIdx.map((i) => base.sections[i]!), pages: nextPages, ...(Object.keys(styles).length > 0 ? { styles } : { styles: undefined }) };
+  }
+  const ch = content.chrome;
+  const inFooter = !ch?.footer.links || !ch.footer.customLinks || ch.footer.customLinks.some((l) => l.href === path);
+  if (ch && !inFooter) {
+    content = { ...content, chrome: { ...ch, footer: { ...ch.footer, customLinks: [...(ch.footer.customLinks ?? []), { href: path, label: sub.title.replace(/ us$/i, '') }] } } };
+  }
+  const bits = [
+    `You already have the ${label} page (${path}), and it is linked in your menu${ch?.footer.links ? ' and footer' : ''}, so I did not add a second one.`,
+    moved > 0 ? `I moved the ${moving.map(({ s }) => `"${s.title}"`).join(' and ')} section${moving.length > 1 ? 's' : ''} from your home page onto it.` : moving.length > 0 ? `The ${moving.map(({ s }) => `"${s.title}"`).join(' and ')} section on your home page repeats what that page says, so I took it off the home page.` : '',
+    ch && !inFooter ? 'I also added its link to the footer.' : '',
+    `It is open in the Pages tab. To make it longer, ask me while it is open, for example "add a section about how we bake everything fresh".`,
+  ].filter(Boolean);
+  return { content, message: bits.join(' '), focus: `page:${path}` };
 }
 
 function capitaliseIfLower(s: string): string {
@@ -835,18 +1111,19 @@ The page already has a built-in "Get in touch" contact section at the bottom (sh
 The page is a simple landing page: it has no shopping cart, checkout, payment, booking or sign-up form, so never say visitors can buy, pay, book or sign up on it.
 
 When task is "create" (build a complete, modern homepage like GoDaddy Airo / Hostinger AI Builder):
-- Write crisp, specific, conversion-focused copy tailored to the customer's business and audience — avoid generic filler.
+- Write crisp, specific, conversion-focused copy tailored to the customer's business and audience. Use the business name, the exact things the description mentions (for example every service, product, topic, class or feature they list) and the intake answers. Write finished copy that a visitor reads, never instructions to the owner: no "Tell visitors about...", "Add your...", "Describe your..." or "Show your best work". Where a real fact is unknown (an address, hours, a price), leave it out instead of inventing it. Each section body should be 1 to 3 real sentences, or 3 to 5 short list lines for "points"/"bullets", that say something useful and specific for this kind of business (what it is, who it is for, how it works, why it is good).
 - Choose a specific, action-oriented "ctaLabel" for the business (e.g. "View Menu", "Explore Portfolio", "Get a Quote", "See Our Work") rather than generic "Learn More".
 - Pick a cohesive, dark-enough #RRGGBB "accentColor" suited to the industry (warm terracotta/espresso for food/bakery, deep navy/slate for consulting/services, forest/emerald for wellness/eco, indigo/charcoal for creative/tech).
-- Build a balanced 5 to 7 section layout using varied widget kinds instead of repeating identical cards: e.g. 3 core "card" or "points" feature blocks for services/offerings, a "quote" customer testimonial, an "accordion" FAQ (such as opening hours or how it works), and optionally a "social_links" block ("placement": "after_contact").
+- Build a complete, realistic page of 6 to 9 sections, like a real site for this exact business, using varied widget kinds instead of repeating identical cards. Cover what a visitor of this type of business looks for: for example services or offerings (one block per thing the customer named), how it works or the process, why choose them or the story, who it is for, a "points" list of benefits, a short FAQ, and a clear way to get in touch. Examples by type: a web developer portfolio needs selected projects, skills and tools, how I work, about me and a contact prompt; a restaurant needs menu highlights, why guests love it, its story, hours and how to reserve; a clinic needs services, what to expect, its approach and how to book. Compose the page as separate bands, not one long run of cards: start each band with a "heading" block (a short, specific title plus a one-line subtitle that names what the customer described) followed by its blocks, and put a "divider" block between bands. Typical bands: what they offer (one block per offering the customer named), how it works (3 steps), why choose them or the story, proof (reviews or figures, placeholders only), FAQ, then the closing call to action. Every band's title and blocks must come from this customer's own description, never from a generic template. Layout guidance: e.g. 3 core "card" or "points" feature blocks for services/offerings, a "quote" customer testimonial, an "accordion" FAQ (such as opening hours or how it works), and optionally a "social_links" block ("placement": "after_contact").
 - The message may include "intake": the customer's answers to guided questions, each {question, answer, source}. A "customer" answer is a fact to use: let the audience, location, launch details and goal shape the copy, and pick a "ctaLabel" that suits the goal and leads to the contact section (for example "Ask about a booking", "Get a quote", "See our work").
 - A "decided" answer (empty answer) means the customer left it to you: choose sensible wording from the category and description. Never invent facts such as an address, opening hours, prices, years in business or statistics, and if the location was decided do not name a place.
 - If the intake's name answer was decided, also return "siteTitle": a short, fitting business name (2 to 80 characters, plain text) based on the description. Otherwise do not return "siteTitle".
 - "intake.contact" holds details the customer gave for the page (phone, address, hours). You may quote them exactly in the description or a section, and hours suit an "accordion" item. Leave out any of them that are missing.
-- Also return "design", the look of the page: {"mood": one of ${DESIGN_MOOD_LIST}, "scheme": "light" or "dark", "radius": "sharp", "soft" or "round", "fonts": {"heading": <font id>, "body": <font id>}, "palette": {"primary", "secondary", "highlight", "background", "surface"} each a #RRGGBB colour}. Choose a look that suits this business and its customers. Font ids: ${DESIGN_FONT_LIST}. Pair a distinctive heading font with a calm body font, and never use a "headings only" font for the body. For a "light" scheme use a white or softly tinted "background" and a "surface" close to it; for "dark" use a very dark "background" and a slightly lighter "surface". "primary" is the strong brand colour for buttons and links, "secondary" and "highlight" are accents. Do not put text colours in the palette.
+- Also return "design", the look of the page: {"mood": one of ${DESIGN_MOOD_LIST}, "scheme": "light" or "dark", "radius": "sharp", "soft" or "round", "fonts": {"heading": <font id>, "body": <font id>}, "palette": {"primary", "secondary", "highlight", "background", "surface"} each a #RRGGBB colour}. Choose a vivid, memorable look that suits this business and its customers: confident, saturated brand colours with a contrasting secondary and highlight, not plain white with grey, and different from a generic template (for example coral, violet, aqua, rose, emerald or gold accents on a tinted background, or a rich dark scheme for tech and nightlife). Font ids: ${DESIGN_FONT_LIST}. Pair a distinctive heading font with a calm body font, and never use a "headings only" font for the body. For a "light" scheme use a white or softly tinted "background" and a "surface" close to it; for "dark" use a very dark "background" and a slightly lighter "surface". "primary" is the strong brand colour for buttons and links, "secondary" and "highlight" are accents. Do not put text colours in the palette.
 - Also return "extras", the wording for the placeholder blocks a new page starts with: {"stats": [3 items {"value" (up to 12 characters, e.g. "10+"), "label" (up to 40 characters)}], "prices": [3 items {"label", "price" (e.g. "$40")}], "reviews": [2 items {"quote" (up to 120 characters), "name" (a generic placeholder such as "Customer name"), "rating": 5}], "band": {"title" (up to 60 characters), "body" (one sentence), "button" (up to 30 characters)}}. These are only samples: the customer must replace or confirm them before publishing. Keep them modest, generic and plausible for this kind of business. No real people, brands, places, awards, percentages or claims you cannot know, no web addresses, no "|" or "<" characters, and never promise online booking or payment (the band's button leads to the contact section).
 
 When task is "revise":
+- If "selectedElement" is present, it is the style key of the part of the page the customer is looking at (for example "cta" = the main button, "headline", "card-2-title"). A short message with no target ("center", "bigger", "make it red") is about THAT element only: return only "styles" for that key. Change "heroLayout" only when the customer clearly talks about the hero or the top section's layout; never for a bare word like "center".
 - If "intake" is present, keep every change consistent with those answers.
 - Never return "design" or "extras" when revising: the look is changed by the customer, and the blocks are the customer's to edit.
 - If the customer's message is a greeting, general question, or off-topic chat (e.g. "where do you live", "hi", "what can you do", "how do I add a gallery") rather than a request to change the page, do NOT edit the page. Return ONLY {"noChange": true, "reply": "<short 1-2 sentence reply>"} (for off-topic questions like "where do you live", politely say you are the Website Builder assistant and only help build and edit their page, and suggest 1-2 page edits; for builder how-to questions, answer concisely).
@@ -957,7 +1234,10 @@ function summarizeDraftChanges(prev: StarterPageContent, next: StarterPageConten
     return 'Updated your draft preview on the right. Let me know if you want any other tweaks, or click Publish Live when ready.';
   }
   const summary = changes.slice(0, 4).join('; ');
-  return `Updated ${summary}${changes.length > 4 ? ` (+${changes.length - 4} more)` : ''}.`;
+  const more = changes.length > 4 ? ` (+${changes.length - 4} more)` : '';
+  // "added X" and "removed X" already say what happened; the rest are things that were updated.
+  if (/^(added|removed|updated)\b/.test(summary)) return `${summary.charAt(0).toUpperCase()}${summary.slice(1)}${more}.`;
+  return `Updated ${summary}${more}.`;
 }
 
 export class StarterPageGenerator {
@@ -984,12 +1264,49 @@ export class StarterPageGenerator {
     return this.opts.now ? this.opts.now() : new Date();
   }
 
+  /**
+   * A change to one of the separate pages (About us, Services...). The page is edited as a page of its own, with the
+   * same checks, limits and replies as the home page, and what changed is written back into that page only.
+   */
+  private async generateOnPage(actor: AuthUser, domainId: string, input: z.output<typeof GenerateInputSchema>, ctx: MeterContext): Promise<GenerateResult> {
+    const path = input.targetPage!;
+    const real = await this.pages.get(actor.tenantId, domainId);
+    const sub = real?.draft.pages?.find((p) => p.path === path);
+    if (!real || !sub || !input.instruction) {
+      throw new ProblemError(404, 'STARTER_SUBPAGE_NOT_FOUND', 'That page was not found on your website');
+    }
+    const standalone = starterSubPageContent(real.draft, sub);
+    let latest = real;
+    const proxy = Object.create(this.pages) as StarterPageService;
+    proxy.get = async () => ({ ...latest, draft: standalone });
+    proxy.saveDraft = async (a, d, raw, expected) => {
+      const content = raw as StarterPageContent;
+      const site = latest.draft;
+      const merged: StarterPageContent = {
+        ...site,
+        pages: (site.pages ?? []).map((p) =>
+          p.path === path
+            ? { ...p, headline: content.headline, tagline: content.tagline, description: content.description, sections: content.sections, styles: content.styles, contactForm: content.contactForm }
+            : p,
+        ),
+      };
+      latest = await this.pages.saveDraft(a, d, merged, expected);
+      return latest;
+    };
+    const inner = new StarterPageGenerator(this.store, proxy, this.provider, this.limits, this.opts);
+    const { targetPage: _target, ...rest } = input;
+    void _target;
+    const result = await inner.generate(actor, domainId, { ...rest, category: real.draft.category }, ctx);
+    return { ...result, page: latest };
+  }
+
   async generate(actor: AuthUser, domainId: string, rawInput: GenerateInput, ctx: MeterContext = {}): Promise<GenerateResult> {
     const parsed = GenerateInputSchema.safeParse(rawInput);
     if (!parsed.success) {
       throw new ProblemError(422, 'INVALID_REQUEST', parsed.error.issues[0]?.message ?? 'Check the details you entered');
     }
     const input = parsed.data;
+    if (input.targetPage) return this.generateOnPage(actor, domainId, input, ctx);
     if (!STARTER_PAGE_LAUNCH_CATEGORIES.includes(input.category)) {
       throw new ProblemError(422, 'CATEGORY_NOT_AVAILABLE', 'That website type is not available yet. Please choose another.');
     }
@@ -1009,13 +1326,31 @@ export class StarterPageGenerator {
 
     // 1b. Handle direct single-field edits deterministically so they always succeed immediately.
     if (revising && existing) {
+      const existingPage = tryExistingPageRequest(existing.draft, input.instruction.trim());
+      if (existingPage) {
+        const page = await this.pages.saveDraft(actor, domainId, existingPage.content);
+        const usedToday = await this.store.getWebsiteAiUsed(actor.tenantId, today);
+        return { page, source: 'ai', message: existingPage.message, focus: existingPage.focus, usedToday, dailyLimit: this.limits.dailyLimit };
+      }
       const social = trySocialRevision(existing.draft, input.instruction.trim(), actor.email);
       if (social) {
         const page = await this.pages.saveDraft(actor, domainId, social.content);
         const usedToday = await this.store.getWebsiteAiUsed(actor.tenantId, today);
-        return { page, source: 'ai', message: social.message, usedToday, dailyLimit: this.limits.dailyLimit };
+        return { page, source: 'ai', message: social.message, ...(social.focus ? { focus: social.focus } : {}), usedToday, dailyLimit: this.limits.dailyLimit };
       }
-      const bulk = tryBulkStyleRevision(existing.draft, input.instruction.trim(), input.recentChat);
+      const font = tryFontRevision(existing.draft, input.instruction.trim());
+      if (font) {
+        const page = font.content === existing.draft ? existing : await this.pages.saveDraft(actor, domainId, font.content);
+        const usedToday = await this.store.getWebsiteAiUsed(actor.tenantId, today);
+        return { page, source: font.content === existing.draft ? 'unchanged' : 'ai', message: font.message, usedToday, dailyLimit: this.limits.dailyLimit };
+      }
+      const theme = tryThemeRevision(existing.draft, input.instruction.trim());
+      if (theme) {
+        const page = await this.pages.saveDraft(actor, domainId, theme.content);
+        const usedToday = await this.store.getWebsiteAiUsed(actor.tenantId, today);
+        return { page, source: 'ai', message: theme.message, usedToday, dailyLimit: this.limits.dailyLimit };
+      }
+      const bulk = tryBulkStyleRevision(existing.draft, input.instruction.trim(), input.recentChat, input.selected);
       if (bulk) {
         const page = await this.pages.saveDraft(actor, domainId, bulk.content);
         const usedToday = await this.store.getWebsiteAiUsed(actor.tenantId, today);
@@ -1046,10 +1381,12 @@ export class StarterPageGenerator {
     let ticket: MeterTicket | null = null;
     const spend = { micros: 0 };
     try {
-      ticket = this.opts.meter
+      // Credits and plans belong to a domain. A draft with no domain yet is not metered (those rules come later).
+      const meteredDomainId = this.opts.meter ? await this.pages.attachedDomainId(actor.tenantId, domainId) : null;
+      ticket = this.opts.meter && meteredDomainId
         ? await this.opts.meter.begin(
             actor.tenantId,
-            domainId,
+            meteredDomainId,
             { revising, idempotencyKey: input.idempotencyKey, confirmedMaxUnits: input.confirmedMaxUnits },
             ctx,
           )
@@ -1119,6 +1456,7 @@ export class StarterPageGenerator {
       siteTitle: input.siteTitle,
       description: input.description,
       colorPreference: input.colorPreference,
+      ...(revising && input.selected ? { selectedElement: input.selected } : {}),
       ...(intakePayload ? { intake: intakePayload } : {}),
       ...(revising
         ? {
@@ -1411,7 +1749,7 @@ export class StarterPageGenerator {
           : base?.layout
             ? { layout: base.layout }
             : {}
-        : { layout: defaultStarterLayout(input.category) }),
+        : { layout: defaultStarterLayout(input.category, `${input.siteTitle} ${input.description}`) }),
       ...(revising && grown?.pages?.length ? { pages: grown.pages } : {}),
       headline: reply.headline ?? base?.headline ?? siteTitle,
       tagline: reply.tagline ?? base?.tagline ?? '',
@@ -1431,7 +1769,8 @@ export class StarterPageGenerator {
       ...(base?.contactForm ? { contactForm: true } : {}),
       ...(base?.backgroundImageDataUrl ? { backgroundImageDataUrl: base.backgroundImageDataUrl } : {}),
       ...(typeof base?.backgroundOverlayPct === 'number' ? { backgroundOverlayPct: base.backgroundOverlayPct } : {}),
-      ...(base?.animation ? { animation: base.animation } : {}),
+      // A new page gets a gentle entrance animation (the customer can change or switch it off).
+      ...(base?.animation ? { animation: base.animation } : !revising ? { animation: 'slide-up' as const } : {}),
       sections: finishSections(resolvedSections.map(({ item: s, prevIdx }) => {
         const prev = revising && prevIdx >= 0 ? base?.sections[prevIdx] : undefined;
         return {
@@ -1472,9 +1811,15 @@ export class StarterPageGenerator {
     try {
       // A brand-new page gets stock photos for its empty picture slots. A failure here never stops the page.
       let toSave = content;
+      if (!revising) {
+        // Separate outer sections with a rhythm of backgrounds, so the page is not one flat column.
+        const banded = autoBands(content);
+        const pal = (banded.design ?? newDesign)?.palette;
+        toSave = pal ? tintBands(banded, pal) : banded;
+      }
       if (!revising && this.opts.photos) {
         try {
-          toSave = await this.opts.photos(content);
+          toSave = await this.opts.photos(toSave);
         } catch (err) {
           this.opts.log?.(`Stock photos skipped: ${(err as Error).message}`);
         }
@@ -1775,15 +2120,16 @@ export class StarterPageGenerator {
     const template = templateContent(input.category, input);
     // The standard text still gets a designed look, picked from the website type and the description.
     const design = designForNewPage(input, undefined, findAccent(input.colorPreference));
-    const page = await this.pages.saveDraft(actor, domainId, {
+    const page = await this.pages.saveDraft(actor, domainId, tintBands({
       ...template,
       sections: applyRecipe(input.category, template.sections, DEFAULT_RECIPE_EXTRAS),
       accentColor: resolveStarterDesign(design).a,
       design,
       chrome: defaultStarterChrome(input.category),
-      layout: defaultStarterLayout(input.category),
+      layout: defaultStarterLayout(input.category, `${input.siteTitle} ${input.description}`),
+      animation: 'slide-up',
       ...(input.intake ? { intake: input.intake } : {}),
-    });
+    }, design.palette));
     return {
       page, source: 'template', fallbackReason: reason, usedToday, dailyLimit: this.limits.dailyLimit,
       message: 'We have used our standard text for your page. You can change any of it.',

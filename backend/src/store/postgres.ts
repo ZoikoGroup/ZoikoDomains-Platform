@@ -71,6 +71,7 @@ import {
   type AutoRenewAttemptRow,
   type JobRunRecord,
   type StarterPageRecord,
+  type StarterProjectRow,
   type AdminStarterPageRow,
   type StarterPageLifecycleRow,
   type RegistrarCallRecord,
@@ -343,7 +344,8 @@ export class PostgresStore implements Store {
 
   private mapStarterPage(row: Record<string, unknown>): StarterPageRecord {
     return {
-      domainId: String(row.domain_id),
+      projectId: String(row.project_id),
+      domainId: row.domain_id ? String(row.domain_id) : null,
       tenantId: String(row.tenant_id),
       draft: row.draft as StarterPageContent,
       published: (row.published as StarterPageContent | null) ?? null,
@@ -363,9 +365,7 @@ export class PostgresStore implements Store {
 
   async getStarterPage(tenantId: string, domainId: string): Promise<StarterPageRecord | null> {
     const r = await this.pool.query(
-      `SELECT p.* FROM domain_starter_pages p
-       JOIN domains d ON d.domain_id = p.domain_id
-       WHERE d.tenant_id = $1 AND p.domain_id = $2`,
+      `SELECT p.* FROM domain_starter_pages p WHERE p.tenant_id = $1 AND p.project_id = $2`,
       [tenantId, domainId],
     );
     return r.rows[0] ? this.mapStarterPage(r.rows[0]) : null;
@@ -381,12 +381,15 @@ export class PostgresStore implements Store {
     // version the update only happens while the draft is still at that version (one statement, so two
     // saves at the same moment cannot both win).
     const r = await this.pool.query(
-      `INSERT INTO domain_starter_pages (domain_id, tenant_id, draft)
-       SELECT domain_id, tenant_id, $3::jsonb FROM domains WHERE tenant_id = $1 AND domain_id = $2
-       ON CONFLICT (domain_id) DO UPDATE
+      `INSERT INTO domain_starter_pages (project_id, domain_id, tenant_id, draft)
+       SELECT $2::uuid, d.domain_id, d.tenant_id, $3::jsonb FROM domains d WHERE d.tenant_id = $1 AND d.domain_id = $2::uuid
+       UNION ALL
+       SELECT $2::uuid, NULL, $1, $3::jsonb WHERE NOT EXISTS (SELECT 1 FROM domains WHERE domain_id = $2::uuid)
+       ON CONFLICT (project_id) DO UPDATE
          SET draft = EXCLUDED.draft, draft_version = domain_starter_pages.draft_version + 1,
              draft_updated_at = now(), updated_at = now()
-         WHERE $4::int IS NULL OR domain_starter_pages.draft_version = $4::int
+         WHERE domain_starter_pages.tenant_id = $1
+           AND ($4::int IS NULL OR domain_starter_pages.draft_version = $4::int)
        RETURNING *`,
       [tenantId, domainId, JSON.stringify(content), expectedVersion ?? null],
     );
@@ -409,8 +412,7 @@ export class PostgresStore implements Store {
          rules_accepted_at = CASE WHEN $4::text IS NULL THEN p.rules_accepted_at ELSE now() END,
          rules_version = COALESCE($4::text, p.rules_version),
          updated_at = now()
-       FROM domains d
-       WHERE d.domain_id = p.domain_id AND d.tenant_id = $1 AND p.domain_id = $2
+       WHERE p.tenant_id = $1 AND p.project_id = $2 AND p.domain_id IS NOT NULL
        RETURNING p.*`,
       [tenantId, domainId, Boolean(opts.keepPrevious), opts.rulesVersion ?? null],
     );
@@ -423,8 +425,7 @@ export class PostgresStore implements Store {
          previous_published    = COALESCE(p.published, p.previous_published),
          previous_published_at = CASE WHEN p.published IS NOT NULL THEN p.published_at ELSE p.previous_published_at END,
          published = NULL, published_at = NULL, updated_at = now()
-       FROM domains d
-       WHERE d.domain_id = p.domain_id AND d.tenant_id = $1 AND p.domain_id = $2
+       WHERE p.tenant_id = $1 AND p.project_id = $2
        RETURNING p.*`,
       [tenantId, domainId],
     );
@@ -437,8 +438,7 @@ export class PostgresStore implements Store {
          published = p.previous_published, published_at = p.previous_published_at,
          previous_published = p.published, previous_published_at = p.published_at,
          updated_at = now()
-       FROM domains d
-       WHERE d.domain_id = p.domain_id AND d.tenant_id = $1 AND p.domain_id = $2 AND p.previous_published IS NOT NULL
+       WHERE p.tenant_id = $1 AND p.project_id = $2 AND p.previous_published IS NOT NULL
        RETURNING p.*`,
       [tenantId, domainId],
     );
@@ -448,8 +448,7 @@ export class PostgresStore implements Store {
   async revertStarterDraft(tenantId: string, domainId: string): Promise<StarterPageRecord | null> {
     const r = await this.pool.query(
       `UPDATE domain_starter_pages p SET draft = p.published, draft_version = p.draft_version + 1, draft_updated_at = now(), updated_at = now()
-       FROM domains d
-       WHERE d.domain_id = p.domain_id AND d.tenant_id = $1 AND p.domain_id = $2 AND p.published IS NOT NULL
+       WHERE p.tenant_id = $1 AND p.project_id = $2 AND p.published IS NOT NULL
        RETURNING p.*`,
       [tenantId, domainId],
     );
@@ -565,16 +564,72 @@ export class PostgresStore implements Store {
   async eraseStarterDataForTenant(tenantId: string): Promise<{ domainIds: string[]; usageRowsRemoved: number }> {
     const pages = await this.pool.query(`DELETE FROM domain_starter_pages WHERE tenant_id = $1 RETURNING domain_id`, [tenantId]);
     const usage = await this.pool.query(`DELETE FROM website_ai_usage WHERE tenant_id = $1`, [tenantId]);
-    return { domainIds: pages.rows.map((r) => String(r.domain_id)), usageRowsRemoved: usage.rowCount ?? 0 };
+    return { domainIds: pages.rows.filter((r) => r.domain_id).map((r) => String(r.domain_id)), usageRowsRemoved: usage.rowCount ?? 0 };
   }
 
   async deleteStarterPage(tenantId: string, domainId: string): Promise<boolean> {
     const r = await this.pool.query(
-      `DELETE FROM domain_starter_pages p USING domains d
-       WHERE d.domain_id = p.domain_id AND d.tenant_id = $1 AND p.domain_id = $2`,
+      `DELETE FROM domain_starter_pages WHERE tenant_id = $1 AND project_id = $2`,
       [tenantId, domainId],
     );
     return (r.rowCount ?? 0) > 0;
+  }
+
+  async listStarterProjects(tenantId: string): Promise<StarterProjectRow[]> {
+    const r = await this.pool.query(
+      `SELECT project_id, domain_id, COALESCE(published->>'siteTitle', draft->>'siteTitle', '') AS site_title,
+              (published IS NOT NULL) AS live, draft_updated_at
+       FROM domain_starter_pages WHERE tenant_id = $1 ORDER BY draft_updated_at DESC`,
+      [tenantId],
+    );
+    return r.rows.map((row) => ({
+      projectId: String(row.project_id),
+      domainId: row.domain_id ? String(row.domain_id) : null,
+      siteTitle: String(row.site_title),
+      live: Boolean(row.live),
+      updatedAt: new Date(row.draft_updated_at as string).toISOString(),
+    }));
+  }
+
+  async attachStarterProject(tenantId: string, projectId: string, domainId: string): Promise<StarterPageRecord | null> {
+    try {
+      const r = await this.pool.query(
+        `UPDATE domain_starter_pages p SET domain_id = $3, updated_at = now()
+         WHERE p.tenant_id = $1 AND p.project_id = $2 AND p.domain_id IS NULL
+           AND EXISTS (SELECT 1 FROM domains d WHERE d.domain_id = $3 AND d.tenant_id = $1)
+         RETURNING p.*`,
+        [tenantId, projectId, domainId],
+      );
+      return r.rows[0] ? this.mapStarterPage(r.rows[0]) : null;
+    } catch (err) {
+      if ((err as { code?: string }).code === '23505') return null; // another project already uses this domain
+      throw err;
+    }
+  }
+
+  async createStarterShareLink(tenantId: string, projectId: string, code: string, expiresAt: Date): Promise<void> {
+    await this.pool.query('DELETE FROM starter_share_links WHERE expires_at <= now() OR project_id = $1', [projectId]);
+    await this.pool.query(
+      'INSERT INTO starter_share_links (code, tenant_id, project_id, expires_at) VALUES ($1, $2, $3, $4)',
+      [code, tenantId, projectId, expiresAt],
+    );
+  }
+
+  async getStarterShareLink(code: string): Promise<{ tenantId: string; projectId: string; expiresAt: Date } | null> {
+    const r = await this.pool.query(
+      'SELECT tenant_id, project_id, expires_at FROM starter_share_links WHERE code = $1 AND expires_at > now()',
+      [code],
+    );
+    const row = r.rows[0];
+    return row ? { tenantId: row.tenant_id as string, projectId: row.project_id as string, expiresAt: new Date(row.expires_at as string) } : null;
+  }
+
+  async detachStarterProject(tenantId: string, projectId: string): Promise<void> {
+    await this.pool.query(
+      `UPDATE domain_starter_pages SET domain_id = NULL, updated_at = now()
+       WHERE tenant_id = $1 AND project_id = $2 AND published IS NULL`,
+      [tenantId, projectId],
+    );
   }
 
   async findDomainByName(aLabel: string): Promise<DomainRecord | null> {

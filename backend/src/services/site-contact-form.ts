@@ -143,7 +143,7 @@ export class SiteContactService {
     if (!decision || decision.kind !== 'site') return fail('NOT_AVAILABLE', 404);
     const domain = await this.store.findDomainByName(hostKey);
     if (!domain || domain.lifecycleState !== 'ACTIVE') return fail('NOT_AVAILABLE', 404);
-    const page = await this.store.getStarterPage(domain.tenantId, domain.domainId);
+    const page = await this.store.getStarterPageByDomain(domain.domainId);
     if (!page?.published || page.suspendedAt || page.published.contactForm !== true) return fail('NOT_AVAILABLE', 404);
 
     // A genuine form from this website, filled in by a person (not instantly, not long ago).

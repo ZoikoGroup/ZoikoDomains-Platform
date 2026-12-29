@@ -26,6 +26,7 @@ import {
   type StarterPageContent,
   type StarterPageSection,
   type StarterSocialPlatform,
+  layoutVariantCss,
 } from '@zoiko/shared';
 import { ContactFormPreview } from './ContactFormPreview';
 import { canvasAccent, canvasDesignCss } from './design';
@@ -68,6 +69,7 @@ const SOCIAL_SVG_NODES: Record<StarterSocialPlatform, React.ReactNode> = {
 };
 
 const FONT_STACKS: Record<string, string> = {
+  lucida: '"Lucida Sans","Lucida Grande","Lucida Sans Unicode",Verdana,sans-serif',
   sans: 'system-ui,-apple-system,Segoe UI,Roboto,sans-serif',
   inter: '"Inter","Segoe UI",Roboto,Helvetica,Arial,sans-serif',
   poppins: '"Poppins","Segoe UI",Roboto,sans-serif',
@@ -77,6 +79,10 @@ const FONT_STACKS: Record<string, string> = {
   raleway: '"Raleway","Segoe UI",sans-serif',
   geometric: '"Century Gothic","Avenir Next","Futura",sans-serif',
   humanist: '"Gill Sans","Optima","Segoe UI",sans-serif',
+  calibri: 'Calibri,Carlito,"Segoe UI",Lato,sans-serif',
+  arial: 'Arial,"Helvetica Neue",Helvetica,sans-serif',
+  verdana: 'Verdana,Geneva,"Segoe UI",sans-serif',
+  tahoma: 'Tahoma,"Segoe UI",Geneva,sans-serif',
   grotesk: '"Helvetica Neue",Arial,sans-serif',
   rounded: '"Trebuchet MS","Segoe UI",system-ui,sans-serif',
   serif: 'Georgia,Cambria,"Times New Roman",Times,serif',
@@ -147,7 +153,16 @@ function toReactStyle(st?: StarterBlockStyle, extra?: React.CSSProperties): Reac
     out.width = `${st.boxWidthPx}px`;
     out.maxWidth = '100%';
     out.flex = '0 0 auto';
-    out.justifySelf = 'start';
+    out.justifySelf = st.align === 'center' ? 'center' : st.align === 'right' ? 'end' : 'start';
+    if (st.marginLeftPx === undefined && st.marginRightPx === undefined) {
+      if (st.align === 'center') {
+        out.marginLeft = 'auto';
+        out.marginRight = 'auto';
+      } else if (st.align === 'right') {
+        out.marginLeft = 'auto';
+        out.marginRight = '0';
+      }
+    }
     if (st.boxWidthPx > 460) out.gridColumn = '1 / -1';
   }
   if (typeof st?.boxHeightPx === 'number') {
@@ -194,7 +209,7 @@ export type BuilderEditTarget =
   | { kind: 'media' }
   | { kind: 'description' }
   | { kind: 'card'; index: number; childPath?: number[]; subTarget?: 'block' | 'icon' | 'title' | 'body' | 'button' }
-  | { kind: 'contact' }
+  | { kind: 'contact'; subTarget?: 'title' | 'body' }
   | { kind: 'headerSection' }
   | { kind: 'heroSection' }
   | { kind: 'descriptionSection' }
@@ -462,9 +477,15 @@ export function StarterPagePreview({
   onAddPresetSection,
   onInlineEdit,
   onDropElement,
+  frameWidth,
+  outerEdit = true,
 }: {
   html: string;
   device: 'desktop' | 'mobile';
+  /** A fixed width for the page frame (the tablet view). Only used with the desktop layout. */
+  frameWidth?: number;
+  /** Show the outline and delete button on outer sections (the editor shows them only while Edit is on). */
+  outerEdit?: boolean;
   draft?: StarterPageContent | null;
   domainName?: string;
   selectedTarget?: BuilderEditTarget | null;
@@ -557,15 +578,59 @@ export function StarterPagePreview({
           },
         }
       : {};
+  // While Edit is on, clicking the title, text or icon of a block selects just that part.
+  const lastClickRef = React.useRef<HTMLElement | null>(null);
+  const partElRef = React.useRef<HTMLElement | null>(null);
+  const partOfClick = (container: HTMLElement): { part: 'icon' | 'title' | 'body' | 'block'; el: HTMLElement | null } => {
+    let n: HTMLElement | null = lastClickRef.current;
+    while (n && n !== container) {
+      const tag = n.tagName;
+      if (/^H[1-6]$/.test(tag)) return { part: 'title', el: n };
+      if (tag === 'P' || tag === 'LI' || tag === 'UL' || tag === 'OL' || tag === 'BLOCKQUOTE' || tag === 'FIGCAPTION') return { part: 'body', el: n };
+      if (tag === 'svg' || tag === 'IMG') return { part: 'icon', el: n };
+      n = n.parentElement;
+    }
+    return { part: 'block', el: null };
+  };
   const selectWithSize = (target: BuilderEditTarget, el: HTMLElement | null) => {
     if (!onSelectTarget) return;
+    partElRef.current = null;
     if (!el) {
       onSelectTarget(target);
       return;
     }
+    if (outerEdit && target.kind === 'contact' && !target.subTarget) {
+      const hit = partOfClick(el);
+      if (hit.part === 'title' || hit.part === 'body') {
+        partElRef.current = hit.el;
+        const r0 = el.getBoundingClientRect();
+        onSelectTarget({ ...target, subTarget: hit.part }, { width: Math.round(r0.width), height: Math.round(r0.height) });
+        return;
+      }
+    }
+    if (outerEdit && target.kind === 'card' && !target.subTarget) {
+      const hit = partOfClick(el);
+      if (hit.part !== 'block') {
+        partElRef.current = hit.el;
+        const r0 = el.getBoundingClientRect();
+        onSelectTarget({ ...target, subTarget: hit.part }, { width: Math.round(r0.width), height: Math.round(r0.height) });
+        return;
+      }
+    }
     const r = el.getBoundingClientRect();
     onSelectTarget(target, { width: Math.round(r.width), height: Math.round(r.height) });
   };
+  // Outline the chosen part (title, text or icon) of the selected block.
+  React.useEffect(() => {
+    document.querySelectorAll('.zf-part-sel').forEach((n) => n.classList.remove('zf-part-sel'));
+    const el = partElRef.current;
+    if (outerEdit && el && el.isConnected && (selectedTarget?.kind === 'card' || selectedTarget?.kind === 'contact') && selectedTarget.subTarget && selectedTarget.subTarget !== 'block') {
+      el.classList.add('zf-part-sel');
+    }
+    return () => {
+      document.querySelectorAll('.zf-part-sel').forEach((n) => n.classList.remove('zf-part-sel'));
+    };
+  }, [selectedTarget, outerEdit]);
   const startImageDrag = (
     e: React.MouseEvent,
     targetKey: string,
@@ -653,7 +718,7 @@ export function StarterPagePreview({
       }`;
 
     const sectionRingClass = (t: Extract<BuilderEditTarget, { kind: OuterSectionKind }>) =>
-      `cursor-pointer transition hover:ring-2 hover:ring-inset hover:ring-[#D8EC36]/75 ${
+      !outerEdit ? 'cursor-pointer' : `cursor-pointer transition hover:ring-2 hover:ring-inset hover:ring-[#D8EC36]/75 ${
         sameTarget(selectedTarget, t) ? 'ring-2 ring-inset ring-[#D8EC36] bg-[#D8EC36]/5' : ''
       }`;
 
@@ -662,7 +727,7 @@ export function StarterPagePreview({
       label: string,
       sectionIndices?: number[],
     ) =>
-      onDeleteOuterSection ? (
+      onDeleteOuterSection && outerEdit ? (
         <button
           type="button"
           title={`Delete ${label}`}
@@ -679,7 +744,7 @@ export function StarterPagePreview({
       ) : null;
 
     const elBadge = (k: 'headline' | 'tagline' | 'cta', label: string) =>
-      onHideElement ? (
+      onHideElement && outerEdit ? (
         <button
           type="button"
           title={`Delete ${label}`}
@@ -797,7 +862,7 @@ export function StarterPagePreview({
                   ? ''
                   : 'sm:col-span-2'
             : 'w-full';
-      const dupBadge = onDuplicateSection || onDeleteSection ? (
+      const dupBadge = (onDuplicateSection || onDeleteSection) && outerEdit ? (
         <div className="absolute right-2 top-2 z-10 flex items-center gap-1 opacity-0 transition group-hover/blk:opacity-100">
           {onDuplicateSection && (
             <button
@@ -935,7 +1000,7 @@ export function StarterPagePreview({
             style={blockStyle}
             className={`${isTop && device !== 'mobile' ? 'sm:col-span-2' : 'w-full'} group/blk relative rounded-[14px] border border-[#e5e5e5] bg-[#f6f7f6] ${device === 'mobile' ? 'p-4' : 'p-7'} ${dragClass} ${dropHighlight} ${isDraggingThis} ${ringClass(target)}`}
           >
-            {((isTop && onReorderSections) || onDuplicateSection || onDeleteSection) && (
+            {outerEdit && ((isTop && onReorderSections) || onDuplicateSection || onDeleteSection) && (
               <div
                 className={`absolute -top-3 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1 rounded-full bg-[#D8EC36] px-2.5 py-0.5 text-[10px] font-semibold text-[#171717] shadow-md transition ${
                   sameTarget(selectedTarget, target) ? 'opacity-100' : 'opacity-0 group-hover/blk:opacity-100'
@@ -1279,11 +1344,11 @@ export function StarterPagePreview({
             {...dropProps}
             onClick={(e) => {
               e.stopPropagation();
-              onSelectTarget(target);
+              selectWithSize(target, e.currentTarget);
             }}
             title={`Click to edit "${s.title}"`}
             style={blockStyle}
-            className={`${spanClass} group/blk relative ${s.placement === 'after_contact' ? 'py-0.5 px-2' : 'py-2 px-1.5'} ${dragClass} ${dropHighlight} ${isDraggingThis} ${ringClass(target)}`}
+            className={`${spanClass} zf-head group/blk relative ${s.placement === 'after_contact' ? 'py-0.5 px-2' : 'py-2 px-1.5'} ${dragClass} ${dropHighlight} ${isDraggingThis} ${ringClass(target)}`}
           >
             {dupBadge}
             {blockMarks}
@@ -1303,7 +1368,7 @@ export function StarterPagePreview({
             {...dropProps}
             onClick={(e) => {
               e.stopPropagation();
-              onSelectTarget(target);
+              selectWithSize(target, e.currentTarget);
             }}
             title={`Click to edit "${s.title}"`}
             style={blockStyle}
@@ -1461,7 +1526,7 @@ export function StarterPagePreview({
             }}
             title={`Click to edit "${s.title}"`}
             style={blockStyle}
-            className={`${spanClass} group/blk relative rounded-[12px] border border-[#e5e5e5] bg-[#f6f7f6] p-[22px] ${dragClass} ${dropHighlight} ${isDraggingThis} ${ringClass(target)}`}
+            className={`${spanClass} group/blk relative rounded-[12px] zf-card border border-[#e5e5e5] bg-[#f6f7f6] p-[22px] ${dragClass} ${dropHighlight} ${isDraggingThis} ${ringClass(target)}`}
           >
             {dupBadge}
             {blockMarks}
@@ -1497,7 +1562,7 @@ export function StarterPagePreview({
             }}
             title={`Click to edit "${s.title}"`}
             style={blockStyle}
-            className={`${spanClass} group/blk relative rounded-[12px] border border-[#e5e5e5] bg-[#f6f7f6] p-[22px] ${dragClass} ${dropHighlight} ${isDraggingThis} ${ringClass(target)}`}
+            className={`${spanClass} group/blk relative rounded-[12px] zf-card border border-[#e5e5e5] bg-[#f6f7f6] p-[22px] ${dragClass} ${dropHighlight} ${isDraggingThis} ${ringClass(target)}`}
           >
             {dupBadge}
             {blockMarks}
@@ -1537,7 +1602,7 @@ export function StarterPagePreview({
             }}
             title={`Click to edit "${s.title}"`}
             style={blockStyle}
-            className={`${spanClass} group/blk relative rounded-[12px] border border-[#e5e5e5] bg-[#f6f7f6] p-[22px] ${dragClass} ${dropHighlight} ${isDraggingThis} ${ringClass(target)}`}
+            className={`${spanClass} group/blk relative rounded-[12px] zf-card border border-[#e5e5e5] bg-[#f6f7f6] p-[22px] ${dragClass} ${dropHighlight} ${isDraggingThis} ${ringClass(target)}`}
           >
             {dupBadge}
             {blockMarks}
@@ -1657,7 +1722,7 @@ export function StarterPagePreview({
             }}
             title={`Click to edit "${s.title}"`}
             style={blockStyle}
-            className={`${spanClass} group/blk relative flex flex-col rounded-[12px] border border-[#e5e5e5] bg-[#f6f7f6] p-[22px] ${dragClass} ${dropHighlight} ${isDraggingThis} ${ringClass(target)}`}
+            className={`${spanClass} group/blk relative flex flex-col rounded-[12px] zf-card border border-[#e5e5e5] bg-[#f6f7f6] p-[22px] ${dragClass} ${dropHighlight} ${isDraggingThis} ${ringClass(target)}`}
           >
             {dupBadge}
             {blockMarks}
@@ -1718,7 +1783,7 @@ export function StarterPagePreview({
           }}
           title={`Click to edit "${s.title}"`}
           style={blockStyle}
-          className={`group/blk relative rounded-[12px] border border-[#e5e5e5] bg-[#f6f7f6] p-[22px] ${dragClass} ${dropHighlight} ${isDraggingThis} ${ringClass(target)}`}
+          className={`group/blk relative rounded-[12px] zf-card border border-[#e5e5e5] bg-[#f6f7f6] p-[22px] ${dragClass} ${dropHighlight} ${isDraggingThis} ${ringClass(target)}`}
         >
           {dupBadge}
             {blockMarks}
@@ -1790,15 +1855,25 @@ export function StarterPagePreview({
         }}
         className={`flex flex-1 min-h-0 justify-center overflow-hidden rounded-xl border bg-neutral-100 transition dark:bg-neutral-900 ${
           dropActive ? 'border-[#D8EC36] ring-2 ring-[#D8EC36]/50' : 'border-neutral-200 dark:border-neutral-800'
-        } ${device === 'mobile' ? 'p-4 sm:p-6' : 'p-0'}`}
+        } ${device === 'mobile' || frameWidth ? 'p-4 sm:p-6' : 'p-0'}`}
       >
         <div
           data-builder-preview="true"
+          data-edit-off={outerEdit ? undefined : 'true'}
+          onClickCapture={(e) => {
+            if (!outerEdit) {
+              // Edit is off: the preview is view-only, nothing can be selected.
+              e.stopPropagation();
+              e.preventDefault();
+              return;
+            }
+            lastClickRef.current = e.target as HTMLElement;
+          }}
           className={`${draft.design ? 'zf-canvas zf-root ' : ''}h-[560px] lg:h-full overflow-y-auto bg-white text-[#171717] ${
-            device === 'mobile' ? 'rounded-2xl border border-neutral-300 shadow-lg' : 'w-full'
+            device === 'mobile' || frameWidth ? 'rounded-2xl border border-neutral-300 shadow-lg' : 'w-full'
           }`}
           style={{
-            width: device === 'mobile' ? 390 : '100%',
+            width: device === 'mobile' ? 390 : frameWidth ?? '100%',
             maxWidth: '100%',
             ...(pageBgPic
               ? {
@@ -1814,6 +1889,10 @@ export function StarterPagePreview({
           {onInlineEdit && <ColorToolbar accent={canvasAccent(draft)} />}
           {draft.design && <style>{canvasDesignCss(draft.design)}</style>}
           {draft.layout && <style>{HERO_VARIANT_CSS}</style>}
+          {draft.layout && <style>{layoutVariantCss(draft.layout, { card: '.zf-canvas .zf-card', head: '.zf-canvas .zf-head', icon: '.zf-canvas .zf-card .shrink-0>svg', v: (n) => `--zf-${n}` })}</style>}
+          {draft.siteFont && FONT_STACKS[draft.siteFont] && (
+            <style>{`[data-builder-preview] :is(h1,h2,h3,h4,h5,h6,p,a,li,span,div,button,input,textarea,label,summary,small,blockquote,figcaption){font-family:${FONT_STACKS[draft.siteFont]}}`}</style>
+          )}
           {chrome?.footer.layout === 'dark' && <style>{DARK_FOOTER_CSS}</style>}
           {!styleFor('headerSection')?.hidden && (
           <header
@@ -1861,17 +1940,38 @@ export function StarterPagePreview({
           >
             <div
               className={`mx-auto flex min-h-[64px] max-w-[960px] items-center ${device === 'mobile' ? 'flex-wrap px-4 py-2' : 'px-6'} ${
-                chrome
-                  ? chrome.header.layout === 'left'
-                    ? `justify-between ${device === 'mobile' ? 'gap-2' : 'gap-6'}`
-                    : chrome.header.layout === 'center'
-                      ? `justify-center ${device === 'mobile' ? 'gap-2' : 'gap-6'}`
-                      : 'flex-col justify-center gap-2 py-3'
-                  : styleFor('siteTitle')?.align === 'center'
-                  ? 'justify-center'
-                  : styleFor('siteTitle')?.align === 'right'
-                    ? 'justify-end'
-                    : 'justify-start'
+                (() => {
+                  const hdrAlign = styleFor('headerSection')?.align;
+                  const isStacked = chrome && chrome.header.layout !== 'left' && chrome.header.layout !== 'center';
+                  if (hdrAlign) {
+                    if (isStacked) {
+                      return `flex-col justify-center gap-2 py-3 ${
+                        hdrAlign === 'center' ? 'items-center' : hdrAlign === 'right' ? 'items-end' : 'items-start'
+                      }`;
+                    }
+                    return `${device === 'mobile' ? 'gap-2' : 'gap-6'} ${
+                      hdrAlign === 'center'
+                        ? 'justify-center'
+                        : hdrAlign === 'right'
+                          ? 'justify-end'
+                          : chrome?.header.layout === 'left'
+                            ? 'justify-between'
+                            : 'justify-start'
+                    }`;
+                  }
+                  if (chrome) {
+                    return chrome.header.layout === 'left'
+                      ? `justify-between ${device === 'mobile' ? 'gap-2' : 'gap-6'}`
+                      : chrome.header.layout === 'center'
+                        ? `justify-center ${device === 'mobile' ? 'gap-2' : 'gap-6'}`
+                        : 'flex-col justify-center gap-2 py-3';
+                  }
+                  return styleFor('siteTitle')?.align === 'center'
+                    ? 'justify-center'
+                    : styleFor('siteTitle')?.align === 'right'
+                      ? 'justify-end'
+                      : 'justify-start';
+                })()
               }`}
             >
               <button
@@ -2011,7 +2111,13 @@ export function StarterPagePreview({
                     }}
                     title="Click to edit Tagline or drag into a container"
                     style={{ ...toReactStyle(styleFor('tagline')), ...(editingKey === 'tagline' ? { userSelect: 'text' as const, cursor: 'text' } : {}) }}
-                    className={`select-none cursor-grab active:cursor-grabbing mb-7 max-w-[640px] px-1.5 py-1 text-[20px] text-[#525252] ${ringClass({ kind: 'tagline' })}`}
+                    className={`select-none cursor-grab active:cursor-grabbing mb-7 px-1.5 py-1 text-[20px] text-[#525252] ${
+                      (styleFor('tagline')?.align ?? styleFor('heroSection')?.align) === 'center'
+                        ? 'mx-auto'
+                        : (styleFor('tagline')?.align ?? styleFor('heroSection')?.align) === 'right'
+                          ? 'ml-auto'
+                          : ''
+                    } ${ringClass({ kind: 'tagline' })}`}
                   >
                     <RichText text={draft.tagline} />
                   </p>
@@ -2024,7 +2130,13 @@ export function StarterPagePreview({
                       selectWithSize({ kind: 'tagline' }, e.currentTarget);
                     }}
                     style={toReactStyle(styleFor('tagline'))}
-                    className={`select-none cursor-grab active:cursor-grabbing mb-7 max-w-[640px] px-1.5 py-1 text-sm italic text-neutral-400 ${ringClass({ kind: 'tagline' })}`}
+                    className={`select-none cursor-grab active:cursor-grabbing mb-7 px-1.5 py-1 text-sm italic text-neutral-400 ${
+                      (styleFor('tagline')?.align ?? styleFor('heroSection')?.align) === 'center'
+                        ? 'mx-auto'
+                        : (styleFor('tagline')?.align ?? styleFor('heroSection')?.align) === 'right'
+                          ? 'ml-auto'
+                          : ''
+                    } ${ringClass({ kind: 'tagline' })}`}
                   >
                     + Click to add a tagline
                   </p>
@@ -2043,7 +2155,7 @@ export function StarterPagePreview({
                   </button>
                 )}
                 {hasCta && !styleFor('cta')?.hidden && (
-                  <div className="group/el relative" style={{ textAlign: styleFor('cta')?.align ?? 'left' }}>
+                  <div className="group/el relative" style={{ textAlign: styleFor('cta')?.align ?? styleFor('heroSection')?.align ?? (heroV === 'centered' ? 'center' : 'left') }}>
                     {elBadge('cta', 'button')}
                     <button
                       type="button"
@@ -2209,7 +2321,7 @@ export function StarterPagePreview({
                 }}
                 title="Click to edit Description or drag into a container"
                 style={{ ...toReactStyle(styleFor('description')), ...(editingKey === 'description' ? { userSelect: 'text' as const, cursor: 'text' } : {}) }}
-                className={`select-none cursor-grab active:cursor-grabbing max-w-[720px] p-1.5 text-[18px] leading-[1.6] text-[#525252] ${
+                className={`select-none cursor-grab active:cursor-grabbing p-1.5 text-[18px] leading-[1.6] text-[#525252] ${
                   styleFor('descriptionSection')?.align === 'center'
                     ? 'mx-auto'
                     : styleFor('descriptionSection')?.align === 'right'
@@ -2378,10 +2490,11 @@ export function StarterPagePreview({
                   style={toReactStyle(styleFor('contact'))}
                   className={`select-none cursor-grab active:cursor-grabbing p-2 ${ringClass({ kind: 'contact' })}`}
                 >
-                  <h2 className="mb-2 text-2xl font-bold">{draft.contactHeading || 'Get in touch'}</h2>
+                  {/* The heading and the lines under it follow the block's own size, colour and weight, which their classes would otherwise override. */}
+                  <h2 className="mb-2 text-2xl font-bold" style={{ fontSize: styleFor('contact')?.fontSizePx ? 'inherit' : undefined, color: styleFor('contact')?.color ? 'inherit' : undefined, fontWeight: styleFor('contact')?.bold === false ? 400 : undefined, ...toReactStyle(styleFor('contact-title')) }}>{draft.contactHeading || 'Get in touch'}</h2>
                   {starterHasContactPage(draft) && (
                     <>
-                      <p className="mb-3 text-[15px]">{draft.contactSummary || STARTER_CONTACT_SUMMARY}</p>
+                      <p className="mb-3 text-[15px]" style={{ fontSize: styleFor('contact')?.fontSizePx ? 'inherit' : undefined, color: styleFor('contact')?.color ? 'inherit' : undefined, ...toReactStyle(styleFor('contact-body')) }}>{draft.contactSummary || STARTER_CONTACT_SUMMARY}</p>
                       <span
                         role="link"
                         title="Opens the Contact page"
@@ -2398,16 +2511,28 @@ export function StarterPagePreview({
                     </>
                   )}
                   {draft.contactEmail ? (
-                    <p className="text-[15px]">
+                    <p className="text-[15px]" style={{ fontSize: styleFor('contact')?.fontSizePx ? 'inherit' : undefined, color: styleFor('contact')?.color ? 'inherit' : undefined, ...toReactStyle(styleFor('contact-body')) }}>
                       Email us at{' '}
                       <span className="font-semibold underline" style={{ color: accent }}>
                         {draft.contactEmail}
                       </span>
                     </p>
                   ) : (
-                    !starterHasContactPage(draft) && <p className="text-[15px] text-[#525252]">Contact details will be added soon. (Click to add email)</p>
+                    !starterHasContactPage(draft) && <p className="text-[15px] text-[#525252]" style={{ fontSize: styleFor('contact')?.fontSizePx ? 'inherit' : undefined, color: styleFor('contact')?.color ? 'inherit' : undefined, ...toReactStyle(styleFor('contact-body')) }}>Contact details will be added soon. (Click to add email)</p>
                   )}
-                  {draft.contactForm && !starterHasContactPage(draft) && <ContactFormPreview accent={accent} />}
+                  {draft.contactForm && !starterHasContactPage(draft) && (
+                    <div
+                      className={
+                        (styleFor('contact')?.align ?? contactSectionSt?.align) === 'center'
+                          ? 'mx-auto max-w-[520px] [&>form]:mx-auto [&_button]:mx-auto'
+                          : (styleFor('contact')?.align ?? contactSectionSt?.align) === 'right'
+                            ? 'ml-auto max-w-[520px] [&>form]:ml-auto [&_button]:ml-auto'
+                            : undefined
+                      }
+                    >
+                      <ContactFormPreview accent={accent} />
+                    </div>
+                  )}
                 </div>
               </div>
               {afterContactItems.length > 0 && (
@@ -2495,7 +2620,18 @@ export function StarterPagePreview({
                     <strong className={`mb-2 block text-[18px] ${(styleFor('footer-brand')?.color || styleFor('footerSection')?.color) ? 'text-inherit' : 'text-[#171717]'}`}>
                       {chrome.footer.logo ? (
                         // eslint-disable-next-line @next/next/no-img-element
-                        <img src={chrome.footer.logo.src} alt={chrome.footer.logo.alt} style={{ height: chrome.footer.logo.height, width: 'auto', maxWidth: 240 }} className="block object-contain" />
+                        <img
+                          src={chrome.footer.logo.src}
+                          alt={chrome.footer.logo.alt}
+                          style={{ height: chrome.footer.logo.height, width: 'auto', maxWidth: 240 }}
+                          className={`block object-contain ${
+                            (styleFor('footer-brand')?.align ?? styleFor('footerSection')?.align) === 'center'
+                              ? 'mx-auto'
+                              : (styleFor('footer-brand')?.align ?? styleFor('footerSection')?.align) === 'right'
+                                ? 'ml-auto'
+                                : ''
+                          }`}
+                        />
                       ) : (
                         chrome.footer.name
                       )}
@@ -2656,7 +2792,7 @@ export function StarterPagePreview({
   return (
     <div
       className={`flex flex-1 min-h-0 justify-center overflow-hidden rounded-xl border border-neutral-200 bg-neutral-100 dark:border-neutral-800 dark:bg-neutral-900 ${
-        device === 'mobile' ? 'p-4 sm:p-6' : 'p-0'
+        device === 'mobile' || frameWidth ? 'p-4 sm:p-6' : 'p-0'
       }`}
     >
       <iframe
@@ -2666,9 +2802,9 @@ export function StarterPagePreview({
         referrerPolicy="no-referrer"
         loading="lazy"
         className={`h-[560px] lg:h-full bg-white ${
-          device === 'mobile' ? 'rounded-2xl border border-neutral-300 shadow-lg dark:border-neutral-700' : 'w-full border-0'
+          device === 'mobile' || frameWidth ? 'rounded-2xl border border-neutral-300 shadow-lg dark:border-neutral-700' : 'w-full border-0'
         }`}
-        style={{ width: device === 'mobile' ? 390 : '100%', maxWidth: '100%' }}
+        style={{ width: device === 'mobile' ? 390 : frameWidth ?? '100%', maxWidth: '100%' }}
       />
     </div>
   );

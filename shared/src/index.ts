@@ -2708,7 +2708,9 @@ export const STARTER_PAGE_CATEGORY_INFO: Record<StarterPageCategory, StarterPage
  * Categories customers can pick today. The rest are defined (and have template text) but switched
  * off until publishing and editing have proven stable; add an id here to switch one on.
  */
-export const STARTER_PAGE_LAUNCH_CATEGORIES: readonly StarterPageCategory[] = ['business', 'blog', 'portfolio', 'coming_soon'];
+export const STARTER_PAGE_LAUNCH_CATEGORIES: readonly StarterPageCategory[] = [
+  'business', 'blog', 'portfolio', 'store', 'agency', 'restaurant', 'healthcare', 'education', 'coming_soon',
+];
 
 /** How long a website is kept after its domain expires without being renewed. */
 export const STARTER_PAGE_EXPIRED_KEEP_DAYS = 90;
@@ -2803,6 +2805,7 @@ export const STARTER_FONT_FAMILIES = [
   'sans', 'inter', 'poppins', 'montserrat', 'lato', 'opensans', 'raleway', 'geometric', 'humanist', 'grotesk', 'rounded',
   'serif', 'playfair', 'merriweather', 'lora', 'editorial', 'times', 'baskerville', 'slab',
   'mono', 'firacode', 'typewriter', 'display', 'casual',
+  'calibri', 'arial', 'verdana', 'tahoma', 'lucida',
 ] as const;
 export type StarterFontFamily = (typeof STARTER_FONT_FAMILIES)[number];
 
@@ -2834,14 +2837,14 @@ export const StarterBlockStyleSchema = z.object({
   underline: z.boolean().optional(),
   align: z.enum(['left', 'center', 'right']).optional(),
   paddingPx: z.number().int().min(0).max(64).optional(),
-  paddingTopPx: z.number().int().min(0).max(120).optional(),
-  paddingRightPx: z.number().int().min(0).max(120).optional(),
-  paddingBottomPx: z.number().int().min(0).max(120).optional(),
-  paddingLeftPx: z.number().int().min(0).max(120).optional(),
-  marginTopPx: z.number().int().min(0).max(120).optional(),
-  marginRightPx: z.number().int().min(0).max(120).optional(),
-  marginBottomPx: z.number().int().min(0).max(120).optional(),
-  marginLeftPx: z.number().int().min(0).max(120).optional(),
+  paddingTopPx: z.number().int().min(0).max(500).optional(),
+  paddingRightPx: z.number().int().min(0).max(500).optional(),
+  paddingBottomPx: z.number().int().min(0).max(500).optional(),
+  paddingLeftPx: z.number().int().min(0).max(500).optional(),
+  marginTopPx: z.number().int().min(0).max(500).optional(),
+  marginRightPx: z.number().int().min(0).max(500).optional(),
+  marginBottomPx: z.number().int().min(0).max(500).optional(),
+  marginLeftPx: z.number().int().min(0).max(500).optional(),
   color: z.string().trim().regex(/^#[0-9a-fA-F]{6}$/).optional(),
   bgColor: z.string().trim().max(240).refine(isSafeStarterBgColor, 'Use a #RRGGBB color or linear-gradient(...)').optional(),
   imageWidthPct: z.number().int().min(20).max(100).optional(),
@@ -3148,6 +3151,8 @@ export const StarterPageContentSchema = z.object({
   intake: StarterIntakeSchema.optional(),
   /** The page's look: mood, font pair and five colours. Pages without it keep the original look. */
   design: StarterDesignSchema.optional(),
+  /** One font for the whole page (header, menu, footer and all text), chosen by the customer. Fonts set on single blocks still win. */
+  siteFont: z.enum(STARTER_FONT_FAMILIES).optional(),
   /** The header and footer. Pages without it keep the original one-line header and footer. */
   chrome: StarterChromeSchema.optional(),
   /** How the page is laid out (hero style). Pages without it keep the original hero. */
@@ -3247,7 +3252,10 @@ export const STARTER_RULES_SUMMARY: readonly string[] = [
 ];
 
 export interface StarterPageDto {
-  domainId: string;
+  /** The project's own id. For a site made before projects existed it is the same as its domain's id. */
+  projectId: string;
+  /** The domain the website is attached to, or null while it is only a draft. */
+  domainId: string | null;
   /** PUBLISHED once a version has gone live (it may still have a newer draft). */
   status: 'DRAFT' | 'PUBLISHED';
   draft: StarterPageContent;

@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import {
   AlignCenter,
   AlignLeft,
@@ -22,6 +23,7 @@ import {
   ImagePlus,
   Italic,
   Maximize2,
+  Mic,
   Monitor,
   Palette,
   Paperclip,
@@ -30,6 +32,9 @@ import {
   RotateCcw,
   Send,
   Smartphone,
+  Tablet,
+  Check,
+  Share2,
   Sparkles,
   Trash2,
   Underline,
@@ -63,9 +68,12 @@ import {
   generateStarterPage,
   getStarterPage,
   listManagedDomains,
+  listStarterProjects,
   publishStarterPage,
   restorePreviousStarterPage,
   saveStarterPageDraft,
+  createStarterShare,
+  type StarterShareDto,
   previewStarterPages,
   unpublishStarterPage,
   type ManagedDomainDto,
@@ -84,6 +92,7 @@ import { SampleBanner } from './SampleBanner';
 import { IntakeQuestions } from './IntakeQuestions';
 import { buildIntake, decideEverything, emptyIntakeForm, nameFromForm, withTypedName, type IntakeFormState } from './intake';
 import { PreparingProjectScreen } from './PreparingProjectScreen';
+import { SelectionToolbar } from './SelectionToolbar';
 import { StarterPagePreview, type BuilderEditTarget } from './StarterPagePreview';
 
 const COLOR_PRESETS = [
@@ -605,47 +614,184 @@ interface ChatTurn {
   role: 'user' | 'assistant';
   text: string;
   snapshot?: StarterPageContent;
+  /** How long the reply took, shown as "Completed in 11s". */
+  seconds?: number;
 }
 
-/** Two suggestions, chosen from what this page is actually missing, most useful first. */
-function getQuickRefinements(draft: StarterPageContent | null, chat: ChatTurn[]): string[] {
-  const used = new Set(chat.filter((m) => m.role === 'user').map((m) => m.text.trim().toLowerCase()));
-  const candidates: string[] = [];
+/**
+ * "Continue building" ideas: some follow on from what was just asked for, some are about what the page is still
+ * missing, and some are general polish. Ideas already asked for (or already done on the page) are left out, and the
+ * order changes after every message so the list does not stay the same.
+ */
+function getQuickRefinements(draft: StarterPageContent | null, chat: ChatTurn[], max = 2): string[] {
+  const userTurns = chat.filter((m) => m.role === 'user').map((m) => m.text.trim());
+  const used = new Set(userTurns.map((t) => t.toLowerCase()));
+  const recent = userTurns.slice(-3).join(' ').toLowerCase();
+  const kinds = new Set((draft?.sections ?? []).map((s) => s.kind ?? 'card'));
+  const titles = [...(draft?.sections ?? []).map((s) => s.title), ...(draft?.pages ?? []).map((p) => `${p.title} ${p.path}`)].join(' | ').toLowerCase();
+  const has = (re: RegExp) => re.test(titles) || re.test(recent);
+
+  /** Follow-ups to what the customer has just been working on. */
+  const followUps: string[] = [];
+  const talkedAbout = (re: RegExp) => re.test(recent);
+  if (talkedAbout(/pric|plan|cost/)) followUps.push('Add a "Most popular" label to the best plan', 'Add a short FAQ about pricing');
+  if (talkedAbout(/review|testimonial|quote/)) followUps.push('Add the customer\'s name and role under each review', 'Move the reviews higher on the page');
+  if (talkedAbout(/gallery|photo|image|picture/)) followUps.push('Add short captions to the gallery images', 'Make the main picture bigger');
+  if (talkedAbout(/social|facebook|instagram|linkedin|youtube/)) followUps.push('Add my WhatsApp number to the footer icons', 'Add a "Follow us" line above the footer icons');
+  if (talkedAbout(/contact|email|phone|hours|address/)) followUps.push('Add opening hours to the footer', 'Make the contact button stand out more');
+  if (talkedAbout(/tone|warm|friendly|formal|casual/)) followUps.push('Make the headline match the new tone', 'Rewrite the description in the same tone');
+  if (talkedAbout(/colou?r|red|blue|green|teal|purple|orange|dark|light/)) followUps.push('Use the same colour on the buttons', 'Make the heading colour match the buttons');
+  if (talkedAbout(/animat/)) followUps.push('Make the animations slower', 'Turn off animations on the header and footer');
+  if (talkedAbout(/headline|heading|title/)) followUps.push('Add a short tagline under the headline', 'Make the headline bigger');
+  if (talkedAbout(/button|cta/)) followUps.push('Make the button text clearer', 'Add a second button for contact');
+  if (talkedAbout(/faq|question/)) followUps.push('Add three more questions to the FAQ');
+  if (talkedAbout(/menu|nav|header/)) followUps.push('Add a Services link to the menu', 'Make the header stay at the top while scrolling');
+
+  /** What the page is still missing, by the kind of site. */
+  const missing: string[] = [];
   if (draft) {
-    const kinds = draft.sections.map((s) => s.kind ?? 'card');
-    if (!draft.contactEmail) candidates.push('Add contact details in get in touch');
-    if (draft.headline.trim().length > 36) candidates.push('Make the headline shorter');
-    if (draft.ctaLabel.trim().length > 18) candidates.push('Make the button text shorter');
-    const hasDuplicateTitles = draft.sections.some(
-      (s, i) => draft.sections.findIndex((x) => x.title.trim().toLowerCase() === s.title.trim().toLowerCase()) !== i,
-    );
-    if (hasDuplicateTitles) candidates.push('Remove duplicate sections');
-    if (draft.sections.length < 3) candidates.push('Add 3 feature cards');
-    if (!kinds.includes('social_links')) candidates.push('Add facebook and instagram icons in social links');
-    if (!kinds.includes('accordion')) candidates.push('Add an FAQ accordion section');
-    if (!kinds.includes('quote')) candidates.push('Add a testimonial quote block');
-    if (draft.sections.some((s) => (s.kind ?? 'card') === 'card' && s.direction === 'column')) candidates.push('Arrange cards left to right');
+    if (!draft.contactEmail) missing.push('Add contact details in get in touch');
+    if (!kinds.has('quote') && !has(/review|testimonial/)) missing.push('Add customer reviews');
+    if (!kinds.has('accordion') && !has(/faq|question/)) missing.push('Add an FAQ accordion section');
+    if (!has(/pric|plan/)) missing.push('Add a pricing section');
+    if (!kinds.has('gallery') && !has(/gallery|photos/)) missing.push('Add an image gallery');
+    if (!has(/team|about us|our story/)) missing.push('Add an "About us" section about the team');
+    if (draft.sections.length < 3) missing.push('Add 3 feature cards');
+    if (!(draft.chrome?.footer.socialLinksBody ?? draft.sections.find((x) => x.kind === 'social_links')?.body)) missing.push('Add facebook and instagram icons in social links');
+    if (!has(/how it works|steps|process/)) missing.push('Add a "How it works" section with 3 steps');
+    const cat = String(draft.category);
+    if (cat === 'portfolio') missing.push('Add a section for my selected projects');
+    else if (cat === 'blog') missing.push('Add a newsletter sign-up section');
+    else if (cat === 'restaurant' || cat === 'store') missing.push('Add a section for the menu or best sellers');
+    else missing.push('Add a section that lists my services');
   }
-  candidates.push('Make the tone warmer');
-  return candidates.filter((c, i) => candidates.indexOf(c) === i && !used.has(c.toLowerCase())).slice(0, 2);
+
+  /** General polish that suits any page. */
+  const general: string[] = [];
+  if (draft) {
+    if (draft.headline.trim().length > 36) general.push('Make the headline shorter');
+    if (draft.ctaLabel.trim().length > 18) general.push('Make the button text shorter');
+    const hasDuplicateTitles = draft.sections.some(
+      (x, i) => draft.sections.findIndex((y) => y.title.trim().toLowerCase() === x.title.trim().toLowerCase()) !== i,
+    );
+    if (hasDuplicateTitles) general.push('Remove duplicate sections');
+    if (draft.sections.some((x) => (x.kind ?? 'card') === 'card' && x.direction === 'column')) general.push('Arrange cards left to right');
+    if (!draft.animation || draft.animation === 'none') general.push('Add animations');
+  }
+  general.push('Make the tone warmer', 'Make the page feel more modern', 'Write a stronger headline', 'Add a clear call to action near the top', 'Use shorter paragraphs', 'Make the text easier to read');
+
+  // A different order after each message, so the list is not the same every time.
+  let seed = (chat.length + 1) * 2654435761 + (draft?.sections.length ?? 0) * 40503;
+  const rand = () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = seed;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const shuffle = (list: string[]) => {
+    const out = [...list];
+    for (let i = out.length - 1; i > 0; i--) {
+      const j = Math.floor(rand() * (i + 1));
+      [out[i], out[j]] = [out[j]!, out[i]!];
+    }
+    return out;
+  };
+  const fresh = (list: string[]) => list.filter((c, i) => list.indexOf(c) === i && !used.has(c.toLowerCase()));
+  // Follow-ups first (they are about what was just asked), then a mix of what is missing and general polish.
+  const f = fresh(followUps);
+  const m = shuffle(fresh(missing));
+  const g = shuffle(fresh(general));
+  const out: string[] = [];
+  const takeFrom = [f, m, g];
+  let guard = 0;
+  while (out.length < max && guard++ < 50) {
+    let added = false;
+    for (const list of takeFrom) {
+      const next = list.shift();
+      if (next && !out.includes(next)) {
+        out.push(next);
+        added = true;
+        if (out.length >= max) break;
+      }
+    }
+    if (!added) break;
+  }
+  return out;
 }
 
 const CATEGORY_PROMPT_EXAMPLES: Record<string, string[]> = {
   business: [
-    'A modern consulting studio helping small businesses grow, using teal and charcoal.',
-    'A local artisan bakery with warm tones and a clean welcome section.',
+    'A consulting studio that helps small businesses grow, in teal and charcoal',
+    'A local bakery with warm tones and a friendly welcome',
+    'A home cleaning service with online booking and clear prices',
+    'A family-run garage with services, opening hours and reviews',
+    'A wedding photographer with a gallery and a contact form',
+    'A fitness coach offering classes and personal training plans',
   ],
   blog: [
-    'A personal technology and design journal with a calm minimal feel.',
-    'A travel and food stories blog with bold headlines and warm orange accents.',
+    'A personal technology and design journal with a calm, minimal feel',
+    'A travel and food stories blog with bold headlines and orange accents',
+    'A parenting tips blog with a newsletter sign-up',
+    'A book review blog with a reading list and categories',
+    'A startup news blog with featured stories and an about page',
+    'A fitness journey blog with weekly progress posts',
   ],
   portfolio: [
-    'A freelance product designer showcase highlighting selected projects and contact info.',
-    'A photography portfolio with clean dark charcoal styling.',
+    'A freelance product designer showing selected projects and contact details',
+    'A photography portfolio with clean dark charcoal styling',
+    'A web developer portfolio with projects, skills and a contact form',
+    'An illustrator portfolio with a bright gallery and a shop link',
+    'A video editor showreel with client logos and testimonials',
+    'An architect portfolio with large project images and a short bio',
+  ],
+  store: [
+    'An online shop for handmade candles with a featured products section',
+    'A clothing boutique with new arrivals, sizes and delivery details',
+    'A jewellery store with a gallery, reviews and a gift guide',
+    'A plant shop with care tips and a seasonal offers banner',
+    'A pet supplies store with categories and a loyalty offer',
+    'A coffee roaster selling beans online with a subscription option',
+  ],
+  agency: [
+    'A digital marketing agency with services, case studies and pricing',
+    'A branding studio showing past work and a simple process',
+    'A web design agency with a bold hero and a free quote button',
+    'A social media agency with packages and client reviews',
+    'A recruitment agency for tech roles with job categories',
+    'A creative video agency with a showreel and a team section',
+  ],
+  restaurant: [
+    'A cosy Italian restaurant with a menu, opening hours and bookings',
+    'A street food truck with todays specials and locations',
+    'A coffee shop with a breakfast menu and a gallery of the space',
+    'A bakery and cafe with signature bakes and online orders',
+    'A sushi restaurant with an elegant dark style and a booking button',
+    'A family restaurant with a kids menu and catering for events',
+  ],
+  healthcare: [
+    'A family dental clinic with treatments, team and an appointment button',
+    'A physiotherapy clinic with services, pricing and patient reviews',
+    'A yoga and wellness studio with a class timetable',
+    'A mental health counselling practice with a calm, gentle look',
+    'A veterinary clinic with services, emergency contact and opening hours',
+    'A skin care clinic with treatments and before and after photos',
+  ],
+  education: [
+    'An online coding school with courses, mentors and a sign-up button',
+    'A maths tutoring service with plans, results and a free trial',
+    'A language school with levels, a timetable and student stories',
+    'A music academy with instruments, teachers and a booking form',
+    'A university department page with programmes and admissions details',
+    'A kids art class with a gallery of work and term dates',
   ],
   coming_soon: [
-    'A sleek coming soon page for a new SaaS launch with an email contact button.',
-    'A minimalist brand launch teaser in black and teal.',
+    'A sleek coming soon page for a new SaaS launch with an email button',
+    'A minimalist brand launch teaser in black and teal',
+    'A product pre-launch page with a countdown and a waiting list',
+    'A new restaurant opening soon with the date and a booking link',
+    'An app launch teaser with three highlights and a sign-up',
+    'A fashion label coming soon page with a bold image and a newsletter',
   ],
 };
 
@@ -912,7 +1058,7 @@ function applyFixedMenu(
 }
 
 export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?: string }) {
-  const { notify } = usePortal();
+  const { notify, user: portalUser } = usePortal();
 
   const [domains, setDomains] = useState<ManagedDomainDto[]>([]);
   const [selectedDomainId, setSelectedDomainId] = useState<string>(initialDomainId ?? '');
@@ -992,10 +1138,6 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
   const [previewHtml, setPreviewHtml] = useState<string | null>(null);
   const [publishedHtml, setPublishedHtml] = useState<string | null>(null);
   const [previewMode, setPreviewMode] = useState<'draft' | 'published'>('draft');
-  const [fullPreviewOpen, setFullPreviewOpen] = useState(false);
-  /** Every page of the site for the full preview, so links between pages (Contact, About) can be followed. */
-  const [fullPages, setFullPages] = useState<Record<string, string> | null>(null);
-  const [fullPath, setFullPath] = useState('/');
   const [connection, setConnection] = useState<SiteConnectionDto | null>(null);
   const [expiryNotice, setExpiryNotice] = useState<string>('');
   const [categories, setCategories] = useState<StarterPageCategoryInfo[]>([]);
@@ -1006,6 +1148,9 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
   const [intakeForm, setIntakeForm] = useState<IntakeFormState>(() => emptyIntakeForm());
   const [intake, setIntake] = useState<StarterIntake | undefined>(undefined);
   const [forceOnboarding, setForceOnboarding] = useState(false);
+  // The "Other" kind of site: the customer describes it in their own words.
+  const [otherOpen, setOtherOpen] = useState(false);
+  const [otherText, setOtherText] = useState('');
   const [showColorMenu, setShowColorMenu] = useState(false);
   const colorMenuRef = useRef<HTMLDivElement | null>(null);
   // Width of the chat/edit panel as a share of the editor (drag the divider to change it).
@@ -1063,6 +1208,91 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
   const [colorInput, setColorInput] = useState('');
   const [bgColorInput, setBgColorInput] = useState('');
   const [device, setDevice] = useState<'desktop' | 'mobile'>('desktop');
+  // The tablet view uses the desktop layout in a narrower frame.
+  const [tablet, setTablet] = useState(false);
+  // The edit bar above a selected element only shows while Edit is switched on (bottom bar).
+  const [editBarOn, setEditBarOn] = useState(false);
+  const [suggestOpen, setSuggestOpen] = useState(true);
+  // Leaving the editor with changes that are not saved asks first: save as a draft, or not.
+  const router = useRouter();
+  const [leaveTo, setLeaveTo] = useState<string | null>(null);
+  const [leaveBusy, setLeaveBusy] = useState(false);
+  const dirtyRef = useRef(false);
+  useEffect(() => {
+    // Closing the tab or window: the browser shows its own "leave site?" message (it cannot be customised).
+    const warn = (e: BeforeUnloadEvent) => {
+      if (!dirtyRef.current) return;
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, []);
+  // Voice input: the browser turns speech into text, which is added to the message box.
+  const [listening, setListening] = useState(false);
+  const recognitionRef = useRef<{ stop: () => void } | null>(null);
+  function toggleVoice() {
+    if (listening) {
+      recognitionRef.current?.stop();
+      return;
+    }
+    type Rec = {
+      lang: string;
+      interimResults: boolean;
+      continuous: boolean;
+      onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }> & { isFinal: boolean }> }) => void) | null;
+      onend: (() => void) | null;
+      onerror: (() => void) | null;
+      start: () => void;
+      stop: () => void;
+    };
+    const w = window as unknown as { SpeechRecognition?: new () => Rec; webkitSpeechRecognition?: new () => Rec };
+    const Ctor = w.SpeechRecognition ?? w.webkitSpeechRecognition;
+    if (!Ctor) {
+      notify({ type: 'info', message: 'Voice input is not available in this browser. Try Chrome or Edge.' });
+      return;
+    }
+    const rec = new Ctor();
+    rec.lang = navigator.language || 'en-US';
+    rec.interimResults = false;
+    rec.continuous = false;
+    rec.onresult = (e) => {
+      const said = Array.from(e.results)
+        .map((r) => r[0]?.transcript ?? '')
+        .join(' ')
+        .trim();
+      if (said) setInstruction((prev) => (prev ? prev.trimEnd() + ' ' : '') + said);
+    };
+    rec.onend = () => {
+      setListening(false);
+      recognitionRef.current = null;
+    };
+    rec.onerror = () => {
+      notify({ type: 'error', message: 'Could not hear you. Check that the microphone is allowed for this site.' });
+    };
+    recognitionRef.current = rec;
+    setListening(true);
+    try {
+      rec.start();
+    } catch {
+      setListening(false);
+    }
+  }
+  // The share panel: a public link to the saved draft, with a QR code.
+  const [shareOpen, setShareOpen] = useState(false);
+  const [share, setShare] = useState<StarterShareDto | null>(null);
+  const [shareBusy, setShareBusy] = useState(false);
+  const [shareError, setShareError] = useState<string | null>(null);
+  const [shareCopied, setShareCopied] = useState(false);
+  const shareRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!shareOpen) return;
+    const close = (e: MouseEvent) => {
+      if (shareRef.current && !shareRef.current.contains(e.target as Node)) setShareOpen(false);
+    };
+    document.addEventListener('mousedown', close);
+    return () => document.removeEventListener('mousedown', close);
+  }, [shareOpen]);
 
   // Guided onboarding inputs
   const [category, setCategory] = useState<StarterPageCategory>('business');
@@ -1102,6 +1332,9 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
   const [saving, setSaving] = useState(false);
   const [publishing, setPublishing] = useState(false);
   const [confirmPublish, setConfirmPublish] = useState(false);
+  // Publishing a draft that has no domain yet: the domain picked, and which domains already carry a website.
+  const [publishDomainId, setPublishDomainId] = useState('');
+  const [usedDomainIds, setUsedDomainIds] = useState<Set<string>>(new Set());
   const [rulesTicked, setRulesTicked] = useState(false);
   const [confirmRestore, setConfirmRestore] = useState(false);
   const [changedElsewhere, setChangedElsewhere] = useState(false);
@@ -1115,15 +1348,30 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
   const [planSignal, setPlanSignal] = useState(0); // opens the plan chooser
   const [planRefresh, setPlanRefresh] = useState(0); // re-reads the plan after something changed
 
+  // `selectedDomainId` is the project's id. For a site made before projects existed it is its domain's id.
+  const keyDomain = useMemo(() => domains.find((d) => d.domainId === selectedDomainId) ?? null, [domains, selectedDomainId]);
+  // The domain the website is on (null while it is only a draft). Plans, credits and the connection belong to it.
+  const attachedDomainId = page ? page.domainId : keyDomain?.domainId ?? null;
   const selectedDomain = useMemo(
-    () => domains.find((d) => d.domainId === selectedDomainId) ?? null,
-    [domains, selectedDomainId],
+    () => domains.find((d) => d.domainId === attachedDomainId) ?? null,
+    [domains, attachedDomainId],
   );
 
   const activeCategoryInfo = useMemo(
     () => categories.find((c) => c.id === category) ?? categories[0] ?? null,
     [categories, category],
   );
+
+  // Opened from the Zalfie logo (?start=1): begin at the first step, where the project is discussed.
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const url = new URL(window.location.href);
+    if (url.searchParams.get('start') !== '1') return;
+    setForceOnboarding(true);
+    setOnboardingStep('category');
+    url.searchParams.delete('start');
+    window.history.replaceState(null, '', url.pathname + url.search);
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -1132,7 +1380,8 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
       .then((rows) => {
         if (!active) return;
         setDomains(rows);
-        if (initialDomainId && rows.some((r) => r.domainId === initialDomainId)) {
+        if (initialDomainId) {
+          // The id may belong to a project that has no domain yet, so it is used as given.
           setSelectedDomainId(initialDomainId);
         } else if (rows[0]) {
           const activeRow = rows.find((r) => r.lifecycleState === 'ACTIVE') ?? rows[0];
@@ -1232,9 +1481,9 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
 
   useEffect(() => {
     if (selectedDomainId) {
-      loadDomainPage(selectedDomainId, selectedDomain?.nameULabel);
+      loadDomainPage(selectedDomainId, keyDomain?.nameULabel);
     }
-  }, [selectedDomainId, selectedDomain?.nameULabel, loadDomainPage]);
+  }, [selectedDomainId, keyDomain?.nameULabel, loadDomainPage]);
 
   /** An image sent on its own in the chat: it becomes the page's main picture, with no rewrite of the text. */
   async function applyChatImageOnly(image: { name: string; dataUrl: string }, asBackground = false, userText = '') {
@@ -1296,9 +1545,10 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
    */
   async function agreeCredits(text: string): Promise<{ idempotencyKey: string; confirmedMaxUnits: number } | null | 'stop'> {
     if (!selectedDomainId) return 'stop';
+    if (!attachedDomainId) return null; // a draft with no domain yet is not metered
     let q: ZalfieCreditQuote;
     try {
-      q = await zalfieApi.creditQuote(selectedDomainId, text);
+      q = await zalfieApi.creditQuote(attachedDomainId, text);
     } catch {
       return null; // the server decides; if a quote was needed it will say so
     }
@@ -1328,19 +1578,23 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
   const hasDraftForQuote = Boolean(draft);
   const typingForQuote = instruction.trim() !== '';
   useEffect(() => {
-    if (!selectedDomainId) return;
+    if (!attachedDomainId) {
+      setCreditQuote(null);
+      return;
+    }
     let live = true;
     zalfieApi
-      .creditQuote(selectedDomainId, typingForQuote && hasDraftForQuote ? 'x' : '')
+      .creditQuote(attachedDomainId, typingForQuote && hasDraftForQuote ? 'x' : '')
       .then((q) => live && setCreditQuote(q))
       .catch(() => live && setCreditQuote(null));
     return () => {
       live = false;
     };
-  }, [selectedDomainId, hasDraftForQuote, typingForQuote, planRefresh]);
+  }, [attachedDomainId, hasDraftForQuote, typingForQuote, planRefresh]);
 
   async function handleGenerate(customInstruction?: string) {
     if (!selectedDomainId) return;
+    const startedAt = Date.now();
     const trimmedTitle = (siteTitle || selectedDomain?.nameULabel || 'My Website').trim();
     const imageForChat = customInstruction === undefined ? chatImage : null;
     const docForChat = customInstruction === undefined ? chatDoc : null;
@@ -1352,6 +1606,13 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
     }
     if (imageForChat && /\b(background|backdrop|wallpaper)\b/i.test(nextInstruction)) {
       await applyChatImageOnly(imageForChat, true, nextInstruction);
+      return;
+    }
+
+    // "Change the main button:" with nothing after it: ask what to change instead of sending a half message.
+    if (/^change [^:]{2,60}:\s*$/i.test(nextInstruction)) {
+      setInstruction(`${nextInstruction.replace(/\s+$/, '')} `);
+      notify({ type: 'info', message: 'Tell me what to change, for example: center, bigger, bold, or a new colour.' });
       return;
     }
 
@@ -1377,6 +1638,12 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
       ? `${baseDescription ? `${baseDescription} — ` : ''}${attachedDocText}`.slice(0, 600)
       : baseDescription;
 
+    // A request that names one of the separate pages ("add more detail in the about us page") is made on that page.
+    const lowerAsk = nextInstruction.toLowerCase();
+    const namedPage = nextInstruction
+      ? (draft?.pages ?? []).find((p) => new RegExp(`\\b${p.path.slice(1).replace(/-/g, '[ -]')}(?:\\s+(?:us|policy|of use))?\\s+page\\b`).test(lowerAsk) && !/\b(?:add|create|make|need|new)\b[^.]*\b(?:separate|seperate|own|new)\s+page\b/.test(lowerAsk))?.path
+      : undefined;
+
     try {
       const res = await generateStarterPage(selectedDomainId, {
         category,
@@ -1384,6 +1651,8 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
         description: combinedDescription,
         colorPreference: colorPreference.trim(),
         instruction: nextInstruction,
+        ...(namedPage ? { targetPage: namedPage } : {}),
+        ...(desktopStyleKey && !namedPage && !previewedPage ? { selected: desktopStyleKey } : {}),
         // Only the first build carries the answers; the server keeps them with the draft for later edits.
         ...(!draft && intake ? { intake: withTypedName(intake, siteTitle) } : {}),
         ...(meter ?? {}),
@@ -1431,11 +1700,23 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
             ? 'Updated your draft preview on the right. Let me know if you want any other tweaks, or click Publish Live when ready.'
             : 'Your starter homepage draft is ready! Ask me for any changes on the left or switch to Edit Fields to fine-tune.')) +
         (imageForChat ? ' Your image is now the main picture.' : '');
-      setChatHistory((prev) => [...prev, { role: 'assistant', text: replyText }]);
+      setChatHistory((prev) => [...prev, { role: 'assistant', text: replyText, seconds: Math.max(1, Math.round((Date.now() - startedAt) / 1000)) }]);
       if (res.source === 'unchanged') {
         notify({ type: 'info', message: replyText });
       } else {
         notify({ type: 'success', message: nextInstruction ? 'Draft updated' : 'Starter homepage generated' });
+      }
+      if (namedPage) setPreviewPagePath(namedPage); // show the page that was changed
+      if (res.focus?.startsWith('page:')) {
+        // The page the reply is about is opened in the Pages tab.
+        setLeftTab('pages');
+        setPreviewPagePath(res.focus.slice(5));
+      }
+      if (res.focus === 'footer-social') {
+        // Take the customer to the footer's social icons, where the real links are entered.
+        setLeftTab('edit');
+        setInspectorTab('content');
+        setSelectedTarget({ kind: 'footerSection', part: 'follow' });
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Could not generate starter page';
@@ -1485,7 +1766,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
   }
 
   /** Publishing needs every sample block replaced or confirmed. Say so here, before the server has to refuse. */
-  function tryPublish() {
+  async function tryPublish() {
     const samples = draft ? starterSampleBlocks(draft.sections) : [];
     if (samples.length > 0) {
       notify({
@@ -1494,6 +1775,19 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
       });
       selectSampleBlock(samples[0]!.path);
       return;
+    }
+    if (page && !page.domainId) {
+      // A draft with no domain yet: find out which domains already carry a website, so only free ones can be chosen.
+      try {
+        const projects = await listStarterProjects();
+        const used = new Set(projects.filter((p) => p.domainId).map((p) => p.domainId as string));
+        setUsedDomainIds(used);
+        const ready = domains.filter((d) => d.lifecycleState === 'ACTIVE' && !used.has(d.domainId));
+        setPublishDomainId(ready.length === 1 ? ready[0]!.domainId : '');
+      } catch {
+        setUsedDomainIds(new Set());
+        setPublishDomainId('');
+      }
     }
     setConfirmPublish(true);
   }
@@ -1506,7 +1800,11 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
       if (draft) {
         await saveStarterPageDraft(selectedDomainId, draft);
       }
-      const res = await publishStarterPage(selectedDomainId, replaceExisting, rulesTicked || Boolean(page?.rulesAccepted));
+      if (!page?.domainId && !publishDomainId) {
+        setError('Choose the domain this website will go on.');
+        return;
+      }
+      const res = await publishStarterPage(selectedDomainId, replaceExisting, rulesTicked || Boolean(page?.rulesAccepted), page?.domainId ? undefined : publishDomainId);
       setPage(res.page);
       setDraft(res.page.draft);
       setPreviewHtml(res.previewHtml);
@@ -1676,7 +1974,9 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
     activeCardPath && draft ? getSectionAtPath(draft.sections, activeCardPath) : undefined;
   const baseSelectedStyleKey = activeCardPath
     ? `card-${activeCardPath.join('-')}`
-    : selectedTarget?.kind === 'gridSection' && selectedTarget.part
+    : selectedTarget?.kind === 'contact' && selectedTarget.subTarget
+      ? `contact-${selectedTarget.subTarget}`
+      : selectedTarget?.kind === 'gridSection' && selectedTarget.part
       ? `gridSection-${selectedTarget.part}`
       : selectedTarget?.kind === 'footerSection' && selectedTarget.part
         ? `footer-${selectedTarget.part}`
@@ -1710,7 +2010,8 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
     if (k === 'headline') return 48;
     if (k === 'tagline') return 20;
     if (k === 'description') return 18;
-    if (k === 'cta' || k === 'contact') return 15;
+    if (k === 'contact') return selectedTarget?.kind === 'contact' && selectedTarget.subTarget === 'title' ? 24 : 15;
+    if (k === 'cta') return 15;
     if (k === 'card') {
       const sk = activeCardSection?.kind ?? 'card';
       if (cardStyleSubTarget === 'title') {
@@ -1895,20 +2196,26 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
     ? { ...pagePreviewBase, styles: { ...(pagePreviewBase.styles ?? {}), descriptionSection: { ...(pagePreviewBase.styles?.descriptionSection ?? {}), hidden: true } } }
     : pagePreviewBase;
 
-  return (
-    <div className={`flex flex-col gap-2 p-2 lg:min-h-0 lg:flex-1 lg:p-2 ${showOnboardingHero ? 'lg:overflow-y-auto' : 'lg:overflow-hidden'}`}>
-      {/* Top Bar */}
+  // The top bar. With a project open it moves into the chat panel (like Airo) and the window top stays clear.
+  const editorMode = !loadingPage && !showOnboardingHero;
+  const unsavedChanges = Boolean(draft && page && JSON.stringify(draft) !== JSON.stringify(page.draft));
+  dirtyRef.current = unsavedChanges;
+  /** A link out of the editor: with unsaved changes, ask first. */
+  const leaveGuard = (href: string) => (e: React.MouseEvent) => {
+    if (!unsavedChanges) return;
+    e.preventDefault();
+    setLeaveTo(href);
+  };
+  const topBar = (
       <div className="flex flex-wrap items-center justify-between gap-3 px-1 py-0.5">
         <div className="flex items-center gap-3">
-          <Link href="/website-builder" aria-label="Zoiko Domains Zalfie, back to your projects" className="flex shrink-0 items-center">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src="/brand/PNG/zoikodomains-logo-png.png" alt="Zoiko Domains" width={6698} height={992} className="h-8 w-auto dark:rounded-md dark:bg-white dark:px-2 dark:py-1" />
-            <span aria-hidden="true" className="ml-3 h-6 w-px bg-neutral-300 dark:bg-neutral-600" />
-            <span className="ml-3 text-xl font-extrabold tracking-tight text-neutral-900 dark:text-white">Zalfie<sup className="ml-0.5 text-[9px] font-semibold">TM</sup></span>
+          <Link href="/website-builder" onClick={leaveGuard('/website-builder')} aria-label="Zoiko Domains Zalfie, back to your projects" className="flex shrink-0 items-center">
+            <span className="text-xl font-extrabold tracking-tight text-neutral-900 dark:text-white">Zalfie<sup className="ml-0.5 text-[9px] font-semibold">TM</sup></span>
           </Link>
           <span aria-hidden="true" className="h-5 w-px bg-neutral-200 dark:bg-neutral-700" />
           <Link
             href="/website-builder"
+            onClick={leaveGuard('/website-builder')}
             className="inline-flex shrink-0 items-center gap-1 rounded-full bg-neutral-100 py-1.5 pl-2 pr-3 text-xs font-semibold text-neutral-700 transition hover:bg-neutral-200 dark:bg-neutral-800 dark:text-neutral-200 dark:hover:bg-neutral-700"
           >
             <ChevronLeft className="h-5 w-5" /> Projects
@@ -1941,7 +2248,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                 <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-medium text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
                   Draft
                 </span>
-              ) : (
+              ) : loadingDomains || loadingPage ? null : (
                 <span className="rounded-full bg-neutral-100 px-2.5 py-0.5 text-xs font-medium text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300">
                   Not Started
                 </span>
@@ -1973,10 +2280,15 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
           )}
         </div>
       </div>
+  );
 
-      {selectedDomainId && selectedDomain && (
+  return (
+    <div className={`flex flex-col gap-2 p-2 lg:min-h-0 lg:flex-1 lg:p-2 ${showOnboardingHero ? 'lg:overflow-y-auto' : 'lg:overflow-hidden'}`}>
+      {!editorMode && !loadingPage && topBar}
+
+      {selectedDomain && (
         <ZalfieStatusBanner
-          domainId={selectedDomainId}
+          domainId={selectedDomain.domainId}
           domainName={selectedDomain.nameULabel}
           refreshKey={planRefresh}
           openCheckoutSignal={planSignal}
@@ -2054,11 +2366,11 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
       {loadingPage ? (
         <PreparingProjectScreen />
       ) : showOnboardingHero && generating ? (
-        <PreparingProjectScreen title="Preparing your project" subtitle="just a few seconds" minHeightClass="min-h-[520px]" />
+        <PreparingProjectScreen title="Creating your project" subtitle="just a few seconds" />
       ) : showOnboardingHero ? (
         /* Centered Lovable-style Onboarding Hero */
         <div
-          className="relative overflow-visible rounded-3xl bg-white px-6 py-10 shadow-[0_1px_2px_rgba(20,26,16,0.04),0_8px_30px_rgba(20,26,16,0.06)] dark:bg-[#141414] sm:px-12 sm:py-14"
+          className="relative flex flex-col overflow-visible rounded-3xl bg-white px-6 py-10 lg:min-h-0 lg:flex-1 lg:overflow-y-auto [&>*]:w-full [&>*:first-child]:mt-auto [&>*:last-child]:mb-auto shadow-[0_1px_2px_rgba(20,26,16,0.04),0_8px_30px_rgba(20,26,16,0.06)] dark:bg-[#141414] sm:px-12 sm:py-14"
           style={{
             backgroundImage:
               'radial-gradient(120% 90% at 50% 100%, rgba(10,124,120,0.22) 0%, rgba(216,236,54,0.14) 38%, rgba(255,255,255,0) 72%)',
@@ -2068,7 +2380,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
             /* Step 1: Ask Category First */
             <div className="mx-auto max-w-2xl text-center">
               <span className="inline-flex items-center gap-1.5 rounded-full bg-white/90 px-3.5 py-1.5 text-xs font-semibold text-neutral-700 shadow-sm backdrop-blur dark:bg-neutral-900/80 dark:text-neutral-200">
-                Step 1 of 3 · {selectedDomain?.nameULabel}
+                Step 1 of 3
               </span>
               <h2 className="mt-4 text-3xl font-bold tracking-tight text-neutral-900 dark:text-white sm:text-4xl">
                 What kind of site are you building?
@@ -2078,8 +2390,8 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
               </p>
 
               <div className="mt-9 grid grid-cols-1 gap-4 text-left sm:grid-cols-2">
-                {categories.map((cat) => {
-                  const active = category === cat.id;
+                {categories.filter((cat) => cat.id !== 'coming_soon').map((cat) => {
+                  const active = category === cat.id && !otherOpen;
                   return (
                     <button
                       key={cat.id}
@@ -2090,6 +2402,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                           setIntakeForm(emptyIntakeForm());
                           setIntake(undefined);
                         }
+                        setOtherOpen(false);
                         setCategory(cat.id);
                         setOnboardingStep('questions');
                       }}
@@ -2107,7 +2420,51 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                     </button>
                   );
                 })}
+                <button
+                  type="button"
+                  onClick={() => setOtherOpen((v) => !v)}
+                  aria-expanded={otherOpen}
+                  className={`group flex h-full items-start gap-4 rounded-3xl bg-white p-5 text-left shadow-sm transition hover:-translate-y-0.5 hover:shadow-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-[#D8EC36] dark:bg-neutral-900 ${otherOpen ? 'ring-2 ring-[#D8EC36]' : 'ring-1 ring-neutral-200 dark:ring-neutral-700'}`}
+                >
+                  <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#D8EC36]/30 text-[20px] font-semibold text-[#2f3a00] transition group-hover:bg-[#D8EC36] dark:text-[#D8EC36] dark:group-hover:text-[#171717]">+</span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-[15px] font-semibold text-neutral-900 dark:text-neutral-100">Other</span>
+                    <span className="mt-1 block text-[13px] leading-5 text-neutral-500 dark:text-neutral-400">Something else. Tell us what it is.</span>
+                  </span>
+                </button>
               </div>
+              {otherOpen && (
+                <div className="mt-4 rounded-3xl bg-white p-5 text-left shadow-sm ring-1 ring-neutral-200 dark:bg-neutral-900 dark:ring-neutral-700">
+                  <label htmlFor="other-kind" className="block text-[14px] font-semibold text-neutral-900 dark:text-neutral-100">
+                    What is your website for?
+                  </label>
+                  <p className="mt-0.5 text-[12.5px] text-neutral-500">For example: a wedding planner, a yoga studio, a local football club.</p>
+                  <textarea
+                    id="other-kind"
+                    value={otherText}
+                    onChange={(e) => setOtherText(e.target.value.slice(0, 300))}
+                    rows={3}
+                    className="mt-3 w-full resize-none rounded-xl border border-neutral-300 bg-white px-3 py-2 text-[14px] text-neutral-900 outline-none focus:border-neutral-500 dark:border-neutral-600 dark:bg-neutral-800 dark:text-neutral-100"
+                    placeholder="Describe your website in a sentence or two"
+                  />
+                  <div className="mt-3 flex justify-end">
+                    <Button
+                      type="button"
+                      disabled={otherText.trim().length < 5}
+                      onClick={() => {
+                        // Built on the general business layout, with the customer's own words as the starting description.
+                        setIntakeForm(emptyIntakeForm());
+                        setIntake(undefined);
+                        setCategory('business');
+                        setDescription(otherText.trim());
+                        setOnboardingStep('questions');
+                      }}
+                    >
+                      Continue
+                    </Button>
+                  </div>
+                </div>
+              )}
             </div>
           ) : onboardingStep === 'questions' ? (
             /* Step 2: a few short questions, each skippable with "Decide for me" */
@@ -2137,7 +2494,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                 Step 3 of 3 · {activeCategoryInfo?.label ?? 'Category'}
               </span>
               <h2 className="mt-3 text-2xl font-bold tracking-tight text-neutral-900 dark:text-white sm:text-4xl">
-                Build something for {selectedDomain?.nameULabel}
+                Build something new
               </h2>
               <p className="mt-2 text-sm text-neutral-600 dark:text-neutral-400">
                 Describe your {activeCategoryInfo?.label.toLowerCase() ?? 'starter'} website, pick your colors, and launch in seconds.
@@ -2293,17 +2650,23 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
               </div>
 
               {/* Example Prompt Chips */}
-              <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
-                {(CATEGORY_PROMPT_EXAMPLES[category] ?? CATEGORY_PROMPT_EXAMPLES.business ?? []).map((example) => (
-                  <button
-                    key={example}
-                    type="button"
-                    onClick={() => setDescription(example)}
-                    className="rounded-full border border-neutral-200/80 bg-white/75 px-3 py-1.5 text-xs text-neutral-600 backdrop-blur transition hover:bg-white dark:border-neutral-700 dark:bg-neutral-900/70 dark:text-neutral-300 dark:hover:bg-neutral-800"
-                  >
-                    {example}
-                  </button>
-                ))}
+              <div className="mt-6 flex flex-col items-center gap-2.5">
+                <p className="m-0 flex items-center gap-1.5 text-[13px] font-semibold text-neutral-800 dark:text-neutral-200">
+                  <Sparkles className="h-3.5 w-3.5 text-neutral-500" /> Ideas to get you started
+                </p>
+                <div className="flex max-w-[880px] flex-wrap items-center justify-center gap-2">
+                  {(CATEGORY_PROMPT_EXAMPLES[category] ?? CATEGORY_PROMPT_EXAMPLES.business ?? []).map((example) => (
+                    <button
+                      key={example}
+                      type="button"
+                      onClick={() => setDescription(example)}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-neutral-300/80 bg-white/80 px-3.5 py-1.5 text-[13px] text-neutral-700 backdrop-blur transition hover:border-neutral-400 hover:bg-white dark:border-neutral-700 dark:bg-neutral-900/70 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                    >
+                      {example}
+                      <ArrowRight className="h-3 w-3 shrink-0 text-neutral-400" />
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
           )}
@@ -2320,10 +2683,15 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
             className={`flex min-h-0 flex-col rounded-2xl bg-white p-4 shadow-[0_1px_2px_rgba(20,26,16,0.04),0_8px_30px_rgba(20,26,16,0.06)] dark:bg-[#141414] lg:h-full ${leftTab === 'chat' ? 'lg:overflow-hidden' : 'lg:overflow-y-auto'
               }`}
           >
+            {editorMode && <div className="mb-3 shrink-0">{topBar}</div>}
             <div className="mb-3 flex shrink-0 items-center gap-1 rounded-full bg-neutral-100 p-1 dark:bg-neutral-900">
               <button
                 type="button"
-                onClick={() => setLeftTab('chat')}
+                onClick={() => {
+                  // The Guided Builder works on the home page, so it shows the home page.
+                  setLeftTab('chat');
+                  setPreviewPagePath(null);
+                }}
                 className={`flex-1 rounded-full px-3 py-1.5 text-xs font-semibold transition ${leftTab === 'chat'
                   ? 'bg-white text-neutral-900 shadow-sm dark:bg-neutral-800 dark:text-white'
                   : 'text-neutral-600 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-white'
@@ -2376,6 +2744,27 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                         >
                           <div className="whitespace-pre-wrap break-words">{turn.text}</div>
                         </div>
+                        {turn.role === 'assistant' && turn.seconds !== undefined && (
+                          <div className="mt-1.5 flex w-full items-center justify-between px-0.5 text-[11px] text-neutral-500">
+                            <span>Completed in {turn.seconds}s</span>
+                            <button
+                              type="button"
+                              title="Copy reply"
+                              aria-label="Copy reply"
+                              onClick={async () => {
+                                try {
+                                  await navigator.clipboard.writeText(turn.text);
+                                  notify({ type: 'success', message: 'Reply copied.' });
+                                } catch {
+                                  notify({ type: 'error', message: 'Unable to copy reply.' });
+                                }
+                              }}
+                              className="rounded p-1 text-neutral-500 hover:bg-neutral-200/70 hover:text-neutral-800 dark:hover:bg-neutral-700"
+                            >
+                              <Copy className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        )}
                         {turn.role === 'assistant' && idx === chatHistory.length - 1 && isPageScopeQuestion(turn.text) && (
                           <div className="mt-2 inline-flex gap-1 rounded-full bg-neutral-100 p-1 dark:bg-neutral-900" role="group" aria-label="Where should the page go?">
                             {(
@@ -2474,19 +2863,43 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                 </div>
 
                 <div className="shrink-0 space-y-2.5">
-                  <div className="flex flex-wrap gap-1.5">
-                    {getQuickRefinements(draft, chatHistory).map((prompt) => (
-                      <button
-                        key={prompt}
-                        type="button"
-                        disabled={generating || Boolean(page?.suspended)}
-                        onClick={() => handleGenerate(prompt)}
-                        className="rounded-full bg-neutral-100 px-2 py-0.5 text-[10.5px] font-medium leading-tight text-neutral-700 transition hover:bg-neutral-200 disabled:opacity-50 dark:bg-neutral-800 dark:text-neutral-300 dark:hover:bg-neutral-700"
-                      >
-                        {prompt}
-                      </button>
-                    ))}
-                  </div>
+                  {(() => {
+                    const ideas = getQuickRefinements(draft, chatHistory, 6);
+                    if (ideas.length === 0) return null;
+                    return (
+                      <div className="rounded-2xl bg-white p-3 shadow-[0_1px_2px_rgba(20,26,16,0.05),0_6px_24px_rgba(20,26,16,0.08)] ring-1 ring-neutral-200/70 dark:bg-neutral-900 dark:ring-neutral-800">
+                        <button
+                          type="button"
+                          onClick={() => setSuggestOpen((v) => !v)}
+                          aria-expanded={suggestOpen}
+                          className="flex w-full items-center justify-between text-left"
+                        >
+                          <span className="text-[13px] font-bold text-neutral-900 dark:text-white">Continue building</span>
+                          <span className="flex items-center gap-1 text-[11px] text-neutral-500">
+                            {ideas.length}
+                            {suggestOpen ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+                          </span>
+                        </button>
+                        {suggestOpen && (
+                          <ul className="mt-2 max-h-[132px] overflow-y-auto">
+                            {ideas.map((prompt, i) => (
+                              <li key={prompt} className="border-t border-neutral-100 first:border-t-0 dark:border-neutral-800">
+                                <button
+                                  type="button"
+                                  disabled={generating || Boolean(page?.suspended)}
+                                  onClick={() => handleGenerate(prompt)}
+                                  className="flex w-full items-center gap-2.5 py-2 text-left text-[12px] text-neutral-700 transition hover:text-neutral-950 disabled:opacity-50 dark:text-neutral-300"
+                                >
+                                  <span className="flex size-4 shrink-0 items-center justify-center rounded bg-neutral-100 text-[10px] font-semibold text-neutral-600 dark:bg-neutral-800">{i + 1}</span>
+                                  {prompt}
+                                </button>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    );
+                  })()}
                   {(chatImage || chatDoc) && (
                     <div className="flex flex-wrap gap-1.5">
                       {chatImage && (
@@ -2523,7 +2936,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                         void handleChatFile(f);
                       }
                     }}
-                    className="flex items-center gap-1.5 rounded-full bg-white py-1.5 pl-1.5 pr-1.5 shadow-[0_1px_2px_rgba(20,26,16,0.05),0_6px_24px_rgba(20,26,16,0.08)] ring-1 ring-neutral-200/70 dark:ring-neutral-800 dark:bg-neutral-900"
+                    className="rounded-2xl bg-white p-3 shadow-[0_1px_2px_rgba(20,26,16,0.05),0_6px_24px_rgba(20,26,16,0.08)] ring-1 ring-neutral-200/70 dark:ring-neutral-800 dark:bg-neutral-900"
                   >
                     <input
                       ref={chatFileRef}
@@ -2536,16 +2949,6 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                         if (f) void handleChatFile(f);
                       }}
                     />
-                    <button
-                      type="button"
-                      onClick={() => chatFileRef.current?.click()}
-                      disabled={generating || Boolean(page?.suspended)}
-                      title="Attach an image or document (.docx, .pdf, .txt, .md)"
-                      aria-label="Attach an image or document"
-                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-neutral-500 transition hover:bg-neutral-100 hover:text-neutral-800 disabled:opacity-50 dark:text-neutral-400 dark:hover:bg-neutral-800"
-                    >
-                      <Paperclip className="h-4 w-4" />
-                    </button>
                     <input
                       value={instruction}
                       onChange={(e) => setInstruction(e.target.value)}
@@ -2556,11 +2959,34 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                           void handleChatFile(f);
                         }
                       }}
-                      placeholder={chatImage || chatDoc ? 'Add a message about it (optional)...' : 'e.g. Change the headline to...'}
+                      placeholder={chatImage || chatDoc ? 'Add a message about it (optional)...' : 'Ask Zalfie...'}
                       disabled={generating || Boolean(page?.suspended)}
                       maxLength={300}
-                      className="min-w-0 flex-1 bg-transparent px-1.5 py-2 text-[13.5px] text-neutral-900 placeholder:text-neutral-400 focus:outline-none dark:text-neutral-100"
+                      className="w-full min-w-0 bg-transparent px-0.5 py-1.5 text-[13.5px] text-neutral-900 placeholder:text-neutral-400 focus:outline-none dark:text-neutral-100"
                     />
+                    <div className="mt-1.5 flex items-center justify-between">
+                    <button
+                      type="button"
+                      onClick={() => chatFileRef.current?.click()}
+                      disabled={generating || Boolean(page?.suspended)}
+                      title="Attach an image or document (.docx, .pdf, .txt, .md)"
+                      aria-label="Attach an image or document"
+                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-neutral-500 transition hover:bg-neutral-100 hover:text-neutral-800 disabled:opacity-50 dark:text-neutral-400 dark:hover:bg-neutral-800"
+                    >
+                      <Plus className="h-5 w-5" />
+                    </button>
+                    <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={toggleVoice}
+                      disabled={generating || Boolean(page?.suspended)}
+                      aria-label={listening ? 'Stop voice input' : 'Speak your message'}
+                      aria-pressed={listening}
+                      title={listening ? 'Listening... click to stop' : 'Speak your message'}
+                      className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition disabled:opacity-50 ${listening ? 'animate-pulse bg-red-100 text-red-600' : 'text-neutral-500 hover:bg-neutral-100 hover:text-neutral-800 dark:text-neutral-400 dark:hover:bg-neutral-800'}`}
+                    >
+                      <Mic className="h-4 w-4" />
+                    </button>
                     <button
                       type="submit"
                       aria-label="Send"
@@ -2569,6 +2995,8 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                     >
                       <ArrowUp className="h-4 w-4" strokeWidth={2.5} />
                     </button>
+                    </div>
+                    </div>
                   </form>
                 </div>
               </div>
@@ -2588,6 +3016,32 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                           ← All Blocks &amp; Settings
                         </button>
                         <div className="flex items-center gap-1.5">
+                          {(selectedTarget.kind === 'siteTitle' ||
+                            selectedTarget.kind === 'headline' ||
+                            selectedTarget.kind === 'tagline' ||
+                            selectedTarget.kind === 'cta' ||
+                            selectedTarget.kind === 'media' ||
+                            selectedTarget.kind === 'description' ||
+                            selectedTarget.kind === 'contact') && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const outer =
+                                  selectedTarget.kind === 'siteTitle'
+                                    ? { kind: 'headerSection' as const }
+                                    : selectedTarget.kind === 'description'
+                                      ? { kind: 'descriptionSection' as const }
+                                      : selectedTarget.kind === 'contact'
+                                        ? { kind: 'contactSection' as const }
+                                        : { kind: 'heroSection' as const };
+                                setSelectedTarget(outer);
+                              }}
+                              className="inline-flex items-center gap-1 rounded border border-neutral-200 px-2 py-1 text-[11px] font-medium text-neutral-700 hover:bg-neutral-50 dark:border-neutral-700 dark:text-neutral-200 dark:hover:bg-neutral-800"
+                              title="Select the outer section wrapper to set alignment, padding, and background"
+                            >
+                              Outer Section
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => {
@@ -2640,6 +3094,13 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                   ),
                                   styles: nextStyles,
                                 });
+                              } else {
+                                // Outer sections & footer subparts: clear their style overrides so Reset Field always resets them cleanly.
+                                if (baseSelectedStyleKey) {
+                                  const prefix = device === 'mobile' ? 'mobile:' : '';
+                                  delete nextStyles[`${prefix}${baseSelectedStyleKey}`];
+                                }
+                                setDraft({ ...draft, styles: nextStyles });
                               }
                               notify({ type: 'success', message: 'Field reset.' });
                             }}
@@ -2917,7 +3378,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                           return;
                                         }
                                         const n = Number(digits);
-                                        if (n >= 0 && n <= 120) updateElementStyle({ [key]: n });
+                                        if (n >= 0 && n <= 500) updateElementStyle({ [key]: n });
                                       }}
                                       className="w-full rounded-lg border border-neutral-200 bg-white px-2 py-1 text-center text-xs font-medium text-neutral-900 placeholder:text-neutral-400 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
                                     />
@@ -2955,7 +3416,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                           return;
                                         }
                                         const n = Number(digits);
-                                        if (n >= 0 && n <= 120) updateElementStyle({ [key]: n });
+                                        if (n >= 0 && n <= 500) updateElementStyle({ [key]: n });
                                       }}
                                       className="w-full rounded-lg border border-neutral-200 bg-white px-2 py-1 text-center text-xs font-medium text-neutral-900 placeholder:text-neutral-400 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
                                     />
@@ -3766,7 +4227,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                               return;
                                             }
                                             const n = Number(digits);
-                                            if (n >= 0 && n <= 120) updateElementStyle({ [key]: n });
+                                            if (n >= 0 && n <= 500) updateElementStyle({ [key]: n });
                                           }}
                                           className="w-full rounded-lg border border-neutral-200 bg-white px-2 py-1 text-center text-xs font-medium text-neutral-900 placeholder:text-neutral-400 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
                                         />
@@ -3804,7 +4265,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                               return;
                                             }
                                             const n = Number(digits);
-                                            if (n >= 0 && n <= 120) updateElementStyle({ [key]: n });
+                                            if (n >= 0 && n <= 500) updateElementStyle({ [key]: n });
                                           }}
                                           className="w-full rounded-lg border border-neutral-200 bg-white px-2 py-1 text-center text-xs font-medium text-neutral-900 placeholder:text-neutral-400 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
                                         />
@@ -4509,6 +4970,11 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                           <option value="typewriter">Typewriter</option>
                                           <option value="display">Display Bold</option>
                                           <option value="casual">Casual Script</option>
+                                          <option value="calibri">Calibri</option>
+                                          <option value="arial">Arial</option>
+                                          <option value="verdana">Verdana</option>
+                                          <option value="tahoma">Tahoma</option>
+                                          <option value="lucida">Lucida Sans</option>
                                         </Select>
                                       </div>
                                     </div>
@@ -4793,7 +5259,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                                   return;
                                                 }
                                                 const n = Number(digits);
-                                                if (n >= 0 && n <= 120) updateElementStyle({ [key]: n });
+                                                if (n >= 0 && n <= 500) updateElementStyle({ [key]: n });
                                               }}
                                               className="w-full rounded-lg border border-neutral-200 bg-white px-2 py-1 text-center text-xs font-medium text-neutral-900 placeholder:text-neutral-400 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
                                             />
@@ -4831,7 +5297,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                                   return;
                                                 }
                                                 const n = Number(digits);
-                                                if (n >= 0 && n <= 120) updateElementStyle({ [key]: n });
+                                                if (n >= 0 && n <= 500) updateElementStyle({ [key]: n });
                                               }}
                                               className="w-full rounded-lg border border-neutral-200 bg-white px-2 py-1 text-center text-xs font-medium text-neutral-900 placeholder:text-neutral-400 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
                                             />
@@ -5161,7 +5627,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                               return;
                                             }
                                             const n = Number(digits);
-                                            if (n >= 0 && n <= 120) updateElementStyle({ [key]: n });
+                                            if (n >= 0 && n <= 500) updateElementStyle({ [key]: n });
                                           }}
                                           className="w-full rounded-lg border border-neutral-200 bg-white px-2 py-1 text-center text-xs font-medium text-neutral-900 placeholder:text-neutral-400 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
                                         />
@@ -5199,7 +5665,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                               return;
                                             }
                                             const n = Number(digits);
-                                            if (n >= 0 && n <= 120) updateElementStyle({ [key]: n });
+                                            if (n >= 0 && n <= 500) updateElementStyle({ [key]: n });
                                           }}
                                           className="w-full rounded-lg border border-neutral-200 bg-white px-2 py-1 text-center text-xs font-medium text-neutral-900 placeholder:text-neutral-400 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
                                         />
@@ -5267,7 +5733,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                             updateElementStyle({ [key]: undefined });
                                             return;
                                           }
-                                          const n = Math.min(120, Math.max(0, Number(digits)));
+                                          const n = Math.min(500, Math.max(0, Number(digits)));
                                           updateElementStyle({ [key]: n });
                                         }}
                                         className="w-full min-w-0 bg-transparent px-1.5 py-1 text-center text-xs font-medium text-neutral-900 placeholder:text-neutral-400 focus:outline-none dark:text-neutral-100"
@@ -5276,7 +5742,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                         <button
                                           type="button"
                                           aria-label={`Increase ${label} padding`}
-                                          onClick={() => updateElementStyle({ [key]: Math.min(120, cur + 2) })}
+                                          onClick={() => updateElementStyle({ [key]: Math.min(500, cur + 2) })}
                                           className="px-1 py-0.5 text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
                                         >
                                           <ChevronUp className="h-2.5 w-2.5" />
@@ -5330,7 +5796,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                             updateElementStyle({ [key]: undefined });
                                             return;
                                           }
-                                          const n = Math.min(120, Math.max(0, Number(digits)));
+                                          const n = Math.min(500, Math.max(0, Number(digits)));
                                           updateElementStyle({ [key]: n });
                                         }}
                                         className="w-full min-w-0 bg-transparent px-1.5 py-1 text-center text-xs font-medium text-neutral-900 placeholder:text-neutral-400 focus:outline-none dark:text-neutral-100"
@@ -5339,7 +5805,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                         <button
                                           type="button"
                                           aria-label={`Increase ${label} margin`}
-                                          onClick={() => updateElementStyle({ [key]: Math.min(120, cur + 2) })}
+                                          onClick={() => updateElementStyle({ [key]: Math.min(500, cur + 2) })}
                                           className="px-1 py-0.5 text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
                                         >
                                           <ChevronUp className="h-2.5 w-2.5" />
@@ -6048,19 +6514,152 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
           </div>
 
           {/* Right Pane: Instant Live Preview + Publish Controls */}
-          <div className="flex flex-col rounded-2xl bg-[#eceee7] p-3 shadow-[0_1px_2px_rgba(20,26,16,0.04),0_8px_30px_rgba(20,26,16,0.06)] dark:bg-[#141414] lg:h-full lg:overflow-hidden">
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-1.5 lg:flex-nowrap lg:overflow-x-auto lg:whitespace-nowrap">
+          <div className="relative flex flex-col rounded-2xl bg-[#eceee7] p-3 shadow-[0_1px_2px_rgba(20,26,16,0.04),0_8px_30px_rgba(20,26,16,0.06)] dark:bg-[#141414] lg:h-full lg:overflow-hidden">
+            {/* Top row, like Airo: the Website tab on the left, Publish and the profile on the right. */}
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-[#d8ec36] px-4 py-2 text-xs font-semibold text-[#171717]">
+                <Monitor className="h-4 w-4" /> Website
+              </span>
+              <div className="flex items-center gap-2">
+                {draft && (
+                  <div className="relative" ref={shareRef}>
+                    <button
+                      type="button"
+                      aria-label="Share a preview link"
+                      title="Share preview"
+                      aria-expanded={shareOpen}
+                      onClick={async () => {
+                        if (shareOpen) {
+                          setShareOpen(false);
+                          return;
+                        }
+                        setShareOpen(true);
+                        setShareError(null);
+                        setShareCopied(false);
+                        setShare(null);
+                        setShareBusy(true);
+                        try {
+                          // The link shows the saved draft, so save unsaved edits first.
+                          if (selectedDomainId && page && previewMode !== 'published' && JSON.stringify(draft) !== JSON.stringify(page.draft)) {
+                            const saved = await saveStarterPageDraft(selectedDomainId, draft);
+                            setPage(saved.page);
+                            setPreviewHtml(saved.previewHtml);
+                          }
+                          if (!selectedDomainId) throw new Error('Save your website first, then share it');
+                          setShare(await createStarterShare(selectedDomainId));
+                        } catch (err) {
+                          if (isDraftChangedError(err)) setChangedElsewhere(true);
+                          setShareError(err instanceof Error ? err.message : 'Could not make a preview link');
+                        } finally {
+                          setShareBusy(false);
+                        }
+                      }}
+                      className="flex size-9 items-center justify-center rounded-full bg-white text-neutral-700 shadow-sm hover:bg-neutral-50"
+                    >
+                      <Share2 className="h-4 w-4" />
+                    </button>
+                    {shareOpen && (
+                      <div className="absolute right-0 top-11 z-30 w-[320px] rounded-2xl border border-neutral-200 bg-white p-4 text-left shadow-[0_12px_40px_rgba(20,26,16,0.18)] dark:border-neutral-700 dark:bg-neutral-900">
+                        <p className="text-[14px] font-bold text-neutral-900 dark:text-white">Preview</p>
+                        <p className="mt-0.5 text-[12px] text-neutral-600 dark:text-neutral-400">Includes your latest changes.</p>
+                        {shareBusy && <p className="mt-4 text-[12px] text-neutral-500">Making your link...</p>}
+                        {shareError && <p className="mt-4 text-[12px] text-red-600">{shareError}</p>}
+                        {share && (
+                          <>
+                            <div className="mt-3 flex items-center gap-1 rounded-lg border border-neutral-300 px-2 py-1.5 dark:border-neutral-600">
+                              <input
+                                readOnly
+                                value={share.url}
+                                onFocus={(e) => e.currentTarget.select()}
+                                aria-label="Preview link"
+                                className="min-w-0 flex-1 bg-transparent text-[12px] text-neutral-700 outline-none dark:text-neutral-200"
+                              />
+                              <button
+                                type="button"
+                                aria-label="Copy link"
+                                title={shareCopied ? 'Copied' : 'Copy link'}
+                                onClick={() => {
+                                  void navigator.clipboard?.writeText(share.url).then(() => {
+                                    setShareCopied(true);
+                                    window.setTimeout(() => setShareCopied(false), 2000);
+                                  });
+                                }}
+                                className="flex size-7 items-center justify-center rounded-md text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                              >
+                                {shareCopied ? <Check className="h-4 w-4 text-emerald-600" /> : <Copy className="h-4 w-4" />}
+                              </button>
+                              <a
+                                href={share.url}
+                                target="_blank"
+                                rel="noreferrer"
+                                aria-label="Open link in a new tab"
+                                title="Open in a new tab"
+                                className="flex size-7 items-center justify-center rounded-md text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                              >
+                                <ExternalLink className="h-4 w-4" />
+                              </a>
+                            </div>
+                            <p className="mt-1.5 text-[11px] text-neutral-500">Anyone with the link can access · Link expires in {share.days} days</p>
+                            <div className="mt-3 flex flex-col items-center rounded-xl border border-neutral-200 p-3 dark:border-neutral-700">
+                              {/* eslint-disable-next-line @next/next/no-img-element */}
+                              <img src={share.qr} alt="QR code for the preview link" width={150} height={150} className="size-[150px]" />
+                              <p className="mt-1 text-[11px] text-neutral-500">Scan to view on a mobile device</p>
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+                {draft && (
+                  <Button type="button" variant="secondary" className="!rounded-full !px-4 !py-2 !text-xs" onClick={handleSaveDraft} disabled={saving || Boolean(page?.suspended)}>
+                    {saving ? 'Saving...' : 'Save Draft'}
+                  </Button>
+                )}
+                {draft && (
+                  <Button
+                    type="button"
+                    className="!rounded-full !px-4 !py-2 !text-xs"
+                    onClick={tryPublish}
+                    disabled={publishing || Boolean(page?.suspended)}
+                  >
+                    {publishing ? 'Publishing...' : page?.status === 'PUBLISHED' ? 'Publish Updates' : 'Publish Live'}
+                  </Button>
+                )}
+                {portalUser && (
+                  <Link
+                    href="/account"
+                    aria-label="Account"
+                    title={portalUser.displayName || portalUser.email}
+                    className="flex size-9 items-center justify-center rounded-full bg-[#d8ec36] text-xs font-extrabold text-[#171717]"
+                  >
+                    {(((portalUser.displayName?.trim() || portalUser.email).split(/[\s@._-]+/).filter(Boolean).slice(0, 2).map((p) => p[0]).join('')) || 'Z').toUpperCase()}
+                  </Link>
+                )}
+              </div>
+            </div>
+            {/* The other editing tools float at the bottom middle of the preview. */}
+            <div className="absolute bottom-5 left-1/2 z-20 flex max-w-[calc(100%-1.5rem)] -translate-x-1/2 flex-nowrap items-center justify-center gap-1.5 whitespace-nowrap rounded-full bg-white/95 p-1 shadow-[0_8px_30px_rgba(20,26,16,0.18)] backdrop-blur dark:bg-neutral-900/95">
               <div className="flex flex-wrap items-center gap-1.5 lg:shrink-0 lg:flex-nowrap">
                 <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setEditBarOn((v) => !v)}
+                    aria-pressed={editBarOn}
+                    title={editBarOn ? 'Edit is on: select an element to edit it here' : 'Turn on Edit to change an element right on the page'}
+                    className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition ${editBarOn ? 'bg-[#d8ec36] text-[#171717]' : 'bg-white text-neutral-700 shadow-sm hover:bg-neutral-50 dark:bg-neutral-800 dark:text-neutral-200'}`}
+                  >
+                    <Sparkles className="h-3.5 w-3.5" /> Edit
+                  </button>
                   <button
                     type="button"
                     onClick={handleUndo}
                     disabled={undoStack.length === 0}
                     title="Undo (Ctrl+Z)"
                     aria-label="Undo"
-                    className="inline-flex items-center rounded-full border border-transparent bg-white p-2.5 shadow-sm dark:bg-neutral-800 text-xs font-medium text-neutral-700 hover:bg-neutral-50 disabled:cursor-not-allowed disabled:opacity-40 dark:border-neutral-700 dark:text-neutral-200 dark:hover:bg-neutral-800"
+                    className="inline-flex items-center rounded-full border border-transparent bg-white p-1.5 shadow-sm dark:bg-neutral-800 text-xs font-medium text-neutral-700 hover:bg-neutral-50 disabled:cursor-not-allowed disabled:opacity-40 dark:border-neutral-700 dark:text-neutral-200 dark:hover:bg-neutral-800"
                   >
-                    <Undo2 className="h-[19px] w-[19px]" />
+                    <Undo2 className="h-4 w-4" />
                   </button>
                   <button
                     type="button"
@@ -6068,80 +6667,79 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                     disabled={redoStack.length === 0}
                     title="Redo (Ctrl+Y)"
                     aria-label="Redo"
-                    className="inline-flex items-center rounded-full border border-transparent bg-white p-2.5 shadow-sm dark:bg-neutral-800 text-xs font-medium text-neutral-700 hover:bg-neutral-50 disabled:cursor-not-allowed disabled:opacity-40 dark:border-neutral-700 dark:text-neutral-200 dark:hover:bg-neutral-800"
+                    className="inline-flex items-center rounded-full border border-transparent bg-white p-1.5 shadow-sm dark:bg-neutral-800 text-xs font-medium text-neutral-700 hover:bg-neutral-50 disabled:cursor-not-allowed disabled:opacity-40 dark:border-neutral-700 dark:text-neutral-200 dark:hover:bg-neutral-800"
                   >
-                    <Redo2 className="h-[19px] w-[19px]" />
+                    <Redo2 className="h-4 w-4" />
                   </button>
                 </div>
-                {domains.length > 1 && (
-                  <select
-                    aria-label="Switch domain"
-                    value={selectedDomainId}
-                    onChange={(e) => {
-                      setSelectedDomainId(e.target.value);
-                      setSelectedTarget(null);
-                    }}
-                    className="rounded-full border border-neutral-200 bg-white px-3 py-2 text-xs font-medium text-neutral-800 shadow-sm focus:border-[#D8EC36] focus:outline-none dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-100"
-                  >
-                    {domains.map((d) => (
-                      <option key={d.domainId} value={d.domainId}>
-                        {d.nameULabel}
-                      </option>
-                    ))}
-                  </select>
-                )}
+                {/* Projects are chosen from the Projects screen, so no domain switcher here. */}
                 <button
                   type="button"
                   onClick={async () => {
-                    // The full preview is drawn by the server from the saved draft, so save unsaved edits first.
+                    // The preview opens on its own page and is drawn by the server from the saved draft, so save unsaved edits first.
+                    // The tab is opened straight away so the browser does not block it.
+                    const tab = window.open('about:blank', '_blank');
                     if (selectedDomainId && draft && page && previewMode !== 'published' && JSON.stringify(draft) !== JSON.stringify(page.draft)) {
                       try {
                         const saved = await saveStarterPageDraft(selectedDomainId, draft);
                         setPage(saved.page);
                         setPreviewHtml(saved.previewHtml);
                       } catch (err) {
+                        tab?.close();
                         if (isDraftChangedError(err)) setChangedElsewhere(true);
                         else notify({ type: 'error', message: err instanceof Error ? err.message : 'Could not refresh the preview' });
                         return;
                       }
                     }
-                    setFullPath('/');
-                    setFullPages(null);
-                    if (selectedDomainId && draft && (draft.pages?.length ?? 0) > 0) {
-                      try {
-                        const shown = previewMode === 'published' && page?.published ? page.published : draft;
-                        setFullPages(await previewStarterPages(selectedDomainId, shown));
-                      } catch {
-                        // The home page still opens on its own.
-                      }
-                    }
-                    setFullPreviewOpen(true);
+                    const url = `/website-preview?domainId=${encodeURIComponent(selectedDomainId ?? '')}${previewMode === 'published' ? '&view=published' : ''}`;
+                    if (tab) tab.location.href = url;
+                    else window.location.href = url;
                   }}
-                  title="Open full-screen preview"
-                  className="inline-flex items-center gap-1.5 rounded-full border border-transparent bg-white px-3.5 py-2 shadow-sm dark:bg-neutral-800 text-xs font-medium text-neutral-700 hover:bg-neutral-50 dark:border-neutral-700 dark:text-neutral-200 dark:hover:bg-neutral-800"
+                  title="Full Preview"
+                  aria-label="Full Preview"
+                  className="inline-flex items-center rounded-full border border-transparent bg-white p-1.5 shadow-sm dark:bg-neutral-800 text-xs font-medium text-neutral-700 hover:bg-neutral-50 dark:border-neutral-700 dark:text-neutral-200 dark:hover:bg-neutral-800"
                 >
-                  <Maximize2 className="h-[19px] w-[19px]" /> Full Preview
+                  <Maximize2 className="h-4 w-4" />
                 </button>
                 <div className="flex items-center gap-0.5 rounded-full bg-white p-0.5 shadow-sm dark:bg-neutral-900">
                   <button
                     type="button"
-                    onClick={() => setDevice('desktop')}
-                    className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium ${device === 'desktop'
-                      ? 'bg-white text-neutral-900 shadow-sm dark:bg-neutral-800 dark:text-white'
-                      : 'text-neutral-600 dark:text-neutral-400'
+                    onClick={() => { setDevice('desktop'); setTablet(false); }}
+                    aria-label="Desktop view"
+                    title="Desktop"
+                    aria-pressed={device === 'desktop' && !tablet}
+                    className={`inline-flex items-center rounded-full p-1.5 ${device === 'desktop' && !tablet
+                      ? 'bg-[#d8ec36] text-[#171717] shadow-sm'
+                      : 'text-neutral-600 hover:text-neutral-900 dark:text-neutral-400'
                       }`}
                   >
-                    <Monitor className="h-[19px] w-[19px]" /> Desktop
+                    <Monitor className="h-4 w-4" />
                   </button>
                   <button
                     type="button"
-                    onClick={() => setDevice('mobile')}
-                    className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium ${device === 'mobile'
-                      ? 'bg-white text-neutral-900 shadow-sm dark:bg-neutral-800 dark:text-white'
-                      : 'text-neutral-600 dark:text-neutral-400'
+                    onClick={() => { setDevice('desktop'); setTablet(true); }}
+                    aria-label="Tablet view"
+                    title="Tablet"
+                    aria-pressed={device === 'desktop' && tablet}
+                    className={`inline-flex items-center rounded-full p-1.5 ${device === 'desktop' && tablet
+                      ? 'bg-[#d8ec36] text-[#171717] shadow-sm'
+                      : 'text-neutral-600 hover:text-neutral-900 dark:text-neutral-400'
                       }`}
                   >
-                    <Smartphone className="h-[19px] w-[19px]" /> Mobile
+                    <Tablet className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => { setDevice('mobile'); setTablet(false); }}
+                    aria-label="Mobile view"
+                    title="Mobile"
+                    aria-pressed={device === 'mobile'}
+                    className={`inline-flex items-center rounded-full p-1.5 ${device === 'mobile'
+                      ? 'bg-[#d8ec36] text-[#171717] shadow-sm'
+                      : 'text-neutral-600 hover:text-neutral-900 dark:text-neutral-400'
+                      }`}
+                  >
+                    <Smartphone className="h-4 w-4" />
                   </button>
                 </div>
 
@@ -6173,14 +6771,11 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
 
               {draft && (
                 <div className="flex flex-wrap items-center gap-1.5 lg:shrink-0 lg:flex-nowrap">
-                  <Button type="button" variant="secondary" className="!rounded-full !px-3.5 !py-1.5 !text-xs" onClick={handleSaveDraft} disabled={saving || Boolean(page?.suspended)}>
-                    {saving ? 'Saving...' : 'Save Draft'}
-                  </Button>
                   {page?.hasPreviousVersion && (
                     <Button
                       type="button"
                       variant="secondary"
-                      className="!rounded-full !px-3.5 !py-1.5 !text-xs"
+                      className="!rounded-full !px-3 !py-1.5 !text-xs"
                       onClick={() => setConfirmRestore(true)}
                       disabled={publishing || Boolean(page?.suspended)}
                     >
@@ -6188,36 +6783,54 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                     </Button>
                   )}
                   {page?.status === 'PUBLISHED' && (
-                    <Button type="button" variant="secondary" className="!rounded-full !px-3.5 !py-1.5 !text-xs" onClick={handleUnpublish} disabled={publishing}>
+                    <Button type="button" variant="secondary" className="!rounded-full !px-3 !py-1.5 !text-xs" onClick={handleUnpublish} disabled={publishing}>
                       Unpublish
                     </Button>
                   )}
-                  <Button
-                    type="button"
-                    className="!rounded-full !px-3.5 !py-1.5 !text-xs"
-                    onClick={tryPublish}
-                    disabled={publishing || Boolean(page?.suspended)}
-                  >
-                    {publishing ? 'Publishing...' : page?.status === 'PUBLISHED' ? 'Publish Updates' : 'Publish Live'}
-                  </Button>
-                  <button
-                    type="button"
-                    onClick={handleDelete}
-                    disabled={saving || Boolean(page?.suspended)}
-                    title="Delete starter website"
-                    className="rounded-full border border-transparent bg-white p-2.5 text-neutral-500 shadow-sm hover:border-red-300 hover:text-red-600 dark:border-neutral-700 dark:text-neutral-400"
-                  >
-                    <Trash2 className="h-[19px] w-[19px]" />
-                  </button>
                 </div>
               )}
             </div>
 
             {confirmPublish && (
               <div className="mb-3 rounded-lg border border-[#0a7c78]/30 bg-[#0a7c78]/5 p-3 text-xs dark:border-[#D8EC36]/30 dark:bg-[#D8EC36]/5">
-                <p className="font-medium text-neutral-900 dark:text-neutral-100">
-                  Publish your starter homepage live on {selectedDomain?.nameULabel}?
-                </p>
+                {page?.domainId ? (
+                  <p className="font-medium text-neutral-900 dark:text-neutral-100">
+                    Publish your starter homepage live on {selectedDomain?.nameULabel}?
+                  </p>
+                ) : (
+                  <div>
+                    <p className="font-medium text-neutral-900 dark:text-neutral-100">Which domain should this website go on?</p>
+                    <p className="mt-1 text-neutral-600 dark:text-neutral-400">
+                      Only active domains of yours that do not already have a website can be chosen. The domain is checked again when you publish.
+                    </p>
+                    <div className="mt-2 space-y-1.5">
+                      {domains.length === 0 && <p className="text-neutral-500">You do not have a domain yet.</p>}
+                      {domains.map((d) => {
+                        const inUse = usedDomainIds.has(d.domainId);
+                        const active = d.lifecycleState === 'ACTIVE';
+                        const blocked = inUse || !active;
+                        return (
+                          <label
+                            key={d.domainId}
+                            className={`flex items-center gap-2 rounded-md border px-2.5 py-2 ${blocked ? 'cursor-not-allowed border-neutral-200 opacity-60 dark:border-neutral-700' : 'cursor-pointer border-neutral-300 hover:border-[#0a7c78] dark:border-neutral-600'}`}
+                          >
+                            <input
+                              type="radio"
+                              name="publish-domain"
+                              disabled={blocked}
+                              checked={publishDomainId === d.domainId}
+                              onChange={() => setPublishDomainId(d.domainId)}
+                            />
+                            <span className="flex-1 font-medium text-neutral-900 dark:text-neutral-100">{d.nameULabel}</span>
+                            <span className="text-[11px] text-neutral-500">
+                              {inUse ? 'Already has a website' : active ? 'Ready' : `Not active (${d.lifecycleState.toLowerCase()})`}
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
                 {expiryNotice && <p className="mt-1 text-neutral-600 dark:text-neutral-400">{expiryNotice}</p>}
                 {!page?.rulesAccepted && (
                   <div className="mt-2.5 rounded-md border border-neutral-200 bg-white p-2.5 dark:border-neutral-700 dark:bg-neutral-900">
@@ -6245,7 +6858,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                   </div>
                 )}
                 <div className="mt-2.5 flex gap-2">
-                  <Button type="button" onClick={() => handlePublish(false)} disabled={publishing || (!page?.rulesAccepted && !rulesTicked)}>
+                  <Button type="button" onClick={() => handlePublish(false)} disabled={publishing || (!page?.rulesAccepted && !rulesTicked) || (Boolean(page) && !page?.domainId && !publishDomainId)}>
                     {publishing ? 'Publishing...' : 'Confirm & Publish'}
                   </Button>
                   <Button type="button" variant="secondary" onClick={() => setConfirmPublish(false)}>
@@ -6293,6 +6906,8 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
               <StarterPagePreview
                 html={(previewMode === 'published' && publishedHtml ? publishedHtml : previewHtml)!}
                 device={device}
+                frameWidth={device === 'desktop' && tablet ? 768 : undefined}
+                outerEdit={editBarOn}
                 draft={pagePreview ?? (previewMode === 'draft' ? draft : null)}
                 domainName={selectedDomain?.nameULabel}
                 onNavigatePage={(path) => {
@@ -6703,60 +7318,110 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
           </div>
         </div>
       )}
-
-      {fullPreviewOpen && (previewMode === 'published' && publishedHtml ? publishedHtml : previewHtml) && (
-        <div className="fixed inset-0 z-50 flex flex-col bg-black/75 p-0 backdrop-blur-sm sm:p-6">
-          <div className="mx-auto flex w-full max-w-6xl items-center justify-between border border-b-0 border-neutral-200 bg-white px-4 py-2.5 sm:rounded-t-xl dark:border-neutral-800 dark:bg-[#141414]">
-            <div className="flex items-center gap-2 text-xs font-semibold text-neutral-900 dark:text-neutral-100">
-              <span>{selectedDomain?.nameULabel}</span>
-              <span className="rounded-full bg-neutral-100 px-2 py-0.5 text-[11px] font-medium text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300">
-                {previewMode === 'published' && publishedHtml ? 'Published' : 'Draft'}
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setFullPreviewOpen(false)}
-              className="inline-flex items-center gap-1 rounded-lg border border-neutral-200 px-2.5 py-1 text-xs font-medium text-neutral-700 hover:bg-neutral-50 dark:border-neutral-700 dark:text-neutral-200 dark:hover:bg-neutral-800"
-            >
-              <X className="h-3.5 w-3.5" /> Close
-            </button>
-          </div>
-          <div className="mx-auto w-full max-w-6xl flex-1 overflow-hidden border border-neutral-200 bg-white sm:rounded-b-xl dark:border-neutral-800">
-            <iframe
-              key={fullPath}
-              title="Full website preview"
-              // No scripts run inside; same-origin only lets this screen follow the page's own links.
-              sandbox="allow-same-origin"
-              onLoad={(e) => {
-                const doc = e.currentTarget.contentDocument;
-                if (!doc) return;
-                doc.addEventListener('click', (ev) => {
-                  const a = (ev.target as Element | null)?.closest?.('a');
-                  const href = a?.getAttribute('href');
-                  if (!a || !href) return;
-                  if (/^(https?:|mailto:|tel:)/i.test(href)) {
-                    ev.preventDefault();
-                    return;
+      {(() => {
+        // The edit bar above the selected element (text-like elements of the home page).
+        const t = selectedTarget;
+        const kinds = ['siteTitle', 'headline', 'tagline', 'cta', 'description', 'card', 'contact', 'heroSection', 'descriptionSection', 'gridSection', 'contactSection', 'headerSection', 'footerSection'];
+        // A whole block (Box) gets colour options; bold, italic and size appear when its Title or Description is the style target.
+        const isBox = t?.kind === 'card' && hasTitleBodyStyleSplit && cardStyleSubTarget === 'block';
+        // A footer column (links, contact, follow, copyright...) is text: it gets bold, italic, colour and size like other text. The footer as a whole is a section.
+        const isFooterPart = t?.kind === 'footerSection' && Boolean(t.part);
+        const isSection = ['heroSection', 'descriptionSection', 'gridSection', 'contactSection', 'headerSection', 'footerSection'].includes(t?.kind ?? '') && !isFooterPart;
+        const cardKind = activeCardSection?.kind ?? 'card';
+        const active = Boolean(
+          editBarOn && draft && t && !previewedPage && previewMode === 'draft' && kinds.includes(t.kind) && selectedStyleKey && !(t.kind === 'card' && ['divider', 'spacer'].includes(cardKind)),
+        );
+        if (!active || !draft || !t) return null;
+        const hideKinds = ['headline', 'tagline', 'cta'];
+        const label =
+          t.kind === 'headline' ? 'the headline' : t.kind === 'tagline' ? 'the tagline' : t.kind === 'cta' ? 'the main button' : t.kind === 'description' ? 'the description' : t.kind === 'siteTitle' ? 'the site name' : isFooterPart ? 'this footer column' : t.kind === 'contact' ? (t.subTarget === 'title' ? 'the contact heading' : t.subTarget === 'body' ? 'the contact text' : 'the contact area') : isBox ? 'this block' : isSection ? 'this section' : `the "${activeCardSection?.title ?? 'selected'}" block`;
+        return (
+          <SelectionToolbar
+            active
+            mode={isSection || isBox ? 'section' : 'text'}
+            boxLabel={isBox ? 'Box' : 'Section'}
+            selectionKey={`${selectedStyleKey}`}
+            style={activeElementStyle}
+            defaultSizePx={defaultFontSizePx}
+            onStyle={updateElementStyle}
+            onDelete={
+              hideKinds.includes(t.kind)
+                ? () => {
+                    const cur = draft.styles?.[t.kind] ?? {};
+                    setDraft({ ...draft, styles: { ...(draft.styles ?? {}), [t.kind]: { ...cur, hidden: true } } });
+                    setSelectedTarget(null);
                   }
-                  ev.preventDefault();
-                  const m = /^(\/[^#?]*)?(?:#(.*))?$/.exec(href);
-                  if (!m) return;
-                  const targetPath = m[1] ? normalizeStarterPath(m[1]) : fullPath;
-                  const hash = m[2];
-                  const go = () => {
-                    if (hash) doc.getElementById(hash)?.scrollIntoView({ behavior: 'smooth' });
-                    else doc.documentElement.scrollTo({ top: 0, behavior: 'smooth' });
-                  };
-                  if (targetPath !== fullPath && fullPages?.[targetPath]) {
-                    setFullPath(targetPath);
-                    if (hash) window.setTimeout(() => (document.querySelector('iframe[title="Full website preview"]') as HTMLIFrameElement | null)?.contentDocument?.getElementById(hash)?.scrollIntoView(), 150);
-                  } else go();
-                });
-              }}
-              srcDoc={(fullPages?.[fullPath] ?? (previewMode === 'published' && publishedHtml ? publishedHtml : previewHtml))!}
-              referrerPolicy="no-referrer"
-              className="h-full w-full border-0 bg-white"
-            />
+                : t.kind === 'card' && activeCardPath
+                  ? () => {
+                      setDraft({ ...draft, sections: deleteSectionAtPath(draft.sections, activeCardPath) });
+                      setSelectedTarget(null);
+                    }
+                  : undefined
+            }
+            onAsk={() => {
+              setLeftTab('chat');
+              setInstruction(`Change ${label}: `);
+              window.setTimeout(() => {
+                const box = document.querySelector('input[placeholder="Ask Zalfie..."]') as HTMLInputElement | null;
+                box?.focus();
+                box?.setSelectionRange(box.value.length, box.value.length);
+              }, 60);
+            }}
+          />
+        );
+      })()}
+      {leaveTo && (
+        <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/40 p-4" role="dialog" aria-modal="true" aria-label="Save as draft?">
+          <div className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-xl dark:bg-neutral-900">
+            <h2 className="text-[18px] font-bold text-neutral-900 dark:text-white">Save as draft?</h2>
+            <p className="mt-2 text-[14px] text-neutral-600 dark:text-neutral-300">You have changes that are not saved yet. Do you want to save them as a draft before you leave?</p>
+            <div className="mt-5 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={leaveBusy}
+                onClick={() => setLeaveTo(null)}
+                className="mr-auto text-[13px] font-medium text-neutral-500 hover:text-neutral-800 hover:underline dark:text-neutral-400 dark:hover:text-neutral-200"
+              >
+                Keep editing
+              </button>
+              <button
+                type="button"
+                disabled={leaveBusy}
+                onClick={() => {
+                  const to = leaveTo;
+                  dirtyRef.current = false;
+                  setLeaveTo(null);
+                  router.push(to);
+                }}
+                className="h-10 rounded-lg border border-neutral-300 px-4 text-[14px] font-semibold text-neutral-800 hover:bg-neutral-50 disabled:opacity-60 dark:border-neutral-600 dark:text-neutral-100"
+              >
+                No
+              </button>
+              <button
+                type="button"
+                disabled={leaveBusy}
+                onClick={async () => {
+                  if (!selectedDomainId || !draft) return;
+                  setLeaveBusy(true);
+                  try {
+                    await saveStarterPageDraft(selectedDomainId, draft);
+                    const to = leaveTo;
+                    dirtyRef.current = false;
+                    setLeaveTo(null);
+                    router.push(to);
+                  } catch (err) {
+                    setLeaveTo(null);
+                    if (isDraftChangedError(err)) setChangedElsewhere(true);
+                    else notify({ type: 'error', message: err instanceof Error ? err.message : 'Could not save the draft, so you are still in the editor' });
+                  } finally {
+                    setLeaveBusy(false);
+                  }
+                }}
+                className="h-10 rounded-lg bg-[#D8EC36] px-4 text-[14px] font-bold text-[#171717] hover:brightness-105 disabled:opacity-60"
+              >
+                {leaveBusy ? 'Saving...' : 'Yes'}
+              </button>
+            </div>
           </div>
         </div>
       )}

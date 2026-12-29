@@ -15,7 +15,10 @@ import {
   type StarterPageContent,
   type StarterSubPage,
 } from '@zoiko/shared';
-import { removeLayout, setHero, STARTER_HERO_LABELS, STARTER_HERO_VARIANTS } from './layout';
+import {
+  removeLayout, setCards, setDensity, setHeadings, setHero, STARTER_CARD_LABELS, STARTER_CARD_STYLES, STARTER_DENSITIES, STARTER_DENSITY_LABELS,
+  STARTER_HEADING_LABELS, STARTER_HEADING_STYLES, STARTER_HERO_LABELS, STARTER_HERO_VARIANTS,
+} from './layout';
 import { chromeOf, FOOTER_LAYOUT_LABELS, HEADER_LAYOUT_LABELS, patchFooter, patchHeader, removeChrome, withChrome } from './chrome';
 
 const labelClass = 'mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400';
@@ -745,6 +748,32 @@ export function HeroStyleControls({
             {STARTER_HERO_LABELS[v]}
           </button>
         ))}
+      </div>
+      <div className="space-y-1.5">
+        <span className="text-xs font-medium text-neutral-700 dark:text-neutral-300">Cards</span>
+        <div className="flex flex-wrap gap-1.5">
+          {STARTER_CARD_STYLES.map((v) => (
+            <button key={v} type="button" className={chip((draft.layout?.cards ?? 'soft') === v)} onClick={() => onChange(setCards(draft, v))}>
+              {STARTER_CARD_LABELS[v]}
+            </button>
+          ))}
+        </div>
+        <span className="text-xs font-medium text-neutral-700 dark:text-neutral-300">Section headings</span>
+        <div className="flex flex-wrap gap-1.5">
+          {STARTER_HEADING_STYLES.map((v) => (
+            <button key={v} type="button" className={chip((draft.layout?.headings ?? 'left') === v)} onClick={() => onChange(setHeadings(draft, v))}>
+              {STARTER_HEADING_LABELS[v]}
+            </button>
+          ))}
+        </div>
+        <span className="text-xs font-medium text-neutral-700 dark:text-neutral-300">Spacing</span>
+        <div className="flex flex-wrap gap-1.5">
+          {STARTER_DENSITIES.map((v) => (
+            <button key={v} type="button" className={chip((draft.layout?.density ?? 'comfortable') === v)} onClick={() => onChange(setDensity(draft, v))}>
+              {STARTER_DENSITY_LABELS[v]}
+            </button>
+          ))}
+        </div>
       </div>
       {(current === 'image' || current === 'split') && (
         <div className="space-y-1.5">

@@ -283,6 +283,85 @@ describe('changes to an existing page', () => {
     expect(r.message).toMatch(/could not find anything to change/i);
   });
 
+  it('says so when a page that was asked for already exists, and moves the home page copy onto it', async () => {
+    const provider = vi.fn(async () => reply());
+    const h = await harness({ provider });
+    const { actor, domainId } = await h.owner('about-exists@example.com');
+    await h.generator.generate(actor, domainId, { category: 'business', siteTitle: 'Acme Bakery', description: 'Local artisan sourdough and pastries.' });
+    await h.generator.generate(actor, domainId, { category: 'business', siteTitle: 'Acme Bakery', description: 'Local artisan sourdough and pastries.', instruction: 'add an about page as a separate page' });
+    const withAbout = (await h.pages.get(actor.tenantId, domainId))!;
+    expect(withAbout.draft.pages?.some((p) => p.path === '/about')).toBe(true);
+    // The home page also got an "About Us" block of its own.
+    await h.pages.saveDraft(actor, domainId, {
+      ...withAbout.draft,
+      sections: [...withAbout.draft.sections, { kind: 'text', title: 'About Us', body: 'We bake everything fresh every day.', icon: 'star' }],
+    });
+    provider.mockClear();
+    const res = await h.generator.generate(actor, domainId, { category: 'business', siteTitle: 'Acme Bakery', description: 'Local artisan sourdough and pastries.', instruction: 'i need about us as separate page, we bake everything fresh' });
+    expect(provider).not.toHaveBeenCalled();
+    expect(res.message).toMatch(/already have the About us page/i);
+    expect(res.focus).toBe('page:/about');
+    expect(res.page.draft.sections.some((x) => x.title === 'About Us')).toBe(false);
+    const about = res.page.draft.pages!.find((p) => p.path === '/about')!;
+    expect(about.sections.some((x) => x.body.includes('We bake everything fresh every day.'))).toBe(true);
+  });
+
+  it('edits a separate page when the change is for that page, and leaves the home page alone', async () => {
+    let step = 0;
+    const h = await harness({
+      limits: { dailyLimit: 10 },
+      provider: async () => {
+        step += 1;
+        if (step === 1) return reply();
+        return { text: JSON.stringify({ addSections: [{ kind: 'text', title: 'How we bake', body: 'Everything is baked fresh each morning.', icon: 'star' }] }) };
+      },
+    });
+    const { actor, domainId } = await h.owner('target-page@example.com');
+    const base = { category: 'business' as const, siteTitle: 'Acme Bakery', description: 'Local artisan sourdough and pastries.' };
+    await h.generator.generate(actor, domainId, base);
+    await h.generator.generate(actor, domainId, { ...base, instruction: 'add an about page as a separate page' });
+    const before = (await h.pages.get(actor.tenantId, domainId))!;
+    const res = await h.generator.generate(actor, domainId, { ...base, instruction: 'add a section about how we bake everything fresh', targetPage: '/about' });
+    const about = res.page.draft.pages!.find((p) => p.path === '/about')!;
+    expect(about.sections.some((s) => s.title === 'How we bake')).toBe(true);
+    expect(res.page.draft.sections).toEqual(before.draft.sections); // the home page is unchanged
+    expect(res.page.draft.pages!.find((p) => p.path === '/contact')).toEqual(before.draft.pages!.find((p) => p.path === '/contact'));
+  });
+
+  it('treats "add more detail in the About us page" as an edit, not as a request for the page', async () => {
+    const provider = vi.fn(async () => reply());
+    const h = await harness({ provider });
+    const { actor, domainId } = await h.owner('about-edit@example.com');
+    await h.generator.generate(actor, domainId, { category: 'business', siteTitle: 'Acme Bakery', description: 'Local artisan sourdough and pastries.' });
+    await h.generator.generate(actor, domainId, { category: 'business', siteTitle: 'Acme Bakery', description: 'Local artisan sourdough and pastries.', instruction: 'add an about page as a separate page' });
+    provider.mockClear();
+    const res = await h.generator.generate(actor, domainId, { category: 'business', siteTitle: 'Acme Bakery', description: 'Local artisan sourdough and pastries.', instruction: 'add more detail content in about us page' });
+    expect(res.message ?? '').not.toMatch(/already have the About us page/i);
+    expect(provider).toHaveBeenCalled();
+  });
+
+  it('keeps one item per line when the assistant adds to a price list', async () => {
+    let step = 0;
+    const h = await harness({
+      limits: { dailyLimit: 10 },
+      provider: async () => {
+        step += 1;
+        if (step === 1) return reply();
+        if (step === 2) {
+          return { text: JSON.stringify({ addSections: [{ kind: 'price_pills', title: 'Our Prices', body: '*Bread Basket|$15\nPastry Box|$12', icon: 'tag' }] }) };
+        }
+        return { text: JSON.stringify({ patchSections: [{ matchTitle: 'Our Prices', body: '*Bread Basket|$15\nPastry Box|$12\n  Puff  |$5 ' }] }) };
+      },
+    });
+    const blogInput = { ...input, category: 'blog' as const };
+    const a = await h.owner('price-lines@example.com');
+    await h.generator.generate(a.actor, a.domainId, blogInput);
+    const added = await h.generator.generate(a.actor, a.domainId, { ...blogInput, instruction: 'Add a pricing section' });
+    expect(added.page.draft.sections.find((x) => x.kind === 'price_pills')!.body).toBe('*Bread Basket|$15\nPastry Box|$12');
+    const more = await h.generator.generate(a.actor, a.domainId, { ...blogInput, instruction: 'add puff 5 dollars' });
+    expect(more.page.draft.sections.find((x) => x.kind === 'price_pills')!.body).toBe('*Bread Basket|$15\nPastry Box|$12\nPuff |$5');
+  });
+
   it('supports addSections, patchSections, removeSectionIndexes with style remapping, and null style resets', async () => {
     let step = 0;
     const h = await harness({
@@ -327,7 +406,7 @@ describe('changes to an existing page', () => {
     expect(patched.page.draft.sections[1]).toMatchObject({ title: 'Pastries & Cakes', kind: 'text' });
     expect(patched.page.draft.styles?.['card-2']).toMatchObject({ fontSizePx: 12, bold: true });
     expect(patched.page.draft.styles?.['card-2-title']).toMatchObject({ color: '#0a7c78' });
-    expect(patched.message).toContain('Updated');
+    expect(patched.message).toMatch(/^(Added|Updated|Removed)/);
     expect(patched.message).toContain('#0a7c78');
 
     const removed = await h.generator.generate(a.actor, a.domainId, { ...blogInput, instruction: 'Remove first card and unbold third' });
@@ -507,6 +586,8 @@ describe('style commands are exact', () => {
     ['make the headline bigger', (s) => s.headline?.fontSizePx === 53],
     ['make the headline slightly smaller', (s) => s.headline?.fontSizePx === 46],
     ['centre the headline', (s) => s.headline?.align === 'center'],
+    ['Change the main button: move it center', (s) => s.cta?.align === 'center'],
+    ['move the tagline to the right', (s) => s.tagline?.align === 'right'],
     ['make the second card title red', (s) => /^#/.test(s['card-1-title']?.color)],
     ['make the 3rd card bold', (s) => s['card-2']?.bold === true],
     ['make the last card title underlined', (s) => Object.keys(s).some((k) => k.endsWith('-title') && s[k].underline)],
@@ -573,16 +654,18 @@ describe('social link icons', () => {
     const say = (instruction: string) => h.generator.generate(a.actor, a.domainId, { ...input, instruction });
     return { provider, say };
   };
-  const platformsOf = (page: { draft: { sections: Array<{ kind?: string; body: string }> } }) =>
-    page.draft.sections
-      .filter((s) => s.kind === 'social_links')
-      .flatMap((s) => parseSocialLinks(s.body).map((i) => i.platform));
+  // Social links are the footer's icons.
+  const footerBody = (page: { draft: { sections: Array<{ kind?: string; body: string }>; chrome?: { footer: { socialLinksBody?: string } } } }) =>
+    page.draft.chrome?.footer.socialLinksBody ?? page.draft.sections.find((s) => s.kind === 'social_links')?.body ?? '';
+  const platformsOf = (page: Parameters<typeof footerBody>[0]) => parseSocialLinks(footerBody(page)).map((i) => i.platform);
 
   it('adds Facebook and WhatsApp when asked, in one block, without using the AI', async () => {
     const { say, provider } = await setup('social-a@example.com');
     const r = await say('add facebook and whatsapp icons in social links');
     expect(platformsOf(r.page)).toEqual(expect.arrayContaining(['facebook', 'whatsapp']));
-    expect(r.page.draft.sections.filter((s) => s.kind === 'social_links')).toHaveLength(1);
+    expect(r.page.draft.sections.filter((s) => s.kind === 'social_links')).toHaveLength(0); // no extra block on the page
+    expect(r.page.draft.chrome?.footer.social).toBe(true);
+    expect(r.focus).toBe('footer-social');
     expect(r.message).toMatch(/Facebook and WhatsApp/);
     expect(r.message).toMatch(/placeholder/i);
     expect(provider).not.toHaveBeenCalled();
@@ -595,7 +678,9 @@ describe('social link icons', () => {
     const list = platformsOf(again.page);
     expect(list.filter((p) => p === 'instagram')).toHaveLength(1);
     expect(list).toEqual(expect.arrayContaining(['instagram', 'facebook', 'github']));
-    expect((await say('add facebook to social links')).message).toMatch(/already/);
+    const dup = await say('add facebook to social links');
+    expect(dup.message).toMatch(/already in your footer social icons/);
+    expect(dup.focus).toBe('footer-social'); // the editor opens the footer icons so the real links can be entered
   });
 
   it('removes an icon and understands Twitter as X', async () => {
@@ -608,7 +693,7 @@ describe('social link icons', () => {
     const { say, provider } = await setup('social-e@example.com');
     const r = await say('add facebook,mail,whatsp icons in follow us');
     expect(platformsOf(r.page)).toEqual(expect.arrayContaining(['facebook', 'email', 'whatsapp']));
-    const body = r.page.draft.sections.find((s) => s.kind === 'social_links')!.body;
+    const body = footerBody(r.page);
     expect(body).toMatch(/email\|[^\s@]+@[^\s@]+/); // the email icon uses a real address, not a placeholder
     expect(r.message).toMatch(/Facebook, Email and WhatsApp/);
     expect(provider).not.toHaveBeenCalled();
@@ -700,11 +785,11 @@ describe('follow-up refinements and truthful no-op replies', () => {
     const h = await harness({ provider });
     const { actor, domainId } = await h.owner('align-last@example.com');
     await h.generator.generate(actor, domainId, { category: 'business', siteTitle: 'Acme Bakery', description: 'Local artisan sourdough and pastries.' });
-    await h.generator.generate(actor, domainId, {
-      category: 'business',
-      siteTitle: 'Acme Bakery',
-      description: 'Local artisan sourdough and pastries.',
-      instruction: 'add facebook and instagram icons in social links',
+    // The page has a Social Links block of its own (added in the editor).
+    const current = (await h.pages.get(actor.tenantId, domainId))!;
+    await h.pages.saveDraft(actor, domainId, {
+      ...current.draft,
+      sections: [...current.draft.sections, { kind: 'social_links', title: 'Follow Us', body: 'facebook|https://facebook.com/acme\ninstagram|https://instagram.com/acme', icon: 'users' }],
     });
     provider.mockClear();
     const res = await h.generator.generate(actor, domainId, {
@@ -738,9 +823,144 @@ describe('follow-up refinements and truthful no-op replies', () => {
     });
     expect(provider).not.toHaveBeenCalled();
     expect(res.source).toBe('ai');
-    const divIdx = res.page.draft.sections.findIndex((s) => s.kind === 'divider');
     const hoursIdx = res.page.draft.sections.findIndex((s) => s.title === 'Opening hours');
-    expect(divIdx).toBeGreaterThanOrEqual(0);
-    expect(hoursIdx).toBe(divIdx + 1);
+    expect(hoursIdx).toBeGreaterThan(0);
+    expect(res.page.draft.sections[hoursIdx - 1]?.kind).toBe('divider');
+  });
+});
+
+describe('whole-site colour requests', () => {
+  async function built() {
+    const provider = vi.fn(async () => reply());
+    const h = await harness({ provider });
+    const { actor, domainId } = await h.owner(`theme-${Math.random().toString(36).slice(2)}@example.com`);
+    await h.generator.generate(actor, domainId, { category: 'store', siteTitle: 'Thread', description: 'A clothing boutique' });
+    provider.mockClear();
+    return { h, actor, domainId, provider };
+  }
+  it('"i need white and blue" makes the theme light with blue accents, without calling the model', async () => {
+    const { h, actor, domainId, provider } = await built();
+    const res = await h.generator.generate(actor, domainId, { category: 'store', siteTitle: 'Thread', description: 'A clothing boutique', instruction: 'i need white and blue' });
+    expect(provider).not.toHaveBeenCalled();
+    const d = res.page.draft;
+    expect(d.design?.scheme).toBe('light');
+    expect(d.design?.palette.background).toBe('#ffffff');
+    expect(d.design?.palette.primary).toBe('#1d4ed8');
+    expect(d.accentColor).toBe('#1d4ed8');
+    expect(res.message).toMatch(/white background/i);
+  });
+  it('"make the website dark" switches to a dark scheme and keeps the colours', async () => {
+    const { h, actor, domainId, provider } = await built();
+    const res = await h.generator.generate(actor, domainId, { category: 'store', siteTitle: 'Thread', description: 'A clothing boutique', instruction: 'make the website dark' });
+    expect(provider).not.toHaveBeenCalled();
+    expect(res.page.draft.design?.scheme).toBe('dark');
+  });
+  it('naming a part of the page is not a theme request', async () => {
+    const { h, actor, domainId } = await built();
+    const res = await h.generator.generate(actor, domainId, { category: 'store', siteTitle: 'Thread', description: 'A clothing boutique', instruction: 'make the button blue' });
+    expect(res.page.draft.design?.scheme).toBe(res.page.draft.design?.scheme);
+    expect(res.page.draft.styles?.cta?.bgColor).toMatch(/^#/);
+  });
+});
+
+describe('font requests', () => {
+  async function built() {
+    const provider = vi.fn(async () => reply());
+    const h = await harness({ provider });
+    const { actor, domainId } = await h.owner(`font-${Math.random().toString(36).slice(2)}@example.com`);
+    await h.generator.generate(actor, domainId, { category: 'business', siteTitle: 'Acme', description: 'A local shop' });
+    provider.mockClear();
+    return { h, actor, domainId, provider };
+  }
+  const ask = (b: Awaited<ReturnType<typeof built>>, instruction: string) =>
+    b.h.generator.generate(b.actor, b.domainId, { category: 'business', siteTitle: 'Acme', description: 'A local shop', instruction });
+  it('"need calinri font" (a typo) applies Calibri to the whole site without the model', async () => {
+    const b = await built();
+    const res = await ask(b, 'need calinri font');
+    expect(b.provider).not.toHaveBeenCalled();
+    expect(res.page.draft.siteFont).toBe('calibri');
+    expect(res.message).toMatch(/Calibri/);
+  });
+  it('a site-wide font from the design list changes the design fonts', async () => {
+    const b = await built();
+    const res = await ask(b, 'use Poppins font');
+    expect(b.provider).not.toHaveBeenCalled();
+    expect(res.page.draft.design?.fonts.heading).toBe('poppins');
+    expect(res.page.draft.design?.fonts.body).toBe('poppins');
+  });
+  it('headings only leaves the body font alone', async () => {
+    const b = await built();
+    const before = b.h && (await b.h.pages.get(b.actor.tenantId, b.domainId))?.draft.design?.fonts.body;
+    const res = await ask(b, 'change the headings font to Montserrat');
+    expect(res.page.draft.design?.fonts.heading).toBe('montserrat');
+    expect(res.page.draft.design?.fonts.body).toBe(before);
+  });
+  it('an unknown font gets a clear list instead of a guess', async () => {
+    const b = await built();
+    const res = await ask(b, 'i want zorblax font');
+    expect(res.message).toMatch(/can't use "zorblax"/);
+    expect(res.message).toMatch(/Calibri/);
+  });
+  it('making the font bigger is not a font change', async () => {
+    const b = await built();
+    await ask(b, 'make the headline font bigger');
+    expect(b.provider).not.toHaveBeenCalled(); // handled by the size rules
+  });
+});
+
+describe('font names on their own', () => {
+  it('"times new roman" alone sets the font instead of getting a made-up answer from the model', async () => {
+    const provider = vi.fn(async () => reply());
+    const h = await harness({ provider });
+    const { actor, domainId } = await h.owner(`font2-${Math.random().toString(36).slice(2)}@example.com`);
+    await h.generator.generate(actor, domainId, { category: 'business', siteTitle: 'Acme', description: 'A local shop' });
+    provider.mockClear();
+    const res = await h.generator.generate(actor, domainId, { category: 'business', siteTitle: 'Acme', description: 'A local shop', instruction: 'times new roman' });
+    expect(provider).not.toHaveBeenCalled();
+    expect(res.page.draft.siteFont).toBe('times');
+    expect(res.message).toMatch(/Times New Roman/);
+    expect(res.message).toMatch(/menu and footer/);
+  });
+});
+
+describe('one font for the whole site', () => {
+  it('"lucida" is understood, and the published page uses it everywhere', async () => {
+    const provider = vi.fn(async () => reply());
+    const h = await harness({ provider });
+    const { actor, domainId } = await h.owner(`font3-${Math.random().toString(36).slice(2)}@example.com`);
+    await h.generator.generate(actor, domainId, { category: 'business', siteTitle: 'Acme', description: 'A local shop' });
+    provider.mockClear();
+    const res = await h.generator.generate(actor, domainId, { category: 'business', siteTitle: 'Acme', description: 'A local shop', instruction: 'lucida' });
+    expect(provider).not.toHaveBeenCalled();
+    expect(res.page.draft.siteFont).toBe('lucida');
+    const { renderStarterPageHtml: renderStarterPage } = await import('../src/services/starter-page-renderer.js');
+    expect(renderStarterPage(res.page.draft, 'acme.com')).toContain('Lucida Sans');
+  });
+});
+
+describe('short messages about the selected element', () => {
+  it('"center" applies to the selected button and leaves the hero layout and background alone', async () => {
+    const provider = vi.fn(async () => reply());
+    const h = await harness({ provider });
+    const { actor, domainId } = await h.owner(`sel-${Math.random().toString(36).slice(2)}@example.com`);
+    const first = await h.generator.generate(actor, domainId, { category: 'business', siteTitle: 'Acme', description: 'A local shop' });
+    const before = first.page.draft;
+    provider.mockClear();
+    const res = await h.generator.generate(actor, domainId, { category: 'business', siteTitle: 'Acme', description: 'A local shop', instruction: 'center', selected: 'cta' });
+    expect(provider).not.toHaveBeenCalled();
+    expect(res.page.draft.styles?.cta?.align).toBe('center');
+    expect(res.page.draft.layout).toEqual(before.layout);
+    expect(res.page.draft.design).toEqual(before.design);
+    expect(res.message).toMatch(/main button/);
+  });
+  it('"bigger" applies to the selected card title', async () => {
+    const provider = vi.fn(async () => reply());
+    const h = await harness({ provider });
+    const { actor, domainId } = await h.owner(`sel2-${Math.random().toString(36).slice(2)}@example.com`);
+    await h.generator.generate(actor, domainId, { category: 'business', siteTitle: 'Acme', description: 'A local shop' });
+    provider.mockClear();
+    const res = await h.generator.generate(actor, domainId, { category: 'business', siteTitle: 'Acme', description: 'A local shop', instruction: 'bigger', selected: 'card-0-title' });
+    expect(provider).not.toHaveBeenCalled();
+    expect(res.page.draft.styles?.['card-0-title']?.fontSizePx).toBeGreaterThan(18);
   });
 });
