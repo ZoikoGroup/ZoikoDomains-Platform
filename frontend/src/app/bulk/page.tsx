@@ -12,6 +12,7 @@ import {
   MAX_CHECKOUT_ITEMS,
   formatDisplayMoneyMinor,
   transferRuleFor,
+  validateDnsRecordValue,
   type BulkDnsRequest,
   type BulkJobDto,
   type BulkJobItemDto,
@@ -368,6 +369,8 @@ function BulkContent() {
     const filled = rows.filter((r) => r.name.trim() && (dnsAction === 'REMOVE_RECORDS' || r.value.trim()));
     if (dnsAction === 'ADD_RECORDS') {
       if (filled.length === 0) return notify({ type: 'error', message: 'Add at least one record with a value.' });
+      const invalid = filled.map((r) => validateDnsRecordValue(r.type, r.value)).find(Boolean);
+      if (invalid) return notify({ type: 'error', message: invalid });
       req = {
         action: 'ADD_RECORDS',
         domainIds,

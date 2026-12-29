@@ -6,6 +6,7 @@ import { Select } from '@/components/ui/ListSelect';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   DNS_RECORD_TYPES,
+  validateDnsRecordValue,
   type DnsRecordDto,
   type DnsRecordType,
   type DomainActivityCategory,
@@ -100,6 +101,18 @@ function usesExternalDns(nameservers: string[] | undefined, defaultNs: string[])
   if (def.size === 0) return true; // we know NS are set but not Zoiko's defaults (not loaded) -> treat as external
   return !(ns.length === def.size && ns.every((n) => def.has(n)));
 }
+
+/** Example value shown as the input placeholder, per record type. */
+const VALUE_PLACEHOLDER: Record<DnsRecordType, string> = {
+  A: '192.0.2.1',
+  AAAA: '2001:db8::1',
+  CNAME: 'target.example.com',
+  MX: 'mail.example.com',
+  TXT: 'v=spf1 include:example.com ~all',
+  SRV: '5 5060 sip.example.com',
+  CAA: '0 issue "letsencrypt.org"',
+  NS: 'ns1.example.com',
+};
 
 function makeDraftRow(): DnsDraftRow {
   return {
@@ -249,6 +262,11 @@ export function DnsWorkspace({ domainId, sections }: { domainId: string; section
       notify({ type: 'error', message: 'Enter a host and value for at least one record.' });
       return;
     }
+    const invalid = rows.map((r) => validateDnsRecordValue(r.type, r.value)).find(Boolean);
+    if (invalid) {
+      notify({ type: 'error', message: invalid });
+      return;
+    }
     setBusy('add-dns');
     const failures: string[] = [];
     const failedIds = new Set<string>();
@@ -300,6 +318,45 @@ export function DnsWorkspace({ domainId, sections }: { domainId: string; section
 
   const domain = bundle?.domain;
 
+  // DNS record editing (records, subdomains, templates, redirects) only applies when Zoiko hosts
+  // the zone. When nameservers point elsewhere (e.g. Cloudflare), those edits would never take
+  // effect, so we show a "managed elsewhere" notice in place of every record-editing form.
+  const externalDns = domain ? usesExternalDns(domain.nameservers, defaultNs) : false;
+  const externalDnsProvider = externalDns ? dnsProviderFromNameservers(domain?.nameservers ?? []) : null;
+
+  /** Notice shown in place of record-editing forms while DNS is hosted by an external provider. */
+  function externalDnsNotice() {
+    if (!domain) return null;
+    return (
+      <div className="rounded-[10px] border border-[#e5e5e5] bg-white p-6">
+        <div className="flex items-start gap-3">
+          <ShieldCheck className="mt-0.5 h-5 w-5 flex-shrink-0 text-[#737373]" />
+          <div className="space-y-1.5">
+            <h2 className="text-[16px] font-semibold text-[#171717]">
+              DNS is managed by {externalDnsProvider ?? 'another DNS host'}
+            </h2>
+            <p className="text-[13.5px] text-[#525252]">
+              This domain&apos;s nameservers point to {externalDnsProvider ?? 'an external DNS host'}, so its DNS records,
+              subdomains and redirects are managed there — not in Zoiko. To manage them here, move DNS to Zoiko.
+            </p>
+            {(domain.nameservers ?? []).length > 0 && (
+              <ul className="mt-1 space-y-0.5 text-[12.5px] text-[#737373]">
+                {(domain.nameservers ?? []).map((ns) => (
+                  <li key={ns} className="font-[family-name:var(--font-mono)]">{ns}</li>
+                ))}
+              </ul>
+            )}
+            <div className="pt-2">
+              <Link href={`/domains/${domain.domainId}/nameservers`}>
+                <Button type="button">Move DNS to Zoiko</Button>
+              </Link>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-5">
       {loading || !bundle || !domain ? (
@@ -307,37 +364,10 @@ export function DnsWorkspace({ domainId, sections }: { domainId: string; section
       ) : (
         <>
           {sections.includes('dns') && (() => {
-            const externalDns = usesExternalDns(domain.nameservers, defaultNs);
-            const provider = externalDns ? dnsProviderFromNameservers(domain.nameservers ?? []) : null;
             return (
             <div className="space-y-5">
               {externalDns ? (
-              <div className="rounded-[10px] border border-[#e5e5e5] bg-white p-6">
-                <div className="flex items-start gap-3">
-                  <ShieldCheck className="mt-0.5 h-5 w-5 flex-shrink-0 text-[#737373]" />
-                  <div className="space-y-1.5">
-                    <h2 className="text-[16px] font-semibold text-[#171717]">
-                      DNS is managed by {provider ?? 'another DNS host'}
-                    </h2>
-                    <p className="text-[13.5px] text-[#525252]">
-                      This domain&apos;s nameservers point to {provider ?? 'an external DNS host'}, so its DNS records are
-                      managed there — not in Zoiko. To view and edit records, email and security here, move DNS to Zoiko.
-                    </p>
-                    {(domain.nameservers ?? []).length > 0 && (
-                      <ul className="mt-1 space-y-0.5 text-[12.5px] text-[#737373]">
-                        {(domain.nameservers ?? []).map((ns) => (
-                          <li key={ns} className="font-[family-name:var(--font-mono)]">{ns}</li>
-                        ))}
-                      </ul>
-                    )}
-                    <div className="pt-2">
-                      <Link href={`/domains/${domain.domainId}/nameservers`}>
-                        <Button type="button">Move DNS to Zoiko</Button>
-                      </Link>
-                    </div>
-                  </div>
-                </div>
-              </div>
+              externalDnsNotice()
               ) : (
               <>
               <div className="rounded-[10px] border border-[#e5e5e5] bg-white p-5">
@@ -549,8 +579,10 @@ export function DnsWorkspace({ domainId, sections }: { domainId: string; section
                       <Input
                         label={idx === 0 ? 'Value' : undefined}
                         aria-label="Value"
+                        placeholder={VALUE_PLACEHOLDER[row.type]}
                         value={row.value}
                         onChange={(e) => updateDraftRow(row.id, { value: e.target.value })}
+                        error={row.value.trim() ? validateDnsRecordValue(row.type, row.value) ?? undefined : undefined}
                         required
                       />
                       <Input
@@ -661,11 +693,17 @@ export function DnsWorkspace({ domainId, sections }: { domainId: string; section
             </div>
           )}
 
-          {sections.includes('subdomains') && (
+          {sections.includes('subdomains') && externalDns && externalDnsNotice()}
+          {sections.includes('subdomains') && !externalDns && (
             <div className="space-y-5">
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
+                  const err = validateDnsRecordValue(subType, subValue);
+                  if (err) {
+                    notify({ type: 'error', message: err });
+                    return;
+                  }
                   void runAction(
                     'add-sub',
                     async () => {
@@ -688,7 +726,14 @@ export function DnsWorkspace({ domainId, sections }: { domainId: string; section
                       <option value="CNAME">Hostname (CNAME)</option>
                     </Select>
                   </div>
-                  <Input label="Target" value={subValue} onChange={(e) => setSubValue(e.target.value)} required />
+                  <Input
+                    label="Target"
+                    placeholder={VALUE_PLACEHOLDER[subType]}
+                    value={subValue}
+                    onChange={(e) => setSubValue(e.target.value)}
+                    error={subValue.trim() ? validateDnsRecordValue(subType, subValue) ?? undefined : undefined}
+                    required
+                  />
                 </div>
                 <Button type="submit" loading={busy === 'add-sub'}>Create Subdomain</Button>
               </form>
@@ -756,7 +801,8 @@ export function DnsWorkspace({ domainId, sections }: { domainId: string; section
             </div>
           )}
 
-          {sections.includes('templates') && (
+          {sections.includes('templates') && externalDns && externalDnsNotice()}
+          {sections.includes('templates') && !externalDns && (
             <DnsTemplatesPanel
               domainId={domain.domainId}
               domainName={domain.nameULabel || domain.nameALabel}
@@ -768,7 +814,8 @@ export function DnsWorkspace({ domainId, sections }: { domainId: string; section
             />
           )}
 
-          {sections.includes('redirects') && (
+          {sections.includes('redirects') && externalDns && externalDnsNotice()}
+          {sections.includes('redirects') && !externalDns && (
             <div className="space-y-5">
               <ForwardingPanel
                 domainId={domain.domainId}
