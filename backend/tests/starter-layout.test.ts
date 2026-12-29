@@ -1,4 +1,4 @@
-import { defaultStarterLayout, StarterLayoutSchema, StarterPageContentSchema, STARTER_HERO_VARIANTS, STARTER_PAGE_LAUNCH_CATEGORIES, type AuthUser } from '@zoiko/shared';
+import { pageScopeQuestion, defaultStarterLayout, StarterLayoutSchema, StarterPageContentSchema, STARTER_HERO_VARIANTS, STARTER_PAGE_LAUNCH_CATEGORIES, type AuthUser } from '@zoiko/shared';
 import { describe, expect, it } from 'vitest';
 import { buildApp } from '../src/app.js';
 import { FakeRegistrarAdapter } from '../src/registrar/fake.js';
@@ -225,6 +225,101 @@ describe('new pages get a layout', () => {
     const sent = JSON.parse(seen[seen.length - 1]!.user);
     expect(sent.current?.heroLayout).toBe('split');
   });
+  it('gives an older page a header and footer when asked, even if the model says it cannot', async () => {
+    const h = await harness(recorder(reply({ noChange: true, reply: "I can't add a header here." })).provider);
+    const { actor, domainId } = await h.owner();
+    await h.pages.saveDraft(actor, domainId, page());
+    const edit = await h.generator.generate(actor, domainId, { ...base, instruction: 'add proper header and footer' });
+    expect(edit.page.draft.chrome).toBeTruthy();
+    expect(edit.page.draft.chrome?.header).toBeTruthy();
+  });
+  it('asks whether a standard page belongs on the home page or on its own, before changing anything', async () => {
+    const r = recorder(reply({ noChange: true, reply: "I can't do that." }));
+    const h = await harness(r.provider);
+    const { actor, domainId } = await h.owner();
+    await h.pages.saveDraft(actor, domainId, page());
+    const ask = await h.generator.generate(actor, domainId, { ...base, instruction: 'create a contact page' });
+    expect(ask.message).toBe(pageScopeQuestion(['contact']));
+    expect(ask.message).toContain('Contact page');
+    expect(ask.page.draft.pages).toBeUndefined();
+    expect(r.seen.length).toBe(0); // nothing was sent to the model, and nothing was used up
+  });
+
+  it('adds the page with the header and footer when the customer answers "separate page", and keeps it through later edits', async () => {
+    const h = await harness(recorder(reply({ noChange: true, reply: "I can't do that." })).provider);
+    const { actor, domainId } = await h.owner();
+    await h.pages.saveDraft(actor, domainId, page());
+    const recentChat = [
+      { role: 'user' as const, text: 'add an about page and a contact page' },
+      { role: 'assistant' as const, text: pageScopeQuestion(['about', 'contact']) },
+    ];
+    const edit = await h.generator.generate(actor, domainId, { ...base, instruction: 'separate page', recentChat });
+    const d = edit.page.draft;
+    expect(d.pages?.map((p) => p.path)).toEqual(['/about', '/contact']);
+    expect(d.chrome).toBeTruthy(); // an older page without a header and footer gets the standard ones
+    const menu = d.chrome!.header.menuLinks!.map((l) => l.href);
+    expect(menu).toContain('/about');
+    expect(menu).toContain('/contact');
+    expect(menu).not.toContain('#contact'); // the page replaces the link to the spot on the home page
+    expect(d.chrome!.footer.customLinks!.map((l) => l.href)).toContain('/contact');
+    expect(d.pages!.find((p) => p.path === '/contact')!.contactForm).toBe(true);
+
+    const later = await h.generator.generate(actor, domainId, { ...base, instruction: 'make the tagline friendlier' });
+    expect(later.page.draft.pages?.map((p) => p.path)).toEqual(['/about', '/contact']);
+    const again = await h.generator.generate(actor, domainId, { ...base, instruction: 'add a separate about page' });
+    expect(again.page.draft.pages?.length).toBe(2);
+  });
+
+  it('still adds the page when the customer first answered with a typo and was asked again', async () => {
+    const h = await harness(recorder(reply({ noChange: true, reply: 'ok' })).provider);
+    const { actor, domainId } = await h.owner();
+    await h.pages.saveDraft(actor, domainId, page());
+    const q = pageScopeQuestion(['contact']);
+    const recentChat = [
+      { role: 'user' as const, text: 'add contact page' },
+      { role: 'assistant' as const, text: q },
+      { role: 'user' as const, text: 'hmm' },
+      { role: 'assistant' as const, text: q },
+    ];
+    const edit = await h.generator.generate(actor, domainId, { ...base, instruction: 'separate page', recentChat });
+    expect(edit.page.draft.pages?.map((p) => p.path)).toEqual(['/contact']);
+    expect(edit.page.draft.chrome?.header.menuLinks?.map((l) => l.href)).toContain('/contact');
+  });
+
+  it('understands the first wording of the question in chats that were already open', async () => {
+    const h = await harness(recorder(reply({ noChange: true, reply: 'ok' })).provider);
+    const { actor, domainId } = await h.owner();
+    await h.pages.saveDraft(actor, domainId, page());
+    const old = 'Should this go on the home page only, or on a separate page of its own? Reply "home page" or "separate page".';
+    const recentChat = [
+      { role: 'user' as const, text: 'add contact page' },
+      { role: 'assistant' as const, text: old },
+      { role: 'user' as const, text: 'seperate' },
+      { role: 'assistant' as const, text: old },
+    ];
+    const edit = await h.generator.generate(actor, domainId, { ...base, instruction: 'separate page', recentChat });
+    expect(edit.page.draft.pages?.map((p) => p.path)).toEqual(['/contact']);
+  });
+
+  it('adds it straight away when the customer already said "separate", and treats "home page" as a section instead', async () => {
+    const r = recorder(reply({ noChange: true, reply: 'ok' }));
+    const h = await harness(r.provider);
+    const { actor, domainId } = await h.owner();
+    await h.pages.saveDraft(actor, domainId, page());
+    const direct = await h.generator.generate(actor, domainId, { ...base, instruction: 'add a separate privacy policy page' });
+    expect(direct.page.draft.pages?.map((p) => p.path)).toEqual(['/privacy']);
+
+    const recentChat = [
+      { role: 'user' as const, text: 'create a contact page' },
+      { role: 'assistant' as const, text: pageScopeQuestion(['contact']) },
+    ];
+    const home = await h.generator.generate(actor, domainId, { ...base, instruction: 'home page only', recentChat });
+    expect(home.page.draft.pages?.map((p) => p.path)).toEqual(['/privacy']); // no new page
+    const sent = JSON.parse(r.seen[r.seen.length - 1]!.user);
+    expect(sent.instruction).toContain('not as a separate page');
+    expect(sent.instruction).toContain('add the Contact page');
+  });
+
   it('does not add one to an older page when it is edited', async () => {
     const h = await harness(recorder().provider);
     const { actor, domainId } = await h.owner();
@@ -253,5 +348,22 @@ describe('the booking strip colour', () => {
   it('ignores the choice on a page with no design, and refuses an unknown colour', () => {
     expect(html(stripPage('secondary', false))).toContain('class="blk-full blk-band"');
     expect(() => stripPage('neon')).toThrow();
+  });
+});
+
+describe('asking for a block in a separate section', () => {
+  it('recognises the request, typos included, and finds the FAQ blocks', async () => {
+    const { wantsSeparateSection, separateSectionTarget } = await import('../src/services/starter-page-generator.js');
+    expect(wantsSeparateSection('i need it in sepearte section')).toBe(true);
+    expect(wantsSeparateSection('put it in its own section')).toBe(true);
+    expect(wantsSeparateSection('make the headline bigger')).toBe(false);
+    const secs = [
+      { kind: 'card', title: 'Bread' },
+      { kind: 'heading', title: 'Frequently Asked Questions' },
+      { kind: 'accordion', title: 'Do you deliver?' },
+      { kind: 'accordion', title: 'Gluten free?' },
+    ];
+    expect(separateSectionTarget(secs, 'i need it in sepearte section', 'Added a FAQ section above get in touch')).toEqual({ from: 1, to: 3, label: 'FAQ' });
+    expect(separateSectionTarget(secs, 'nothing relevant here', '')).toBeNull();
   });
 });

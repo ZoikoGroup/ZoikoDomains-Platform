@@ -11,7 +11,14 @@ import {
   readableOn,
   resolveStarterDesign,
   starterDarkFooterColours,
+  parseColoredText,
+  stripColorMarks,
   STARTER_ANCHORS,
+  STARTER_CONTACT_BUTTON,
+  STARTER_CONTACT_SUMMARY,
+  starterHasContactPage,
+  starterHeadedSections,
+  starterSectionAnchor,
   StarterDesignSchema,
   starterChromeModel,
   starterFontFaceCss,
@@ -251,13 +258,16 @@ function styleParts(st?: StarterBlockStyle): string[] {
   if (typeof st.boxWidthPx === 'number' && st.boxWidthPx >= 120 && st.boxWidthPx <= 960) {
     parts.push(`width:${st.boxWidthPx}px;max-width:100%;flex:0 0 auto${st.boxWidthPx > 460 ? ';grid-column:1 / -1' : ''}`);
   }
-  if (typeof st.boxHeightPx === 'number' && st.boxHeightPx >= 80 && st.boxHeightPx <= 800) parts.push(`height:${st.boxHeightPx}px;overflow:auto`);
+  if (typeof st.boxHeightPx === 'number' && st.boxHeightPx >= 24 && st.boxHeightPx <= 1200) parts.push(`height:${st.boxHeightPx}px;overflow:auto`);
   return parts;
 }
 
+/** The header and the footer (and their parts) never animate. */
+const noAnimation = (key?: string) => key === 'headerSection' || key === 'footerSection' || key === 'siteTitle' || Boolean(key?.startsWith('footer-'));
+
 function styleAttr(st?: StarterBlockStyle, sbKey?: string): string {
   const parts = styleParts(st);
-  const sb = (sbKey ? ` data-sb="${esc(sbKey)}"` : '') + (st?.animation && (STARTER_ANIMATIONS as readonly string[]).includes(st.animation) ? ` data-anim="${st.animation}"` : '');
+  const sb = (sbKey ? ` data-sb="${esc(sbKey)}"` : '') + (!noAnimation(sbKey) && st?.animation && (STARTER_ANIMATIONS as readonly string[]).includes(st.animation) ? ` data-anim="${st.animation}"` : '');
   return parts.length ? `${sb} style="${parts.join(';')}"` : sb;
 }
 
@@ -312,7 +322,7 @@ function designCss(design: unknown, fontUrl: (file: string) => string): string {
 
 const CHROME_CSS = [
   '.zh-in{display:flex;align-items:center;gap:20px;flex-wrap:wrap}',
-  '.zh-brand{color:inherit;text-decoration:none;margin-right:auto}',
+  '.zh-brand{color:inherit;text-decoration:none;margin-right:auto}.zh-logo{display:block;width:auto;max-width:240px;object-fit:contain}.zf-logo{display:block;width:auto;max-width:240px;object-fit:contain;margin-bottom:10px}',
   '.zh-nav{display:flex;gap:20px;flex-wrap:wrap;font-weight:500;font-size:15px}',
   '.zh-nav a{color:var(--mut);text-decoration:none}.zh-nav a:hover{color:var(--fg)}',
   '.zh-cta{padding:9px 18px;font-size:14px}',
@@ -320,7 +330,7 @@ const CHROME_CSS = [
   '.zh-sticky~main [id]{scroll-margin-top:76px}',
   '.zh-center .zh-in{justify-content:center}.zh-center .zh-brand{margin-right:0}',
   '.zh-stacked .zh-in{flex-direction:column;gap:8px;padding:12px 24px}.zh-stacked .zh-brand{margin:0}',
-  '.nav-t,.nav-b{display:none}',
+  '.nav-t,.nav-b{display:none}.nav-x{display:none}.nav-t:checked+.nav-b .nav-h{display:none}.nav-t:checked+.nav-b .nav-x{display:block}.nav-h,.nav-x{display:block}',
   '.zf-cols{padding:40px 0 20px;background:var(--card)}',
   '.zf-grid{display:flex;flex-wrap:wrap;gap:28px}',
   '.zf-grid>div{flex:1 1 170px;min-width:170px}',
@@ -331,7 +341,7 @@ const CHROME_CSS = [
   '.zf-grid a{text-decoration:none}.zf-grid a:hover{text-decoration:underline}',
   '.zf-base{border-top:1px solid var(--line);margin-top:28px;padding-top:16px}',
   '.zf-dark{background:var(--zf-bg);color:var(--zf-mut);border-top:0}.zf-dark .zf-name,.zf-dark h4{color:var(--zf-fg)}.zf-dark .zf-base{border-top-color:var(--zf-line)}.zf-dark .mail{color:var(--zf-fg)}.zf-dark .soc-btn{background:transparent;border-color:var(--zf-line);color:var(--zf-fg)}.zf-dark .soc-btn:hover{color:var(--zf-fg);border-color:var(--zf-fg)}',
-  '@media (max-width:640px){.nav-b{display:inline-block;border:1px solid var(--line);border-radius:8px;padding:6px 12px;cursor:pointer;font-size:14px;color:var(--fg)}.zh-in{gap:10px;padding-top:8px;padding-bottom:8px}.zh-cta{padding:7px 12px;font-size:13px}.zh-nav{display:none;width:100%;flex-direction:column;gap:12px;order:5;padding:6px 0 12px}.nav-t:checked~.zh-nav{display:flex}.zh-stacked .zh-in{align-items:center}}',
+  '@media (max-width:640px){.nav-b{display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--line);border-radius:8px;padding:7px;cursor:pointer;color:var(--fg)}.nav-t:not(:checked)+.nav-b .nav-x{display:none}.zh-in{gap:10px;padding-top:8px;padding-bottom:8px}.zh-cta{padding:7px 12px;font-size:13px}.zh-nav{display:none;width:100%;flex-direction:column;gap:12px;order:5;padding:6px 0 12px}.nav-t:checked~.zh-nav{display:flex}.zh-stacked .zh-in{align-items:center}}',
 ].join('\n');
 
 const hasBand = (list: StarterPageContent['sections']): boolean => list.some((x) => x.kind === 'booking_band' || (x.children ? hasBand(x.children) : false));
@@ -391,6 +401,13 @@ const LAYOUT_CSS = [
   '@media (max-width:640px){.hero-split .hero-grid{grid-template-columns:minmax(0,1fr);gap:24px}.hero-art-panel{min-height:180px}.hero-art-mark{font-size:80px}.hero-image{padding:64px 0 56px}}',
 ].join('\n');
 
+/** Escaped text, with any {#rrggbb|word} colour markers turned into coloured spans. */
+function rich(text: string): string {
+  return parseColoredText(text)
+    .map((p) => (p.color ? `<span style="color:${p.color}">${esc(p.text)}</span>` : esc(p.text)))
+    .join('');
+}
+
 export function renderStarterPageHtml(
   c: StarterPageContent,
   domainName: string,
@@ -416,8 +433,9 @@ export function renderStarterPageHtml(
   const chrome = starterChromeModel(c);
   /** An id for the menu to point at; only pages with the new header carry them, so older pages are unchanged. */
   const anchor = (id: string) => (chrome ? ` id="${id}"` : '');
-  const title = `${c.siteTitle}${c.headline && c.headline !== c.siteTitle ? ` | ${c.headline}` : ''}`;
-  const summary = (c.tagline || c.description).slice(0, 160);
+  const headlinePlain = stripColorMarks(c.headline);
+  const title = c.metaTitle || `${c.siteTitle}${headlinePlain && headlinePlain !== c.siteTitle ? ` | ${headlinePlain}` : ''}`;
+  const summary = stripColorMarks(c.metaDescription || c.tagline || c.description).slice(0, 160);
 
   const renderSectionBase = (s: StarterPageContent['sections'][number], key: string): string => {
     const kind = s.kind ?? 'card';
@@ -442,14 +460,14 @@ export function renderStarterPageHtml(
       const inner = childrenHtml
         ? `<div class="blk-container-items${dir === 'row' ? ' blk-row' : ''}" style="display:flex;flex-direction:${dir};gap:${gap}px;justify-content:${jc};align-items:${ai};flex-wrap:wrap">${childrenHtml}</div>`
         : '';
-      return `<section class="blk-full blk-container"${st}><h3>${esc(s.title)}</h3>${s.body ? `<p>${esc(s.body)}</p>` : ''}${inner}</section>`;
+      return `<section class="blk-full blk-container"${st}><h3>${rich(s.title)}</h3>${s.body ? `<p>${rich(s.body)}</p>` : ''}${inner}</section>`;
     }
     if (kind === 'button') {
       const href = s.linkUrl && isSafeStarterLink(s.linkUrl) ? s.linkUrl : '#contact';
       const ext = href !== '#contact' && !href.startsWith('mailto:');
       const safeHref = href.startsWith('mailto:') ? entities(href) : esc(href);
       const align = c.styles?.[key]?.align ?? 'left';
-      return `<div class="blk-full" style="text-align:${align}"><a class="btn" href="${safeHref}"${ext ? ' rel="noopener noreferrer nofollow"' : ''}${st}>${esc(s.title)}</a></div>`;
+      return `<div class="blk-full" style="text-align:${align}"><a class="btn" href="${safeHref}"${ext ? ' rel="noopener noreferrer nofollow"' : ''}${st}>${rich(s.title)}</a></div>`;
     }
     if (kind === 'divider') {
       return `<hr class="blk-full blk-div"${st}>`;
@@ -459,10 +477,10 @@ export function renderStarterPageHtml(
       return `<div class="blk-full" style="height:${h}px" aria-hidden="true"></div>`;
     }
     if (kind === 'quote') {
-      return `<blockquote class="blk-full blk-quote"${st}><p${bSt}>${esc(s.body)}</p><cite${tSt}>${esc(s.title)}</cite></blockquote>`;
+      return `<blockquote class="blk-full blk-quote"${st}><p${bSt}>${rich(s.body)}</p><cite${tSt}>${rich(s.title)}</cite></blockquote>`;
     }
     if (kind === 'accordion') {
-      return `<details class="blk-full blk-acc"${st}><summary${tSt}>${esc(s.title)}</summary><p${bSt}>${esc(s.body)}</p></details>`;
+      return `<details class="blk-full blk-acc"${st}><summary${tSt}>${rich(s.title)}</summary><p${bSt}>${rich(s.body)}</p></details>`;
     }
     if (kind === 'social_links') {
       const items = parseSocialLinks(s.body);
@@ -473,7 +491,7 @@ export function renderStarterPageHtml(
             `<a class="soc-btn" href="${esc(item.url)}" target="_blank" rel="noopener noreferrer nofollow" aria-label="${esc(item.platform)}" title="${esc(item.platform)}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${SOCIAL_SVG[item.platform]}</svg></a>`,
         )
         .join('');
-      return `<div class="${fullCls}blk-soc"${st}>${s.title ? `<h3${tSt}>${esc(s.title)}</h3>` : ''}<div class="soc-row" style="justify-content:${jc}">${linksHtml}</div></div>`;
+      return `<div class="${fullCls}blk-soc"${st}>${s.title ? `<h3${tSt}>${rich(s.title)}</h3>` : ''}<div class="soc-row" style="justify-content:${jc}">${linksHtml}</div></div>`;
     }
     if (kind === 'gallery') {
       const cols = s.galleryColumns && s.galleryColumns >= 2 && s.galleryColumns <= 4 ? s.galleryColumns : 3;
@@ -491,20 +509,20 @@ export function renderStarterPageHtml(
         })
         .join('');
       const gridAttr = feature ? ' class="gal-grid gal-feature"' : ` class="gal-grid" style="grid-template-columns:repeat(${cols},minmax(0,1fr))"`;
-      return `<div class="blk-full blk-gal"${st}>${s.title ? `<h3${tSt}>${esc(s.title)}</h3>` : ''}${s.body ? `<p${bSt}>${esc(s.body)}</p>` : ''}${itemsHtml ? `<div${gridAttr}>${itemsHtml}</div>` : ''}</div>`;
+      return `<div class="blk-full blk-gal"${st}>${s.title ? `<h3${tSt}>${rich(s.title)}</h3>` : ''}${s.body ? `<p${bSt}>${rich(s.body)}</p>` : ''}${itemsHtml ? `<div${gridAttr}>${itemsHtml}</div>` : ''}</div>`;
     }
     const rowCls = s.direction === 'row' ? ' blk-row-inner' : '';
     if (kind === 'heading') {
-      return `<div class="${fullCls}blk-head${rowCls}"${st}><h2${tSt}>${esc(s.title)}</h2>${s.body ? `<p${bSt}>${esc(s.body)}</p>` : ''}</div>`;
+      return `<div class="${fullCls}blk-head${rowCls}"${st}><h2${tSt}>${rich(s.title)}</h2>${s.body ? `<p${bSt}>${rich(s.body)}</p>` : ''}</div>`;
     }
     if (kind === 'text') {
-      return `<div class="${fullCls}blk-text${rowCls}"${st}><h3${tSt}>${esc(s.title)}</h3><p${bSt}>${esc(s.body)}</p></div>`;
+      return `<div class="${fullCls}blk-text${rowCls}"${st}><h3${tSt}>${rich(s.title)}</h3><p${bSt}>${rich(s.body)}</p></div>`;
     }
     if (kind === 'image') {
-      return `<figure class="blk-full blk-img"${st}>${img ? `<img src="${img}" alt="${esc(s.imageAlt || s.title)}"${imageStyleAttr(c.styles?.[key])}>` : ''}<figcaption><strong${tSt}>${esc(s.title)}</strong>${s.body ? `<span${bSt}>${esc(s.body)}</span>` : ''}</figcaption></figure>`;
+      return `<figure class="blk-full blk-img"${st}>${img ? `<img src="${img}" alt="${esc(s.imageAlt || s.title)}"${imageStyleAttr(c.styles?.[key])}>` : ''}<figcaption><strong${tSt}>${rich(s.title)}</strong>${s.body ? `<span${bSt}>${rich(s.body)}</span>` : ''}</figcaption></figure>`;
     }
     if (kind === 'image_card') {
-      return `<article class="card card-img"${st}>${img ? `<img class="card-pic" src="${img}" alt="${esc(s.imageAlt || s.title)}"${imageStyleAttr(c.styles?.[key])}>` : icon(s.icon)}<h3${tSt}>${esc(s.title)}</h3><p${bSt}>${esc(s.body)}</p></article>`;
+      return `<article class="card card-img"${st}>${img ? `<img class="card-pic" src="${img}" alt="${esc(s.imageAlt || s.title)}"${imageStyleAttr(c.styles?.[key])}>` : icon(s.icon)}<h3${tSt}>${rich(s.title)}</h3><p${bSt}>${rich(s.body)}</p></article>`;
     }
     const iconSt = c.styles?.[`${key}-icon`];
     const iconAlign = iconSt?.align ?? c.styles?.[key]?.align ?? 'left';
@@ -516,34 +534,34 @@ export function renderStarterPageHtml(
     const lead = `<div class="ic-wrap" style="display:flex;justify-content:${iconJc}${iconColorCss}">${leadRaw}</div>`;
     if (kind === 'bullets') {
       const items = (lines.length ? lines : [s.body]).filter(Boolean).map((l) => `<li>${esc(l)}</li>`).join('');
-      return `<article class="card"${st}>${lead}<h3${tSt}>${esc(s.title)}</h3><ul class="wlist"${bSt}>${items}</ul></article>`;
+      return `<article class="card"${st}>${lead}<h3${tSt}>${rich(s.title)}</h3><ul class="wlist"${bSt}>${items}</ul></article>`;
     }
     if (kind === 'points') {
       const items = (lines.length ? lines : [s.body]).filter(Boolean).map((l) => `<li><span class="pt-dot">&#10003;</span><span>${esc(l)}</span></li>`).join('');
-      return `<article class="card"${st}>${lead}<h3${tSt}>${esc(s.title)}</h3><ul class="wpts"${bSt}>${items}</ul></article>`;
+      return `<article class="card"${st}>${lead}<h3${tSt}>${rich(s.title)}</h3><ul class="wpts"${bSt}>${items}</ul></article>`;
     }
     if (kind === 'stats') {
       const stats = parseStarterStats(s.body);
       if (stats.length === 0) return '';
-      return `<div class="blk-full blk-stats"${st}>${s.title ? `<h3${tSt}>${esc(s.title)}</h3>` : ''}<div class="stat-row"${bSt}>${stats.map((x) => `<div class="stat"><div class="stat-v">${esc(x.value)}</div><div class="stat-l">${esc(x.label)}</div></div>`).join('')}</div></div>`;
+      return `<div class="blk-full blk-stats"${st}>${s.title ? `<h3${tSt}>${rich(s.title)}</h3>` : ''}<div class="stat-row"${bSt}>${stats.map((x) => `<div class="stat"><div class="stat-v">${esc(x.value)}</div><div class="stat-l">${esc(x.label)}</div></div>`).join('')}</div></div>`;
     }
     if (kind === 'price_pills') {
       const pills = parseStarterPills(s.body);
       if (pills.length === 0) return '';
-      return `<div class="blk-full blk-pills"${st}>${s.title ? `<h3${tSt}>${esc(s.title)}</h3>` : ''}<ul class="pill-list"${bSt}>${pills.map((x) => `<li class="pill${x.recommended ? ' pill-rec' : ''}"><span class="pill-l">${esc(x.label)}</span><span class="pill-p">${esc(x.price)}</span>${x.recommended ? '<em class="pill-flag">Recommended</em>' : ''}</li>`).join('')}</ul></div>`;
+      return `<div class="blk-full blk-pills"${st}>${s.title ? `<h3${tSt}>${rich(s.title)}</h3>` : ''}<ul class="pill-list"${bSt}>${pills.map((x) => `<li class="pill${x.recommended ? ' pill-rec' : ''}"><span class="pill-l">${esc(x.label)}</span><span class="pill-p">${esc(x.price)}</span>${x.recommended ? '<em class="pill-flag">Recommended</em>' : ''}</li>`).join('')}</ul></div>`;
     }
     if (kind === 'reviews') {
       const reviews = parseStarterReviews(s.body);
       if (reviews.length === 0) return '';
       const stars = (n: number) => `<div class="rev-stars" role="img" aria-label="${n} out of 5">${'\u2605'.repeat(n)}${'\u2606'.repeat(5 - n)}</div>`;
-      return `<div class="blk-full blk-reviews"${st}>${s.title ? `<h3${tSt}>${esc(s.title)}</h3>` : ''}<div class="rev-grid"${bSt}>${reviews.map((x) => `<figure class="rev">${x.rating ? stars(x.rating) : ''}<blockquote>&ldquo;${esc(x.quote)}&rdquo;</blockquote>${x.name ? `<figcaption>${esc(x.name)}</figcaption>` : ''}</figure>`).join('')}</div></div>`;
+      return `<div class="blk-full blk-reviews"${st}>${s.title ? `<h3${tSt}>${rich(s.title)}</h3>` : ''}<div class="rev-grid"${bSt}>${reviews.map((x) => `<figure class="rev">${x.rating ? stars(x.rating) : ''}<blockquote>&ldquo;${esc(x.quote)}&rdquo;</blockquote>${x.name ? `<figcaption>${esc(x.name)}</figcaption>` : ''}</figure>`).join('')}</div></div>`;
     }
     if (kind === 'booking_band') {
       const href = s.linkUrl && isSafeStarterLink(s.linkUrl) ? s.linkUrl : '#contact';
       const ext = href !== '#contact' && !href.startsWith('mailto:');
       const safeHref = href.startsWith('mailto:') ? entities(href) : esc(href);
       const btnSt = key ? styleAttr(c.styles?.[`${key}-button`], `${key}-button`) : '';
-      return `<div class="blk-full blk-band${c.design && s.tone === 'secondary' ? ' band-secondary' : c.design && s.tone === 'highlight' ? ' band-highlight' : ''}"${st}><div><h3${tSt}>${esc(s.title)}</h3>${s.body ? `<p${bSt}>${esc(s.body)}</p>` : ''}</div><a class="btn" href="${safeHref}"${ext ? ' rel="noopener noreferrer nofollow"' : ''}${btnSt}>${esc(s.ctaLabel || 'Get in touch')}</a></div>`;
+      return `<div class="blk-full blk-band${c.design && s.tone === 'secondary' ? ' band-secondary' : c.design && s.tone === 'highlight' ? ' band-highlight' : ''}"${st}><div><h3${tSt}>${rich(s.title)}</h3>${s.body ? `<p${bSt}>${rich(s.body)}</p>` : ''}</div><a class="btn" href="${safeHref}"${ext ? ' rel="noopener noreferrer nofollow"' : ''}${btnSt}>${esc(s.ctaLabel || 'Get in touch')}</a></div>`;
     }
     if (kind === 'pricing_card') {
       const items = (lines.length ? lines : [s.body]).filter(Boolean).map((l) => `<li><span class="pt-dot">&#10003;</span><span>${esc(l)}</span></li>`).join('');
@@ -553,13 +571,17 @@ export function renderStarterPageHtml(
       const safeHref = href.startsWith('mailto:') ? entities(href) : esc(href);
       const btnText = s.ctaLabel || 'Get Started';
       const btnSt = key ? styleAttr(c.styles?.[`${key}-button`], `${key}-button`) : '';
-      return `<article class="card card-price${spanCls}"${st}><h3${tSt}>${esc(s.title)}</h3>${priceHtml}<ul class="wpts"${bSt}>${items}</ul><div class="price-cta"><a class="btn" href="${safeHref}"${ext ? ' rel="noopener noreferrer nofollow"' : ''}${btnSt}>${esc(btnText)}</a></div></article>`;
+      return `<article class="card card-price${spanCls}"${st}><h3${tSt}>${rich(s.title)}</h3>${priceHtml}<ul class="wpts"${bSt}>${items}</ul><div class="price-cta"><a class="btn" href="${safeHref}"${ext ? ' rel="noopener noreferrer nofollow"' : ''}${btnSt}>${esc(btnText)}</a></div></article>`;
     }
-    return `<article class="card${spanCls}"${st}>${lead}<h3${tSt}>${esc(s.title)}</h3><p${bSt}>${esc(s.body)}</p></article>`;
+    return `<article class="card${spanCls}"${st}>${lead}<h3${tSt}>${rich(s.title)}</h3><p${bSt}>${rich(s.body)}</p></article>`;
   };
   /** Cards can carry a small tag such as "Popular". */
   const renderSection = (s: StarterPageContent['sections'][number], key: string): string => {
-    const html = renderSectionBase(s, key);
+    let html = renderSectionBase(s, key);
+    const at = /^card-(\d+)$/.exec(key);
+    if (chrome && at && starterHeadedSections(c).some((h) => h.idx === Number(at[1])) && /^<\w+(?![^>]*\sid=)/.test(html)) {
+      html = html.replace(/^<(\w+)/, `<$1 id="${starterSectionAnchor(Number(at[1]))}"`);
+    }
     return s.badge && html.startsWith('<article') ? html.replace(/^(<article[^>]*>)/, `$1<span class="badge">${esc(s.badge)}</span>`) : html;
   };
   const beforeHero = c.sections
@@ -605,13 +627,15 @@ export function renderStarterPageHtml(
 <p class="cf-note">Your name, email and message are sent to the owner of this website.</p>
 </form>`
     : '';
-  const contact = c.contactEmail
-    ? `<p>Email us at ${contactLink(c.contactEmail)}</p>${contactForm}`
-    : contactForm || '<p class="muted">Contact details will be added soon.</p>';
+  const contact = starterHasContactPage(c)
+    ? `<p>${esc(c.contactSummary || STARTER_CONTACT_SUMMARY)}</p>${c.contactEmail ? `<p>Email us at ${contactLink(c.contactEmail)}</p>` : ''}<p><a class="btn" href="/contact">${esc(c.contactButton || STARTER_CONTACT_BUTTON)}</a></p>`
+    : c.contactEmail
+      ? `<p>Email us at ${contactLink(c.contactEmail)}</p>${contactForm}`
+      : contactForm || '<p class="muted">Contact details will be added soon.</p>';
 
-  const heroH1 = `<h1${styleAttr(c.styles?.headline, 'headline')}>${esc(c.headline)}</h1>`;
-  const heroTag = c.tagline ? `<p class="tag"${styleAttr(c.styles?.tagline, 'tagline')}>${esc(c.tagline)}</p>` : '';
-  const heroCta = ctaHref
+  const heroH1 = c.styles?.headline?.hidden ? '' : `<h1${styleAttr(c.styles?.headline, 'headline')}>${rich(c.headline)}</h1>`;
+  const heroTag = c.tagline && !c.styles?.tagline?.hidden ? `<p class="tag"${styleAttr(c.styles?.tagline, 'tagline')}>${rich(c.tagline)}</p>` : '';
+  const heroCta = ctaHref && !c.styles?.cta?.hidden
     ? `<div style="text-align:${c.styles?.cta?.align ?? 'left'}"><a class="btn" href="${ctaHref}"${external ? ' rel="noopener noreferrer nofollow"' : ''}${styleAttr(c.styles?.cta, 'cta')}>${esc(c.ctaLabel)}</a></div>`
     : '';
   const heroMedia = mediaSrc
@@ -647,9 +671,9 @@ export function renderStarterPageHtml(
     const h = chrome.header;
     const btn = h.button ? `<a class="btn zh-cta" href="${esc(h.button.url)}"${h.button.url.startsWith('http') ? ' rel="noopener noreferrer nofollow"' : ''}>${esc(h.button.label)}</a>` : '';
     const nav = h.menu.length
-      ? `<input type="checkbox" id="nav-t" class="nav-t" aria-label="Open the menu"><label for="nav-t" class="nav-b">Menu</label><nav class="zh-nav" aria-label="Main">${h.menu.map((l) => `<a href="${esc(l.href)}">${esc(l.label)}</a>`).join('')}</nav>`
+      ? `<input type="checkbox" id="nav-t" class="nav-t" aria-label="Open the menu"><label for="nav-t" class="nav-b" role="button" aria-label="Menu"><svg class="nav-h" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg><svg class="nav-x" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></label><nav class="zh-nav" aria-label="Main">${h.menu.map((l) => `<a href="${esc(l.href)}">${esc(l.label)}</a>`).join('')}</nav>`
       : '';
-    return `<header class="zh zh-${h.layout}${h.sticky ? ' zh-sticky' : ''}"${hdrAttr}><div class="wrap zh-in"><a class="zh-brand" href="#${STARTER_ANCHORS.home}"><span${styleAttr(c.styles?.siteTitle, 'siteTitle')}>${esc(c.siteTitle)}</span></a>${nav}${btn}</div></header>`;
+    return `<header class="zh zh-${h.layout}${h.sticky ? ' zh-sticky' : ''}"${hdrAttr}><div class="wrap zh-in"><a class="zh-brand" href="${esc(h.home)}">${h.logo && isSafeStarterMediaDataUrl(h.logo.src) ? `<img class="zh-logo" src="${h.logo.src}" alt="${esc(h.logo.alt)}" style="height:${h.logo.height}px">` : `<span${styleAttr(c.styles?.siteTitle, 'siteTitle')}>${esc(c.siteTitle)}</span>`}</a>${nav}${btn}</div></header>`;
   })();
   const footerHtml = (() => {
     const ftrSt = c.styles?.footerSection;
@@ -671,12 +695,15 @@ export function renderStarterPageHtml(
           `<a class="soc-btn" href="${esc(item.url)}" target="_blank" rel="noopener noreferrer nofollow" aria-label="${esc(item.platform)}" title="${esc(item.platform)}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${SOCIAL_SVG[item.platform]}</svg></a>`,
       )
       .join('');
-    const partAttr = (k: 'footer-brand' | 'footer-explore' | 'footer-contact' | 'footer-follow' | 'footer-copyright') =>
+    const partAttr = (k: 'footer-brand' | 'footer-explore' | 'footer-contact' | 'footer-follow' | 'footer-location' | 'footer-copyright') =>
       c.styles?.[k] || c.styles?.[`mobile:${k}`] ? styleAttr(c.styles?.[k], k) : '';
     const cols = [
-      `<div${partAttr('footer-brand')}><strong class="zf-name">${esc(f.name)}</strong>${f.about ? `<p>${esc(f.about)}</p>` : ''}</div>`,
+      f.hideBrand ? '' : `<div${partAttr('footer-brand')}>${f.logo && isSafeStarterMediaDataUrl(f.logo.src) ? `<img class="zf-logo" src="${f.logo.src}" alt="${esc(f.logo.alt)}" style="height:${f.logo.height}px">` : `<strong class="zf-name">${esc(f.name)}</strong>`}${f.about ? `<p>${esc(f.about)}</p>` : ''}</div>`,
       f.links.length ? `<div${partAttr('footer-explore')}><h4>${esc(f.exploreTitle)}</h4><ul>${f.links.map((l) => `<li><a href="${esc(l.href)}">${esc(l.label)}</a></li>`).join('')}</ul></div>` : '',
       rows ? `<div${partAttr('footer-contact')}><h4>${esc(f.contactTitle)}</h4><ul>${rows}</ul></div>` : '',
+      f.location
+        ? `<div${partAttr('footer-location')}><h4>${esc(f.location.title)}</h4><ul><li><a href="${esc(f.location.href)}" target="_blank" rel="noopener noreferrer">${esc(f.location.address)}</a></li><li><a href="${esc(f.location.href)}" target="_blank" rel="noopener noreferrer">Get directions</a></li></ul></div>`
+        : '',
       social ? `<div${partAttr('footer-follow')}><h4>${esc(f.followTitle)}</h4><div class="soc-row">${social}</div></div>` : '',
     ].join('');
     const dark = f.layout === 'dark' ? starterDarkFooterColours(c.design) : null;
@@ -684,7 +711,7 @@ export function renderStarterPageHtml(
       ...(dark ? [`--zf-bg:${dark.bg}`, `--zf-fg:${dark.fg}`, `--zf-mut:${dark.mut}`, `--zf-line:${dark.line}`] : []),
       ...styleParts(ftrSt),
     ];
-    const ftrAnim = ftrSt?.animation && (STARTER_ANIMATIONS as readonly string[]).includes(ftrSt.animation) ? ` data-anim="${ftrSt.animation}"` : '';
+    const ftrAnim = '';
     const ftrSb = hasFtrSt ? ' data-sb="footerSection"' : '';
     const ftrStyleAttr = `${ftrSb}${ftrAnim}${ftrParts.length ? ` style="${ftrParts.join(';')}"` : ''}`;
     return `<footer class="zf-cols${dark ? ' zf-dark' : ''}"${ftrStyleAttr}><div class="wrap"><div class="zf-grid">${cols}</div><div class="zf-base"${partAttr('footer-copyright')}>${baseLine}</div></div></footer>`;
@@ -769,9 +796,9 @@ ${headerHtml}
 <main>
 ${beforeHero ? `<section class="wrap grid" style="padding-top:28px;padding-bottom:28px">${beforeHero}</section>` : ''}
 ${c.styles?.heroSection?.hidden ? '' : heroHtml}
-${c.description ? `<section${anchor(STARTER_ANCHORS.about)} class="sec-div"${styleAttr(c.styles?.descriptionSection, 'descriptionSection')}><div class="wrap about"${styleAttr(c.styles?.description, 'description')}><p>${esc(c.description)}</p></div></section>` : ''}
+${c.description ? `<section${anchor(STARTER_ANCHORS.about)} class="sec-div"${styleAttr(c.styles?.descriptionSection, 'descriptionSection')}><div class="wrap about"${styleAttr(c.styles?.description, 'description')}><p>${rich(c.description)}</p></div></section>` : ''}
 ${gridHtml}
-${c.styles?.contactSection?.hidden ? '' : `<section id="contact"${styleAttr(c.styles?.contactSection, 'contactSection')}><div class="wrap"${styleAttr(c.styles?.contact, 'contact')}><h2>Get in touch</h2>${contact}</div>${afterContact ? `<div class="wrap grid" style="padding-top:16px;padding-bottom:0">${afterContact}</div>` : ''}</section>`}
+${c.styles?.contactSection?.hidden ? '' : `<section id="contact"${styleAttr(c.styles?.contactSection, 'contactSection')}><div class="wrap"${styleAttr(c.styles?.contact, 'contact')}><h2>${esc(c.contactHeading || 'Get in touch')}</h2>${contact}</div>${afterContact ? `<div class="wrap grid" style="padding-top:16px;padding-bottom:0">${afterContact}</div>` : ''}</section>`}
 </main>
 ${footerHtml}
 </body>

@@ -128,6 +128,39 @@ export async function findPhoto(slot: PhotoSlot, context: string, deps: MediaDep
   return { dataUrl: data, alt: cleanAlt(best.photo.alt ?? '', slot.subject) };
 }
 
+/**
+ * Fills the empty picture slots of a gallery with stock photos. Pictures already in the gallery stay. The search
+ * uses what the customer asked for, else the gallery's title, together with what the page is about.
+ */
+export async function fillGalleryPhotos(content: StarterPageContent, deps: MediaDeps, hint = ''): Promise<StarterPageContent> {
+  const deadline = Date.now() + (deps.budgetMs ?? 15_000);
+  const context = mediaContext(content);
+  const used = new Set<number>();
+  const subjectWords = words(hint.replace(/\b(gallery|section|images?|photos?|pictures?|generate|add|related|fill|put|insert|please|there|are|our)\b/gi, ' ')).slice(0, 5).join(' ');
+  const sections = [...content.sections];
+  let changed = false;
+  try {
+    const hinted = sections.findIndex((s) => s.kind === 'gallery' && words(s.title).some((w) => words(hint).includes(w)));
+    const target = hinted >= 0 ? hinted : sections.findIndex((s) => s.kind === 'gallery');
+    const g = sections[target];
+    if (!g) return content;
+    const want = Math.min(4, Math.max(2, g.galleryColumns ?? 3));
+    const images = [...(g.galleryImages ?? [])];
+    for (let i = images.length; i < want && Date.now() < deadline; i++) {
+      const subject = `${subjectWords || g.title} ${i === 0 ? '' : ['fresh', 'close up', 'shop'][i - 1] ?? ''}`.trim();
+      const photo = await findPhoto({ id: `g${i}`, subject, orientation: 'landscape' }, context, deps, deadline, used);
+      if (photo) images.push({ imageDataUrl: photo.dataUrl, alt: photo.alt });
+    }
+    if (images.length > (g.galleryImages?.length ?? 0)) {
+      sections[target] = { ...g, galleryImages: images };
+      changed = true;
+    }
+  } catch (err) {
+    deps.log?.(`Gallery photos skipped: ${(err as Error).message}`);
+  }
+  return changed ? { ...content, sections } : content;
+}
+
 const CATEGORY_WORDS: Record<string, string> = {
   business: 'small business team',
   store: 'shop products',

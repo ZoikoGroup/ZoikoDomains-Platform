@@ -4,6 +4,8 @@ import {
   STARTER_PAGE_LAUNCH_CATEGORIES,
   STARTER_RULES_VERSION,
   starterSampleBlocks,
+  starterBrokenLinks,
+  starterSubPageContent,
   type AuthUser,
   type SiteConnectionDto,
   type StarterPageContent,
@@ -32,7 +34,11 @@ export function makePublishedSiteProvider(
     if (!page?.published) return null;
     if (page.suspendedAt) return { blocked: true }; // suspended: shown as the neutral page, not as nothing
     if (isSiteLive && !(await isSiteLive(domain))) return { blocked: true }; // plan ended: offline, not deleted
-    return { html: render(page.published, domain.nameULabel) };
+    const extra = page.published.pages ?? [];
+    if (extra.length === 0) return { html: render(page.published, domain.nameULabel) };
+    const pages: Record<string, string> = {};
+    for (const p of extra) pages[p.path] = render(starterSubPageContent(page.published, p), domain.nameULabel);
+    return { html: render(page.published, domain.nameULabel), pages };
   };
 }
 
@@ -150,8 +156,18 @@ export class StarterPageService {
     // Checked again here: the rules may have changed since the draft was saved.
     const verdict = checkStarterContent(current.draft, domain.nameULabel);
     if (!verdict.ok) throw refused(verdict.violation!);
+    // A header or footer link must not lead to a page the site does not have.
+    const broken = starterBrokenLinks(current.draft);
+    if (broken.length > 0) {
+      const first = broken[0]!;
+      throw new ProblemError(
+        422,
+        'BROKEN_LINK',
+        `The "${first.label}" link in your ${first.where} goes to ${first.href}, which is not a page of your website${broken.length > 1 ? ` (and ${broken.length - 1} more link${broken.length === 2 ? '' : 's'})` : ''}. Add that page or change the link, then publish again.`,
+      );
+    }
     // Placeholder blocks (sample stats, prices, reviews) must be replaced or confirmed first.
-    const samples = starterSampleBlocks(current.draft.sections);
+    const samples = [...starterSampleBlocks(current.draft.sections), ...(current.draft.pages ?? []).flatMap((p) => starterSampleBlocks(p.sections))];
     if (samples.length > 0) {
       const names = samples.slice(0, 3).map((b) => `"${b.title}"`).join(', ');
       throw new ProblemError(

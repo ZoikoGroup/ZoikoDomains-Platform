@@ -9,6 +9,170 @@ const HINTS: Record<string, string> = {
   price_pills: 'One option per line, like "Haircut|$25". Start a line with * to mark it Recommended. Up to 8.',
   reviews: 'One review per line, like "Great service!|Jane D.|5" (the rating is optional). Up to 3.',
 };
+/** Top-level blocks of the home page grouped the way the page shows them: dividers start a new outer section. */
+function gridGroups(sections: StarterPageSection[]): number[][] {
+  const groups: number[][] = [[]];
+  sections.forEach((s, idx) => {
+    if (s.placement && s.placement !== 'grid') return;
+    if ((s.kind ?? 'card') === 'divider') {
+      if (groups[groups.length - 1]!.length > 0) groups.push([]);
+      return;
+    }
+    groups[groups.length - 1]!.push(idx);
+  });
+  return groups.filter((g) => g.length > 0);
+}
+
+/** "Show in the header menu" for a whole outer content section: the menu jumps to the section's first block. */
+export function OuterMenuOption({
+  sections,
+  part,
+  onPatch,
+}: {
+  sections: StarterPageSection[];
+  part?: number;
+  onPatch: (index: number, navLabel: string | undefined) => void;
+}) {
+  const group = gridGroups(sections)[part ?? 0];
+  const first = group?.[0];
+  if (first === undefined) return null;
+  const sec = sections[first]!;
+  const fallback = (sec.title.trim() || 'Section').slice(0, 24);
+  return (
+    <div className="space-y-1.5 rounded-lg border border-neutral-200 bg-white p-2.5 dark:border-neutral-800 dark:bg-neutral-950">
+      <label className="flex items-center gap-2 text-xs font-medium text-neutral-700 dark:text-neutral-300">
+        <input type="checkbox" checked={sec.navLabel !== undefined} onChange={(e) => onPatch(first, e.target.checked ? fallback : undefined)} />
+        Show in the header menu
+      </label>
+      {sec.navLabel !== undefined && (
+        <label className="block">
+          <span className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">Menu name</span>
+          <input
+            type="text"
+            maxLength={24}
+            value={sec.navLabel}
+            onChange={(e) => onPatch(first, e.target.value.replace(/[<>]/g, ''))}
+            onBlur={() => !sec.navLabel?.trim() && onPatch(first, fallback)}
+            className="w-full rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs text-neutral-900 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
+          />
+        </label>
+      )}
+    </div>
+  );
+}
+
+const FIXED_MENU_DEFAULT = { home: 'Home', about: 'About', contact: 'Contact' } as const;
+
+/** "Show in the header menu" for the top banner, the About text and the contact form, which have their own fixed menu items. */
+export function FixedMenuOption({
+  part,
+  names,
+  hidden,
+  onChange,
+}: {
+  part: 'home' | 'about' | 'contact';
+  names?: { home?: string; about?: string; contact?: string };
+  hidden?: Array<'home' | 'about' | 'contact'>;
+  onChange: (next: { names: { home?: string; about?: string; contact?: string }; hidden: Array<'home' | 'about' | 'contact'> }) => void;
+}) {
+  const shown = !(hidden ?? []).includes(part);
+  const name = names?.[part] ?? '';
+  const setName = (v: string | undefined) => {
+    const next = { ...(names ?? {}) };
+    if (v) next[part] = v;
+    else delete next[part];
+    onChange({ names: next, hidden: hidden ?? [] });
+  };
+  return (
+    <div className="space-y-1.5 rounded-lg border border-neutral-200 bg-white p-2.5 dark:border-neutral-800 dark:bg-neutral-950">
+      <label className="flex items-center gap-2 text-xs font-medium text-neutral-700 dark:text-neutral-300">
+        <input
+          type="checkbox"
+          checked={shown}
+          onChange={(e) =>
+            onChange({ names: names ?? {}, hidden: e.target.checked ? (hidden ?? []).filter((h) => h !== part) : [...(hidden ?? []).filter((h) => h !== part), part] })
+          }
+        />
+        Show in the header menu
+      </label>
+      {shown && (
+        <label className="block">
+          <span className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">Menu name</span>
+          <input
+            type="text"
+            maxLength={24}
+            value={name}
+            placeholder={FIXED_MENU_DEFAULT[part]}
+            onChange={(e) => setName(e.target.value.replace(/[<>]/g, '') || undefined)}
+            className="w-full rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs text-neutral-900 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
+          />
+        </label>
+      )}
+    </div>
+  );
+}
+
+/** The short text and button the home page's contact section shows when the site has its own contact page. */
+export function ContactLinkFields({
+  heading,
+  summary,
+  button,
+  withLink = true,
+  onChange,
+}: {
+  heading?: string;
+  summary?: string;
+  button?: string;
+  withLink?: boolean;
+  onChange: (next: { contactHeading?: string; contactSummary?: string; contactButton?: string }) => void;
+}) {
+  const field =
+    'w-full rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs text-neutral-900 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100';
+  const label = 'mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400';
+  return (
+    <div className="space-y-2 rounded-lg border border-neutral-200 bg-white p-2.5 dark:border-neutral-800 dark:bg-neutral-950">
+      <label className="block">
+        <span className={label}>Heading</span>
+        <input
+          type="text"
+          maxLength={60}
+          value={heading ?? ''}
+          placeholder="Get in touch"
+          onChange={(e) => onChange({ contactHeading: e.target.value.replace(/[<>]/g, '') || undefined, contactSummary: summary, contactButton: button })}
+          className={field}
+        />
+      </label>
+      {withLink && (
+      <>
+      <p className="m-0 text-xs font-medium text-neutral-700 dark:text-neutral-300">This site has a contact page. The button below opens it.</p>
+      <label className="block">
+        <span className={label}>Short text</span>
+        <textarea
+          rows={3}
+          maxLength={200}
+          value={summary ?? ''}
+          placeholder="Questions, ideas or a special request? Send us a message and we will get back to you."
+          onChange={(e) => onChange({ contactHeading: heading, contactSummary: e.target.value.replace(/[<>]/g, '') || undefined, contactButton: button })}
+          className={field}
+        />
+      </label>
+      <label className="block">
+        <span className={label}>Button name</span>
+        <input
+          type="text"
+          maxLength={24}
+          value={button ?? ''}
+          placeholder="Contact us"
+          onChange={(e) => onChange({ contactHeading: heading, contactSummary: summary, contactButton: e.target.value.replace(/[<>]/g, '') || undefined })}
+          className={field}
+        />
+      </label>
+      </>
+      )}
+    </div>
+  );
+}
+
 const CARD_KINDS = ['card', 'bullets', 'points', 'pricing_card', 'image_card'];
 
 /**
@@ -19,7 +183,9 @@ export function BlockExtras({
   sec,
   onPatch,
   hasDesign = false,
+  canMenu = false,
 }: {
+  canMenu?: boolean;
   sec: StarterPageSection;
   onPatch: (patch: Partial<StarterPageSection>) => void;
   hasDesign?: boolean;
@@ -29,9 +195,35 @@ export function BlockExtras({
   const showBadge = CARD_KINDS.includes(kind);
   const isGallery = kind === 'gallery';
   const isBand = kind === 'booking_band' && hasDesign;
-  if (!sec.sample && !hint && !showBadge && !isGallery && !isBand) return null;
+  const menuOk = canMenu && kind !== 'divider' && (!sec.placement || sec.placement === 'grid');
+  if (!sec.sample && !hint && !showBadge && !isGallery && !isBand && !menuOk) return null;
   return (
     <div className="space-y-2" data-testid="block-extras">
+      {menuOk && (
+        <div className="space-y-1.5 rounded-lg border border-neutral-200 bg-neutral-50/70 p-2.5 dark:border-neutral-800 dark:bg-neutral-900/40">
+          <label className="flex items-center gap-2 text-xs font-medium text-neutral-700 dark:text-neutral-300">
+            <input
+              type="checkbox"
+              checked={sec.navLabel !== undefined}
+              onChange={(e) => onPatch({ navLabel: e.target.checked ? (sec.title.trim() || 'Section').slice(0, 24) : undefined })}
+            />
+            Show in the header menu
+          </label>
+          {sec.navLabel !== undefined && (
+            <label className="block">
+              <span className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">Menu name</span>
+              <input
+                type="text"
+                maxLength={24}
+                value={sec.navLabel}
+                onChange={(e) => onPatch({ navLabel: e.target.value.replace(/[<>]/g, '') })}
+                onBlur={() => !sec.navLabel?.trim() && onPatch({ navLabel: (sec.title.trim() || 'Section').slice(0, 24) })}
+                className="w-full rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs text-neutral-900 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
+              />
+            </label>
+          )}
+        </div>
+      )}
       {sec.sample && (
         <div className="rounded-lg border border-amber-300 bg-amber-50 p-2.5 text-xs text-amber-900 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-200">
           <p className="m-0 font-medium">Sample text. It must be replaced before you can publish.</p>

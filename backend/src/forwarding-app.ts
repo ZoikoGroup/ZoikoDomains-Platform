@@ -176,6 +176,15 @@ export function buildForwardingApp(
         .header('X-Robots-Tag', 'noindex')
         .send();
     }
+    if (decision.kind === 'site-file') {
+      return reply
+        .status(200)
+        .type(decision.contentType)
+        .header('Cache-Control', 'public, max-age=300')
+        .header('X-Content-Type-Options', 'nosniff')
+        .header('Content-Security-Policy', "default-src 'none'")
+        .send(decision.body);
+    }
     if (decision.kind === 'unavailable') {
       // Same wording for every reason (hold, suspension, account or blocklist), and never cached.
       return reply
@@ -210,7 +219,7 @@ export function buildForwardingApp(
           ? decision.html.split(CONTACT_FORM_TOKEN_PLACEHOLDER).join(opts.contact.issueToken(host))
           : decision.html;
       return reply
-        .status(200)
+        .status(decision.status ?? 200)
         .type('text/html; charset=utf-8')
         .header('Cache-Control', 'public, max-age=60')
         .header(

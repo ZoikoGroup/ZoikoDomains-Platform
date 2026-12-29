@@ -1,8 +1,12 @@
 'use client';
 
 import React from 'react';
+import { createPortal } from 'react-dom';
 import {
   isSafeStarterLink,
+  parseColoredText,
+  joinColoredParts,
+  type ColoredPart,
   isSafeStarterMediaDataUrl,
   STARTER_LOOPING_ANIMATIONS,
   parseSocialLinks,
@@ -12,6 +16,11 @@ import {
   readableOn,
   resolveStarterDesign,
   starterChromeModel,
+  starterHasContactPage,
+  STARTER_CONTACT_BUTTON,
+  STARTER_CONTACT_SUMMARY,
+  starterHeadedSections,
+  starterSectionAnchor,
   starterDarkFooterColours,
   type StarterBlockStyle,
   type StarterPageContent,
@@ -191,7 +200,7 @@ export type BuilderEditTarget =
   | { kind: 'descriptionSection' }
   | { kind: 'gridSection'; part?: number }
   | { kind: 'contactSection' }
-  | { kind: 'footerSection'; part?: 'brand' | 'explore' | 'contact' | 'follow' | 'copyright' };
+  | { kind: 'footerSection'; part?: 'brand' | 'explore' | 'contact' | 'follow' | 'location' | 'copyright' };
 
 const ICON_PATHS: Record<string, string> = {
   star: '<path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z"/>',
@@ -296,6 +305,98 @@ const ICON_PATHS: Record<string, string> = {
   shoppingBag: '<path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z"/><line x1="3" y1="6" x2="21" y2="6"/><path d="M16 10a4 4 0 0 1-8 0"/>',
 };
 
+let EDIT_VER = 0;
+
+/** A text with colour markers, drawn as plain and coloured spans (never raw HTML). */
+function RichText({ text }: { text: string }) {
+  const parts = parseColoredText(text);
+  return (
+    <span key={EDIT_VER}>
+      {parts.map((p, i) => (p.color ? <span key={i} style={{ color: p.color }}>{p.text}</span> : <React.Fragment key={i}>{p.text}</React.Fragment>))}
+    </span>
+  );
+}
+
+function cssColorToHex(c: string): string | undefined {
+  const m = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i.exec(c.trim());
+  if (m) return '#' + [m[1], m[2], m[3]].map((n) => Math.min(255, Number(n)).toString(16).padStart(2, '0')).join('');
+  const h = /^#([0-9a-f]{6})$/i.exec(c.trim());
+  if (h) return '#' + h[1]!.toLowerCase();
+  const s = /^#([0-9a-f]{3})$/i.exec(c.trim());
+  if (s) return '#' + s[1]!.split('').map((x) => x + x).join('').toLowerCase();
+  return undefined;
+}
+
+/** Reads an edited element back into text with colour markers (inherited colour = plain). */
+function serializeColored(root: HTMLElement): string {
+  const parts: ColoredPart[] = [];
+  const walk = (node: Node, color: string | undefined) => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      parts.push({ text: node.textContent ?? '', color });
+      return;
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) return;
+    const el = node as HTMLElement;
+    if (el.tagName === 'BR') {
+      parts.push({ text: '\n' });
+      return;
+    }
+    let c = color;
+    const own = el.style?.color || el.getAttribute('color') || '';
+    if (el !== root && own) c = cssColorToHex(own) ?? c;
+    const block = el !== root && (el.tagName === 'DIV' || el.tagName === 'P');
+    if (block && parts.length > 0 && !/\n$/.test(parts[parts.length - 1]!.text)) parts.push({ text: '\n' });
+    el.childNodes.forEach((ch) => walk(ch, c));
+  };
+  root.childNodes.forEach((ch) => walk(ch, undefined));
+  return joinColoredParts(parts);
+}
+
+const COLOR_SWATCHES = ['#dc2626', '#ea580c', '#ca8a04', '#16a34a', '#0891b2', '#2563eb', '#7c3aed', '#db2777', '#171717'];
+
+/** Floating colour bar shown while words are selected in an element being edited. */
+function ColorToolbar({ accent }: { accent: string }) {
+  const [box, setBox] = React.useState<{ x: number; y: number } | null>(null);
+  React.useEffect(() => {
+    const check = () => {
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+        setBox(null);
+        return;
+      }
+      const node = sel.anchorNode;
+      const host = (node && (node.nodeType === Node.ELEMENT_NODE ? (node as HTMLElement) : node.parentElement))?.closest('[contenteditable="true"]');
+      if (!host) {
+        setBox(null);
+        return;
+      }
+      const r = sel.getRangeAt(0).getBoundingClientRect();
+      setBox({ x: Math.max(8, r.left + r.width / 2 - 140), y: Math.max(8, r.top - 44) });
+    };
+    document.addEventListener('selectionchange', check);
+    return () => document.removeEventListener('selectionchange', check);
+  }, []);
+  if (!box || typeof document === 'undefined') return null;
+  const apply = (hex: string | null) => {
+    document.execCommand('styleWithCSS', false, 'true');
+    if (hex) document.execCommand('foreColor', false, hex);
+    else document.execCommand('removeFormat');
+  };
+  return createPortal(
+    <div
+      style={{ position: 'fixed', left: box.x, top: box.y, zIndex: 9999 }}
+      className="flex items-center gap-1 rounded-md border border-neutral-200 bg-white p-1.5 shadow-lg"
+      onMouseDown={(e) => e.preventDefault()}
+    >
+      {[...COLOR_SWATCHES, accent].map((c, i) => (
+        <button key={c + i} type="button" title={c} onMouseDown={(e) => { e.preventDefault(); apply(c); }} className="h-5 w-5 rounded-full border border-neutral-300" style={{ background: c }} />
+      ))}
+      <button type="button" onMouseDown={(e) => { e.preventDefault(); apply(null); }} className="ml-1 rounded border border-neutral-300 px-1.5 text-[11px] text-neutral-700">Plain</button>
+    </div>,
+    document.body,
+  );
+}
+
 function PreviewIcon({ name, color }: { name: string; color: string }) {
   const body = ICON_PATHS[name] ?? ICON_PATHS.star!;
   return (
@@ -356,6 +457,8 @@ export function StarterPagePreview({
   onDuplicateSection,
   onDeleteSection,
   onDeleteOuterSection,
+  onHideElement,
+  onNavigatePage,
   onAddPresetSection,
   onInlineEdit,
   onDropElement,
@@ -373,6 +476,9 @@ export function StarterPagePreview({
   onMoveSectionIntoContainer?: (fromIndex: number, parentPath: number[]) => void;
   onDuplicateSection?: (path: number[]) => void;
   onDeleteSection?: (path: number[]) => void;
+  /** Opens another page of the site in the editor (a link to /contact, say). */
+  onNavigatePage?: (path: string) => void;
+  onHideElement?: (kind: 'headline' | 'tagline' | 'cta', hidden: boolean) => void;
   onDeleteOuterSection?: (target: Extract<BuilderEditTarget, { kind: OuterSectionKind }>, sectionIndices?: number[]) => void;
   onAddPresetSection?: (preset: '1-col' | '2-col' | '3-col') => void;
   onInlineEdit?: (patch: {
@@ -393,6 +499,8 @@ export function StarterPagePreview({
   const dragElementRef = React.useRef<'siteTitle' | 'headline' | 'tagline' | 'cta' | 'media' | 'description' | 'contact' | null>(null);
   const [dropContainerKey, setDropContainerKey] = React.useState<string | null>(null);
   const [editingKey, setEditingKey] = React.useState<string | null>(null);
+  const [editVer, setEditVer] = React.useState(0);
+  EDIT_VER = editVer;
   const elementDragProps = (
     elKind: 'siteTitle' | 'headline' | 'tagline' | 'cta' | 'media' | 'description' | 'contact',
   ) =>
@@ -423,12 +531,15 @@ export function StarterPagePreview({
           suppressContentEditableWarning: true,
           onDoubleClick: (e: React.MouseEvent) => {
             e.stopPropagation();
+            const el = e.currentTarget as HTMLElement;
             setEditingKey(key);
+            setTimeout(() => el.focus(), 0);
           },
           onBlur: (e: React.FocusEvent<HTMLElement>) => {
             if (editingKey !== key) return;
             setEditingKey(null);
-            const val = e.currentTarget.innerText.trim();
+            const val = serializeColored(e.currentTarget).trim();
+            setEditVer((v) => v + 1);
             if (val || patch.prop === 'body' || patch.field === 'tagline' || patch.field === 'description') {
               onInlineEdit({ ...patch, value: val });
             }
@@ -441,6 +552,7 @@ export function StarterPagePreview({
             if (editingKey === key && e.key === 'Escape') {
               e.preventDefault();
               setEditingKey(null);
+              setEditVer((v) => v + 1);
             }
           },
         }
@@ -482,6 +594,7 @@ export function StarterPagePreview({
     document.addEventListener('mouseup', onUp);
   };
   if (draft && onSelectTarget) {
+    const headedIdx = new Set(starterHeadedSections(draft).map((h) => h.idx));
     const accent = canvasAccent(draft);
     const mediaSrc = draft.mediaDataUrl && isSafeStarterMediaDataUrl(draft.mediaDataUrl) ? draft.mediaDataUrl : null;
     const chrome = starterChromeModel(draft);
@@ -501,6 +614,8 @@ export function StarterPagePreview({
     const hasCta = Boolean(draft.ctaUrl && isSafeStarterLink(draft.ctaUrl)) || Boolean(draft.ctaLabel);
     const pageAnim = draft.animation && draft.animation !== 'none' ? draft.animation : null;
     const withPageAnim = (key: string, st: StarterBlockStyle | undefined): StarterBlockStyle | undefined => {
+      // The header and the footer (and their parts) never animate.
+      if (key === 'headerSection' || key === 'footerSection' || key.startsWith('footer-')) return st ? { ...st, animation: undefined } : st;
       if (!pageAnim || st?.animation || key === 'siteTitle' || /-(title|body)$/.test(key)) return st;
       return { ...(st ?? {}), animation: pageAnim };
     };
@@ -560,6 +675,34 @@ export function StarterPagePreview({
           }`}
         >
           ✕
+        </button>
+      ) : null;
+
+    const elBadge = (k: 'headline' | 'tagline' | 'cta', label: string) =>
+      onHideElement ? (
+        <button
+          type="button"
+          title={`Delete ${label}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            onHideElement(k, true);
+          }}
+          className="absolute -right-1 -top-2 z-20 rounded border border-red-200 bg-white/95 px-1.5 py-0.5 text-[11px] font-semibold text-red-600 opacity-0 shadow-sm transition hover:bg-red-50 group-hover/el:opacity-100"
+        >
+          ✕
+        </button>
+      ) : null;
+    const elRestore = (k: 'headline' | 'tagline' | 'cta', label: string) =>
+      onHideElement ? (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onHideElement(k, false);
+          }}
+          className="mb-2 mr-2 rounded-[8px] border border-dashed border-neutral-300 px-4 py-2 text-[13px] italic text-neutral-400 hover:border-neutral-400"
+        >
+          + Add the {label} back
         </button>
       ) : null;
 
@@ -722,7 +865,7 @@ export function StarterPagePreview({
             {blockMarks}
             {s.title && (
               <h3 className="mb-3.5 text-[20px] font-semibold text-[#171717]" style={titleStyle}>
-                {s.title}
+                <RichText text={s.title} />
               </h3>
             )}
             {empty && <p className="m-0 text-sm italic text-neutral-400">Add one item per line in the block text.</p>}
@@ -862,7 +1005,7 @@ export function StarterPagePreview({
                 {...inlineProps(`${styleKey}-title`, { path, prop: 'title' })}
                 className="mb-1 text-[20px] font-semibold outline-none"
               >
-                {s.title}
+                <RichText text={s.title} />
               </h3>
               {s.body && (
                 <p
@@ -870,7 +1013,7 @@ export function StarterPagePreview({
                   className="m-0 whitespace-pre-line text-[15px] text-[#525252] outline-none"
                   style={{ color: blockStyle?.color }}
                 >
-                  {s.body}
+                  <RichText text={s.body} />
                 </p>
               )}
             </div>
@@ -1034,13 +1177,13 @@ export function StarterPagePreview({
               className="m-0 mb-2 text-[17px] italic text-[#171717] outline-none"
               style={{ color: blockStyle?.color }}
             >
-              “{s.body}”
+              “<RichText text={s.body} />”
             </p>
             <cite
               {...inlineProps(`${styleKey}-title`, { path, prop: 'title' })}
               className="text-[13px] font-semibold not-italic text-[#525252] outline-none"
             >
-              — {s.title}
+              — <RichText text={s.title} />
             </cite>
           </blockquote>
         );
@@ -1063,13 +1206,13 @@ export function StarterPagePreview({
             {dupBadge}
             {blockMarks}
             <details open>
-              <summary className="cursor-pointer text-[16px] font-semibold text-[#171717]" style={titleStyle}>{s.title}</summary>
+              <summary className="cursor-pointer text-[16px] font-semibold text-[#171717]" style={titleStyle}><RichText text={s.title} /></summary>
               <p
                 {...inlineProps(`${styleKey}-body`, { path, prop: 'body' })}
                 className="mt-2.5 whitespace-pre-line text-[14px] text-[#525252] outline-none"
                 style={{ color: blockStyle?.color, ...bodyStyle }}
               >
-                {s.body}
+                <RichText text={s.body} />
               </p>
             </details>
           </div>
@@ -1098,7 +1241,7 @@ export function StarterPagePreview({
             {blockMarks}
             {s.title && (
               <h3 className="mb-2.5 text-[16px] font-semibold text-[#171717]" style={titleStyle}>
-                {s.title}
+                <RichText text={s.title} />
               </h3>
             )}
             <div className={`flex flex-wrap items-center gap-2.5 ${justifyClass}`}>
@@ -1145,8 +1288,8 @@ export function StarterPagePreview({
             {dupBadge}
             {blockMarks}
             <div className={s.direction === 'row' ? 'flex flex-wrap items-baseline gap-x-3 gap-y-1' : ''}>
-              <h2 className="text-[26px] font-bold tracking-tight" style={{ fontSize: blockStyle?.fontSize, fontWeight: blockStyle?.fontWeight, ...titleStyle }}>{s.title}</h2>
-              {s.body && <p className={s.direction === 'row' ? 'm-0 text-[15px] text-[#525252]' : 'mt-1 text-[15px] text-[#525252]'} style={{ color: blockStyle?.color, ...bodyStyle }}>{s.body}</p>}
+              <h2 className="text-[26px] font-bold tracking-tight" style={{ fontSize: blockStyle?.fontSize, fontWeight: blockStyle?.fontWeight, ...titleStyle }}><RichText text={s.title} /></h2>
+              {s.body && <p className={s.direction === 'row' ? 'm-0 text-[15px] text-[#525252]' : 'mt-1 text-[15px] text-[#525252]'} style={{ color: blockStyle?.color, ...bodyStyle }}><RichText text={s.body} /></p>}
             </div>
           </div>
         );
@@ -1173,13 +1316,13 @@ export function StarterPagePreview({
                 className={s.direction === 'row' ? 'm-0 text-[18px] font-semibold' : 'mb-1.5 text-[18px] font-semibold'}
                 style={{ fontSize: blockStyle?.fontSize, fontWeight: blockStyle?.fontWeight, ...titleStyle }}
               >
-                {s.title}
+                <RichText text={s.title} />
               </h3>
               <p
                 className="m-0 whitespace-pre-line text-[15px] text-[#525252]"
                 style={{ color: blockStyle?.color, fontSize: blockStyle?.fontSize, ...bodyStyle }}
               >
-                {s.body}
+                <RichText text={s.body} />
               </p>
             </div>
           </div>
@@ -1214,12 +1357,12 @@ export function StarterPagePreview({
             {blockMarks}
             {s.title && (
               <h3 className="mb-1 text-[18px] font-semibold text-[#171717]" style={titleStyle}>
-                {s.title}
+                <RichText text={s.title} />
               </h3>
             )}
             {s.body && (
               <p className="mb-3 text-[14px] text-[#525252]" style={bodyStyle}>
-                {s.body}
+                <RichText text={s.body} />
               </p>
             )}
             {s.galleryZoom && imgs.length > 0 && (
@@ -1248,11 +1391,17 @@ export function StarterPagePreview({
                 ))}
               </div>
             ) : (
-              <div className={`grid gap-3 ${colClass}`}>
+              <div
+                className={`grid gap-3 ${s.galleryLayout === 'feature' && cols >= 2 && device !== 'mobile' ? '' : colClass}`}
+                style={s.galleryLayout === 'feature' && cols >= 2 && device !== 'mobile' ? { gridTemplateColumns: '2fr 1fr' } : undefined}
+              >
                 {Array.from({ length: cols }).map((_, i) => (
                   <div
                     key={i}
-                    className="flex h-[130px] items-center justify-center rounded-[10px] border border-dashed border-[#d4d4d4] bg-[#f6f7f6] text-xs text-[#737373]"
+                    style={s.galleryLayout === 'feature' && cols >= 2 && i === 0 && device !== 'mobile' ? { gridRow: `span ${cols - 1}` } : undefined}
+                    className={`flex items-center justify-center rounded-[10px] border border-dashed border-[#d4d4d4] bg-[#f6f7f6] text-xs text-[#737373] ${
+                      s.galleryLayout === 'feature' && cols >= 2 && i === 0 && device !== 'mobile' ? 'h-full min-h-[260px]' : 'h-[130px]'
+                    }`}
                   >
                     Photo {i + 1} (click to upload)
                   </div>
@@ -1293,8 +1442,8 @@ export function StarterPagePreview({
               </div>
             )}
             <figcaption className="mt-2 flex flex-col gap-0.5 text-[14px] text-[#525252]">
-              <strong className="text-[#171717]" style={{ color: blockStyle?.color, ...titleStyle }}>{s.title}</strong>
-              {s.body && <span style={bodyStyle}>{s.body}</span>}
+              <strong className="text-[#171717]" style={{ color: blockStyle?.color, ...titleStyle }}><RichText text={s.title} /></strong>
+              {s.body && <span style={bodyStyle}><RichText text={s.body} /></span>}
             </figcaption>
           </figure>
         );
@@ -1329,8 +1478,8 @@ export function StarterPagePreview({
                 Click to upload card image
               </div>
             )}
-            <h3 className="mb-1.5 text-[18px] font-semibold" style={titleStyle}>{s.title}</h3>
-            <p className="m-0 text-[15px] text-[#525252]" style={{ color: blockStyle?.color, ...bodyStyle }}>{s.body}</p>
+            <h3 className="mb-1.5 text-[18px] font-semibold" style={titleStyle}><RichText text={s.title} /></h3>
+            <p className="m-0 text-[15px] text-[#525252]" style={{ color: blockStyle?.color, ...bodyStyle }}><RichText text={s.body} /></p>
           </article>
         );
       }
@@ -1365,7 +1514,7 @@ export function StarterPagePreview({
               <PreviewIcon name={s.icon} color={iconColor} />
             )}
             </div>
-            <h3 className="mb-2 mt-3 text-[18px] font-semibold" style={titleStyle}>{s.title}</h3>
+            <h3 className="mb-2 mt-3 text-[18px] font-semibold" style={titleStyle}><RichText text={s.title} /></h3>
             <ul className="m-0 list-disc space-y-1 pl-5 text-[15px] text-[#525252]" style={{ color: blockStyle?.color, ...bodyStyle }}>
               {items.map((item, i) => (
                 <li key={i}>{item}</li>
@@ -1405,7 +1554,7 @@ export function StarterPagePreview({
               <PreviewIcon name={s.icon} color={iconColor} />
             )}
             </div>
-            <h3 className="mb-2 mt-3 text-[18px] font-semibold" style={titleStyle}>{s.title}</h3>
+            <h3 className="mb-2 mt-3 text-[18px] font-semibold" style={titleStyle}><RichText text={s.title} /></h3>
             <ul className="m-0 list-none space-y-1.5 p-0 text-[15px] text-[#525252]" style={{ color: blockStyle?.color, ...bodyStyle }}>
               {items.map((item, i) => (
                 <li key={i} className="flex items-start gap-2">
@@ -1457,7 +1606,7 @@ export function StarterPagePreview({
                 className="m-0 cursor-pointer rounded px-1 -mx-1 text-[24px] font-semibold hover:ring-1 hover:ring-[#D8EC36]"
                 style={titleStyle}
               >
-                {s.title}
+                <RichText text={s.title} />
               </h3>
               {s.body && (
                 <p
@@ -1471,7 +1620,7 @@ export function StarterPagePreview({
                   }`}
                   style={bodyStyle}
                 >
-                  {s.body}
+                  <RichText text={s.body} />
                 </p>
               )}
             </div>
@@ -1520,7 +1669,7 @@ export function StarterPagePreview({
               className="m-0 cursor-pointer rounded px-1 -mx-1 text-[18px] font-semibold text-[#171717] hover:ring-1 hover:ring-[#D8EC36]"
               style={titleStyle}
             >
-              {s.title}
+              <RichText text={s.title} />
             </h3>
             {s.priceLabel && (
               <div className="mt-2 text-[28px] font-extrabold leading-tight" style={{ color: accent }}>
@@ -1592,9 +1741,9 @@ export function StarterPagePreview({
                 className={s.direction === 'row' ? 'mb-1 text-[18px] font-semibold' : 'mb-1.5 mt-3 text-[18px] font-semibold'}
                 style={{ fontSize: blockStyle?.fontSize, fontWeight: blockStyle?.fontWeight, ...titleStyle }}
               >
-                {s.title}
+                <RichText text={s.title} />
               </h3>
-              <p className="m-0 text-[15px] text-[#525252]" style={{ color: blockStyle?.color, fontSize: blockStyle?.fontSize, ...bodyStyle }}>{s.body}</p>
+              <p className="m-0 text-[15px] text-[#525252]" style={{ color: blockStyle?.color, fontSize: blockStyle?.fontSize, ...bodyStyle }}><RichText text={s.body} /></p>
             </div>
           </div>
         </article>
@@ -1644,6 +1793,7 @@ export function StarterPagePreview({
         } ${device === 'mobile' ? 'p-4 sm:p-6' : 'p-0'}`}
       >
         <div
+          data-builder-preview="true"
           className={`${draft.design ? 'zf-canvas zf-root ' : ''}h-[560px] lg:h-full overflow-y-auto bg-white text-[#171717] ${
             device === 'mobile' ? 'rounded-2xl border border-neutral-300 shadow-lg' : 'w-full'
           }`}
@@ -1661,6 +1811,7 @@ export function StarterPagePreview({
           }}
         >
           <style>{PREVIEW_KEYFRAMES}</style>
+          {onInlineEdit && <ColorToolbar accent={canvasAccent(draft)} />}
           {draft.design && <style>{canvasDesignCss(draft.design)}</style>}
           {draft.layout && <style>{HERO_VARIANT_CSS}</style>}
           {chrome?.footer.layout === 'dark' && <style>{DARK_FOOTER_CSS}</style>}
@@ -1729,20 +1880,38 @@ export function StarterPagePreview({
                 title="Click to edit Site Title or drag to place in a section"
                 onClick={(e) => {
                   e.stopPropagation();
-                  onSelectTarget({ kind: 'siteTitle' });
+                  selectWithSize({ kind: 'siteTitle' }, e.currentTarget);
                 }}
                 style={toReactStyle(styleFor('siteTitle'))}
                 className={`select-none cursor-grab active:cursor-grabbing px-2 py-1 text-left text-[18px] font-bold ${ringClass({ kind: 'siteTitle' })}`}
               >
-                {draft.siteTitle || 'Site Title'}
+                {chrome?.header.logo ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={chrome.header.logo.src} alt={chrome.header.logo.alt} style={{ height: chrome.header.logo.height, width: 'auto', maxWidth: 240 }} className="block object-contain" />
+                ) : (
+                  draft.siteTitle || 'Site Title'
+                )}
               </button>
               {chrome && chrome.header.menu.length > 0 && (
                 device === 'mobile' ? (
-                  <span className="rounded-lg border border-[#e5e5e5] px-2.5 py-1 text-[13px] text-[#171717]">Menu</span>
+                  <span aria-label="Menu" className="inline-flex items-center justify-center rounded-lg border border-[#e5e5e5] p-1.5 text-[#171717]">
+                    <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                      <path d="M4 6h16M4 12h16M4 18h16" />
+                    </svg>
+                  </span>
                 ) : (
                   <nav className="flex flex-wrap items-center gap-5 text-[15px] font-medium text-[#525252]" aria-label="Menu preview">
                     {chrome.header.menu.map((l, i) => (
-                      <span key={`${l.href}-${i}`}>{l.label}</span>
+                      <span
+                        key={`${l.href}-${i}`}
+                        onClick={() => {
+                          if (/^\/[a-z0-9]/.test(l.href) && !l.href.includes('#')) onNavigatePage?.(l.href);
+                          const id = l.href.startsWith('#') ? l.href.slice(1) : l.href.startsWith('/#') ? l.href.slice(2) : null;
+                          if (id) document.querySelector(`[data-zanchor="${id}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                        }}
+                      >
+                        {l.label}
+                      </span>
                     ))}
                   </nav>
                 )
@@ -1772,6 +1941,7 @@ export function StarterPagePreview({
             )}
             {!styleFor('heroSection')?.hidden && (
             <section
+              data-zanchor="home"
               onClick={(e) => {
                 e.stopPropagation();
                 onSelectTarget({ kind: 'heroSection' });
@@ -1810,38 +1980,48 @@ export function StarterPagePreview({
               }}
             >
               <div className={`${heroV ? 'zf-hv-inner ' : ''}mx-auto max-w-[960px] px-6`}>
+                {styleFor('headline')?.hidden ? elRestore('headline', 'headline') : (
+                <div className="group/el relative">
+                {elBadge('headline', 'headline')}
                 <h1
                   {...elementDragProps('headline')}
+                  {...inlineProps('headline', { field: 'headline' })}
                   onClick={(e) => {
                     e.stopPropagation();
-                    onSelectTarget({ kind: 'headline' });
+                    selectWithSize({ kind: 'headline' }, e.currentTarget);
                   }}
                   title="Click to edit Headline or drag into a container"
-                  style={toReactStyle(styleFor('headline'))}
+                  style={{ ...toReactStyle(styleFor('headline')), ...(editingKey === 'headline' ? { userSelect: 'text' as const, cursor: 'text' } : {}) }}
                   className={`select-none cursor-grab active:cursor-grabbing mb-4 px-1.5 py-1 font-bold leading-[1.1] tracking-tight ${device === 'mobile' ? 'text-[28px]' : 'text-3xl sm:text-5xl'} ${ringClass({ kind: 'headline' })}`}
                 >
-                  {draft.headline || 'Headline'}
+                  <RichText text={draft.headline || 'Headline'} />
                 </h1>
+                </div>
+                )}
 
-                {draft.tagline ? (
+                {styleFor('tagline')?.hidden ? elRestore('tagline', 'tagline') : draft.tagline ? (
+                  <div className="group/el relative">
+                  {elBadge('tagline', 'tagline')}
                   <p
                     {...elementDragProps('tagline')}
+                    {...inlineProps('tagline', { field: 'tagline' })}
                     onClick={(e) => {
                       e.stopPropagation();
-                      onSelectTarget({ kind: 'tagline' });
+                      selectWithSize({ kind: 'tagline' }, e.currentTarget);
                     }}
                     title="Click to edit Tagline or drag into a container"
-                    style={toReactStyle(styleFor('tagline'))}
+                    style={{ ...toReactStyle(styleFor('tagline')), ...(editingKey === 'tagline' ? { userSelect: 'text' as const, cursor: 'text' } : {}) }}
                     className={`select-none cursor-grab active:cursor-grabbing mb-7 max-w-[640px] px-1.5 py-1 text-[20px] text-[#525252] ${ringClass({ kind: 'tagline' })}`}
                   >
-                    {draft.tagline}
+                    <RichText text={draft.tagline} />
                   </p>
+                  </div>
                 ) : (
                   <p
                     {...elementDragProps('tagline')}
                     onClick={(e) => {
                       e.stopPropagation();
-                      onSelectTarget({ kind: 'tagline' });
+                      selectWithSize({ kind: 'tagline' }, e.currentTarget);
                     }}
                     style={toReactStyle(styleFor('tagline'))}
                     className={`select-none cursor-grab active:cursor-grabbing mb-7 max-w-[640px] px-1.5 py-1 text-sm italic text-neutral-400 ${ringClass({ kind: 'tagline' })}`}
@@ -1850,14 +2030,27 @@ export function StarterPagePreview({
                   </p>
                 )}
 
-                {hasCta && (
-                  <div style={{ textAlign: styleFor('cta')?.align ?? 'left' }}>
+                {hasCta && styleFor('cta')?.hidden && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      selectWithSize({ kind: 'cta' }, e.currentTarget);
+                    }}
+                    className="mb-2 rounded-[8px] border border-dashed border-neutral-300 px-4 py-2 text-[13px] italic text-neutral-400 hover:border-neutral-400"
+                  >
+                    + Add the button back
+                  </button>
+                )}
+                {hasCta && !styleFor('cta')?.hidden && (
+                  <div className="group/el relative" style={{ textAlign: styleFor('cta')?.align ?? 'left' }}>
+                    {elBadge('cta', 'button')}
                     <button
                       type="button"
                       {...elementDragProps('cta')}
                       onClick={(e) => {
                         e.stopPropagation();
-                        onSelectTarget({ kind: 'cta' });
+                        selectWithSize({ kind: 'cta' }, e.currentTarget);
                       }}
                       title="Click to edit Button or drag into a container"
                       className={`select-none cursor-grab active:cursor-grabbing inline-block rounded-[8px] px-6 py-3 text-[15px] font-semibold text-white transition ${
@@ -1966,6 +2159,7 @@ export function StarterPagePreview({
 
             {!styleFor('descriptionSection')?.hidden && (
             <section
+              data-zanchor="about"
               onClick={(e) => {
                 e.stopPropagation();
                 onSelectTarget({ kind: 'descriptionSection' });
@@ -2008,12 +2202,13 @@ export function StarterPagePreview({
               <div className="mx-auto max-w-[960px] px-6">
               <div
                 {...elementDragProps('description')}
+                {...inlineProps('description', { field: 'description' })}
                 onClick={(e) => {
                   e.stopPropagation();
-                  onSelectTarget({ kind: 'description' });
+                  selectWithSize({ kind: 'description' }, e.currentTarget);
                 }}
                 title="Click to edit Description or drag into a container"
-                style={toReactStyle(styleFor('description'))}
+                style={{ ...toReactStyle(styleFor('description')), ...(editingKey === 'description' ? { userSelect: 'text' as const, cursor: 'text' } : {}) }}
                 className={`select-none cursor-grab active:cursor-grabbing max-w-[720px] p-1.5 text-[18px] leading-[1.6] text-[#525252] ${
                   styleFor('descriptionSection')?.align === 'center'
                     ? 'mx-auto'
@@ -2022,7 +2217,7 @@ export function StarterPagePreview({
                       : ''
                 } ${ringClass({ kind: 'description' })}`}
               >
-                {draft.description || 'Click to add a description...'}
+                <RichText text={draft.description || 'Click to add a description...'} />
               </div>
               {outerDeleteBadge({ kind: 'descriptionSection' }, 'Description section')}
               </div>
@@ -2046,6 +2241,7 @@ export function StarterPagePreview({
                   return (
                     <section
                       key={styleKey}
+                      data-zanchor={gIdx === 0 ? 'services' : undefined}
                       onClick={(e) => {
                         e.stopPropagation();
                         onSelectTarget(target);
@@ -2110,7 +2306,15 @@ export function StarterPagePreview({
                                   : 'grid-cols-1 sm:grid-cols-2'
                         }`}
                       >
-                        {group.map(({ s, idx }) => renderTopSection(s, [idx]))}
+                        {group.map(({ s, idx }) =>
+                          headedIdx.has(idx) ? (
+                            <div key={`za-${idx}`} data-zanchor={starterSectionAnchor(idx)} className="contents">
+                              {renderTopSection(s, [idx])}
+                            </div>
+                          ) : (
+                            renderTopSection(s, [idx])
+                          ),
+                        )}
                       </div>
                     </section>
                   );
@@ -2122,6 +2326,7 @@ export function StarterPagePreview({
               const contactSectionStyle = toReactStyle(contactSectionSt);
               return (
             <section
+              data-zanchor="contact"
               onClick={(e) => {
                 e.stopPropagation();
                 onSelectTarget({ kind: 'contactSection' });
@@ -2173,7 +2378,25 @@ export function StarterPagePreview({
                   style={toReactStyle(styleFor('contact'))}
                   className={`select-none cursor-grab active:cursor-grabbing p-2 ${ringClass({ kind: 'contact' })}`}
                 >
-                  <h2 className="mb-2 text-2xl font-bold">Get in touch</h2>
+                  <h2 className="mb-2 text-2xl font-bold">{draft.contactHeading || 'Get in touch'}</h2>
+                  {starterHasContactPage(draft) && (
+                    <>
+                      <p className="mb-3 text-[15px]">{draft.contactSummary || STARTER_CONTACT_SUMMARY}</p>
+                      <span
+                        role="link"
+                        title="Opens the Contact page"
+                        onClick={(e) => {
+                          if (!onNavigatePage) return;
+                          e.stopPropagation();
+                          onNavigatePage('/contact');
+                        }}
+                        className="mb-3 inline-block cursor-pointer rounded-lg px-4 py-2 text-[14px] font-semibold"
+                        style={{ backgroundColor: accent, color: draft.design ? resolveStarterDesign(draft.design).onA : '#fff' }}
+                      >
+                        {draft.contactButton || STARTER_CONTACT_BUTTON}
+                      </span>
+                    </>
+                  )}
                   {draft.contactEmail ? (
                     <p className="text-[15px]">
                       Email us at{' '}
@@ -2182,9 +2405,9 @@ export function StarterPagePreview({
                       </span>
                     </p>
                   ) : (
-                    <p className="text-[15px] text-[#525252]">Contact details will be added soon. (Click to add email)</p>
+                    !starterHasContactPage(draft) && <p className="text-[15px] text-[#525252]">Contact details will be added soon. (Click to add email)</p>
                   )}
-                  {draft.contactForm && <ContactFormPreview accent={accent} />}
+                  {draft.contactForm && !starterHasContactPage(draft) && <ContactFormPreview accent={accent} />}
                 </div>
               </div>
               {afterContactItems.length > 0 && (
@@ -2257,6 +2480,7 @@ export function StarterPagePreview({
             {chrome && chrome.footer.layout !== 'simple' ? (
               <div className={`mx-auto max-w-[960px] ${device === 'mobile' ? 'px-4' : 'px-6'}`}>
                 <div className={device === 'mobile' ? 'flex flex-col gap-5' : 'flex flex-wrap gap-7 [&>*]:min-w-[170px] [&>*]:flex-1'}>
+                  {!chrome.footer.hideBrand && (
                   <div
                     onClick={(e) => {
                       e.stopPropagation();
@@ -2269,10 +2493,16 @@ export function StarterPagePreview({
                     }`}
                   >
                     <strong className={`mb-2 block text-[18px] ${(styleFor('footer-brand')?.color || styleFor('footerSection')?.color) ? 'text-inherit' : 'text-[#171717]'}`}>
-                      {chrome.footer.name}
+                      {chrome.footer.logo ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img src={chrome.footer.logo.src} alt={chrome.footer.logo.alt} style={{ height: chrome.footer.logo.height, width: 'auto', maxWidth: 240 }} className="block object-contain" />
+                      ) : (
+                        chrome.footer.name
+                      )}
                     </strong>
                     {chrome.footer.about && <p className="m-0 leading-relaxed">{chrome.footer.about}</p>}
                   </div>
+                  )}
                   {chrome.footer.links.length > 0 && (
                     <div
                       onClick={(e) => {
@@ -2317,7 +2547,24 @@ export function StarterPagePreview({
                       </ul>
                     </div>
                   )}
-                  {chrome.footer.social.length > 0 && (
+                  {chrome.footer.location && (
+                    <div
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        selectWithSize({ kind: 'footerSection', part: 'location' }, e.currentTarget);
+                      }}
+                      title="Click to edit the location"
+                      style={toReactStyle(styleFor('footer-location'))}
+                      className={`cursor-pointer rounded p-1 -m-1 transition hover:ring-1 hover:ring-[#D8EC36] ${
+                        selectedTarget?.kind === 'footerSection' && selectedTarget.part === 'location' ? 'ring-2 ring-[#D8EC36]' : ''
+                      }`}
+                    >
+                      <h4 className="mb-2.5 text-[13px] font-semibold uppercase tracking-wider">{chrome.footer.location.title}</h4>
+                      <p className="m-0 mb-1 underline">{chrome.footer.location.address}</p>
+                      <p className="m-0 underline">Get directions</p>
+                    </div>
+                  )}
+                  {(chrome.footer.social.length > 0 || draft.chrome?.footer.social) && (
                     <div
                       onClick={(e) => {
                         e.stopPropagation();
@@ -2341,11 +2588,14 @@ export function StarterPagePreview({
                               : ''
                         }`}
                       >
-                        {chrome.footer.social.map((x) => (
+                        {(chrome.footer.social.length > 0
+                          ? chrome.footer.social
+                          : (['instagram', 'facebook', 'linkedin', 'x'] as const).map((platform) => ({ platform, url: '' }))
+                        ).map((x) => (
                           <li key={x.platform}>
                             <span
                               title={x.platform}
-                              className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-current/30"
+                              className={`inline-flex h-9 w-9 items-center justify-center rounded-full border border-current/30 ${x.url ? '' : 'opacity-40'}`}
                             >
                               <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-label={x.platform}>
                                 {SOCIAL_SVG_NODES[x.platform]}

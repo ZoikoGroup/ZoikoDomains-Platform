@@ -665,6 +665,16 @@ export async function saveStarterPageDraft(
   );
 }
 
+/** Every page of the draft rendered as a visitor sees it, keyed by address ("/" is the home page). */
+export async function previewStarterPages(domainId: string, content: StarterPageContent): Promise<Record<string, string>> {
+  const res = await apiFetch<{ pages: Record<string, string> }>(
+    `/domains/${encodeURIComponent(domainId)}/starter-page/preview-pages`,
+    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(content) },
+    'Unable to build the preview',
+  );
+  return res.pages;
+}
+
 export async function publishStarterPage(
   domainId: string,
   replaceExisting = false,

@@ -47,7 +47,8 @@ import type {
   StarterPageDto,
   StarterWidgetKind,
 } from '@zoiko/shared';
-import { isSafeStarterBgColor, STARTER_MAX_NESTING, STARTER_RULES_SUMMARY, starterEditClearsSample, starterSampleBlocks } from '@zoiko/shared';
+import { clipColoredText, isPageScopeQuestion, isSafeStarterBgColor, STARTER_MAX_NESTING, STARTER_RULES_SUMMARY, starterEditClearsSample, starterSampleBlocks, starterSubPageContent, STARTER_ANCHORS, normalizeStarterPath, starterHasContactPage, starterSectionAnchor, syncStarterMenuLink, type StarterPageSection } from '@zoiko/shared';
+import { PagesPanel } from './PagesPanel';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { Select } from '@/components/ui/ListSelect';
@@ -65,6 +66,7 @@ import {
   publishStarterPage,
   restorePreviousStarterPage,
   saveStarterPageDraft,
+  previewStarterPages,
   unpublishStarterPage,
   type ManagedDomainDto,
 } from '@/lib/domain-api';
@@ -76,7 +78,7 @@ import { ContactFormToggle } from './ContactFormToggle';
 import { BlockEffectsControls, PageEffectsControls } from './EffectsControls';
 import { DesignControls } from './DesignControls';
 import { ChromeControls, HeroStyleControls } from './ChromeControls';
-import { BlockExtras } from './BlockExtras';
+import { BlockExtras, ContactLinkFields, FixedMenuOption, OuterMenuOption } from './BlockExtras';
 import { isLineBlockKind } from './LineBlockEditor';
 import { SampleBanner } from './SampleBanner';
 import { IntakeQuestions } from './IntakeQuestions';
@@ -792,6 +794,123 @@ async function compressImageToDataUrl(file: File): Promise<string> {
   }
 }
 
+/**
+ * A logo for the header or footer: empty margins (transparent or plain background) are trimmed off so the picture
+ * fills its height, and PNG is kept so a see-through background stays see-through.
+ */
+async function prepareLogoDataUrl(file: File): Promise<string> {
+  if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
+    throw new Error('Please upload a PNG, JPEG, or WebP image.');
+  }
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Could not read the selected image.'));
+      el.src = objectUrl;
+    });
+    const maxDim = 640;
+    const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+    const w = Math.max(1, Math.round(img.width * scale));
+    const h = Math.max(1, Math.round(img.height * scale));
+    const src = document.createElement('canvas');
+    src.width = w;
+    src.height = h;
+    const sctx = src.getContext('2d', { willReadFrequently: true });
+    if (!sctx) throw new Error('Browser canvas is unavailable.');
+    sctx.drawImage(img, 0, 0, w, h);
+    const px = sctx.getImageData(0, 0, w, h).data;
+    const bg = [px[0]!, px[1]!, px[2]!, px[3]!];
+    const isBlank = (i: number) => {
+      const a = px[i + 3]!;
+      if (a < 16) return true;
+      if (bg[3]! < 16) return false;
+      return Math.abs(px[i]! - bg[0]!) < 14 && Math.abs(px[i + 1]! - bg[1]!) < 14 && Math.abs(px[i + 2]! - bg[2]!) < 14;
+    };
+    let minX = w;
+    let minY = h;
+    let maxX = -1;
+    let maxY = -1;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        if (!isBlank((y * w + x) * 4)) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+    if (maxX < 0) {
+      minX = 0;
+      minY = 0;
+      maxX = w - 1;
+      maxY = h - 1;
+    }
+    const cw = maxX - minX + 1;
+    const ch = maxY - minY + 1;
+    for (const k of [1, 0.75, 0.55, 0.4]) {
+      const out = document.createElement('canvas');
+      out.width = Math.max(1, Math.round(cw * k));
+      out.height = Math.max(1, Math.round(ch * k));
+      const octx = out.getContext('2d');
+      if (!octx) throw new Error('Browser canvas is unavailable.');
+      octx.drawImage(src, minX, minY, cw, ch, 0, 0, out.width, out.height);
+      const png = out.toDataURL('image/png');
+      if (png.length <= 155_000) return png;
+      const webp = out.toDataURL('image/webp', 0.85);
+      if (/^data:image\/webp/.test(webp) && webp.length <= 155_000) return webp;
+    }
+    throw new Error('Logo is too large even after resizing. Please pick a smaller image.');
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+/** The header, its site name and the footer belong to the whole site, not to one page. */
+function isSharedChromeTarget(t: BuilderEditTarget | null): boolean {
+  return t?.kind === 'headerSection' || t?.kind === 'footerSection' || t?.kind === 'siteTitle';
+}
+
+/** Sets or clears a block's header-menu name and keeps a saved menu in step. */
+function applyMenuLabel(draft: StarterPageContent, index: number, navLabel: string | undefined): StarterPageContent {
+  const sections = draft.sections.map((s, i) => {
+    if (i !== index) return s;
+    const { navLabel: _drop, ...rest } = s;
+    return navLabel === undefined ? rest : { ...rest, navLabel };
+  });
+  return syncStarterMenuLink({ ...draft, sections }, `#${starterSectionAnchor(index)}`, navLabel === undefined ? null : navLabel, 'section');
+}
+
+/** After a block's settings changed: if its menu option changed, keep a saved menu in step. */
+function withMenuSync(next: StarterPageContent, path: number[], patch: Partial<StarterPageSection>): StarterPageContent {
+  if (!('navLabel' in patch) || path.length !== 1) return next;
+  return syncStarterMenuLink(next, `#${starterSectionAnchor(path[0]!)}`, patch.navLabel === undefined ? null : patch.navLabel, 'section');
+}
+
+/** Names and visibility of the Home, About and Contact menu items, with a saved menu kept in step. */
+function applyFixedMenu(
+  draft: StarterPageContent,
+  names: { home?: string; about?: string; contact?: string },
+  hidden: Array<'home' | 'about' | 'contact'>,
+): StarterPageContent {
+  let next: StarterPageContent = {
+    ...draft,
+    menuNames: Object.keys(names).length ? names : undefined,
+    menuHidden: hidden.length ? hidden : undefined,
+  };
+  const parts = [
+    ['home', 'Home'],
+    ['about', 'About'],
+    ['contact', 'Contact'],
+  ] as const;
+  for (const [p, def] of parts) {
+    next = syncStarterMenuLink(next, `#${STARTER_ANCHORS[p]}`, hidden.includes(p) ? null : names[p] || def, p);
+  }
+  return next;
+}
+
 export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?: string }) {
   const { notify } = usePortal();
 
@@ -874,6 +993,9 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
   const [publishedHtml, setPublishedHtml] = useState<string | null>(null);
   const [previewMode, setPreviewMode] = useState<'draft' | 'published'>('draft');
   const [fullPreviewOpen, setFullPreviewOpen] = useState(false);
+  /** Every page of the site for the full preview, so links between pages (Contact, About) can be followed. */
+  const [fullPages, setFullPages] = useState<Record<string, string> | null>(null);
+  const [fullPath, setFullPath] = useState('/');
   const [connection, setConnection] = useState<SiteConnectionDto | null>(null);
   const [expiryNotice, setExpiryNotice] = useState<string>('');
   const [categories, setCategories] = useState<StarterPageCategoryInfo[]>([]);
@@ -919,7 +1041,9 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
   const editorFileRef = useRef<HTMLInputElement | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
 
-  const [leftTab, setLeftTab] = useState<'chat' | 'edit'>('chat');
+  const [leftTab, setLeftTab] = useState<'chat' | 'edit' | 'pages'>('chat');
+  // The extra page being shown in the preview while the Pages tab is open (null: the home page).
+  const [previewPagePath, setPreviewPagePath] = useState<string | null>(null);
   const [editOverviewTab, setEditOverviewTab] = useState<'widgets' | 'navigator'>('widgets');
   const [widgetSearch, setWidgetSearch] = useState('');
   const [inspectorTab, setInspectorTab] = useState<'content' | 'style' | 'advanced'>('content');
@@ -1284,6 +1408,13 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
       }
       setPage(activePage);
       setDraft(activePage.draft);
+      // A page the chat just added opens in the Pages tab, ready to edit.
+      const knownPaths = new Set((draft?.pages ?? []).map((p) => p.path));
+      const newPage = (activePage.draft.pages ?? []).find((p) => !knownPaths.has(p.path));
+      if (newPage) {
+        setPreviewPagePath(newPage.path);
+        setLeftTab('pages');
+      }
       setPreviewHtml(activeHtml);
       setPublishedHtml(res.publishedHtml ?? null);
       setPreviewMode('draft');
@@ -1618,11 +1749,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
           ? String(measuredSize.height)
           : '',
     );
-    const hasMeasuredBox =
-      Boolean(measuredSize) &&
-      (selectedTarget?.kind === 'card' ||
-        selectedTarget?.kind === 'contact' ||
-        (selectedTarget?.kind === 'footerSection' && Boolean(selectedTarget.part)));
+    const hasMeasuredBox = Boolean(measuredSize) && selectedTarget?.kind !== 'media';
     setBoxWidthInput(
       activeElementStyle.boxWidthPx
         ? String(activeElementStyle.boxWidthPx)
@@ -1675,6 +1802,54 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
     setDraft({ ...draft, styles: next });
   }
 
+  function applyStyleToAllMatchingBlocks() {
+    if (!draft || selectedTarget?.kind !== 'card' || !activeCardSection || !baseSelectedStyleKey) return;
+    const targetKind = activeCardSection.kind ?? 'card';
+    const prefix = device === 'mobile' ? 'mobile:' : '';
+    const suffixes = ['', '-icon', '-title', '-body', '-button'] as const;
+    const srcStyles: Record<string, StarterBlockStyle | undefined> = {};
+    let hasAnyStyle = false;
+    for (const suf of suffixes) {
+      const st = draft.styles?.[`${prefix}${baseSelectedStyleKey}${suf}`];
+      if (st) {
+        srcStyles[suf] = st;
+        hasAnyStyle = true;
+      }
+    }
+    const nextStyles = { ...(draft.styles ?? {}) };
+    let updatedCount = 0;
+    const walk = (list: typeof draft.sections, parentPath: number[]) => {
+      list.forEach((sec, idx) => {
+        const path = [...parentPath, idx];
+        if ((sec.kind ?? 'card') === targetKind) {
+          const targetBase = `card-${path.join('-')}`;
+          if (targetBase !== baseSelectedStyleKey) {
+            updatedCount += 1;
+            for (const suf of suffixes) {
+              const destKey = `${prefix}${targetBase}${suf}`;
+              const st = srcStyles[suf];
+              if (st) nextStyles[destKey] = { ...st };
+              else delete nextStyles[destKey];
+            }
+          }
+        }
+        if (sec.children?.length) walk(sec.children, path);
+      });
+    };
+    walk(draft.sections, []);
+    if (updatedCount === 0) {
+      notify({ type: 'info', message: `No other ${targetKind.replace(/_/g, ' ')} blocks on this page to update.` });
+      return;
+    }
+    if (!hasAnyStyle) {
+      setDraft({ ...draft, styles: nextStyles });
+      notify({ type: 'success', message: `Reset style on ${updatedCount} matching block${updatedCount === 1 ? '' : 's'}.` });
+      return;
+    }
+    setDraft({ ...draft, styles: nextStyles });
+    notify({ type: 'success', message: `Applied style to ${updatedCount} matching block${updatedCount === 1 ? '' : 's'}.` });
+  }
+
   if (loadingDomains) {
     return <PreparingProjectScreen />;
   }
@@ -1709,6 +1884,16 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
   }
 
   const showOnboardingHero = !loadingPage && (!draft || forceOnboarding);
+  const previewedPage = (leftTab === 'pages' || leftTab === 'chat') && previewPagePath && draft ? draft.pages?.find((p) => p.path === previewPagePath) ?? null : null;
+  const patchPreviewedPage = (fn: (p: NonNullable<typeof previewedPage>) => NonNullable<typeof previewedPage>) => {
+    if (!draft || !previewedPage) return;
+    setDraft({ ...draft, pages: (draft.pages ?? []).map((p) => (p.path === previewedPage.path ? fn(p) : p)) });
+  };
+  const pagePreviewBase = previewedPage && draft ? starterSubPageContent(draft, previewedPage) : null;
+  // An empty introduction is not shown on the published page, so hide its placeholder here too.
+  const pagePreview = pagePreviewBase && !pagePreviewBase.description?.trim()
+    ? { ...pagePreviewBase, styles: { ...(pagePreviewBase.styles ?? {}), descriptionSection: { ...(pagePreviewBase.styles?.descriptionSection ?? {}), hidden: true } } }
+    : pagePreviewBase;
 
   return (
     <div className={`flex flex-col gap-2 p-2 lg:min-h-0 lg:flex-1 lg:p-2 ${showOnboardingHero ? 'lg:overflow-y-auto' : 'lg:overflow-hidden'}`}>
@@ -2157,6 +2342,17 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
               >
                 Edit Fields
               </button>
+              <button
+                type="button"
+                onClick={() => setLeftTab('pages')}
+                disabled={!draft}
+                className={`flex-1 rounded-full px-3 py-1.5 text-xs font-semibold transition disabled:opacity-40 ${leftTab === 'pages'
+                  ? 'bg-white text-neutral-900 shadow-sm dark:bg-neutral-800 dark:text-white'
+                  : 'text-neutral-600 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-white'
+                  }`}
+              >
+                Pages
+              </button>
             </div>
 
             {leftTab === 'chat' ? (
@@ -2180,6 +2376,26 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                         >
                           <div className="whitespace-pre-wrap break-words">{turn.text}</div>
                         </div>
+                        {turn.role === 'assistant' && idx === chatHistory.length - 1 && isPageScopeQuestion(turn.text) && (
+                          <div className="mt-2 inline-flex gap-1 rounded-full bg-neutral-100 p-1 dark:bg-neutral-900" role="group" aria-label="Where should the page go?">
+                            {(
+                              [
+                                ['Home page', 'home page only'],
+                                ['Separate page', 'separate page'],
+                              ] as const
+                            ).map(([name, answer]) => (
+                              <button
+                                key={name}
+                                type="button"
+                                disabled={generating || saving}
+                                onClick={() => void handleGenerate(answer)}
+                                className="rounded-full bg-white px-3.5 py-1.5 text-xs font-semibold text-neutral-900 shadow-sm transition hover:bg-[#D8EC36] disabled:opacity-50 dark:bg-neutral-800 dark:text-white dark:hover:bg-[#D8EC36] dark:hover:text-[#171717]"
+                              >
+                                {name}
+                              </button>
+                            ))}
+                          </div>
+                        )}
                         {turn.role === 'user' && (
                           <div className="mt-1 flex items-center justify-end gap-1 opacity-70 transition group-hover:opacity-100">
                             <button
@@ -2356,6 +2572,8 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                   </form>
                 </div>
               </div>
+            ) : leftTab === 'pages' ? (
+              draft && <PagesPanel draft={draft} onChange={setDraft} activePath={previewPagePath} onActivePath={setPreviewPagePath} />
             ) : (
               draft && (
                 <div className="zb-edit space-y-3">
@@ -2521,7 +2739,15 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
 
                           {selectedTarget.kind === 'cta' && (
                             <div className="space-y-2.5">
-                              <Input
+                              <label className="flex items-center gap-2 text-sm text-neutral-700 dark:text-neutral-300">
+                                <input
+                                  type="checkbox"
+                                  checked={!draft.styles?.cta?.hidden}
+                                  onChange={(e) => updateElementStyle({ hidden: e.target.checked ? undefined : true })}
+                                />
+                                Show this button on the page
+                              </label>
+              <Input
                                 label="Button Text"
                                 value={draft.ctaLabel}
                                 onChange={(e) => setDraft({ ...draft, ctaLabel: e.target.value })}
@@ -2559,6 +2785,31 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                         : 'Outer Contact Section'}{' '}
                               selected. Use the Style tab to set Background Color, Background Picture, and Section Padding.
                             </p>
+{selectedTarget.kind === 'contactSection' && starterHasContactPage(draft) && (
+  <ContactLinkFields
+    heading={draft.contactHeading}
+    summary={draft.contactSummary}
+    button={draft.contactButton}
+    onChange={(v) => setDraft({ ...draft, contactHeading: v.contactHeading, contactSummary: v.contactSummary, contactButton: v.contactButton })}
+  />
+)}
+{(selectedTarget.kind === 'heroSection' || selectedTarget.kind === 'descriptionSection' || selectedTarget.kind === 'contactSection') && (
+                              <FixedMenuOption
+                                part={selectedTarget.kind === 'heroSection' ? 'home' : selectedTarget.kind === 'descriptionSection' ? 'about' : 'contact'}
+                                names={draft.menuNames}
+                                hidden={draft.menuHidden}
+                                onChange={({ names, hidden }) => setDraft(applyFixedMenu(draft, names, hidden))}
+                              />
+                            )}
+                            {selectedTarget.kind === 'gridSection' && (
+                              <OuterMenuOption
+                                sections={draft.sections}
+                                part={selectedTarget.part}
+                                onPatch={(index, navLabel) =>
+                                  setDraft(applyMenuLabel(draft, index, navLabel))
+                                }
+                              />
+                            )}
                             <div className="flex flex-wrap gap-2">
                               <button
                                 type="button"
@@ -2589,13 +2840,15 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                           </div>
                           )}
                           {selectedTarget.kind === 'headerSection' && (
-                            <ChromeControls draft={draft} onChange={setDraft} focus="header" />
+                            <ChromeControls draft={draft} onChange={setDraft} focus="header" pickImage={prepareLogoDataUrl} onError={(m) => notify({ type: 'error', message: m })} />
                           )}
                           {selectedTarget.kind === 'footerSection' && (
                             <ChromeControls
                               draft={draft}
                               onChange={setDraft}
                               focus="footer"
+                              pickImage={prepareLogoDataUrl}
+                              onError={(m) => notify({ type: 'error', message: m })}
                               footerPart={selectedTarget.part}
                               onBackToFooter={selectedTarget.part ? () => setSelectedTarget({ kind: 'footerSection' }) : undefined}
                             />
@@ -2714,6 +2967,16 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                           )}
                         </div>
                       )}
+
+                          {selectedTarget.kind === 'contact' && (
+                            <ContactLinkFields
+                              heading={draft.contactHeading}
+                              summary={draft.contactSummary}
+                              button={draft.contactButton}
+                              withLink={starterHasContactPage(draft)}
+                              onChange={(v) => setDraft({ ...draft, contactHeading: v.contactHeading, contactSummary: v.contactSummary, contactButton: v.contactButton })}
+                            />
+                          )}
 
                           {selectedTarget.kind === 'contact' && (
                             <Input
@@ -2909,13 +3172,17 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                   />
                                 </div>
                                 <BlockExtras
+                                  canMenu={activeCardPath.length === 1}
                                   sec={sec}
                                   hasDesign={Boolean(draft.design)}
                                   onPatch={(patch) =>
-                                    setDraft({
-                                      ...draft,
-                                      sections: updateSectionAtPath(draft.sections, activeCardPath, (cur) => ({ ...cur, ...patch })),
-                                    })
+                                    setDraft(
+                                      withMenuSync(
+                                        { ...draft, sections: updateSectionAtPath(draft.sections, activeCardPath, (cur) => ({ ...cur, ...patch })) },
+                                        activeCardPath,
+                                        patch,
+                                      ),
+                                    )
                                   }
                                 />
                                 {(sec.kind === 'pricing_card' || sec.kind === 'booking_band') && (
@@ -3269,13 +3536,25 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                   <span className="text-[11px] font-semibold text-neutral-700 dark:text-neutral-300">
                                     Alignment, Size &amp; Padding
                                   </span>
-                                  <button
-                                    type="button"
-                                    onClick={() => setInspectorTab('style')}
-                                    className="text-[11px] font-medium text-neutral-600 hover:text-neutral-900 hover:underline dark:text-neutral-400 dark:hover:text-neutral-200"
-                                  >
-                                    More Style →
-                                  </button>
+                                  <div className="flex items-center gap-2">
+                                    {selectedTarget.kind === 'card' && (
+                                      <button
+                                        type="button"
+                                        onClick={applyStyleToAllMatchingBlocks}
+                                        title="Copy this card's style to all other blocks of the same type"
+                                        className="rounded border border-neutral-300 bg-white px-2 py-0.5 text-[11px] font-medium text-neutral-700 hover:bg-[#D8EC36]/30 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-200"
+                                      >
+                                        Apply to all
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => setInspectorTab('style')}
+                                      className="text-[11px] font-medium text-neutral-600 hover:text-neutral-900 hover:underline dark:text-neutral-400 dark:hover:text-neutral-200"
+                                    >
+                                      More Style →
+                                    </button>
+                                  </div>
                                 </div>
                                 {hasTitleBodyStyleSplit && (
                                   <div className="flex flex-wrap items-center justify-between gap-1.5 rounded-md border border-neutral-200 bg-white p-1 dark:border-neutral-700 dark:bg-neutral-950">
@@ -3305,6 +3584,11 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                 )}
                                 {(selectedTarget.kind === 'card' ||
                                   selectedTarget.kind === 'contact' ||
+                                  selectedTarget.kind === 'siteTitle' ||
+                                  selectedTarget.kind === 'headline' ||
+                                  selectedTarget.kind === 'tagline' ||
+                                  selectedTarget.kind === 'description' ||
+                                  selectedTarget.kind === 'cta' ||
                                   (selectedTarget.kind === 'footerSection' && Boolean(selectedTarget.part))) && (
                                   <div className="grid grid-cols-2 gap-2">
                                     <div>
@@ -3376,18 +3660,18 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                           placeholder="Auto"
                                           aria-label="Inner container height in pixels"
                                           onChange={(e) => {
-                                            const digits = e.target.value.replace(/[^\d]/g, '').slice(0, 3);
+                                            const digits = e.target.value.replace(/[^\d]/g, '').slice(0, 4);
                                             setBoxHeightInput(digits);
                                             if (digits === '') {
                                               updateElementStyle({ boxHeightPx: undefined });
                                               return;
                                             }
                                             const n = Number(digits);
-                                            if (n >= 80 && n <= 800) updateElementStyle({ boxHeightPx: n });
+                                            if (n >= 24 && n <= 1200) updateElementStyle({ boxHeightPx: n });
                                           }}
                                           onBlur={() => {
                                             if (!boxHeightInput) return;
-                                            const clamped = Math.min(800, Math.max(80, Number(boxHeightInput) || 80));
+                                            const clamped = Math.min(1200, Math.max(24, Number(boxHeightInput) || 24));
                                             setBoxHeightInput(String(clamped));
                                             updateElementStyle({ boxHeightPx: clamped });
                                           }}
@@ -3398,7 +3682,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                             type="button"
                                             aria-label="Increase height"
                                             onClick={() => {
-                                              const next = Math.min(800, Math.max(80, (activeElementStyle.boxHeightPx ?? measuredSize?.height ?? 180) + 20));
+                                              const next = Math.min(1200, Math.max(24, (activeElementStyle.boxHeightPx ?? measuredSize?.height ?? 180) + 20));
                                               setBoxHeightInput(String(next));
                                               updateElementStyle({ boxHeightPx: next });
                                             }}
@@ -3410,7 +3694,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                             type="button"
                                             aria-label="Decrease height"
                                             onClick={() => {
-                                              const next = Math.max(80, Math.min(800, (activeElementStyle.boxHeightPx ?? measuredSize?.height ?? 180) - 20));
+                                              const next = Math.max(24, Math.min(1200, (activeElementStyle.boxHeightPx ?? measuredSize?.height ?? 180) - 20));
                                               setBoxHeightInput(String(next));
                                               updateElementStyle({ boxHeightPx: next });
                                             }}
@@ -3545,7 +3829,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                               <span className="text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
                                 Style Target
                               </span>
-                              <div className={`grid ${hasIconStyleSplit || hasButtonStyleSplit ? 'grid-cols-4' : 'grid-cols-3'} gap-1 rounded-md border border-neutral-200 bg-white p-0.5 dark:border-neutral-700 dark:bg-neutral-950`}>
+                              <div className="flex flex-wrap items-center gap-1 rounded-md border border-neutral-200 bg-white p-0.5 dark:border-neutral-700 dark:bg-neutral-950">
                                 {(
                                   [
                                     { id: 'block', label: 'Box' },
@@ -3603,15 +3887,27 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                   <span className="text-xs font-semibold text-neutral-800 dark:text-neutral-200">
                                     Image Style &amp; Layout
                                   </span>
-                                  {selectedStyleKey && draft.styles?.[selectedStyleKey] && (
-                                    <button
-                                      type="button"
-                                      onClick={resetElementStyle}
-                                      className="text-[11px] font-medium text-neutral-500 hover:text-neutral-800 dark:hover:text-neutral-200"
-                                    >
-                                      Reset
-                                    </button>
-                                  )}
+                                  <div className="flex items-center gap-2">
+                                    {selectedTarget.kind === 'card' && (
+                                      <button
+                                        type="button"
+                                        onClick={applyStyleToAllMatchingBlocks}
+                                        title="Copy this card's style to all other blocks of the same type"
+                                        className="rounded border border-neutral-300 bg-white px-2 py-0.5 text-[11px] font-medium text-neutral-700 hover:bg-[#D8EC36]/30 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-200"
+                                      >
+                                        Apply to all
+                                      </button>
+                                    )}
+                                    {selectedStyleKey && draft.styles?.[selectedStyleKey] && (
+                                      <button
+                                        type="button"
+                                        onClick={resetElementStyle}
+                                        className="text-[11px] font-medium text-neutral-500 hover:text-neutral-800 dark:hover:text-neutral-200"
+                                      >
+                                        Reset
+                                      </button>
+                                    )}
+                                  </div>
                                 </div>
 
                                 <div className="grid grid-cols-2 gap-2">
@@ -3880,6 +4176,23 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                             const gradTo = gradMatch?.[3] ?? '#e2e8f0';
                             return (
                               <div className="space-y-3 rounded-lg border border-neutral-200 bg-neutral-50/70 p-3 dark:border-neutral-800 dark:bg-neutral-900/50">
+{(selectedTarget.kind === 'heroSection' || selectedTarget.kind === 'descriptionSection' || selectedTarget.kind === 'contactSection') && (
+                                  <FixedMenuOption
+                                    part={selectedTarget.kind === 'heroSection' ? 'home' : selectedTarget.kind === 'descriptionSection' ? 'about' : 'contact'}
+                                    names={draft.menuNames}
+                                    hidden={draft.menuHidden}
+                                    onChange={({ names, hidden }) => setDraft(applyFixedMenu(draft, names, hidden))}
+                                  />
+                                )}
+                                {selectedTarget.kind === 'gridSection' && (
+                                  <OuterMenuOption
+                                    sections={draft.sections}
+                                    part={selectedTarget.part}
+                                    onPatch={(index, navLabel) =>
+                                      setDraft(applyMenuLabel(draft, index, navLabel))
+                                    }
+                                  />
+                                )}
                                 <div className="flex items-center justify-between">
                                   <span className="text-xs font-semibold text-neutral-800 dark:text-neutral-200">
                                     {isOuterSection
@@ -3896,15 +4209,27 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                                 ? 'Button Style & Alignment'
                                                 : 'Typography & Spacing'}
                                   </span>
-                                  {selectedStyleKey && draft.styles?.[selectedStyleKey] && (
-                                    <button
-                                      type="button"
-                                      onClick={resetElementStyle}
-                                      className="text-[11px] font-medium text-neutral-500 hover:text-neutral-800 dark:hover:text-neutral-200"
-                                    >
-                                      Reset
-                                    </button>
-                                  )}
+                                  <div className="flex items-center gap-2">
+                                    {selectedTarget.kind === 'card' && (
+                                      <button
+                                        type="button"
+                                        onClick={applyStyleToAllMatchingBlocks}
+                                        title="Copy this card's style to all other blocks of the same type"
+                                        className="rounded border border-neutral-300 bg-white px-2 py-0.5 text-[11px] font-medium text-neutral-700 hover:bg-[#D8EC36]/30 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-200"
+                                      >
+                                        Apply to all
+                                      </button>
+                                    )}
+                                    {selectedStyleKey && draft.styles?.[selectedStyleKey] && (
+                                      <button
+                                        type="button"
+                                        onClick={resetElementStyle}
+                                        className="text-[11px] font-medium text-neutral-500 hover:text-neutral-800 dark:hover:text-neutral-200"
+                                      >
+                                        Reset
+                                      </button>
+                                    )}
+                                  </div>
                                 </div>
 
                                 {isCardBox ? (
@@ -3980,18 +4305,18 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                             placeholder="Auto"
                                             aria-label="Box height in pixels"
                                             onChange={(e) => {
-                                              const digits = e.target.value.replace(/[^\d]/g, '').slice(0, 3);
+                                              const digits = e.target.value.replace(/[^\d]/g, '').slice(0, 4);
                                               setBoxHeightInput(digits);
                                               if (digits === '') {
                                                 updateElementStyle({ boxHeightPx: undefined });
                                                 return;
                                               }
                                               const n = Number(digits);
-                                              if (n >= 80 && n <= 800) updateElementStyle({ boxHeightPx: n });
+                                              if (n >= 24 && n <= 1200) updateElementStyle({ boxHeightPx: n });
                                             }}
                                             onBlur={() => {
                                               if (!boxHeightInput) return;
-                                              const clamped = Math.min(800, Math.max(80, Number(boxHeightInput) || 80));
+                                              const clamped = Math.min(1200, Math.max(24, Number(boxHeightInput) || 24));
                                               setBoxHeightInput(String(clamped));
                                               updateElementStyle({ boxHeightPx: clamped });
                                             }}
@@ -4002,7 +4327,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                               type="button"
                                               aria-label="Increase box height"
                                               onClick={() => {
-                                                const next = Math.min(800, Math.max(80, (activeElementStyle.boxHeightPx ?? measuredSize?.height ?? 180) + 20));
+                                                const next = Math.min(1200, Math.max(24, (activeElementStyle.boxHeightPx ?? measuredSize?.height ?? 180) + 20));
                                                 setBoxHeightInput(String(next));
                                                 updateElementStyle({ boxHeightPx: next });
                                               }}
@@ -4014,7 +4339,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                               type="button"
                                               aria-label="Decrease box height"
                                               onClick={() => {
-                                                const next = Math.max(80, Math.min(800, (activeElementStyle.boxHeightPx ?? measuredSize?.height ?? 180) - 20));
+                                                const next = Math.max(24, Math.min(1200, (activeElementStyle.boxHeightPx ?? measuredSize?.height ?? 180) - 20));
                                                 setBoxHeightInput(String(next));
                                                 updateElementStyle({ boxHeightPx: next });
                                               }}
@@ -4399,6 +4724,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                 </div>
 
                                 <BlockEffectsControls
+                                  showAnimation={!(selectedTarget.kind === 'headerSection' || selectedTarget.kind === 'footerSection' || selectedTarget.kind === 'siteTitle')}
                                   style={activeElementStyle}
                                   pageAnimation={draft.animation}
                                   onChange={updateElementStyle}
@@ -4605,13 +4931,25 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                   <span className="text-[11px] font-semibold text-neutral-700 dark:text-neutral-300">
                                     Alignment, Size &amp; Padding
                                   </span>
-                                  <button
-                                    type="button"
-                                    onClick={() => setInspectorTab('style')}
-                                    className="text-[11px] font-medium text-neutral-600 hover:text-neutral-900 hover:underline dark:text-neutral-400 dark:hover:text-neutral-200"
-                                  >
-                                    More Style →
-                                  </button>
+                                  <div className="flex items-center gap-2">
+                                    {selectedTarget.kind === 'card' && (
+                                      <button
+                                        type="button"
+                                        onClick={applyStyleToAllMatchingBlocks}
+                                        title="Copy this card's style to all other blocks of the same type"
+                                        className="rounded border border-neutral-300 bg-white px-2 py-0.5 text-[11px] font-medium text-neutral-700 hover:bg-[#D8EC36]/30 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-200"
+                                      >
+                                        Apply to all
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => setInspectorTab('style')}
+                                      className="text-[11px] font-medium text-neutral-600 hover:text-neutral-900 hover:underline dark:text-neutral-400 dark:hover:text-neutral-200"
+                                    >
+                                      More Style →
+                                    </button>
+                                  </div>
                                 </div>
                                 {hasTitleBodyStyleSplit && (
                                   <div className="flex flex-wrap items-center justify-between gap-1.5 rounded-md border border-neutral-200 bg-white p-1 dark:border-neutral-700 dark:bg-neutral-950">
@@ -4641,6 +4979,11 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                 )}
                                 {(selectedTarget.kind === 'card' ||
                                   selectedTarget.kind === 'contact' ||
+                                  selectedTarget.kind === 'siteTitle' ||
+                                  selectedTarget.kind === 'headline' ||
+                                  selectedTarget.kind === 'tagline' ||
+                                  selectedTarget.kind === 'description' ||
+                                  selectedTarget.kind === 'cta' ||
                                   (selectedTarget.kind === 'footerSection' && Boolean(selectedTarget.part))) && (
                                   <div className="grid grid-cols-2 gap-2">
                                     <div>
@@ -4712,18 +5055,18 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                           placeholder="Auto"
                                           aria-label="Inner container height in pixels"
                                           onChange={(e) => {
-                                            const digits = e.target.value.replace(/[^\d]/g, '').slice(0, 3);
+                                            const digits = e.target.value.replace(/[^\d]/g, '').slice(0, 4);
                                             setBoxHeightInput(digits);
                                             if (digits === '') {
                                               updateElementStyle({ boxHeightPx: undefined });
                                               return;
                                             }
                                             const n = Number(digits);
-                                            if (n >= 80 && n <= 800) updateElementStyle({ boxHeightPx: n });
+                                            if (n >= 24 && n <= 1200) updateElementStyle({ boxHeightPx: n });
                                           }}
                                           onBlur={() => {
                                             if (!boxHeightInput) return;
-                                            const clamped = Math.min(800, Math.max(80, Number(boxHeightInput) || 80));
+                                            const clamped = Math.min(1200, Math.max(24, Number(boxHeightInput) || 24));
                                             setBoxHeightInput(String(clamped));
                                             updateElementStyle({ boxHeightPx: clamped });
                                           }}
@@ -4734,7 +5077,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                             type="button"
                                             aria-label="Increase height"
                                             onClick={() => {
-                                              const next = Math.min(800, Math.max(80, (activeElementStyle.boxHeightPx ?? measuredSize?.height ?? 180) + 20));
+                                              const next = Math.min(1200, Math.max(24, (activeElementStyle.boxHeightPx ?? measuredSize?.height ?? 180) + 20));
                                               setBoxHeightInput(String(next));
                                               updateElementStyle({ boxHeightPx: next });
                                             }}
@@ -4746,7 +5089,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                             type="button"
                                             aria-label="Decrease height"
                                             onClick={() => {
-                                              const next = Math.max(80, Math.min(800, (activeElementStyle.boxHeightPx ?? measuredSize?.height ?? 180) - 20));
+                                              const next = Math.max(24, Math.min(1200, (activeElementStyle.boxHeightPx ?? measuredSize?.height ?? 180) - 20));
                                               setBoxHeightInput(String(next));
                                               updateElementStyle({ boxHeightPx: next });
                                             }}
@@ -5287,7 +5630,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
 
                           <HeroStyleControls draft={draft} onChange={setDraft} pickImage={compressImageToDataUrl} onError={(m) => notify({ type: 'error', message: m })} />
 
-                          <ChromeControls draft={draft} onChange={setDraft} />
+                          <ChromeControls draft={draft} onChange={setDraft} pickImage={prepareLogoDataUrl} onError={(m) => notify({ type: 'error', message: m })} />
 
                           <PageEffectsControls
                             draft={draft}
@@ -5519,13 +5862,17 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                   </button>
                                 </div>
                                 <BlockExtras
+                                  canMenu
                                   sec={sec}
                                   hasDesign={Boolean(draft.design)}
                                   onPatch={(patch) =>
-                                    setDraft({
-                                      ...draft,
-                                      sections: updateSectionAtPath(draft.sections, [idx], (cur) => ({ ...cur, ...patch })),
-                                    })
+                                    setDraft(
+                                      withMenuSync(
+                                        { ...draft, sections: updateSectionAtPath(draft.sections, [idx], (cur) => ({ ...cur, ...patch })) },
+                                        [idx],
+                                        patch,
+                                      ),
+                                    )
                                   }
                                 />
                                 {(sec.kind === 'pricing_card' || sec.kind === 'booking_band') && (
@@ -5726,6 +6073,23 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                     <Redo2 className="h-[19px] w-[19px]" />
                   </button>
                 </div>
+                {domains.length > 1 && (
+                  <select
+                    aria-label="Switch domain"
+                    value={selectedDomainId}
+                    onChange={(e) => {
+                      setSelectedDomainId(e.target.value);
+                      setSelectedTarget(null);
+                    }}
+                    className="rounded-full border border-neutral-200 bg-white px-3 py-2 text-xs font-medium text-neutral-800 shadow-sm focus:border-[#D8EC36] focus:outline-none dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-100"
+                  >
+                    {domains.map((d) => (
+                      <option key={d.domainId} value={d.domainId}>
+                        {d.nameULabel}
+                      </option>
+                    ))}
+                  </select>
+                )}
                 <button
                   type="button"
                   onClick={async () => {
@@ -5739,6 +6103,16 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                         if (isDraftChangedError(err)) setChangedElsewhere(true);
                         else notify({ type: 'error', message: err instanceof Error ? err.message : 'Could not refresh the preview' });
                         return;
+                      }
+                    }
+                    setFullPath('/');
+                    setFullPages(null);
+                    if (selectedDomainId && draft && (draft.pages?.length ?? 0) > 0) {
+                      try {
+                        const shown = previewMode === 'published' && page?.published ? page.published : draft;
+                        setFullPages(await previewStarterPages(selectedDomainId, shown));
+                      } catch {
+                        // The home page still opens on its own.
                       }
                     }
                     setFullPreviewOpen(true);
@@ -5919,10 +6293,18 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
               <StarterPagePreview
                 html={(previewMode === 'published' && publishedHtml ? publishedHtml : previewHtml)!}
                 device={device}
-                draft={previewMode === 'draft' ? draft : null}
+                draft={pagePreview ?? (previewMode === 'draft' ? draft : null)}
                 domainName={selectedDomain?.nameULabel}
-                selectedTarget={selectedTarget}
+                onNavigatePage={(path) => {
+                  if (draft?.pages?.some((p) => p.path === path)) {
+                    setPreviewPagePath(path);
+                    setLeftTab('pages');
+                  }
+                }}
+                selectedTarget={pagePreview && !isSharedChromeTarget(selectedTarget) ? null : selectedTarget}
                 onSelectTarget={(target, measured) => {
+                  // The header and footer are shared by every page, so they stay editable while a separate page is shown.
+                  if (pagePreview && !isSharedChromeTarget(target)) return;
                   setSelectedTarget(target);
                   setMeasuredSize(measured ?? null);
                   setLeftTab('edit');
@@ -6040,8 +6422,40 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                   setDraft({ ...draft, sections: deleteSectionAtPath(draft.sections, path) });
                   setSelectedTarget(null);
                 }}
+                onHideElement={(kind, hidden) => {
+                  if (!draft) return;
+                  if (previewedPage) {
+                    patchPreviewedPage((p) => ({ ...p, styles: { ...(p.styles ?? {}), [kind]: { ...(p.styles?.[kind] ?? {}), hidden: hidden ? true : undefined } } }));
+                    return;
+                  }
+                  const cur = draft.styles?.[kind] ?? {};
+                  const next = { ...cur, hidden: hidden ? true : undefined };
+                  setDraft({ ...draft, styles: { ...(draft.styles ?? {}), [kind]: next } });
+                  if (hidden) setSelectedTarget(null);
+                }}
                 onDeleteOuterSection={(target, sectionIndices) => {
                   if (!draft) return;
+                  if (previewedPage && target.kind !== 'headerSection' && target.kind !== 'footerSection') {
+                    if (target.kind === 'gridSection' && sectionIndices && sectionIndices.length > 0) {
+                      const idxSet = new Set(sectionIndices);
+                      const lo = Math.min(...sectionIndices);
+                      const hi = Math.max(...sectionIndices);
+                      patchPreviewedPage((p) => {
+                        if (lo > 0 && p.sections[lo - 1]?.kind === 'divider') idxSet.add(lo - 1);
+                        else if (hi + 1 < p.sections.length && p.sections[hi + 1]?.kind === 'divider') idxSet.add(hi + 1);
+                        return { ...p, sections: p.sections.filter((_, i) => !idxSet.has(i)) };
+                      });
+                      return;
+                    }
+                    const k = target.kind;
+                    patchPreviewedPage((p) => ({
+                      ...p,
+                      ...(k === 'descriptionSection' ? { description: '' } : {}),
+                      ...(k === 'contactSection' ? { contactForm: false } : {}),
+                      styles: { ...(p.styles ?? {}), [k]: { ...(p.styles?.[k] ?? {}), hidden: true } },
+                    }));
+                    return;
+                  }
                   if (target.kind === 'gridSection' && sectionIndices && sectionIndices.length > 0) {
                     const idxSet = new Set(sectionIndices);
                     // Also remove a preceding or trailing divider that solely separated this outer section
@@ -6079,8 +6493,22 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                 }}
                 onInlineEdit={({ field, path, prop, value }) => {
                   if (!draft) return;
+                  if (previewedPage) {
+                    if (field === 'headline' || field === 'tagline' || field === 'description') {
+                      const lim = { headline: 120, tagline: 200, description: 1000 }[field];
+                      if (field === 'headline' && !value.trim()) return;
+                      patchPreviewedPage((p) => ({ ...p, [field]: clipColoredText(value, lim) }));
+                    } else if (path && prop) {
+                      patchPreviewedPage((p) => ({
+                        ...p,
+                        sections: updateSectionAtPath(p.sections, path, (cur) => ({ ...cur, [prop]: clipColoredText(value, prop === 'title' ? 60 : 400) })),
+                      }));
+                    }
+                    return;
+                  }
                   if (field) {
-                    setDraft({ ...draft, [field]: value });
+                    const lim = { siteTitle: 80, headline: 120, tagline: 200, description: 1000, ctaLabel: 40 }[field];
+                    setDraft({ ...draft, [field]: clipColoredText(value, lim) });
                     return;
                   }
                   if (path && prop) {
@@ -6088,7 +6516,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                       ...draft,
                       sections: updateSectionAtPath(draft.sections, path, (cur) => ({
                         ...cur,
-                        [prop]: prop === 'title' ? value.slice(0, 60) : value.slice(0, 400),
+                        [prop]: clipColoredText(value, prop === 'title' ? 60 : 400),
                       })),
                     });
                   }
@@ -6295,9 +6723,37 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
           </div>
           <div className="mx-auto w-full max-w-6xl flex-1 overflow-hidden border border-neutral-200 bg-white sm:rounded-b-xl dark:border-neutral-800">
             <iframe
+              key={fullPath}
               title="Full website preview"
-              sandbox=""
-              srcDoc={(previewMode === 'published' && publishedHtml ? publishedHtml : previewHtml)!}
+              // No scripts run inside; same-origin only lets this screen follow the page's own links.
+              sandbox="allow-same-origin"
+              onLoad={(e) => {
+                const doc = e.currentTarget.contentDocument;
+                if (!doc) return;
+                doc.addEventListener('click', (ev) => {
+                  const a = (ev.target as Element | null)?.closest?.('a');
+                  const href = a?.getAttribute('href');
+                  if (!a || !href) return;
+                  if (/^(https?:|mailto:|tel:)/i.test(href)) {
+                    ev.preventDefault();
+                    return;
+                  }
+                  ev.preventDefault();
+                  const m = /^(\/[^#?]*)?(?:#(.*))?$/.exec(href);
+                  if (!m) return;
+                  const targetPath = m[1] ? normalizeStarterPath(m[1]) : fullPath;
+                  const hash = m[2];
+                  const go = () => {
+                    if (hash) doc.getElementById(hash)?.scrollIntoView({ behavior: 'smooth' });
+                    else doc.documentElement.scrollTo({ top: 0, behavior: 'smooth' });
+                  };
+                  if (targetPath !== fullPath && fullPages?.[targetPath]) {
+                    setFullPath(targetPath);
+                    if (hash) window.setTimeout(() => (document.querySelector('iframe[title="Full website preview"]') as HTMLIFrameElement | null)?.contentDocument?.getElementById(hash)?.scrollIntoView(), 150);
+                  } else go();
+                });
+              }}
+              srcDoc={(fullPages?.[fullPath] ?? (previewMode === 'published' && publishedHtml ? publishedHtml : previewHtml))!}
               referrerPolicy="no-referrer"
               className="h-full w-full border-0 bg-white"
             />
