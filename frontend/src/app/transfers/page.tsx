@@ -35,6 +35,7 @@ import {
   checkTransfer,
   createQuote,
   declineInternalTransfer,
+  getDomainMailSummary,
   listInternalTransfers,
   lookupInternalTransferRecipient,
   requestInternalTransfer,
@@ -172,6 +173,15 @@ function TransfersContent() {
   }>({ status: 'idle' });
   const [pushUpdateContacts, setPushUpdateContacts] = useState(true);
   const [pushAcceptedTerms, setPushAcceptedTerms] = useState(false);
+  // Email on the selected domain: it does NOT transfer and is permanently deleted, so the sender
+  // must acknowledge before sending.
+  const [mailSummary, setMailSummary] = useState<{ hasEmail: boolean; mailboxCount: number }>({
+    hasEmail: false,
+    mailboxCount: 0,
+  });
+  const [deleteEmailAck, setDeleteEmailAck] = useState(false);
+  // Receiver confirmation per pending request (must tick before Accept is enabled).
+  const [acceptConfirmId, setAcceptConfirmId] = useState<string | null>(null);
   // Terms box: scrolled to and briefly highlighted if the user tries to submit without accepting.
   const termsRef = useRef<HTMLDivElement>(null);
   const [highlightTerms, setHighlightTerms] = useState(false);
@@ -238,6 +248,23 @@ function TransfersContent() {
       ctrl.abort();
     };
   }, [pushCustomerId]);
+
+  // When the sender picks a domain, find out whether it has email (which will be deleted on
+  // transfer) so we can require an explicit acknowledgement.
+  useEffect(() => {
+    setDeleteEmailAck(false);
+    setMailSummary({ hasEmail: false, mailboxCount: 0 });
+    if (!pushDomainId) return;
+    let active = true;
+    getDomainMailSummary(pushDomainId)
+      .then((s) => {
+        if (active) setMailSummary(s);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [pushDomainId]);
 
   async function handleTransferSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -330,6 +357,10 @@ function TransfersContent() {
       setPushError('Enter a valid recipient Customer ID and wait for it to be verified.');
       return;
     }
+    if (mailSummary.hasEmail && mailSummary.mailboxCount > 0 && !deleteEmailAck) {
+      setPushError('Acknowledge that email on this domain will be permanently deleted to continue.');
+      return;
+    }
     if (!pushAcceptedTerms) {
       setPushError('Please accept the Internal Transfer terms and conditions.');
       // Bring the terms box into view and flash it, in case it was scrolled past.
@@ -353,6 +384,7 @@ function TransfersContent() {
         targetIdentifier: pushCustomerId.trim(),
         updateRegistrantDetails: pushUpdateContacts,
         acceptedTerms: true,
+        deleteEmailAcknowledged: mailSummary.hasEmail ? deleteEmailAck : undefined,
       });
       setPushSuccess(
         `Internal transfer request sent to ${res.recipientCustomerId}. Waiting for recipient acceptance.`,
@@ -361,6 +393,7 @@ function TransfersContent() {
       setPushCustomerId('');
       setRecipientLookup({ status: 'idle' });
       setPushAcceptedTerms(false);
+      setDeleteEmailAck(false);
       void listInternalTransfers().then(setInternalTransfers).catch(() => undefined);
     } catch (err) {
       setPushError(err instanceof Error ? err.message : 'Unable to send internal transfer request.');
@@ -730,67 +763,89 @@ function TransfersContent() {
                   .map((t) => (
                   <div
                     key={t.id}
-                    className="flex flex-wrap items-center justify-between gap-3 rounded-[8px] border border-[#e5e5e5] bg-white px-3.5 py-2.5 text-[13px]"
+                    className="flex flex-col gap-2.5 rounded-[8px] border border-[#e5e5e5] bg-white px-3.5 py-2.5 text-[13px]"
                   >
-                    <div>
-                      <span className="font-[family-name:var(--font-mono)] font-medium text-[#171717]">
-                        {t.domainName}
-                      </span>{' '}
-                      <span className="text-[#525252]">
-                        → {t.recipientEmail} ({t.recipientCustomerId})
-                      </span>
-                      <div className="text-[11.5px] text-[#737373]">
-                        Status: <strong>{t.status}</strong> · {new Date(t.createdAt).toLocaleString()}
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <span className="font-[family-name:var(--font-mono)] font-medium text-[#171717]">
+                          {t.domainName}
+                        </span>{' '}
+                        <span className="text-[#525252]">
+                          → {t.recipientEmail} ({t.recipientCustomerId})
+                        </span>
+                        <div className="text-[11.5px] text-[#737373]">
+                          Status: <strong>{t.status}</strong> · {new Date(t.createdAt).toLocaleString()}
+                        </div>
                       </div>
-                    </div>
-                    {t.status === 'PENDING' && t.toTenantId === user?.tenantId && (
-                      <div className="flex gap-2">
+                      {t.status === 'PENDING' && t.fromTenantId === user?.tenantId && (
                         <Button
                           type="button"
+                          variant="secondary"
                           loading={internalBusyId === t.id}
-                          loadingText="Accepting"
+                          loadingText="Cancelling"
                           disabled={internalBusyId !== null && internalBusyId !== t.id}
                           onClick={() =>
                             void resolveInternalTransfer(
                               t.id,
-                              'accept',
-                              () => acceptInternalTransfer(t.id),
-                              `Accepted internal transfer for ${t.domainName}.`,
+                              'cancel',
+                              () => cancelInternalTransfer(t.id),
+                              `Cancelled internal transfer for ${t.domainName}.`,
                             )
                           }
                         >
-                          Accept
+                          Cancel request
                         </Button>
-                        <Button
-                          type="button"
-                          variant="secondary"
-                          disabled={internalBusyId !== null}
-                          onClick={() =>
-                            void resolveInternalTransfer(t.id, 'decline', () => declineInternalTransfer(t.id))
-                          }
-                        >
-                          Decline
-                        </Button>
+                      )}
+                    </div>
+                    {t.status === 'PENDING' && t.toTenantId === user?.tenantId && (
+                      <div className="rounded-[8px] border border-[#e5e5e5] bg-[#fafafa] p-3 space-y-2.5">
+                        <label className="flex items-start gap-2 text-[12px] text-[#525252]">
+                          <input
+                            type="checkbox"
+                            checked={acceptConfirmId === t.id}
+                            onChange={(e) => setAcceptConfirmId(e.target.checked ? t.id : null)}
+                            className="mt-0.5"
+                          />
+                          <span>
+                            I understand that on accepting: <b>no email or mailboxes</b> come with this
+                            domain; the registrant/ownership details will be updated to me
+                            {(t.domainName ?? '').toLowerCase().replace(/\.$/, '').endsWith('.uk')
+                              ? ''
+                              : '; and I must verify my email within 15 days (ICANN), with a 60-day transfer-out lock'}
+                            .
+                          </span>
+                        </label>
+                        <div className="flex gap-2">
+                          <Button
+                            type="button"
+                            loading={internalBusyId === t.id}
+                            loadingText="Accepting"
+                            disabled={
+                              acceptConfirmId !== t.id || (internalBusyId !== null && internalBusyId !== t.id)
+                            }
+                            onClick={() =>
+                              void resolveInternalTransfer(
+                                t.id,
+                                'accept',
+                                () => acceptInternalTransfer(t.id),
+                                `Accepted internal transfer for ${t.domainName}.`,
+                              )
+                            }
+                          >
+                            Accept
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            disabled={internalBusyId !== null}
+                            onClick={() =>
+                              void resolveInternalTransfer(t.id, 'decline', () => declineInternalTransfer(t.id))
+                            }
+                          >
+                            Decline
+                          </Button>
+                        </div>
                       </div>
-                    )}
-                    {t.status === 'PENDING' && t.fromTenantId === user?.tenantId && (
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        loading={internalBusyId === t.id}
-                        loadingText="Cancelling"
-                        disabled={internalBusyId !== null && internalBusyId !== t.id}
-                        onClick={() =>
-                          void resolveInternalTransfer(
-                            t.id,
-                            'cancel',
-                            () => cancelInternalTransfer(t.id),
-                            `Cancelled internal transfer for ${t.domainName}.`,
-                          )
-                        }
-                      >
-                        Cancel request
-                      </Button>
                     )}
                   </div>
                 ))}
@@ -896,6 +951,28 @@ function TransfersContent() {
                 })()}
               </div>
 
+              {mailSummary.hasEmail && mailSummary.mailboxCount > 0 && (
+                <div className="rounded-[8px] border border-[#fecaca] bg-[#fef2f2] p-3.5 text-[12.5px] text-[#991b1b]">
+                  <label className="flex items-start gap-2 font-medium">
+                    <input
+                      type="checkbox"
+                      checked={deleteEmailAck}
+                      onChange={(e) => setDeleteEmailAck(e.target.checked)}
+                      className="mt-0.5"
+                    />
+                    <span className="flex items-start gap-1.5">
+                      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                      <span>
+                        This domain has {mailSummary.mailboxCount} active mailbox
+                        {mailSummary.mailboxCount === 1 ? '' : 'es'}. Email does <b>not</b> transfer with
+                        the domain — it and all its messages will be <b>permanently deleted</b> when the
+                        transfer completes. I understand and want to proceed.
+                      </span>
+                    </span>
+                  </label>
+                </div>
+              )}
+
               <div
                 ref={termsRef}
                 className={`scroll-mt-4 rounded-[8px] border bg-[#fafafa] p-3.5 text-[12px] text-[#525252] space-y-1.5 transition-shadow ${
@@ -924,7 +1001,12 @@ function TransfersContent() {
                 type="button"
                 loading={pushing}
                 loadingText="Sending request..."
-                disabled={recipientLookup.status !== 'found' || !pushDomainId}
+                disabled={
+                  recipientLookup.status !== 'found' ||
+                  !pushDomainId ||
+                  !pushAcceptedTerms ||
+                  (mailSummary.hasEmail && mailSummary.mailboxCount > 0 && !deleteEmailAck)
+                }
                 onClick={() => handleRequestInternalTransfer()}
               >
                 Request Internal Transfer

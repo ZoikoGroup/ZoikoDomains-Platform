@@ -760,13 +760,25 @@ export interface InternalTransferDto {
 
 export async function requestInternalTransfer(
   domainId: string,
-  input: { targetIdentifier: string; updateRegistrantDetails?: boolean; acceptedTerms: boolean },
+  input: {
+    targetIdentifier: string;
+    updateRegistrantDetails?: boolean;
+    acceptedTerms: boolean;
+    deleteEmailAcknowledged?: boolean;
+  },
 ): Promise<InternalTransferDto> {
   return apiFetch(`/domains/${encodeURIComponent(domainId)}/internal-transfer`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(input),
   });
+}
+
+/** Email on a domain the sender owns — shown so they know it will be deleted on transfer. */
+export async function getDomainMailSummary(
+  domainId: string,
+): Promise<{ hasEmail: boolean; mailboxCount: number }> {
+  return apiFetch(`/domains/${encodeURIComponent(domainId)}/mail-summary`);
 }
 
 export async function listInternalTransfers(): Promise<InternalTransferDto[]> {
@@ -787,7 +799,11 @@ export async function lookupInternalTransferRecipient(
 }
 
 export async function acceptInternalTransfer(id: string): Promise<{ transfer: InternalTransferDto; domain: unknown }> {
-  return apiFetch(`/internal-transfers/${encodeURIComponent(id)}/accept`, { method: 'POST' });
+  return apiFetch(`/internal-transfers/${encodeURIComponent(id)}/accept`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ acceptedTerms: true }),
+  });
 }
 
 export async function declineInternalTransfer(id: string): Promise<InternalTransferDto> {
