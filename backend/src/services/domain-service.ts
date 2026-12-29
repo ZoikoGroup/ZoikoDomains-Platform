@@ -7,6 +7,7 @@ import {
   EXTENSIONS_CATALOG,
   findTldPolicy,
   formatMoneyMinor,
+  type DomainContactsDto,
   type NotificationDto,
   type OrderDto,
   type OrderFulfillmentState,
@@ -388,6 +389,9 @@ export class DomainService {
     }
 
     let updated: DomainRecord;
+    // Set when we change the registry contacts, so we can refresh our stored snapshot after
+    // the tenant reassign — otherwise the dashboard keeps showing the old owner (#4).
+    let appliedContacts: DomainContactsDto | undefined;
     try {
       if (reqRecord.updateRegistrantDetails && this.registrar.updateDomainContacts) {
         const contact = {
@@ -425,6 +429,7 @@ export class DomainService {
         if (newHandle && newHandle !== recipient.registrarContactHandle) {
           await this.store.updateUser(recipient.userId, { registrarContactHandle: newHandle }).catch(() => undefined);
         }
+        appliedContacts = { registrant: contact, admin: contact, tech: contact, billing: contact };
       }
 
       const reassigned = await this.store.reassignDomainTenant(domain.domainId, recipientTenantId, transferLockUntil);
@@ -432,6 +437,16 @@ export class DomainService {
         throw new ProblemError(404, 'DOMAIN_NOT_FOUND', 'Domain not found');
       }
       updated = reassigned;
+
+      // Refresh our stored contact snapshot to match what we just wrote at the registry, now
+      // that the domain belongs to the recipient's tenant. Without this the dashboard would keep
+      // showing the previous owner even though the registry (source of truth) is correct.
+      if (appliedContacts) {
+        const refreshed = await this.store
+          .updateDomainSettings(recipientTenantId, domain.domainId, { contacts: appliedContacts })
+          .catch(() => null);
+        if (refreshed) updated = refreshed;
+      }
     } catch (err) {
       // Roll the claim back to PENDING so the recipient can retry after a registrar/store failure.
       await this.store.releaseInternalTransfer(transferId).catch(() => undefined);
