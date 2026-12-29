@@ -140,12 +140,14 @@ function TransfersContent() {
   async function loadData() {
     setLoading(true);
     try {
-      const [domainRows, opRows] = await Promise.all([
+      const [domainRows, opRows, internalRows] = await Promise.all([
         listManagedDomains(),
         listOperations(),
+        listInternalTransfers().catch(() => [] as InternalTransferDto[]),
       ]);
       setDomains(domainRows);
       setOperations(opRows);
+      setInternalTransfers(internalRows);
     } catch (err) {
       notify({
         type: 'error',
@@ -713,6 +715,89 @@ function TransfersContent() {
             </div>
           )}
 
+          {internalTransfers.length > 0 && (
+            <div className="space-y-2.5 rounded-[10px] border border-[#e5e5e5] bg-[#fafafa] p-4">
+              <h3 className="text-[14px] font-semibold text-[#171717]">Internal Transfer Requests</h3>
+              <div className="space-y-2">
+                {[...internalTransfers]
+                  .sort((a, b) => {
+                    // Requests awaiting *your* acceptance come first, then by newest.
+                    const aMine = a.status === 'PENDING' && a.toTenantId === user?.tenantId ? 0 : 1;
+                    const bMine = b.status === 'PENDING' && b.toTenantId === user?.tenantId ? 0 : 1;
+                    if (aMine !== bMine) return aMine - bMine;
+                    return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+                  })
+                  .map((t) => (
+                  <div
+                    key={t.id}
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-[8px] border border-[#e5e5e5] bg-white px-3.5 py-2.5 text-[13px]"
+                  >
+                    <div>
+                      <span className="font-[family-name:var(--font-mono)] font-medium text-[#171717]">
+                        {t.domainName}
+                      </span>{' '}
+                      <span className="text-[#525252]">
+                        → {t.recipientEmail} ({t.recipientCustomerId})
+                      </span>
+                      <div className="text-[11.5px] text-[#737373]">
+                        Status: <strong>{t.status}</strong> · {new Date(t.createdAt).toLocaleString()}
+                      </div>
+                    </div>
+                    {t.status === 'PENDING' && t.toTenantId === user?.tenantId && (
+                      <div className="flex gap-2">
+                        <Button
+                          type="button"
+                          loading={internalBusyId === t.id}
+                          loadingText="Accepting"
+                          disabled={internalBusyId !== null && internalBusyId !== t.id}
+                          onClick={() =>
+                            void resolveInternalTransfer(
+                              t.id,
+                              'accept',
+                              () => acceptInternalTransfer(t.id),
+                              `Accepted internal transfer for ${t.domainName}.`,
+                            )
+                          }
+                        >
+                          Accept
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          disabled={internalBusyId !== null}
+                          onClick={() =>
+                            void resolveInternalTransfer(t.id, 'decline', () => declineInternalTransfer(t.id))
+                          }
+                        >
+                          Decline
+                        </Button>
+                      </div>
+                    )}
+                    {t.status === 'PENDING' && t.fromTenantId === user?.tenantId && (
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        loading={internalBusyId === t.id}
+                        loadingText="Cancelling"
+                        disabled={internalBusyId !== null && internalBusyId !== t.id}
+                        onClick={() =>
+                          void resolveInternalTransfer(
+                            t.id,
+                            'cancel',
+                            () => cancelInternalTransfer(t.id),
+                            `Cancelled internal transfer for ${t.domainName}.`,
+                          )
+                        }
+                      >
+                        Cancel request
+                      </Button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {domains.filter((d) => d.lifecycleState === 'ACTIVE').length === 0 ? (
             <p className="text-[13.5px] text-[#525252]">You have no active domains eligible for internal transfer.</p>
           ) : (
@@ -844,81 +929,6 @@ function TransfersContent() {
               >
                 Request Internal Transfer
               </Button>
-            </div>
-          )}
-
-          {internalTransfers.length > 0 && (
-            <div className="border-t border-[#eeeeee] pt-4 space-y-2.5">
-              <h3 className="text-[14px] font-semibold text-[#171717]">Internal Transfer Requests</h3>
-              <div className="space-y-2">
-                {internalTransfers.map((t) => (
-                  <div
-                    key={t.id}
-                    className="flex flex-wrap items-center justify-between gap-3 rounded-[8px] border border-[#e5e5e5] px-3.5 py-2.5 text-[13px]"
-                  >
-                    <div>
-                      <span className="font-[family-name:var(--font-mono)] font-medium text-[#171717]">
-                        {t.domainName}
-                      </span>{' '}
-                      <span className="text-[#525252]">
-                        → {t.recipientEmail} ({t.recipientCustomerId})
-                      </span>
-                      <div className="text-[11.5px] text-[#737373]">
-                        Status: <strong>{t.status}</strong> · {new Date(t.createdAt).toLocaleString()}
-                      </div>
-                    </div>
-                    {t.status === 'PENDING' && t.toTenantId === user?.tenantId && (
-                      <div className="flex gap-2">
-                        <Button
-                          type="button"
-                          loading={internalBusyId === t.id}
-                          loadingText="Accepting"
-                          disabled={internalBusyId !== null && internalBusyId !== t.id}
-                          onClick={() =>
-                            void resolveInternalTransfer(
-                              t.id,
-                              'accept',
-                              () => acceptInternalTransfer(t.id),
-                              `Accepted internal transfer for ${t.domainName}.`,
-                            )
-                          }
-                        >
-                          Accept
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="secondary"
-                          disabled={internalBusyId !== null}
-                          onClick={() =>
-                            void resolveInternalTransfer(t.id, 'decline', () => declineInternalTransfer(t.id))
-                          }
-                        >
-                          Decline
-                        </Button>
-                      </div>
-                    )}
-                    {t.status === 'PENDING' && t.fromTenantId === user?.tenantId && (
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        loading={internalBusyId === t.id}
-                        loadingText="Cancelling"
-                        disabled={internalBusyId !== null && internalBusyId !== t.id}
-                        onClick={() =>
-                          void resolveInternalTransfer(
-                            t.id,
-                            'cancel',
-                            () => cancelInternalTransfer(t.id),
-                            `Cancelled internal transfer for ${t.domainName}.`,
-                          )
-                        }
-                      >
-                        Cancel request
-                      </Button>
-                    )}
-                  </div>
-                ))}
-              </div>
             </div>
           )}
         </section>
