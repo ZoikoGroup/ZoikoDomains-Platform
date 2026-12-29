@@ -62,6 +62,9 @@ function buildDefaultRecords(domainName: string, forwardingIpv4?: string): Array
 }
 
 const MANAGEMENT_SYNC_TTL_MS = 60_000;
+/** Max time to wait for a live registrar sync on page load before falling back to stored
+ *  values + a background sync, so a slow registrar never hangs the domain page. */
+const MANAGEMENT_SYNC_AWAIT_MS = 3_000;
 /** How long the account-wide registrant-verification snapshot is reused before re-paging the registrar. */
 const VERIFICATION_SNAPSHOT_TTL_MS = 10 * 60_000;
 /** Max domains to check with fresh per-domain reads before falling back to the account snapshot. */
@@ -175,6 +178,46 @@ export class DomainDnsService {
     const res = await this.registrar.restartRegistrantVerification(domain.nameALabel);
     this.verificationSnapshot = undefined; // force a fresh read next time
     return { sentTo: res.sentTo, domainName: domain.nameULabel };
+  }
+
+  /**
+   * Awaitable live sync used on page load so the Overview and DNS views agree the first
+   * time a domain is opened: fetch registrar state (nameservers, lock, privacy, dnssec)
+   * and persist it, returning the contact-verification status. The heavier live-zone pull
+   * still runs in the background. Bounded by MANAGEMENT_SYNC_AWAIT_MS; returns null on
+   * timeout or error so the page still loads from stored values.
+   */
+  private async syncDomainNow(
+    tenantId: string,
+    domainId: string,
+    nameALabel: string,
+  ): Promise<{ contactVerificationStatus?: string } | null> {
+    if (!this.registrar.getDomainFullState) return null;
+    const cacheKey = `${tenantId}:${domainId}`;
+    try {
+      const live = await Promise.race([
+        this.registrar.getDomainFullState(nameALabel),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), MANAGEMENT_SYNC_AWAIT_MS)),
+      ]);
+      if (!live) return null;
+      await this.store.updateDomainSettings(tenantId, domainId, {
+        registrarLock: live.locked,
+        privacyEnabled: live.privacyEnabled,
+        dnssecEnabled: live.dnssecEnabled,
+        ...(live.nameservers.length >= 2 ? { nameservers: presentNameservers(live.nameservers) } : {}),
+      });
+      // The heavier live-zone pull is not needed for the overview; keep it in the background.
+      void this.pullLiveZone(tenantId, domainId).catch(() => false);
+      const prev = this.managementSyncCache.get(cacheKey);
+      this.managementSyncCache.set(cacheKey, {
+        syncedAt: Date.now(),
+        contactVerificationStatus: live.contactVerificationStatus,
+        privacyAllowed: prev?.privacyAllowed,
+      });
+      return { contactVerificationStatus: live.contactVerificationStatus };
+    } catch {
+      return null;
+    }
   }
 
   private syncDomainInBackground(tenantId: string, domainId: string, nameALabel: string): void {
@@ -581,14 +624,23 @@ export class DomainDnsService {
   }
 
   async getManagementBundle(tenantId: string, domainId: string): Promise<DomainManagementBundle> {
-    const domain = await this.requireDomain(tenantId, domainId);
+    let domain = await this.requireDomain(tenantId, domainId);
     const cacheKey = `${tenantId}:${domainId}`;
     const cached = this.managementSyncCache.get(cacheKey);
     const cacheFresh = Boolean(cached && Date.now() - cached.syncedAt < MANAGEMENT_SYNC_TTL_MS);
-    const contactVerificationStatus = cached?.contactVerificationStatus;
+    let contactVerificationStatus = cached?.contactVerificationStatus;
 
     if (!cacheFresh) {
-      this.syncDomainInBackground(tenantId, domainId, domain.nameALabel);
+      // Sync live registrar state (nameservers, lock, privacy) before returning so the
+      // Overview and DNS views agree on the first load. If the registrar is slow or fails,
+      // fall back to stored values + a background sync for next time.
+      const synced = await this.syncDomainNow(tenantId, domainId, domain.nameALabel);
+      if (synced) {
+        domain = await this.requireDomain(tenantId, domainId);
+        contactVerificationStatus = synced.contactVerificationStatus ?? contactVerificationStatus;
+      } else {
+        this.syncDomainInBackground(tenantId, domainId, domain.nameALabel);
+      }
     }
 
     const [records, childNameservers, redirects, addons, dnsHistory, activityLogs, privacyAllowed] = await Promise.all([

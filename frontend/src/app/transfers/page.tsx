@@ -1,7 +1,7 @@
 'use client';
 
 import { PageBackButton } from '@/components/ui/PageBackButton';
-import React, { Suspense, useEffect, useState } from 'react';
+import React, { Suspense, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
@@ -18,6 +18,7 @@ import {
 import type { TransferCheckDto } from '@zoiko/shared';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
+import { InfoHint } from '@/components/ui/InfoHint';
 import { Loader } from '@/components/ui/Loader';
 import { PortalShell, usePortal } from '@/features/portal/PortalShell';
 import {
@@ -29,10 +30,12 @@ import {
 } from '@/lib/domain-api';
 import {
   acceptInternalTransfer,
+  ApiRequestError,
   cancelInternalTransfer,
   checkTransfer,
   createQuote,
   declineInternalTransfer,
+  getDomainMailSummary,
   listInternalTransfers,
   lookupInternalTransferRecipient,
   requestInternalTransfer,
@@ -46,6 +49,31 @@ import { useStepUp } from '@/features/auth/useStepUp';
 const TRANSFER_STEPUP_MAX_AGE_SEC = 5 * 60;
 
 type TransferTab = 'inbound' | 'outbound' | 'push' | 'status';
+
+/**
+ * Whether the registry allows an automatic owner (registrant) change for this domain's extension.
+ * The domain always moves to the new account regardless; this only concerns the WHOIS contact update.
+ * Returns a note to show the user, or null when the TLD has no known restriction.
+ */
+function registrantChangeNote(domainName: string | undefined): { level: 'error' | 'warn'; text: string } | null {
+  const name = (domainName ?? '').trim().toLowerCase().replace(/\.$/, '');
+  if (!name) return null;
+  // Openprovider: owner changes are not allowed for .ltd.uk.
+  if (name.endsWith('.ltd.uk')) {
+    return {
+      level: 'error',
+      text: 'The registry does not allow an automatic owner change for .ltd.uk domains. The domain will still move to the new account, but untick “update registrant details” — the WHOIS owner can’t be updated here.',
+    };
+  }
+  // Other UK endings: the change can be refused if the domain has an active Nominet lock or process.
+  if (/\.uk$/.test(name)) {
+    return {
+      level: 'warn',
+      text: 'UK domains can refuse an automatic owner change if the domain has an active Nominet lock or process. If that happens the domain still moves to the new account; you can retry the registrant update later or untick “update registrant details”.',
+    };
+  }
+  return null;
+}
 
 function parseTransferTab(value: string | null): TransferTab {
   if (value === 'outbound' || value === 'push' || value === 'status') return value;
@@ -94,6 +122,18 @@ function TransfersContent() {
     };
   }, [transferDomain]);
   const blocked = (check?.blockers.length ?? 0) > 0;
+
+  // Once the registry eligibility check completes for a domain, bring its result (and the
+  // "Continue to Payment" button below it) into view — it can sit below the fold on laptops.
+  const checkResultRef = useRef<HTMLDivElement>(null);
+  const checkedName = check?.checked ? check.domainName : null;
+  useEffect(() => {
+    if (!checkedName) return;
+    const el = checkResultRef.current;
+    if (!el) return;
+    const id = window.requestAnimationFrame(() => el.scrollIntoView({ behavior: 'smooth', block: 'nearest' }));
+    return () => window.cancelAnimationFrame(id);
+  }, [checkedName]);
   const [lockBusyId, setLockBusyId] = useState<string | null>(null);
   const [authCodeBusyId, setAuthCodeBusyId] = useState<string | null>(null);
   const [revealedCodes, setRevealedCodes] = useState<Record<string, string>>({});
@@ -101,12 +141,14 @@ function TransfersContent() {
   async function loadData() {
     setLoading(true);
     try {
-      const [domainRows, opRows] = await Promise.all([
+      const [domainRows, opRows, internalRows] = await Promise.all([
         listManagedDomains(),
         listOperations(),
+        listInternalTransfers().catch(() => [] as InternalTransferDto[]),
       ]);
       setDomains(domainRows);
       setOperations(opRows);
+      setInternalTransfers(internalRows);
     } catch (err) {
       notify({
         type: 'error',
@@ -131,10 +173,50 @@ function TransfersContent() {
   }>({ status: 'idle' });
   const [pushUpdateContacts, setPushUpdateContacts] = useState(true);
   const [pushAcceptedTerms, setPushAcceptedTerms] = useState(false);
+  // Email on the selected domain: it does NOT transfer and is permanently deleted, so the sender
+  // must acknowledge before sending.
+  const [mailSummary, setMailSummary] = useState<{ hasEmail: boolean; mailboxCount: number }>({
+    hasEmail: false,
+    mailboxCount: 0,
+  });
+  const [deleteEmailAck, setDeleteEmailAck] = useState(false);
+  // Receiver confirmation per pending request (must tick before Accept is enabled).
+  const [acceptConfirmId, setAcceptConfirmId] = useState<string | null>(null);
+  // Terms box: scrolled to and briefly highlighted if the user tries to submit without accepting.
+  const termsRef = useRef<HTMLDivElement>(null);
+  const [highlightTerms, setHighlightTerms] = useState(false);
   const [internalTransfers, setInternalTransfers] = useState<InternalTransferDto[]>([]);
   const [pushing, setPushing] = useState(false);
   const [pushError, setPushError] = useState<string | null>(null);
   const [pushSuccess, setPushSuccess] = useState<string | null>(null);
+  // The internal-transfer request currently being accepted/declined/cancelled, so its row's
+  // buttons disable while the call is in flight (prevents a double-click → 409 ALREADY_RESOLVED).
+  const [internalBusyId, setInternalBusyId] = useState<string | null>(null);
+
+  /**
+   * Run an accept/decline/cancel on an internal transfer, then refresh the list. If the request
+   * was already resolved elsewhere (or by a double-click), don't show a scary error — just refresh
+   * so the row reflects its real status and tell the user plainly.
+   */
+  async function resolveInternalTransfer(id: string, label: string, fn: () => Promise<unknown>, successMessage?: string) {
+    if (internalBusyId) return;
+    setInternalBusyId(id);
+    setPushError(null);
+    setPushSuccess(null);
+    try {
+      await fn();
+      if (successMessage) setPushSuccess(successMessage);
+    } catch (err) {
+      if (err instanceof ApiRequestError && err.code === 'ALREADY_RESOLVED') {
+        setPushSuccess(`This transfer request was already resolved. The list has been refreshed.`);
+      } else {
+        setPushError(err instanceof Error ? err.message : `Unable to ${label} transfer.`);
+      }
+    } finally {
+      await listInternalTransfers().then(setInternalTransfers).catch(() => undefined);
+      setInternalBusyId(null);
+    }
+  }
 
   function selectTab(tab: TransferTab) {
     router.push(tab === 'inbound' ? '/transfers' : `/transfers?tab=${tab}`, { scroll: false });
@@ -166,6 +248,23 @@ function TransfersContent() {
       ctrl.abort();
     };
   }, [pushCustomerId]);
+
+  // When the sender picks a domain, find out whether it has email (which will be deleted on
+  // transfer) so we can require an explicit acknowledgement.
+  useEffect(() => {
+    setDeleteEmailAck(false);
+    setMailSummary({ hasEmail: false, mailboxCount: 0 });
+    if (!pushDomainId) return;
+    let active = true;
+    getDomainMailSummary(pushDomainId)
+      .then((s) => {
+        if (active) setMailSummary(s);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [pushDomainId]);
 
   async function handleTransferSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -258,8 +357,16 @@ function TransfersContent() {
       setPushError('Enter a valid recipient Customer ID and wait for it to be verified.');
       return;
     }
+    if (mailSummary.hasEmail && mailSummary.mailboxCount > 0 && !deleteEmailAck) {
+      setPushError('Acknowledge that email on this domain will be permanently deleted to continue.');
+      return;
+    }
     if (!pushAcceptedTerms) {
       setPushError('Please accept the Internal Transfer terms and conditions.');
+      // Bring the terms box into view and flash it, in case it was scrolled past.
+      termsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      setHighlightTerms(true);
+      window.setTimeout(() => setHighlightTerms(false), 1800);
       return;
     }
     setPushError(null);
@@ -277,6 +384,7 @@ function TransfersContent() {
         targetIdentifier: pushCustomerId.trim(),
         updateRegistrantDetails: pushUpdateContacts,
         acceptedTerms: true,
+        deleteEmailAcknowledged: mailSummary.hasEmail ? deleteEmailAck : undefined,
       });
       setPushSuccess(
         `Internal transfer request sent to ${res.recipientCustomerId}. Waiting for recipient acceptance.`,
@@ -285,6 +393,7 @@ function TransfersContent() {
       setPushCustomerId('');
       setRecipientLookup({ status: 'idle' });
       setPushAcceptedTerms(false);
+      setDeleteEmailAck(false);
       void listInternalTransfers().then(setInternalTransfers).catch(() => undefined);
     } catch (err) {
       setPushError(err instanceof Error ? err.message : 'Unable to send internal transfer request.');
@@ -352,6 +461,12 @@ function TransfersContent() {
           <div className="grid gap-4 sm:grid-cols-2">
             <Input
               label="Domain Name"
+              labelRight={(
+                <InfoHint title="Which domain to transfer" side="bottom">
+                  Enter the full domain you already own elsewhere, e.g. example.com. Before it can move, it must be
+                  <b> unlocked</b> at your current registrar and (for most TLDs) <b>older than 60 days</b>.
+                </InfoHint>
+              )}
               placeholder="example.com"
               required
               value={transferDomain}
@@ -359,7 +474,19 @@ function TransfersContent() {
             />
             {transferRule?.method === 'IPS_TAG' ? (
               <div className="rounded-[10px] border border-[#d9f99d] bg-[#f7fee7] px-4 py-3 text-[12.5px] text-[#3f6212]">
-                <div className="font-semibold text-[#171717]">No authorization code needed</div>
+                <div className="flex items-center gap-1.5">
+                  <span className="font-semibold text-[#171717]">No authorization code needed</span>
+                  <InfoHint title="What is an IPS tag?" side="bottom">
+                    UK domains (.uk, .co.uk…) don&apos;t use an auth code. Instead, you move them by setting the
+                    domain&apos;s <b>IPS tag</b> to the new registrar&apos;s tag.
+                    <div className="mt-1"><b>How to do it:</b></div>
+                    <ol className="mt-0.5 list-decimal space-y-0.5 pl-4">
+                      <li>Place this transfer order first.</li>
+                      <li>Log in to your current registrar and change the IPS tag to <b>{transferRule.ipsTag}</b>.</li>
+                      <li>The transfer completes within a few hours of the change.</li>
+                    </ol>
+                  </InfoHint>
+                </div>
                 UK domains transfer with an IPS tag:{' '}
                 <code className="font-[family-name:var(--font-mono)] font-semibold">{transferRule.ipsTag}</code>
                 <div className="mt-1.5 font-semibold text-[#9a3412]">
@@ -369,6 +496,18 @@ function TransfersContent() {
             ) : (
               <Input
                 label="EPP / Authorization Code"
+                labelRight={(
+                  <InfoHint title="EPP / auth code" side="bottom">
+                    A password that authorizes a domain transfer (also called <b>auth code</b>, <b>EPP code</b> or
+                    <b> transfer key</b>).
+                    <div className="mt-1"><b>How to get it:</b></div>
+                    <ol className="mt-0.5 list-decimal space-y-0.5 pl-4">
+                      <li>Log in to your current registrar (where the domain is now).</li>
+                      <li>Unlock the domain and request the EPP / auth code.</li>
+                      <li>They show it on screen or email it — paste it here.</li>
+                    </ol>
+                  </InfoHint>
+                )}
                 placeholder="Enter auth code from current registrar"
                 required
                 value={authCode}
@@ -401,7 +540,7 @@ function TransfersContent() {
             </div>
           )}
           {!checking && check?.checked && (
-            <div className="space-y-2">
+            <div ref={checkResultRef} className="scroll-mt-4 space-y-2">
               {check.blockers.map((b) => (
                 <div key={b.code} className="flex gap-2 rounded-[10px] border border-[#fecaca] bg-[#fef2f2] px-4 py-3 text-[12.5px] text-[#991b1b]">
                   <XCircle className="mt-0.5 h-4 w-4 shrink-0" />
@@ -609,6 +748,111 @@ function TransfersContent() {
             </div>
           )}
 
+          {internalTransfers.length > 0 && (
+            <div className="space-y-2.5 rounded-[10px] border border-[#e5e5e5] bg-[#fafafa] p-4">
+              <h3 className="text-[14px] font-semibold text-[#171717]">Internal Transfer Requests</h3>
+              <div className="space-y-2">
+                {[...internalTransfers]
+                  .sort((a, b) => {
+                    // Requests awaiting *your* acceptance come first, then by newest.
+                    const aMine = a.status === 'PENDING' && a.toTenantId === user?.tenantId ? 0 : 1;
+                    const bMine = b.status === 'PENDING' && b.toTenantId === user?.tenantId ? 0 : 1;
+                    if (aMine !== bMine) return aMine - bMine;
+                    return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+                  })
+                  .map((t) => (
+                  <div
+                    key={t.id}
+                    className="flex flex-col gap-2.5 rounded-[8px] border border-[#e5e5e5] bg-white px-3.5 py-2.5 text-[13px]"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <span className="font-[family-name:var(--font-mono)] font-medium text-[#171717]">
+                          {t.domainName}
+                        </span>{' '}
+                        <span className="text-[#525252]">
+                          → {t.recipientEmail} ({t.recipientCustomerId})
+                        </span>
+                        <div className="text-[11.5px] text-[#737373]">
+                          Status: <strong>{t.status}</strong> · {new Date(t.createdAt).toLocaleString()}
+                        </div>
+                      </div>
+                      {t.status === 'PENDING' && t.fromTenantId === user?.tenantId && (
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          loading={internalBusyId === t.id}
+                          loadingText="Cancelling"
+                          disabled={internalBusyId !== null && internalBusyId !== t.id}
+                          onClick={() =>
+                            void resolveInternalTransfer(
+                              t.id,
+                              'cancel',
+                              () => cancelInternalTransfer(t.id),
+                              `Cancelled internal transfer for ${t.domainName}.`,
+                            )
+                          }
+                        >
+                          Cancel request
+                        </Button>
+                      )}
+                    </div>
+                    {t.status === 'PENDING' && t.toTenantId === user?.tenantId && (
+                      <div className="rounded-[8px] border border-[#e5e5e5] bg-[#fafafa] p-3 space-y-2.5">
+                        <label className="flex items-start gap-2 text-[12px] text-[#525252]">
+                          <input
+                            type="checkbox"
+                            checked={acceptConfirmId === t.id}
+                            onChange={(e) => setAcceptConfirmId(e.target.checked ? t.id : null)}
+                            className="mt-0.5"
+                          />
+                          <span>
+                            I understand that on accepting: <b>no email or mailboxes</b> come with this
+                            domain; the registrant/ownership details will be updated to me
+                            {(t.domainName ?? '').toLowerCase().replace(/\.$/, '').endsWith('.uk')
+                              ? ''
+                              : '; and I must verify my email within 15 days (ICANN), with a 60-day transfer-out lock'}
+                            .
+                          </span>
+                        </label>
+                        <div className="flex gap-2">
+                          <Button
+                            type="button"
+                            loading={internalBusyId === t.id}
+                            loadingText="Accepting"
+                            disabled={
+                              acceptConfirmId !== t.id || (internalBusyId !== null && internalBusyId !== t.id)
+                            }
+                            onClick={() =>
+                              void resolveInternalTransfer(
+                                t.id,
+                                'accept',
+                                () => acceptInternalTransfer(t.id),
+                                `Accepted internal transfer for ${t.domainName}.`,
+                              )
+                            }
+                          >
+                            Accept
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            disabled={internalBusyId !== null}
+                            onClick={() =>
+                              void resolveInternalTransfer(t.id, 'decline', () => declineInternalTransfer(t.id))
+                            }
+                          >
+                            Decline
+                          </Button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {domains.filter((d) => d.lifecycleState === 'ACTIVE').length === 0 ? (
             <p className="text-[13.5px] text-[#525252]">You have no active domains eligible for internal transfer.</p>
           ) : (
@@ -662,19 +906,79 @@ function TransfersContent() {
                 )}
               </div>
 
-              <label className="flex items-start gap-2 text-[12.5px] text-[#525252]">
-                <input
-                  type="checkbox"
-                  checked={pushUpdateContacts}
-                  onChange={(e) => setPushUpdateContacts(e.target.checked)}
-                  className="mt-0.5"
-                />
-                <span>
-                  Update registrant contact details at Openprovider to the new owner (ICANN: applies a 60-day transfer-out lock and requires email verification within 15 days).
-                </span>
-              </label>
+              <div className="space-y-1">
+                <label className="flex items-start gap-2 text-[12.5px] text-[#525252]">
+                  <input
+                    type="checkbox"
+                    checked={pushUpdateContacts}
+                    onChange={(e) => setPushUpdateContacts(e.target.checked)}
+                    className="mt-0.5"
+                  />
+                  <span className="flex items-start gap-1.5">
+                    <span>
+                      Update registrant contact details at Openprovider to the new owner (ICANN: applies a 60-day
+                      transfer-out lock and requires email verification within 15 days).
+                    </span>
+                    <InfoHint title="When to leave this on" side="top">
+                      <b>Leave it on</b> if the new owner is a different person or company — ICANN requires the
+                      registrant (WHOIS) details to match the real owner. This is the normal case.
+                      <div className="mt-1"><b>Untick it only</b> if you&apos;re moving the domain between your own
+                      accounts and want to keep the current registrant details and avoid the 60-day transfer lock.</div>
+                    </InfoHint>
+                  </span>
+                </label>
+                <p className="pl-6 text-[11.5px] text-[#737373]">
+                  {pushUpdateContacts
+                    ? 'The new owner’s name, email, phone and address will become the registrant. Keep this on when transferring to someone else.'
+                    : 'Ownership moves, but the registrant (WHOIS) details stay as yours. Only do this for a move between your own accounts.'}
+                </p>
+                {pushUpdateContacts && (() => {
+                  const selected = domains.find((d) => d.domainId === pushDomainId);
+                  const note = registrantChangeNote(selected?.nameALabel ?? selected?.nameULabel);
+                  if (!note) return null;
+                  return (
+                    <div
+                      className={`ml-6 flex items-start gap-2 rounded-[8px] border px-3 py-2 text-[11.5px] ${
+                        note.level === 'error'
+                          ? 'border-[#fecaca] bg-[#fef2f2] text-[#991b1b]'
+                          : 'border-[#fde68a] bg-[#fffbeb] text-[#92400e]'
+                      }`}
+                    >
+                      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                      <span>{note.text}</span>
+                    </div>
+                  );
+                })()}
+              </div>
 
-              <div className="rounded-[8px] border border-[#e5e5e5] bg-[#fafafa] p-3.5 text-[12px] text-[#525252] space-y-1.5">
+              {mailSummary.hasEmail && mailSummary.mailboxCount > 0 && (
+                <div className="rounded-[8px] border border-[#fecaca] bg-[#fef2f2] p-3.5 text-[12.5px] text-[#991b1b]">
+                  <label className="flex items-start gap-2 font-medium">
+                    <input
+                      type="checkbox"
+                      checked={deleteEmailAck}
+                      onChange={(e) => setDeleteEmailAck(e.target.checked)}
+                      className="mt-0.5"
+                    />
+                    <span className="flex items-start gap-1.5">
+                      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                      <span>
+                        This domain has {mailSummary.mailboxCount} active mailbox
+                        {mailSummary.mailboxCount === 1 ? '' : 'es'}. Email does <b>not</b> transfer with
+                        the domain — it and all its messages will be <b>permanently deleted</b> when the
+                        transfer completes. I understand and want to proceed.
+                      </span>
+                    </span>
+                  </label>
+                </div>
+              )}
+
+              <div
+                ref={termsRef}
+                className={`scroll-mt-4 rounded-[8px] border bg-[#fafafa] p-3.5 text-[12px] text-[#525252] space-y-1.5 transition-shadow ${
+                  highlightTerms ? 'border-[#dc2626] ring-2 ring-[#dc2626]/30' : 'border-[#e5e5e5]'
+                }`}
+              >
                 <div className="font-semibold text-[#171717]">Internal Transfer Terms &amp; Conditions</div>
                 <ul className="list-disc pl-4 space-y-1">
                   <li><strong>Irreversible once accepted:</strong> Once the recipient accepts the internal transfer, it cannot be cancelled or reversed.</li>
@@ -697,86 +1001,16 @@ function TransfersContent() {
                 type="button"
                 loading={pushing}
                 loadingText="Sending request..."
-                disabled={recipientLookup.status !== 'found' || !pushDomainId || !pushAcceptedTerms}
+                disabled={
+                  recipientLookup.status !== 'found' ||
+                  !pushDomainId ||
+                  !pushAcceptedTerms ||
+                  (mailSummary.hasEmail && mailSummary.mailboxCount > 0 && !deleteEmailAck)
+                }
                 onClick={() => handleRequestInternalTransfer()}
               >
                 Request Internal Transfer
               </Button>
-            </div>
-          )}
-
-          {internalTransfers.length > 0 && (
-            <div className="border-t border-[#eeeeee] pt-4 space-y-2.5">
-              <h3 className="text-[14px] font-semibold text-[#171717]">Internal Transfer Requests</h3>
-              <div className="space-y-2">
-                {internalTransfers.map((t) => (
-                  <div
-                    key={t.id}
-                    className="flex flex-wrap items-center justify-between gap-3 rounded-[8px] border border-[#e5e5e5] px-3.5 py-2.5 text-[13px]"
-                  >
-                    <div>
-                      <span className="font-[family-name:var(--font-mono)] font-medium text-[#171717]">
-                        {t.domainName}
-                      </span>{' '}
-                      <span className="text-[#525252]">
-                        → {t.recipientEmail} ({t.recipientCustomerId})
-                      </span>
-                      <div className="text-[11.5px] text-[#737373]">
-                        Status: <strong>{t.status}</strong> · {new Date(t.createdAt).toLocaleString()}
-                      </div>
-                    </div>
-                    {t.status === 'PENDING' && t.toTenantId === user?.tenantId && (
-                      <div className="flex gap-2">
-                        <Button
-                          type="button"
-                          onClick={async () => {
-                            try {
-                              await acceptInternalTransfer(t.id);
-                              setPushSuccess(`Accepted internal transfer for ${t.domainName}.`);
-                              void listInternalTransfers().then(setInternalTransfers).catch(() => undefined);
-                            } catch (err) {
-                              setPushError(err instanceof Error ? err.message : 'Unable to accept transfer.');
-                            }
-                          }}
-                        >
-                          Accept
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="secondary"
-                          onClick={async () => {
-                            try {
-                              await declineInternalTransfer(t.id);
-                              void listInternalTransfers().then(setInternalTransfers).catch(() => undefined);
-                            } catch (err) {
-                              setPushError(err instanceof Error ? err.message : 'Unable to decline transfer.');
-                            }
-                          }}
-                        >
-                          Decline
-                        </Button>
-                      </div>
-                    )}
-                    {t.status === 'PENDING' && t.fromTenantId === user?.tenantId && (
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        onClick={async () => {
-                          try {
-                            await cancelInternalTransfer(t.id);
-                            setPushSuccess(`Cancelled internal transfer for ${t.domainName}.`);
-                            void listInternalTransfers().then(setInternalTransfers).catch(() => undefined);
-                          } catch (err) {
-                            setPushError(err instanceof Error ? err.message : 'Unable to cancel transfer.');
-                          }
-                        }}
-                      >
-                        Cancel request
-                      </Button>
-                    )}
-                  </div>
-                ))}
-              </div>
             </div>
           )}
         </section>

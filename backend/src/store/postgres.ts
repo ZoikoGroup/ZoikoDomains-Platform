@@ -1040,13 +1040,15 @@ export class PostgresStore implements Store {
       // Move every domain-attached resource keyed by (tenant_id, domain_id) so the new owner
       // actually sees their DNS, website and history. Billing history (order_addons) and mailboxes
       // are intentionally NOT moved: those belong to the paying/previous account.
+      // domain_activity_logs is deliberately excluded: it is an append-only audit trail (a DB
+      // trigger blocks any UPDATE), so its past entries stay with the previous owner. The accept
+      // flow writes a fresh INTERNAL_TRANSFER_COMPLETED entry under the new owner instead.
       const RESOURCE_TABLES = [
         'dns_records',
         'dns_history',
         'child_nameservers',
         'domain_redirects',
         'domain_ssl_certs',
-        'domain_activity_logs',
         'auto_renew_attempts',
         'domain_starter_pages',
         'zalfie_entitlements',

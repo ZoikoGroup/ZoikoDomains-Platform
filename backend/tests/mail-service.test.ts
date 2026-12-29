@@ -328,3 +328,34 @@ describe('recovery email verification', () => {
     await expect(ctx.mail.confirmRecoveryVerification(A, ctx.box.mailboxId, sent[0]!.code)).rejects.toMatchObject({ code: 'RECOVERY_CODE_INVALID' });
   });
 });
+
+describe('email on an internal domain transfer', () => {
+  it('reports the mailbox count only for the owning account', async () => {
+    const ctx = await withMailbox();
+    expect(await ctx.mail.countDomainMailboxes(A.tenantId, 'acme.com')).toEqual({ hasEmail: true, mailboxCount: 1 });
+    // Another account, or a domain with no email, reports nothing.
+    expect(await ctx.mail.countDomainMailboxes(B.tenantId, 'acme.com')).toEqual({ hasEmail: false, mailboxCount: 0 });
+    expect(await ctx.mail.countDomainMailboxes(A.tenantId, 'no-email.com')).toEqual({ hasEmail: false, mailboxCount: 0 });
+  });
+
+  it('purges the domain email entirely: mailboxes, provider state and the mail domain', async () => {
+    const ctx = await withMailbox();
+    expect(ctx.host.mailboxes.size).toBe(1);
+
+    await ctx.mail.purgeDomainEmail(A, 'acme.com');
+
+    // Nothing left in our records, at the provider, or as a reusable mail domain.
+    expect(await ctx.mail.listMailboxes(A.tenantId)).toEqual([]);
+    expect(ctx.host.mailboxes.size).toBe(0);
+    expect(await ctx.mailStore.findMailDomainByName('acme.com')).toBeNull();
+    expect((await ctx.mail.overview(A.tenantId)).domains).toEqual([]);
+  });
+
+  it('is a no-op when the account has no email on the domain', async () => {
+    const ctx = await withMailbox();
+    // B does not own acme.com's email; purging under B must not touch A's mailbox.
+    await ctx.mail.purgeDomainEmail(B, 'acme.com');
+    expect(await ctx.mail.listMailboxes(A.tenantId)).toHaveLength(1);
+    expect(ctx.host.mailboxes.size).toBe(1);
+  });
+});

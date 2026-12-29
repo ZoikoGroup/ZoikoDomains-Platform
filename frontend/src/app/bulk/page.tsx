@@ -2,7 +2,7 @@
 
 import { Select } from '@/components/ui/ListSelect';
 import { PageBackButton } from '@/components/ui/PageBackButton';
-import React, { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Download, RefreshCw, ShoppingCart } from 'lucide-react';
 import {
@@ -12,6 +12,7 @@ import {
   MAX_CHECKOUT_ITEMS,
   formatDisplayMoneyMinor,
   transferRuleFor,
+  validateDnsRecordValue,
   type BulkDnsRequest,
   type BulkJobDto,
   type BulkJobItemDto,
@@ -19,6 +20,7 @@ import {
 } from '@zoiko/shared';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
+import { InfoHint } from '@/components/ui/InfoHint';
 import { Loader } from '@/components/ui/Loader';
 import { PortalShell, usePortal } from '@/features/portal/PortalShell';
 import { addToCart, getCartItems } from '@/lib/cart-store';
@@ -60,6 +62,23 @@ const STATUS_LABEL: Record<string, string> = {
   PARTIAL: 'Partly done',
   RUNNING: 'In progress',
 };
+
+/**
+ * Returns a ref; whenever `key` changes to a new truthy value (e.g. a freshly
+ * loaded job's id), the referenced element is scrolled into view. Lets a results
+ * panel that appears after a button click come into view without manual scrolling.
+ */
+function useRevealScroll<T extends HTMLElement>(key: string | null | undefined) {
+  const ref = useRef<T>(null);
+  useEffect(() => {
+    if (!key) return;
+    const el = ref.current;
+    if (!el) return;
+    const id = window.requestAnimationFrame(() => el.scrollIntoView({ behavior: 'smooth', block: 'nearest' }));
+    return () => window.cancelAnimationFrame(id);
+  }, [key]);
+  return ref;
+}
 
 function Badge({ status }: { status: string }) {
   return (
@@ -307,7 +326,7 @@ function BulkContent() {
   function QuoteResult() {
     if (!quoteJob) return null;
     return (
-      <div className={card}>
+      <div ref={quoteResultRef} className={`${card} scroll-mt-4`}>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h3 className="text-[14.5px] font-semibold text-[#171717]">{quoteJob.summary}</h3>
@@ -368,6 +387,8 @@ function BulkContent() {
     const filled = rows.filter((r) => r.name.trim() && (dnsAction === 'REMOVE_RECORDS' || r.value.trim()));
     if (dnsAction === 'ADD_RECORDS') {
       if (filled.length === 0) return notify({ type: 'error', message: 'Add at least one record with a value.' });
+      const invalid = filled.map((r) => validateDnsRecordValue(r.type, r.value)).find(Boolean);
+      if (invalid) return notify({ type: 'error', message: invalid });
       req = {
         action: 'ADD_RECORDS',
         domainIds,
@@ -413,6 +434,11 @@ function BulkContent() {
   const [openJob, setOpenJob] = useState<BulkJobDto | null>(null);
   const [historyBusy, setHistoryBusy] = useState(false);
   const jobParam = params.get('job');
+
+  // Bring each results panel into view when it appears after a button click.
+  const searchResultRef = useRevealScroll<HTMLDivElement>(searchJob?.jobId);
+  const quoteResultRef = useRevealScroll<HTMLDivElement>(quoteJob?.jobId);
+  const dnsResultRef = useRevealScroll<HTMLDivElement>(dnsJob?.jobId);
 
   const loadHistory = useCallback(async () => {
     setHistoryBusy(true);
@@ -487,7 +513,7 @@ function BulkContent() {
             </div>
           </div>
           {searchJob && (
-            <div className={card}>
+            <div ref={searchResultRef} className={`${card} scroll-mt-4`}>
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h3 className="text-[14.5px] font-semibold text-[#171717]">{searchJob.summary}</h3>
@@ -565,9 +591,17 @@ function BulkContent() {
       {tab === 'transfer' && (
         <div className="space-y-4">
           <div className={card}>
-            <label className="text-[13px] font-medium text-[#171717]" htmlFor="bulk-transfer">
-              One domain per line, followed by its authorization (EPP) code
-            </label>
+            <span className="flex items-center gap-1.5">
+              <label className="text-[13px] font-medium text-[#171717]" htmlFor="bulk-transfer">
+                One domain per line, followed by its authorization (EPP) code
+              </label>
+              <InfoHint title="Auth / EPP code" side="bottom">
+                An auth code (also EPP code / transfer key) authorizes each domain&apos;s move.
+                <div className="mt-1"><b>How to get it:</b> log in to each domain&apos;s current registrar, unlock the
+                domain, and request its EPP / auth code.</div>
+                Write it after the domain on the same line, e.g. <b>example.com Ab3$kX9</b>. .uk domains need no code.
+              </InfoHint>
+            </span>
             <p className="mt-0.5 text-[12.5px] text-[#737373]">
               Unlock each domain at its current registrar first. Most transfers include a 1-year extension.
               .uk domains (.co.uk, .org.uk…) move by IPS tag and need no code — enter them on a line on their own.
@@ -736,7 +770,7 @@ function BulkContent() {
           </div>
 
           {dnsJob && (
-            <div className={card}>
+            <div ref={dnsResultRef} className={`${card} scroll-mt-4`}>
               <h3 className="text-[14.5px] font-semibold text-[#171717]">{dnsJob.summary}</h3>
               <JobSummary job={dnsJob} />
               <ItemsTable items={dnsJob.items ?? []} currency={currency} />

@@ -109,6 +109,7 @@ import type { BlocklistKind } from './store/types.js';
 import { brandedDefaultNameservers } from './domain/nameservers.js';
 import { z } from 'zod';
 import type { RegistrarAdapter } from './registrar/types.js';
+import { RegistrarError } from './registrar/types.js';
 import { addonAvailability } from './domain/addons.js';
 import type { MailService } from './mail/mail-service.js';
 import type { RegistrarDiagnostics } from './services/registrar-diagnostics.js';
@@ -493,6 +494,28 @@ export function buildApp(
         title: 'VALIDATION_ERROR',
         status: 422,
         detail: err.issues.map((i) => `${i.path.join('.') || 'body'}: ${i.message}`).join('; '),
+        instance: req.url,
+      });
+    }
+    // A registrar/registry failure is an upstream (502) condition, not an unexpected crash. Surface
+    // its reason (white-labelled for customers, raw on admin screens) instead of a bare 500 so the
+    // user — and our logs — see what the registry actually refused.
+    if (err instanceof RegistrarError) {
+      req.log.error(err);
+      monitoringService?.captureError({
+        source: 'backend',
+        route: req.url,
+        message: err.message,
+        statusCode: 502,
+        stack: err.stack ?? null,
+      });
+      return reply.status(502).type('application/problem+json').send({
+        type: 'https://zoikodomains.com/problems/registrar_error',
+        title: 'REGISTRAR_ERROR',
+        status: 502,
+        detail: req.url.startsWith('/v1/admin')
+          ? err.message
+          : whiteLabel(err.message) || 'The domain registry could not complete this request. Please try again shortly.',
         instance: req.url,
       });
     }
@@ -2189,8 +2212,26 @@ export function buildApp(
         targetIdentifier: z.string().trim().min(2).max(200),
         updateRegistrantDetails: z.boolean().optional(),
         acceptedTerms: z.boolean(),
+        /** Sender's acknowledgement that email on this domain will be permanently deleted. */
+        deleteEmailAcknowledged: z.boolean().optional(),
       })
       .parse(req.body);
+    // Email does not move with the domain and would be left orphaned (and still billed) on the
+    // sender's account. Require the sender to acknowledge it will be permanently deleted on transfer.
+    if (opts.mailService) {
+      const domain = await service.getDomain(user.tenantId, domainId);
+      const { hasEmail, mailboxCount } = await opts.mailService.countDomainMailboxes(
+        user.tenantId,
+        domain.nameALabel,
+      );
+      if (hasEmail && mailboxCount > 0 && body.deleteEmailAcknowledged !== true) {
+        throw new ProblemError(
+          422,
+          'EMAIL_DELETE_NOT_ACKNOWLEDGED',
+          `This domain has ${mailboxCount} mailbox(es). Email does not transfer; acknowledge that it will be permanently deleted to continue.`,
+        );
+      }
+    }
     // Per-sender rate limit (#15).
     const now = Date.now();
     const recent = (internalTransferSends.get(user.tenantId) ?? []).filter((t) => now - t < INTERNAL_TRANSFER_WINDOW_MS);
@@ -2208,6 +2249,16 @@ export function buildApp(
     return service.listInternalTransfers(user.tenantId);
   });
 
+  // Email summary for a domain the sender owns, so the transfer form can warn that email will be
+  // permanently deleted (it does not move with the domain).
+  app.get<{ Params: { id: string } }>('/v1/domains/:id/mail-summary', async (req) => {
+    const user = await requireSession(req);
+    const domainId = uuidParamSchema.parse(req.params.id);
+    const domain = await service.getDomain(user.tenantId, domainId);
+    if (!opts.mailService) return { hasEmail: false, mailboxCount: 0 };
+    return opts.mailService.countDomainMailboxes(user.tenantId, domain.nameALabel);
+  });
+
   // Verify an internal-transfer recipient by Customer ID before sending (shows a masked name).
   app.get('/v1/internal-transfers/lookup', async (req) => {
     const user = await requireSession(req);
@@ -2220,6 +2271,11 @@ export function buildApp(
   app.post<{ Params: { id: string } }>('/v1/internal-transfers/:id/accept', async (req) => {
     const user = await requireSession(req);
     const transferId = uuidParamSchema.parse(req.params.id);
+    // Receiver confirms they understand no email/mailboxes come with the domain, the registrant
+    // details become theirs, and (for gTLDs) they must verify within the ICANN window.
+    z.object({ acceptedTerms: z.literal(true) }).parse(req.body ?? {});
+    // Email purge runs inside acceptInternalTransfer (before the domain is reassigned) so the email's
+    // DNS records can be removed while the sender still owns the zone.
     return service.acceptInternalTransfer(user.userId, user.tenantId, transferId);
   });
 

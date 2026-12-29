@@ -366,6 +366,11 @@ async function main(): Promise<void> {
     remove: (actor, domainId, recordId) => domainDnsService.deleteDnsRecord(actor, domainId, recordId),
   });
   const mailService = new MailService(mailStore, store, mailHost, mailDns);
+  // Email does not move with a transferred domain: purge it (mailboxes + DNS) during accept, while
+  // the sender still owns the domain so the email's DNS records can be removed from the zone.
+  domainService.setEmailPurger((tenantId, domainName) =>
+    mailService.purgeDomainEmail({ tenantId, userId: null }, domainName),
+  );
   const externalMailDomains = new ExternalMailDomains(mailStore, store, mailService, undefined, undefined, emailService);
   // One-click webmail ("Open webmail"): mailbox passwords saved encrypted under MAILBOX_VAULT_KEY.
   const vaultKey = process.env.MAILBOX_VAULT_KEY ?? '';

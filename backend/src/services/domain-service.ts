@@ -7,6 +7,7 @@ import {
   EXTENSIONS_CATALOG,
   findTldPolicy,
   formatMoneyMinor,
+  type DomainContactsDto,
   type NotificationDto,
   type OrderDto,
   type OrderFulfillmentState,
@@ -388,7 +389,17 @@ export class DomainService {
     }
 
     let updated: DomainRecord;
+    // Set when we change the registry contacts, so we can refresh our stored snapshot after
+    // the tenant reassign — otherwise the dashboard keeps showing the old owner (#4).
+    let appliedContacts: DomainContactsDto | undefined;
     try {
+      // Email does not move with the domain. Purge the sender's email for it FIRST, while the sender
+      // still owns the domain — otherwise the email's DNS records (MX/SPF/DKIM) can't be removed from
+      // the zone and are left behind after the domain changes hands. The sender acknowledged this.
+      if (this.emailPurger) {
+        await this.emailPurger(reqRecord.fromTenantId, domain.nameALabel);
+      }
+
       if (reqRecord.updateRegistrantDetails && this.registrar.updateDomainContacts) {
         const contact = {
           firstName: recipient.firstName!.trim(),
@@ -425,6 +436,7 @@ export class DomainService {
         if (newHandle && newHandle !== recipient.registrarContactHandle) {
           await this.store.updateUser(recipient.userId, { registrarContactHandle: newHandle }).catch(() => undefined);
         }
+        appliedContacts = { registrant: contact, admin: contact, tech: contact, billing: contact };
       }
 
       const reassigned = await this.store.reassignDomainTenant(domain.domainId, recipientTenantId, transferLockUntil);
@@ -432,6 +444,24 @@ export class DomainService {
         throw new ProblemError(404, 'DOMAIN_NOT_FOUND', 'Domain not found');
       }
       updated = reassigned;
+
+      // Lock the domain once it has changed hands so it can't be transferred out again without the
+      // new owner deliberately unlocking it. Apply at the registry (best-effort — not every TLD
+      // supports a client lock) and record it locally.
+      if (this.registrar.updateDomainUpstream) {
+        await this.registrar.updateDomainUpstream(domain.nameALabel, { locked: true }).catch(() => undefined);
+      }
+
+      // Refresh our stored snapshot now that the domain belongs to the recipient's tenant: the new
+      // contacts (so the dashboard doesn't keep showing the previous owner even though the registry
+      // is correct) and the registrar lock we just enabled.
+      const refreshed = await this.store
+        .updateDomainSettings(recipientTenantId, domain.domainId, {
+          registrarLock: true,
+          ...(appliedContacts ? { contacts: appliedContacts } : {}),
+        })
+        .catch(() => null);
+      if (refreshed) updated = refreshed;
     } catch (err) {
       // Roll the claim back to PENDING so the recipient can retry after a registrar/store failure.
       await this.store.releaseInternalTransfer(transferId).catch(() => undefined);
@@ -667,6 +697,8 @@ export class DomainService {
   }
 
   private nsLookup?: NameserverLookup;
+  /** Purge a tenant's email (mailboxes + DNS) for a domain. Set by the server (Zoiko Mail). */
+  private emailPurger?: (tenantId: string, domainName: string) => Promise<void>;
   private transferChecker?: (domainName: string) => Promise<TransferCheckDto>;
 
   /** Pre-payment transfer check (registry lock, 60-day rule...). Without it, the registrar decides. */
@@ -766,6 +798,14 @@ export class DomainService {
   /** Inbound transfers keep the domain's current nameservers (looked up with this). */
   setNameserverLookup(lookup: NameserverLookup): void {
     this.nsLookup = lookup;
+  }
+
+  /**
+   * How to permanently delete a domain's email when it is transferred to another account. Must run
+   * while the sender still owns the domain, so the email's DNS records can be removed from the zone.
+   */
+  setEmailPurger(purge: (tenantId: string, domainName: string) => Promise<void>): void {
+    this.emailPurger = purge;
   }
 
   listCatalog() {

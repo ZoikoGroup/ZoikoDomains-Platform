@@ -377,6 +377,39 @@ export class MailService {
     await this.event(actor, 'DOMAIN_REMOVED', d.domainName, {});
   }
 
+  /**
+   * Whether this account has email set up on a domain, and how many mailboxes it has. Used when
+   * transferring the domain away: the sender must acknowledge these mailboxes will be deleted.
+   */
+  async countDomainMailboxes(
+    tenantId: string,
+    domainName: string,
+  ): Promise<{ hasEmail: boolean; mailboxCount: number }> {
+    const d = await this.mail.findMailDomainByName(domainName);
+    if (!d || d.tenantId !== tenantId) return { hasEmail: false, mailboxCount: 0 };
+    const mailboxCount = (await this.mail.listMailboxes(tenantId)).filter(
+      (m) => m.mailDomainId === d.mailDomainId,
+    ).length;
+    return { hasEmail: true, mailboxCount };
+  }
+
+  /**
+   * Permanently delete all email for a domain this account owns: every mailbox (and its stored mail
+   * at the provider), its forwards, and the mail domain itself. Called when the domain is transferred
+   * to another account, since email does not move with it. No-op if this account has no email here.
+   */
+  async purgeDomainEmail(actor: MailActor, domainName: string): Promise<void> {
+    const d = await this.mail.findMailDomainByName(domainName);
+    if (!d || d.tenantId !== actor.tenantId) return;
+    const boxes = (await this.mail.listMailboxes(actor.tenantId)).filter(
+      (m) => m.mailDomainId === d.mailDomainId,
+    );
+    for (const box of boxes) {
+      await this.deleteMailbox(actor, box.mailboxId, 'STOP_PAYING');
+    }
+    await this.removeDomain(actor, d.mailDomainId);
+  }
+
   // ---------------------------------------------------- domains registered elsewhere
   //
   // Ownership is proved first with the account's own Zoiko TXT record (ExternalMailDomains). After

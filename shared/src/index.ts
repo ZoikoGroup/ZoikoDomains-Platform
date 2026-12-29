@@ -1597,22 +1597,89 @@ export interface DnsRecordDto {
 const hostnameRegex = /^(?=.{1,253}$)(?:@|\*|(?:\*\.)?[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?(?:\.[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?)*)$/i;
 const fqdnRegex = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i;
 
-export const CreateDnsRecordSchema = z.object({
+// Strict literals for DNS record values, matching what Openprovider accepts in a zone record.
+const ipv4Regex = /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
+const ipv6Regex =
+  /^(?:(?:[0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}|(?:[0-9a-fA-F]{1,4}:){1,7}:|(?:[0-9a-fA-F]{1,4}:){1,6}:[0-9a-fA-F]{1,4}|(?:[0-9a-fA-F]{1,4}:){1,5}(?::[0-9a-fA-F]{1,4}){1,2}|(?:[0-9a-fA-F]{1,4}:){1,4}(?::[0-9a-fA-F]{1,4}){1,3}|(?:[0-9a-fA-F]{1,4}:){1,3}(?::[0-9a-fA-F]{1,4}){1,4}|(?:[0-9a-fA-F]{1,4}:){1,2}(?::[0-9a-fA-F]{1,4}){1,5}|[0-9a-fA-F]{1,4}:(?::[0-9a-fA-F]{1,4}){1,6}|:(?:(?::[0-9a-fA-F]{1,4}){1,7}|:)|::(?:ffff(?::0{1,4})?:)?(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)|(?:[0-9a-fA-F]{1,4}:){1,4}:(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d))$/;
+// A DNS target hostname (CNAME/MX/NS/SRV target): a fully-qualified name, trailing dot allowed.
+// Underscore labels are allowed (e.g. DKIM "selector._domainkey.example.com").
+const dnsTargetRegex = /^(?=.{1,253}\.?$)(?:[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?\.)+[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?\.?$/i;
+
+/**
+ * Validate a DNS record's value for its type, the way Openprovider's zone editor does.
+ * Returns an error message, or null when the value is acceptable. The priority of MX/SRV
+ * records is entered separately in the Priority field, so it is not part of the value here.
+ */
+export function validateDnsRecordValue(type: DnsRecordType, rawValue: string): string | null {
+  const value = (rawValue ?? '').trim();
+  if (!value) return 'Record value is required';
+  switch (type) {
+    case 'A':
+      return ipv4Regex.test(value) ? null : 'Enter a valid IPv4 address (e.g. 192.0.2.1)';
+    case 'AAAA':
+      return ipv6Regex.test(value) ? null : 'Enter a valid IPv6 address (e.g. 2001:db8::1)';
+    case 'CNAME':
+    case 'NS':
+      return dnsTargetRegex.test(value)
+        ? null
+        : 'Enter a valid hostname ending in a domain (e.g. target.example.com)';
+    case 'MX':
+      return dnsTargetRegex.test(value)
+        ? null
+        : 'Enter the mail server hostname (e.g. mail.example.com). Set its priority in the Priority field.';
+    case 'TXT':
+      return value.length <= 2000 ? null : 'Text value is too long';
+    case 'SRV': {
+      // "weight port target" — the SRV priority goes in the Priority field.
+      const parts = value.split(/\s+/);
+      if (parts.length !== 3) {
+        return 'SRV value must be "weight port target" (e.g. 5 5060 sip.example.com)';
+      }
+      const [weight, port, target] = parts as [string, string, string];
+      if (!/^\d{1,5}$/.test(weight) || Number(weight) > 65535) return 'SRV weight must be 0-65535';
+      if (!/^\d{1,5}$/.test(port) || Number(port) > 65535) return 'SRV port must be 0-65535';
+      if (target !== '.' && !dnsTargetRegex.test(target)) return 'SRV target must be a hostname or "."';
+      return null;
+    }
+    case 'CAA': {
+      // "<flags> <tag> <value>" e.g. 0 issue "letsencrypt.org"
+      const m = value.match(/^(\d{1,3})\s+(issue|issuewild|iodef)\s+(.+)$/i);
+      if (!m) return 'CAA value must be "<flags> <tag> <value>" (e.g. 0 issue "letsencrypt.org")';
+      if (Number(m[1]) > 255) return 'CAA flags must be 0-255';
+      return null;
+    }
+    default:
+      return null;
+  }
+}
+
+const DnsRecordFields = z.object({
   type: z.enum(DNS_RECORD_TYPES),
   name: z.string().trim().min(1, 'Host name is required').max(253).regex(hostnameRegex, 'Invalid DNS host name'),
   value: z.string().trim().min(1, 'Record value is required').max(2000),
   ttl: z.coerce.number().int().min(60, 'Minimum TTL is 60s').max(86400, 'Maximum TTL is 86400s').default(3600),
   priority: z.coerce.number().int().min(0).max(65535).nullable().optional(),
 });
+
+export const CreateDnsRecordSchema = DnsRecordFields.superRefine((d, ctx) => {
+  const err = validateDnsRecordValue(d.type, d.value);
+  if (err) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['value'], message: err });
+});
 export type CreateDnsRecordInput = z.infer<typeof CreateDnsRecordSchema>;
 
 // No defaults here: a PATCH that changes one field must not reset the others (e.g. TTL to 3600).
-export const UpdateDnsRecordSchema = CreateDnsRecordSchema.extend({
+export const UpdateDnsRecordSchema = DnsRecordFields.extend({
   ttl: z.coerce.number().int().min(60, 'Minimum TTL is 60s').max(86400, 'Maximum TTL is 86400s'),
-}).partial().refine(
-  (d) => Object.keys(d).length > 0,
-  'Provide at least one field to update',
-);
+})
+  .partial()
+  .superRefine((d, ctx) => {
+    // Only enforce value syntax when both type and value are being set in this patch.
+    if (d.type && d.value != null) {
+      const err = validateDnsRecordValue(d.type, d.value);
+      if (err) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['value'], message: err });
+    }
+  })
+  .refine((d) => Object.keys(d).length > 0, 'Provide at least one field to update');
 export type UpdateDnsRecordInput = z.infer<typeof UpdateDnsRecordSchema>;
 
 export const UpdateNameserversSchema = z.object({
@@ -2598,13 +2665,18 @@ export const BulkQuoteRequestSchema = z.object({
   domainNames: z.array(z.string().trim().min(1).max(253)).min(1).max(MAX_CHECKOUT_ITEMS),
 });
 
-const BulkDnsRecordSchema = z.object({
-  type: z.enum(DNS_RECORD_TYPES),
-  name: z.string().trim().min(1).max(253),
-  value: z.string().trim().min(1).max(2000),
-  ttl: z.coerce.number().int().min(60).max(86400).default(3600),
-  priority: z.coerce.number().int().min(0).max(65535).nullable().optional(),
-});
+const BulkDnsRecordSchema = z
+  .object({
+    type: z.enum(DNS_RECORD_TYPES),
+    name: z.string().trim().min(1).max(253),
+    value: z.string().trim().min(1).max(2000),
+    ttl: z.coerce.number().int().min(60).max(86400).default(3600),
+    priority: z.coerce.number().int().min(0).max(65535).nullable().optional(),
+  })
+  .superRefine((d, ctx) => {
+    const err = validateDnsRecordValue(d.type, d.value);
+    if (err) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['value'], message: err });
+  });
 
 export const BulkDnsRequestSchema = z.discriminatedUnion('action', [
   z.object({
