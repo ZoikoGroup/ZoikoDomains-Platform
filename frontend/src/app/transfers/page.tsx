@@ -49,6 +49,31 @@ const TRANSFER_STEPUP_MAX_AGE_SEC = 5 * 60;
 
 type TransferTab = 'inbound' | 'outbound' | 'push' | 'status';
 
+/**
+ * Whether the registry allows an automatic owner (registrant) change for this domain's extension.
+ * The domain always moves to the new account regardless; this only concerns the WHOIS contact update.
+ * Returns a note to show the user, or null when the TLD has no known restriction.
+ */
+function registrantChangeNote(domainName: string | undefined): { level: 'error' | 'warn'; text: string } | null {
+  const name = (domainName ?? '').trim().toLowerCase().replace(/\.$/, '');
+  if (!name) return null;
+  // Openprovider: owner changes are not allowed for .ltd.uk.
+  if (name.endsWith('.ltd.uk')) {
+    return {
+      level: 'error',
+      text: 'The registry does not allow an automatic owner change for .ltd.uk domains. The domain will still move to the new account, but untick “update registrant details” — the WHOIS owner can’t be updated here.',
+    };
+  }
+  // Other UK endings: the change can be refused if the domain has an active Nominet lock or process.
+  if (/\.uk$/.test(name)) {
+    return {
+      level: 'warn',
+      text: 'UK domains can refuse an automatic owner change if the domain has an active Nominet lock or process. If that happens the domain still moves to the new account; you can retry the registrant update later or untick “update registrant details”.',
+    };
+  }
+  return null;
+}
+
 function parseTransferTab(value: string | null): TransferTab {
   if (value === 'outbound' || value === 'push' || value === 'status') return value;
   return 'inbound';
@@ -767,6 +792,23 @@ function TransfersContent() {
                     ? 'The new owner’s name, email, phone and address will become the registrant. Keep this on when transferring to someone else.'
                     : 'Ownership moves, but the registrant (WHOIS) details stay as yours. Only do this for a move between your own accounts.'}
                 </p>
+                {pushUpdateContacts && (() => {
+                  const selected = domains.find((d) => d.domainId === pushDomainId);
+                  const note = registrantChangeNote(selected?.nameALabel ?? selected?.nameULabel);
+                  if (!note) return null;
+                  return (
+                    <div
+                      className={`ml-6 flex items-start gap-2 rounded-[8px] border px-3 py-2 text-[11.5px] ${
+                        note.level === 'error'
+                          ? 'border-[#fecaca] bg-[#fef2f2] text-[#991b1b]'
+                          : 'border-[#fde68a] bg-[#fffbeb] text-[#92400e]'
+                      }`}
+                    >
+                      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                      <span>{note.text}</span>
+                    </div>
+                  );
+                })()}
               </div>
 
               <div
