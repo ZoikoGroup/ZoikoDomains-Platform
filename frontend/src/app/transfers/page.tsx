@@ -20,6 +20,8 @@ import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { InfoHint } from '@/components/ui/InfoHint';
 import { Loader } from '@/components/ui/Loader';
+import { SkeletonTable } from '@/components/ui/Skeleton';
+import { ErrorState } from '@/components/ui/StateViews';
 import { Pagination, usePagination } from '@/components/ui/Pagination';
 import { PortalShell, usePortal } from '@/features/portal/PortalShell';
 import {
@@ -91,6 +93,7 @@ function TransfersContent() {
   const [domains, setDomains] = useState<ManagedDomainDto[]>([]);
   const [operations, setOperations] = useState<OperationDto[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [transferDomain, setTransferDomain] = useState('');
   const [acceptedTerms, setAcceptedTerms] = useState(false);
   const [authCode, setAuthCode] = useState('');
@@ -141,6 +144,7 @@ function TransfersContent() {
 
   async function loadData() {
     setLoading(true);
+    setLoadError(null);
     try {
       const [domainRows, opRows, internalRows] = await Promise.all([
         listManagedDomains(),
@@ -151,10 +155,7 @@ function TransfersContent() {
       setOperations(opRows);
       setInternalTransfers(internalRows);
     } catch (err) {
-      notify({
-        type: 'error',
-        message: err instanceof Error ? err.message : 'Unable to load transfer data',
-      });
+      setLoadError(err instanceof Error ? err.message : 'Unable to load transfer data');
     } finally {
       setLoading(false);
     }
@@ -617,7 +618,9 @@ function TransfersContent() {
             </div>
 
             {loading ? (
-              <Loader />
+              <SkeletonTable rows={6} cols={4} />
+            ) : loadError ? (
+              <ErrorState message={loadError} onRetry={() => void loadData()} />
             ) : domains.length === 0 ? (
               <div className="px-5 py-10 text-center">
                 <p className="text-[13.5px] font-medium text-[#171717]">No domains in your portfolio yet.</p>
@@ -1026,7 +1029,9 @@ function TransfersContent() {
               Inbound Transfer Requests
             </h2>
             {loading ? (
-              <Loader />
+              <SkeletonTable rows={6} cols={4} />
+            ) : loadError ? (
+              <ErrorState message={loadError} onRetry={() => void loadData()} />
             ) : transferOps.length === 0 ? (
               <p className="py-8 text-center text-[13.5px] text-[#737373]">
                 No domain transfer requests submitted yet.
@@ -1121,7 +1126,9 @@ function TransfersContent() {
               </h2>
             </div>
             {loading ? (
-              <Loader />
+              <SkeletonTable rows={6} cols={4} />
+            ) : loadError ? (
+              <ErrorState message={loadError} onRetry={() => void loadData()} />
             ) : domains.length === 0 ? (
               <div className="px-5 py-8 text-center text-[13.5px] text-[#737373]">
                 No domains in your portfolio yet.

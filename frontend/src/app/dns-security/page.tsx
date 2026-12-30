@@ -1,11 +1,12 @@
 'use client';
 // DNS lives inside each domain's workspace (/domains/<id>/dns ...). This page picks the domain,
 // and sends old links (?domainId=..&tab=..) to the matching section.
-import React, { Suspense, useEffect, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { ChevronRight, Globe } from 'lucide-react';
 import { Loader } from '@/components/ui/Loader';
+import { ErrorState } from '@/components/ui/StateViews';
 import { PageBackButton } from '@/components/ui/PageBackButton';
 import { domainSectionHref, SECTION_TITLE, type DomainSection } from '@/features/domain/DomainShell';
 import { PortalShell } from '@/features/portal/PortalShell';
@@ -31,9 +32,11 @@ function ChooseDomain() {
   const params = useSearchParams();
   const router = useRouter();
   const [domains, setDomains] = useState<ManagedDomainDto[] | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const section: DomainSection = FROM_OLD_TAB[params.get('section') ?? params.get('tab') ?? ''] ?? 'records';
 
-  useEffect(() => {
+  const loadDomains = useCallback(() => {
+    setLoadError(null);
     listManagedDomains()
       .then((rows) => {
         const wanted = params.get('domainId');
@@ -43,8 +46,20 @@ function ChooseDomain() {
         if (target) router.replace(domainSectionHref(target.domainId, section));
         else setDomains(rows);
       })
-      .catch(() => setDomains([]));
+      .catch((err) => setLoadError(err instanceof Error ? err.message : 'Unable to load your domains'));
   }, [params, router, section]);
+
+  useEffect(() => {
+    loadDomains();
+  }, [loadDomains]);
+
+  if (loadError) {
+    return (
+      <div className="mx-auto w-full max-w-[760px] px-0 py-5 sm:px-6 sm:py-8">
+        <ErrorState message={loadError} onRetry={() => loadDomains()} />
+      </div>
+    );
+  }
 
   if (domains === null) return <Loader />;
 

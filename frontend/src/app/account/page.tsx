@@ -2,7 +2,7 @@
 
 import { Select } from '@/components/ui/ListSelect';
 import { PageBackButton } from '@/components/ui/PageBackButton';
-import React, { Suspense, useEffect, useRef, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
   UserAvatar,
@@ -48,6 +48,7 @@ import {
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { Loader } from '@/components/ui/Loader';
+import { ErrorState } from '@/components/ui/StateViews';
 import { PasswordStrengthMeter } from '@/components/ui/PasswordStrengthMeter';
 import {
   ContactProfileFields,
@@ -204,6 +205,17 @@ function AccountContent() {
   const [prefsSaving, setPrefsSaving] = useState(false);
   const [emailHistory, setEmailHistory] = useState<EmailDeliveryHistoryItemDto[]>([]);
   const [historyLoading, setHistoryLoading] = useState(true);
+  const [historyError, setHistoryError] = useState<string | null>(null);
+
+  const loadEmailHistory = useCallback(() => {
+    setHistoryLoading(true);
+    setHistoryError(null);
+    authAdapter
+      .getEmailHistory()
+      .then((deliveries) => setEmailHistory(deliveries))
+      .catch((err) => setHistoryError(err instanceof Error ? err.message : 'Unable to load email history'))
+      .finally(() => setHistoryLoading(false));
+  }, []);
 
   useEffect(() => {
     setTwoFactorMethod(
@@ -224,21 +236,14 @@ function AccountContent() {
       .finally(() => {
         if (active) setPrefsLoading(false);
       });
-    authAdapter
-      .getEmailHistory()
-      .then((deliveries) => {
-        if (active) setEmailHistory(deliveries);
-      })
-      .catch(() => {
-        // Keep UI responsive if unavailable
-      })
-      .finally(() => {
-        if (active) setHistoryLoading(false);
-      });
     return () => {
       active = false;
     };
   }, []);
+
+  useEffect(() => {
+    loadEmailHistory();
+  }, [loadEmailHistory]);
 
   useEffect(() => {
     setUsernameInput(user.username ?? '');
@@ -1845,6 +1850,8 @@ function AccountContent() {
               <div className="py-5">
                 <Loader size="sm" label="Loading email history" />
               </div>
+            ) : historyError ? (
+              <ErrorState message={historyError} onRetry={() => loadEmailHistory()} />
             ) : emailHistory.length === 0 ? (
               <p className="mt-3 text-[12.5px] text-[#737373]">No email deliveries recorded yet.</p>
             ) : (

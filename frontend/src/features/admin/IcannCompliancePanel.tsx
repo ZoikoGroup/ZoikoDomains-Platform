@@ -12,6 +12,7 @@ import {
 import { Button } from '@/components/ui/Button';
 import { Select } from '@/components/ui/ListSelect';
 import { Pagination, usePagination } from '@/components/ui/Pagination';
+import { ErrorState } from '@/components/ui/StateViews';
 
 type IcannFilter = 'all' | 'holds' | 'unverified' | 'rgp';
 
@@ -51,6 +52,7 @@ export function IcannCompliancePanel({
   const [items, setItems] = useState<AdminIcannDomainDto[] | null>(null);
   const [loading, setLoading] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
   // Hold / Restore modal state
   const [holdTarget, setHoldTarget] = useState<AdminIcannDomainDto | null>(null);
@@ -61,11 +63,13 @@ export function IcannCompliancePanel({
 
   const load = useCallback(async () => {
     setLoading(true);
+    setError(null);
     try {
       const list = await fetchIcannDomains(filter, search.trim() || undefined);
       setItems(list);
       onError(null);
     } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load ICANN compliance domains');
       onError(err instanceof Error ? err.message : 'Unable to load ICANN compliance domains');
     } finally {
       setLoading(false);
@@ -237,7 +241,11 @@ export function IcannCompliancePanel({
 
         <div className="mt-4 space-y-3">
           {items === null ? (
-            <p className="py-6 text-center text-[13.5px] text-[#737373]">Loading domains…</p>
+            error ? (
+              <ErrorState message={error} onRetry={() => void load()} />
+            ) : (
+              <p className="py-6 text-center text-[13.5px] text-[#737373]">Loading domains…</p>
+            )
           ) : items.length === 0 ? (
             <p className="py-6 text-center text-[13.5px] text-[#737373]">No domains match this filter.</p>
           ) : (

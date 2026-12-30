@@ -5,6 +5,8 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { formatMoneyMinor, type IntroOfferDto } from '@zoiko/shared';
 import { Button } from '@/components/ui/Button';
 import { Pagination, usePagination } from '@/components/ui/Pagination';
+import { SkeletonTable } from '@/components/ui/Skeleton';
+import { ErrorState } from '@/components/ui/StateViews';
 import {
   deleteIntroOffer,
   fetchIntroOffers,
@@ -57,12 +59,15 @@ export function IntroOffersPanel({ onNotice, onError }: { onNotice: (m: string) 
   const [previewing, setPreviewing] = useState(false);
   const [saving, setSaving] = useState(false);
   const offersPage = usePagination(offers, 10);
+  const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
+    setError(null);
     try {
       setOffers(await fetchIntroOffers());
     } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load intro offers');
       onError(err instanceof Error ? err.message : 'Unable to load intro offers');
     } finally {
       setLoading(false);
@@ -242,7 +247,9 @@ export function IntroOffersPanel({ onNotice, onError }: { onNotice: (m: string) 
       <div className="rounded-[12px] border border-[#e5e5e5] bg-white p-6">
         <h3 className="text-[15px] font-semibold text-[#171717]">Current offers</h3>
         {loading ? (
-          <p className="mt-2 text-[13px] text-[#737373]">Loading…</p>
+          <SkeletonTable rows={4} cols={4} />
+        ) : error ? (
+          <ErrorState message={error} onRetry={() => void load()} />
         ) : offers.length === 0 ? (
           <p className="mt-2 text-[13px] text-[#737373]">No intro offers yet.</p>
         ) : (

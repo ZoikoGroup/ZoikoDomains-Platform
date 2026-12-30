@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { RefreshCw, Search } from 'lucide-react';
 import type { TldPricingRuleDto } from '@zoiko/shared';
 import { Pagination, usePagination } from '@/components/ui/Pagination';
+import { ErrorState } from '@/components/ui/StateViews';
 
 interface LiveExtensionRow {
   tld: string;
@@ -91,10 +92,8 @@ export function AdminLivePricesSection({ rules }: { rules: TldPricingRuleDto[] }
         />
       </div>
 
-      {error && (
-        <div className="rounded-[8px] border border-[#fecaca] bg-[#fef2f2] px-3.5 py-2.5 text-[13px] text-[#b91c1c]">
-          {error}
-        </div>
+      {!loading && error && (
+        <ErrorState message={error} onRetry={() => void load()} />
       )}
 
       <div className="overflow-x-auto">
@@ -115,6 +114,12 @@ export function AdminLivePricesSection({ rules }: { rules: TldPricingRuleDto[] }
               <tr>
                 <td colSpan={7} className="py-6 text-center text-[#737373]">
                   Loading Openprovider &amp; retail prices...
+                </td>
+              </tr>
+            ) : error ? (
+              <tr>
+                <td colSpan={7} className="py-6 text-center text-[#737373]">
+                  Openprovider &amp; retail prices could not be loaded.
                 </td>
               </tr>
             ) : filtered.length === 0 ? (

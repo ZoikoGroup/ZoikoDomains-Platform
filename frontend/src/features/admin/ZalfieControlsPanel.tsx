@@ -6,6 +6,8 @@ import { Pagination, usePagination } from '@/components/ui/Pagination';
 import { zalfieApi } from '@/lib/zalfie-api';
 import type { ZalfieChangeRequest, ZalfieCreditCost, ZalfieDispute, ZalfieReport, ZalfieTrialControlState } from '@/lib/zalfie-types';
 import { money } from '@/features/zalfie/status';
+import { SkeletonTable } from '@/components/ui/Skeleton';
+import { ErrorState } from '@/components/ui/StateViews';
 
 const dateTime = (iso?: string | null) => (iso ? new Date(iso).toLocaleString() : '—');
 const usd = (micros: number) => `$${(micros / 1e6).toFixed(2)}`;
@@ -50,20 +52,25 @@ function FreePreviewSwitch({ onNotice, onError }: Props) {
   const [state, setState] = useState<ZalfieTrialControlState | null>(null);
   const [limit, setLimit] = useState('');
   const [reason, setReason] = useState('');
+  const [error, setError] = useState<string | null>(null);
   const load = useCallback(() => {
+    setError(null);
     zalfieApi
       .adminControls()
       .then((r) => {
         setState(r.trials);
         setLimit((r.trials.dailyLimitMicros / 1e6).toString());
       })
-      .catch((e) => onError(e instanceof Error ? e.message : 'Unable to load the controls'));
+      .catch((e) => {
+        setError(e instanceof Error ? e.message : 'Unable to load the controls');
+        onError(e instanceof Error ? e.message : 'Unable to load the controls');
+      });
   }, [onError]);
   useEffect(() => {
     load();
   }, [load]);
   const { busy, run } = useRun(onNotice, onError, load);
-  if (!state) return <p className="text-[13px] text-[#737373]">Loading…</p>;
+  if (!state) return error ? <ErrorState message={error} onRetry={() => load()} /> : <SkeletonTable rows={4} cols={4} />;
   const limitNum = Number(limit);
   const pct = Math.min(100, Math.round((state.spentTodayMicros / state.dailyLimitMicros) * 100));
   return (
@@ -127,8 +134,13 @@ function FreePreviewSwitch({ onNotice, onError }: Props) {
 function Approvals({ onNotice, onError }: Props) {
   const [rows, setRows] = useState<ZalfieChangeRequest[] | null>(null);
   const [note, setNote] = useState<Record<string, string>>({});
+  const [error, setError] = useState<string | null>(null);
   const load = useCallback(() => {
-    zalfieApi.adminApprovals().then(setRows).catch((e) => onError(e instanceof Error ? e.message : 'Unable to load approvals'));
+    setError(null);
+    zalfieApi.adminApprovals().then(setRows).catch((e) => {
+      setError(e instanceof Error ? e.message : 'Unable to load approvals');
+      onError(e instanceof Error ? e.message : 'Unable to load approvals');
+    });
   }, [onError]);
   useEffect(() => {
     load();
@@ -146,7 +158,7 @@ function Approvals({ onNotice, onError }: Props) {
         </p>
       </div>
       {!rows ? (
-        <p className="text-[13px] text-[#737373]">Loading…</p>
+        error ? <ErrorState message={error} onRetry={() => load()} /> : <SkeletonTable rows={4} cols={4} />
       ) : pending.length === 0 ? (
         <p className="text-[13px] text-[#737373]">Nothing is waiting.</p>
       ) : (
@@ -201,7 +213,9 @@ function CreditCosts({ onNotice, onError }: Props) {
   const [needsApproval, setNeedsApproval] = useState(false);
   const [edit, setEdit] = useState<Record<string, string>>({});
   const [lastSaved, setLastSaved] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const load = useCallback(() => {
+    setError(null);
     zalfieApi
       .adminCreditCosts()
       .then((r) => {
@@ -209,7 +223,10 @@ function CreditCosts({ onNotice, onError }: Props) {
         setNeedsApproval(r.approvalRequired);
         setEdit({});
       })
-      .catch((e) => onError(e instanceof Error ? e.message : 'Unable to load credit costs'));
+      .catch((e) => {
+        setError(e instanceof Error ? e.message : 'Unable to load credit costs');
+        onError(e instanceof Error ? e.message : 'Unable to load credit costs');
+      });
   }, [onError]);
   useEffect(() => {
     load();
@@ -235,7 +252,7 @@ function CreditCosts({ onNotice, onError }: Props) {
         </p>
       </div>
       {!costs ? (
-        <p className="text-[13px] text-[#737373]">Loading…</p>
+        error ? <ErrorState message={error} onRetry={() => load()} /> : <SkeletonTable rows={4} cols={4} />
       ) : (
         <div className="overflow-x-auto rounded-[10px] border border-[#e5e5e5] bg-white">
           <table className="w-full text-left text-[13px]">
@@ -286,9 +303,17 @@ function CreditCosts({ onNotice, onError }: Props) {
 
 function Disputes({ onError }: Pick<Props, 'onError'>) {
   const [rows, setRows] = useState<ZalfieDispute[] | null>(null);
-  useEffect(() => {
-    zalfieApi.adminDisputes().then(setRows).catch((e) => onError(e instanceof Error ? e.message : 'Unable to load disputes'));
+  const [error, setError] = useState<string | null>(null);
+  const load = useCallback(() => {
+    setError(null);
+    zalfieApi.adminDisputes().then(setRows).catch((e) => {
+      setError(e instanceof Error ? e.message : 'Unable to load disputes');
+      onError(e instanceof Error ? e.message : 'Unable to load disputes');
+    });
   }, [onError]);
+  useEffect(() => {
+    load();
+  }, [load]);
   const rowsPage = usePagination(rows ?? [], 10);
   return (
     <div className="space-y-3">
@@ -299,7 +324,7 @@ function Disputes({ onError }: Pick<Props, 'onError'>) {
         </p>
       </div>
       {!rows ? (
-        <p className="text-[13px] text-[#737373]">Loading…</p>
+        error ? <ErrorState message={error} onRetry={() => load()} /> : <SkeletonTable rows={4} cols={4} />
       ) : rows.length === 0 ? (
         <p className="text-[13px] text-[#737373]">No disputes.</p>
       ) : (
@@ -338,9 +363,17 @@ function Disputes({ onError }: Pick<Props, 'onError'>) {
 function Report({ onError }: Pick<Props, 'onError'>) {
   const [months, setMonths] = useState(6);
   const [r, setR] = useState<ZalfieReport | null>(null);
-  useEffect(() => {
-    zalfieApi.adminReport(months).then(setR).catch((e) => onError(e instanceof Error ? e.message : 'Unable to load the report'));
+  const [error, setError] = useState<string | null>(null);
+  const load = useCallback(() => {
+    setError(null);
+    zalfieApi.adminReport(months).then(setR).catch((e) => {
+      setError(e instanceof Error ? e.message : 'Unable to load the report');
+      onError(e instanceof Error ? e.message : 'Unable to load the report');
+    });
   }, [months, onError]);
+  useEffect(() => {
+    load();
+  }, [load]);
   const cur = r?.currencies[0] ?? 'USD';
   return (
     <div className="space-y-3">
@@ -366,7 +399,7 @@ function Report({ onError }: Pick<Props, 'onError'>) {
         </div>
       </div>
       {!r ? (
-        <p className="text-[13px] text-[#737373]">Loading…</p>
+        error ? <ErrorState message={error} onRetry={() => load()} /> : <SkeletonTable rows={4} cols={4} />
       ) : (
         <>
           {r.currencies.length > 1 && (

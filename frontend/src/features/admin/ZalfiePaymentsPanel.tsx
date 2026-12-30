@@ -6,6 +6,8 @@ import { Pagination, usePagination } from '@/components/ui/Pagination';
 import { zalfieApi } from '@/lib/zalfie-api';
 import type { AdminZalfieChargeDto, ZalfieChargeStatus } from '@/lib/zalfie-types';
 import { money, PLAN_NAME } from '@/features/zalfie/status';
+import { SkeletonTable } from '@/components/ui/Skeleton';
+import { ErrorState } from '@/components/ui/StateViews';
 
 const dateTime = (iso?: string | null) => (iso ? new Date(iso).toLocaleString() : '—');
 const STATUSES: Array<ZalfieChargeStatus | ''> = ['', 'PAID', 'UNKNOWN', 'PENDING', 'FAILED', 'REFUNDED', 'CHARGEBACK', 'VOID'];
@@ -18,13 +20,18 @@ export function ZalfiePaymentsPanel({ onNotice, onError }: { onNotice: (m: strin
   const [open, setOpen] = useState<string | null>(null);
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const rowsPage = usePagination(rows ?? [], 10);
 
   const load = useCallback(() => {
+    setError(null);
     zalfieApi
       .adminCharges(status || undefined)
       .then(setRows)
-      .catch((e) => onError(e instanceof Error ? e.message : 'Unable to load payments'));
+      .catch((e) => {
+        setError(e instanceof Error ? e.message : 'Unable to load payments');
+        onError(e instanceof Error ? e.message : 'Unable to load payments');
+      });
   }, [status, onError]);
 
   useEffect(() => {
@@ -65,7 +72,7 @@ export function ZalfiePaymentsPanel({ onNotice, onError }: { onNotice: (m: strin
       </div>
 
       {!rows ? (
-        <p className="text-[13px] text-[#737373]">Loading…</p>
+        error ? <ErrorState message={error} onRetry={() => load()} /> : <SkeletonTable rows={5} cols={4} />
       ) : rows.length === 0 ? (
         <p className="text-[13px] text-[#737373]">No payments.</p>
       ) : (

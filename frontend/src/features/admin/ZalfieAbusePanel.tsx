@@ -5,6 +5,8 @@ import { Button } from '@/components/ui/Button';
 import { Pagination, usePagination } from '@/components/ui/Pagination';
 import { zalfieApi } from '@/lib/zalfie-api';
 import type { ZalfieBlock, ZalfieFlag, ZalfieFlagStatus } from '@/lib/zalfie-types';
+import { SkeletonList } from '@/components/ui/Skeleton';
+import { ErrorState } from '@/components/ui/StateViews';
 
 const dateTime = (iso?: string | null) => (iso ? new Date(iso).toLocaleString() : '—');
 const fieldClass = 'h-9 rounded-[6px] border border-[#d4d4d4] bg-white px-3 text-[13.5px] text-[#171717] focus:border-[#65a30d] focus:outline-none';
@@ -47,12 +49,20 @@ export function ZalfieAbusePanel({ onNotice, onError }: { onNotice: (m: string |
   const [value, setValue] = useState('');
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const flagsPage = usePagination(flags ?? [], 10);
   const blocksPage = usePagination(blocks ?? [], 10);
 
   const load = useCallback(() => {
-    zalfieApi.adminFlags(status).then(setFlags).catch((e) => onError(e instanceof Error ? e.message : 'Unable to load flags'));
-    zalfieApi.adminBlocks().then(setBlocks).catch((e) => onError(e instanceof Error ? e.message : 'Unable to load blocks'));
+    setError(null);
+    zalfieApi.adminFlags(status).then(setFlags).catch((e) => {
+      setError(e instanceof Error ? e.message : 'Unable to load flags');
+      onError(e instanceof Error ? e.message : 'Unable to load flags');
+    });
+    zalfieApi.adminBlocks().then(setBlocks).catch((e) => {
+      setError(e instanceof Error ? e.message : 'Unable to load blocks');
+      onError(e instanceof Error ? e.message : 'Unable to load blocks');
+    });
   }, [status, onError]);
   useEffect(() => {
     load();
@@ -95,7 +105,7 @@ export function ZalfieAbusePanel({ onNotice, onError }: { onNotice: (m: string |
           </label>
         </div>
         {!flags ? (
-          <p className="text-[13px] text-[#737373]">Loading…</p>
+          error ? <ErrorState message={error} onRetry={() => load()} /> : <SkeletonList rows={5} />
         ) : flags.length === 0 ? (
           <p className="text-[13px] text-[#737373]">Nothing here.</p>
         ) : (
@@ -176,7 +186,9 @@ export function ZalfieAbusePanel({ onNotice, onError }: { onNotice: (m: string |
             Block
           </Button>
         </div>
-        {!blocks ? null : blocks.length === 0 ? (
+        {!blocks ? (
+          error ? <ErrorState message={error} onRetry={() => load()} /> : null
+        ) : blocks.length === 0 ? (
           <p className="text-[13px] text-[#737373]">Nothing is blocked.</p>
         ) : (
           <div className="overflow-x-auto rounded-[10px] border border-[#e5e5e5] bg-white">

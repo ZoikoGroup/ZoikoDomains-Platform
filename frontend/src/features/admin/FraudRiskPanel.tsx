@@ -15,6 +15,8 @@ import {
 import { Button } from '@/components/ui/Button';
 import { Select } from '@/components/ui/ListSelect';
 import { Pagination, usePagination } from '@/components/ui/Pagination';
+import { SkeletonTable } from '@/components/ui/Skeleton';
+import { ErrorState } from '@/components/ui/StateViews';
 
 const dateTime = (iso?: string | null) => (iso ? new Date(iso).toLocaleString() : '—');
 const fieldClass =
@@ -156,15 +158,18 @@ export function FraudRiskPanel({
   const [value, setValue] = useState('');
   const [reason, setReason] = useState('');
   const [adding, setAdding] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
+    setError(null);
     try {
       const [r, b] = await Promise.all([fetchFraudReviews(), fetchBlocklist()]);
       setReviews(r);
       setEntries(b);
       onError(null);
     } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load fraud & risk');
       onError(err instanceof Error ? err.message : 'Unable to load fraud & risk');
     } finally {
       setLoading(false);
@@ -245,7 +250,7 @@ export function FraudRiskPanel({
             </Select>
           </div>
           {reviews === null ? (
-            <p className="text-[13.5px] text-[#737373]">Loading…</p>
+            error ? <ErrorState message={error} onRetry={() => void load()} /> : <SkeletonTable rows={5} cols={4} />
           ) : shown.length === 0 ? (
             <div className="rounded-[10px] border border-[#e5e5e5] bg-white px-4 py-8 text-center">
               <p className="text-[14px] font-medium text-[#171717]">{filter === 'PENDING' ? 'Nothing is waiting for review.' : 'No orders have been held yet.'}</p>
@@ -305,7 +310,7 @@ export function FraudRiskPanel({
 
           <div className="rounded-[10px] border border-[#e5e5e5] bg-white p-4">
             {entries === null ? (
-              <p className="text-[13.5px] text-[#737373]">Loading…</p>
+              error ? <ErrorState message={error} onRetry={() => void load()} /> : <SkeletonTable rows={5} cols={4} />
             ) : entries.length === 0 ? (
               <p className="text-[13.5px] text-[#737373]">Nothing is blocked.</p>
             ) : (

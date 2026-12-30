@@ -5,6 +5,8 @@ import type { AdminExternalDomainDto, ExternalDomainStage } from '@zoiko/shared'
 import { Button } from '@/components/ui/Button';
 import { activateOwnDomainAdmin, closeOwnDomainAdmin, fetchOwnDomainsAdmin, setOwnDomainActivationCodeAdmin } from '@/lib/admin-api';
 import { Pagination, usePagination } from '@/components/ui/Pagination';
+import { SkeletonList } from '@/components/ui/Skeleton';
+import { ErrorState } from '@/components/ui/StateViews';
 
 const inputCls =
   'h-9 w-full rounded-[8px] border border-[#d4d4d4] bg-white px-3 font-mono text-[12.5px] text-[#171717] focus:border-[#65a30d] focus:outline-none';
@@ -28,11 +30,14 @@ export function OwnDomainsPanel({ onNotice, onError }: { onNotice: (m: string) =
   const [codes, setCodes] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState<string | null>(null);
   const [query, setQuery] = useState('');
+  const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
+    setError(null);
     try {
       setRows(await fetchOwnDomainsAdmin());
     } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load own domains');
       onError(err instanceof Error ? err.message : 'Unable to load own domains');
     }
   }, [onError]);
@@ -102,7 +107,7 @@ export function OwnDomainsPanel({ onNotice, onError }: { onNotice: (m: string) =
       </div>
 
       {rows === null ? (
-        <p className={`${card} text-[13px] text-[#737373]`}>Loading…</p>
+        error ? <ErrorState message={error} onRetry={() => void load()} /> : <SkeletonList rows={5} />
       ) : (
         GROUPS.map((g) => {
           const pager = pagers[g.id as keyof typeof pagers];

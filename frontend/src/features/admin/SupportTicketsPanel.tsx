@@ -4,6 +4,8 @@ import React, { useCallback, useEffect, useState } from 'react';
 import type { SupportTicketDto } from '@zoiko/shared';
 import { fetchAdminSupportTickets, replyToAdminSupportTicket, updateAdminSupportTicketStatus } from '@/lib/admin-api';
 import { Pagination, usePagination } from '@/components/ui/Pagination';
+import { SkeletonList } from '@/components/ui/Skeleton';
+import { ErrorState } from '@/components/ui/StateViews';
 
 const STATUS_STYLE: Record<SupportTicketDto['status'], string> = {
   OPEN: 'bg-[#fef3c7] text-[#92400e]',
@@ -26,14 +28,17 @@ export function SupportTicketsPanel({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [filter, setFilter] = useState<'open' | 'all'>('open');
+  const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(
     async (showNotice = false) => {
       setRefreshing(true);
+      setError(null);
       try {
         setTickets(await fetchAdminSupportTickets());
         if (showNotice) onNotice('Support tickets refreshed.');
       } catch (err) {
+        setError(err instanceof Error ? err.message : 'Unable to load support tickets');
         onError(err instanceof Error ? err.message : 'Unable to load support tickets');
       } finally {
         setRefreshing(false);
@@ -85,7 +90,7 @@ export function SupportTicketsPanel({
   const shownPage = usePagination(shown, 10);
 
   if (!tickets) {
-    return <p className="text-[13px] text-[#737373]">Loading support tickets…</p>;
+    return error ? <ErrorState message={error} onRetry={() => void load()} /> : <SkeletonList rows={5} />;
   }
 
   return (

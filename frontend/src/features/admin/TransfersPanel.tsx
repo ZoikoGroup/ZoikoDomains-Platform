@@ -13,6 +13,8 @@ import {
   type TransferVerification,
 } from '@/lib/admin-api';
 import { Pagination, usePagination } from '@/components/ui/Pagination';
+import { SkeletonTable } from '@/components/ui/Skeleton';
+import { ErrorState } from '@/components/ui/StateViews';
 
 type Filter = 'active' | 'all';
 
@@ -75,11 +77,14 @@ export function TransfersPanel({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [verifications, setVerifications] = useState<Record<string, TransferVerification>>({});
   const [openId, setOpenId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
+    setError(null);
     try {
       setTransfers(await fetchAdminTransfers());
     } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load transfers');
       onError(err instanceof Error ? err.message : 'Unable to load transfers');
     }
   }, [onError]);
@@ -141,7 +146,7 @@ export function TransfersPanel({
     : [];
   const rowsPage = usePagination(rows, 10);
 
-  if (!transfers) return <p className="text-[13px] text-[#737373]">Loading transfers…</p>;
+  if (!transfers) return error ? <ErrorState message={error} onRetry={() => void load()} /> : <SkeletonTable rows={5} cols={4} />;
 
   const counts = {
     active: transfers.filter((t) => t.operationState && ACTIVE_STATES.has(t.operationState)).length,

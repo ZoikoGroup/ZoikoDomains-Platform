@@ -4,6 +4,8 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { ABUSE_CATEGORIES, type AbuseReportDto, type AbuseReportStatus } from '@zoiko/shared';
 import { fetchAbuseReports, updateAbuseReport } from '@/lib/admin-api';
 import { Pagination, usePagination } from '@/components/ui/Pagination';
+import { SkeletonList } from '@/components/ui/Skeleton';
+import { ErrorState } from '@/components/ui/StateViews';
 
 const STATUS_STYLE: Record<AbuseReportStatus, string> = {
   OPEN: 'bg-[#fef3c7] text-[#92400e]',
@@ -27,13 +29,16 @@ export function AbuseReportsPanel({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [filter, setFilter] = useState<'open' | 'all'>('open');
+  const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async (showNotice = false) => {
     setRefreshing(true);
+    setError(null);
     try {
       setReports(await fetchAbuseReports());
       if (showNotice) onNotice('Abuse reports refreshed.');
     } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load abuse reports');
       onError(err instanceof Error ? err.message : 'Unable to load abuse reports');
     } finally {
       setRefreshing(false);
@@ -65,7 +70,7 @@ export function AbuseReportsPanel({
     : [];
   const shownPage = usePagination(shown, 10);
 
-  if (!reports) return <p className="text-[13px] text-[#737373]">Loading abuse reports…</p>;
+  if (!reports) return error ? <ErrorState message={error} onRetry={() => void load()} /> : <SkeletonList rows={5} />;
 
   return (
     <section className="space-y-4">

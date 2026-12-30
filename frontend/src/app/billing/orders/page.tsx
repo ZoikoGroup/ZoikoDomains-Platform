@@ -1,7 +1,7 @@
 'use client';
 
 import { PageBackButton } from '@/components/ui/PageBackButton';
-import React, { Suspense, useEffect, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
@@ -14,6 +14,8 @@ import {
 } from 'lucide-react';
 import { formatDisplayMoneyMinor, formatMoneyMinor, type OrderDto } from '@zoiko/shared';
 import { Loader } from '@/components/ui/Loader';
+import { SkeletonTable } from '@/components/ui/Skeleton';
+import { ErrorState } from '@/components/ui/StateViews';
 import { PortalShell, usePortal } from '@/features/portal/PortalShell';
 import { getPaymentConfig, listOrders } from '@/lib/domain-api';
 import { SavedCardsPanel } from '@/features/billing/SavedCardsPanel';
@@ -45,28 +47,27 @@ function OrdersContent() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    let active = true;
-    void Promise.all([
-      listOrders(),
-      getPaymentConfig().catch(() => ({ configured: false, publishableKey: null })),
-    ])
-      .then(([rows, cfg]) => {
-        if (!active) return;
-        setOrders(rows);
-        setStripeConfigured(cfg.configured);
-        setPublishableKey(cfg.publishableKey ?? null);
-      })
-      .catch((err) => {
-        if (active) setError(err instanceof Error ? err.message : 'Unable to load billing data');
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => {
-      active = false;
-    };
+  const reload = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const [rows, cfg] = await Promise.all([
+        listOrders(),
+        getPaymentConfig().catch(() => ({ configured: false, publishableKey: null })),
+      ]);
+      setOrders(rows);
+      setStripeConfigured(cfg.configured);
+      setPublishableKey(cfg.publishableKey ?? null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load billing data');
+    } finally {
+      setLoading(false);
+    }
   }, []);
+
+  useEffect(() => {
+    void reload();
+  }, [reload]);
 
   function selectTab(tab: BillingTab) {
     router.push(tab === 'orders' ? '/billing/orders' : `/billing/orders?tab=${tab}`, {
@@ -134,18 +135,15 @@ function OrdersContent() {
       </nav>
 
       {error && (
-        <div
-          role="alert"
-          className="rounded-[10px] border border-[#dc2626]/25 bg-[#dc2626]/[0.05] px-4 py-3 text-[13px] text-[#dc2626]"
-        >
-          {error}
-        </div>
+        <section className="rounded-[12px] border border-[#e5e5e5] bg-white p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+          <ErrorState message={error} onRetry={() => void reload()} retrying={loading} />
+        </section>
       )}
 
       {activeTab === 'orders' && (
         <section className="rounded-[12px] border border-[#e5e5e5] bg-white p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
           {loading ? (
-            <Loader />
+            <SkeletonTable rows={6} cols={4} />
           ) : orders.length === 0 ? (
             <div className="py-10 text-center">
               <p className="text-[14px] text-[#525252]">No domain orders placed yet.</p>
@@ -441,7 +439,7 @@ function OrdersContent() {
           </div>
 
           {loading ? (
-            <Loader />
+            <SkeletonTable rows={6} cols={4} />
           ) : releasedOrders.length === 0 ? (
             <div className="py-8 text-center">
               <p className="text-[14px] font-medium text-[#171717]">No voided or refunded orders.</p>

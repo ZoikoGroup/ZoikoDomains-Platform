@@ -14,6 +14,8 @@ import {
 } from '@/lib/admin-api';
 import { Button } from '@/components/ui/Button';
 import { Pagination, usePagination } from '@/components/ui/Pagination';
+import { SkeletonTable } from '@/components/ui/Skeleton';
+import { ErrorState } from '@/components/ui/StateViews';
 
 const dateTime = (iso?: string | null) => (iso ? new Date(iso).toLocaleString() : '—');
 const fieldClass =
@@ -193,13 +195,16 @@ export function JobsPanel({
   const [loading, setLoading] = useState(false);
   const [running, setRunning] = useState<string | null>(null);
   const [view, setView] = useState<'history' | 'renewals' | 'stuck'>('history');
+  const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
+    setError(null);
     try {
       setData(await fetchJobsOverview());
       onError(null);
     } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load background jobs');
       onError(err instanceof Error ? err.message : 'Unable to load background jobs');
     } finally {
       setLoading(false);
@@ -234,7 +239,7 @@ export function JobsPanel({
   const renewalsPage = usePagination(data?.failedRenewals ?? [], 10);
   const stuckPage = usePagination(data?.stuckOperations ?? [], 10);
 
-  if (!data) return <p className="text-[13.5px] text-[#737373]">{loading ? 'Loading…' : 'No data.'}</p>;
+  if (!data) return loading ? <SkeletonTable rows={5} cols={4} /> : error ? <ErrorState message={error} onRetry={() => void load()} /> : <p className="text-[13.5px] text-[#737373]">No data.</p>;
   const lastRun = data.runs[0];
   const lastIssue = data.runs.find((r) => r.status !== 'OK');
 

@@ -22,6 +22,8 @@ import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { InfoHint } from '@/components/ui/InfoHint';
 import { Loader } from '@/components/ui/Loader';
+import { SkeletonList } from '@/components/ui/Skeleton';
+import { ErrorState } from '@/components/ui/StateViews';
 import { Pagination, usePagination } from '@/components/ui/Pagination';
 import { PortalShell, usePortal } from '@/features/portal/PortalShell';
 import { addToCart, getCartItems } from '@/lib/cart-store';
@@ -366,13 +368,19 @@ function BulkContent() {
   const [nsText, setNsText] = useState('');
   const [dnsBusy, setDnsBusy] = useState(false);
   const [dnsJob, setDnsJob] = useState<BulkJobDto | null>(null);
+  const [dnsError, setDnsError] = useState<string | null>(null);
+
+  const loadDnsDomains = useCallback(() => {
+    setDnsError(null);
+    listManagedDomains()
+      .then((d) => setDomains(d.filter((x) => x.lifecycleState === 'ACTIVE')))
+      .catch((err) => setDnsError(err instanceof Error ? err.message : 'Unable to load domains'));
+  }, []);
 
   useEffect(() => {
     if (tab !== 'dns' || domains) return;
-    listManagedDomains()
-      .then((d) => setDomains(d.filter((x) => x.lifecycleState === 'ACTIVE')))
-      .catch((err) => notify({ type: 'error', message: err instanceof Error ? err.message : 'Unable to load domains' }));
-  }, [tab, domains, notify]);
+    loadDnsDomains();
+  }, [tab, domains, loadDnsDomains]);
 
   const visibleDomains = (domains ?? []).filter((d) =>
     (d.nameULabel || d.nameALabel).toLowerCase().includes(domainFilter.trim().toLowerCase()),
@@ -434,6 +442,7 @@ function BulkContent() {
   const [jobs, setJobs] = useState<BulkJobDto[] | null>(null);
   const [openJob, setOpenJob] = useState<BulkJobDto | null>(null);
   const [historyBusy, setHistoryBusy] = useState(false);
+  const [historyError, setHistoryError] = useState<string | null>(null);
   const jobParam = params.get('job');
 
   // Pagination for the (potentially long) history lists.
@@ -447,15 +456,16 @@ function BulkContent() {
 
   const loadHistory = useCallback(async () => {
     setHistoryBusy(true);
+    setHistoryError(null);
     try {
       setJobs(await listBulkJobs());
       if (jobParam) setOpenJob(await getBulkJob(jobParam));
     } catch (err) {
-      notify({ type: 'error', message: err instanceof Error ? err.message : 'Unable to load history' });
+      setHistoryError(err instanceof Error ? err.message : 'Unable to load history');
     } finally {
       setHistoryBusy(false);
     }
-  }, [jobParam, notify]);
+  }, [jobParam]);
 
   useEffect(() => {
     if (tab === 'history') void loadHistory();
@@ -650,9 +660,11 @@ function BulkContent() {
             <div className="mt-3 max-w-sm">
               <Input label="Filter" placeholder="e.g. .com or brand" value={domainFilter} onChange={(e) => setDomainFilter(e.target.value)} />
             </div>
-            {!domains ? (
-              <Loader />
-            ) : domains.length === 0 ? (
+            {!domains && !dnsError ? (
+              <SkeletonList rows={5} />
+            ) : dnsError ? (
+              <ErrorState message={dnsError} onRetry={() => loadDnsDomains()} />
+            ) : (domains?.length ?? 0) === 0 ? (
               <p className="mt-3 text-[13px] text-[#737373]">No active domains in your account yet.</p>
             ) : (
               <div className="mt-3 grid max-h-[260px] gap-1.5 overflow-auto sm:grid-cols-2 lg:grid-cols-3">
@@ -793,9 +805,11 @@ function BulkContent() {
                 <RefreshCw className="h-3.5 w-3.5" /> Refresh
               </Button>
             </div>
-            {!jobs ? (
-              <Loader />
-            ) : jobs.length === 0 ? (
+            {!jobs && !historyError ? (
+              <SkeletonList rows={5} />
+            ) : historyError ? (
+              <ErrorState message={historyError} onRetry={() => void loadHistory()} />
+            ) : (jobs?.length ?? 0) === 0 ? (
               <p className="mt-3 text-[13px] text-[#737373]">No bulk runs yet.</p>
             ) : (
               <><div className="mt-3 hidden overflow-x-auto md:block">

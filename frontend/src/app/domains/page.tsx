@@ -5,6 +5,8 @@ import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { ArrowDown, ArrowRight, ArrowUp, Check, ChevronDown, Search, X } from 'lucide-react';
 import { Loader } from '@/components/ui/Loader';
+import { SkeletonTable } from '@/components/ui/Skeleton';
+import { ErrorState } from '@/components/ui/StateViews';
 import { PortalShell } from '@/features/portal/PortalShell';
 import { listManagedDomains, type ManagedDomainDto } from '@/lib/domain-api';
 
@@ -276,15 +278,27 @@ function DomainsListContent() {
         </div>
       </div>
 
-      {error && (
-        <div role="alert" className="rounded-[10px] border border-[#dc2626]/25 bg-[#dc2626]/[0.05] px-4 py-3 text-[13px] text-[#dc2626]">
-          {error}
+      {/* Error on refresh while a list is already shown: inline banner with retry. The empty-list
+          error is handled distinctly by ErrorState inside the section below. */}
+      {error && domains.length > 0 && (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] border border-[#dc2626]/25 bg-[#dc2626]/[0.05] px-4 py-3 text-[13px] text-[#dc2626]">
+          <span>{error}</span>
+          <button
+            type="button"
+            onClick={() => void refresh()}
+            disabled={loading}
+            className="shrink-0 rounded-full border border-[#dc2626]/40 px-3 py-1 text-[12.5px] font-medium hover:bg-[#dc2626]/10 disabled:opacity-60"
+          >
+            Try again
+          </button>
         </div>
       )}
 
       <section className="rounded-[12px] border border-[#e5e5e5] bg-white p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
         {loading ? (
-          <Loader />
+          <SkeletonTable rows={8} cols={5} />
+        ) : error && domains.length === 0 ? (
+          <ErrorState message={error} onRetry={() => void refresh()} />
         ) : domains.length === 0 ? (
           <div className="py-10 text-center">
             <p className="text-[14px] text-[#525252]">No domains registered yet.</p>

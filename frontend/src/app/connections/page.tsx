@@ -17,6 +17,7 @@ import {
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { Loader } from '@/components/ui/Loader';
+import { ErrorState } from '@/components/ui/StateViews';
 import { PortalShell, usePortal } from '@/features/portal/PortalShell';
 import { listManagedDomains, type ManagedDomainDto } from '@/lib/domain-api';
 import {
@@ -67,24 +68,23 @@ function ConnectionsContent() {
   const [mailPriority, setMailPriority] = useState('10');
   const [mailBusy, setMailBusy] = useState(false);
 
-  useEffect(() => {
-    let active = true;
-    listManagedDomains()
-      .then((rows) => {
-        if (!active) return;
-        setDomains(rows);
-        if (rows[0]) setSelectedDomainId(rows[0].domainId);
-      })
-      .catch((err) => {
-        if (active) setError(err instanceof Error ? err.message : 'Unable to load domains');
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => {
-      active = false;
-    };
+  const reload = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const rows = await listManagedDomains();
+      setDomains(rows);
+      setSelectedDomainId((prev) => prev || rows[0]?.domainId || '');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load domains');
+    } finally {
+      setLoading(false);
+    }
   }, []);
+
+  useEffect(() => {
+    void reload();
+  }, [reload]);
 
   const loadBundle = useCallback(async (domainId: string) => {
     if (!domainId) {
@@ -266,12 +266,9 @@ function ConnectionsContent() {
       </nav>
 
       {error && (
-        <div
-          role="alert"
-          className="rounded-[10px] border border-[#dc2626]/25 bg-[#dc2626]/[0.05] px-4 py-3 text-[13px] text-[#dc2626]"
-        >
-          {error}
-        </div>
+        <section className="rounded-[12px] border border-[#e5e5e5] bg-white shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+          <ErrorState message={error} onRetry={() => void reload()} retrying={loading} />
+        </section>
       )}
 
       {(activeTab === 'website' || activeTab === 'email') && (

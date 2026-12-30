@@ -8,6 +8,8 @@ import { AlertTriangle, History, RefreshCw, RotateCw } from 'lucide-react';
 import { formatDisplayMoneyMinor } from '@zoiko/shared';
 import { Button } from '@/components/ui/Button';
 import { Loader } from '@/components/ui/Loader';
+import { SkeletonTable } from '@/components/ui/Skeleton';
+import { ErrorState } from '@/components/ui/StateViews';
 import { Pagination, usePagination } from '@/components/ui/Pagination';
 import { PortalShell, usePortal } from '@/features/portal/PortalShell';
 import {
@@ -249,14 +251,31 @@ function RenewalsContent() {
         </div>
       </nav>
 
-      {error && (
-        <div
-          role="alert"
-          className="rounded-[10px] border border-[#dc2626]/25 bg-[#dc2626]/[0.05] px-4 py-3 text-[13px] text-[#dc2626]"
-        >
-          {error}
-        </div>
-      )}
+      {/* Full load failure (no data yet): distinct ErrorState with retry, replacing the tab
+          content. Otherwise an inline banner with a Try again affordance for partial/action
+          errors, so a reload is always one click away. */}
+      {error && domains.length === 0 && operations.length === 0 && !loading ? (
+        <section className="rounded-[12px] border border-[#e5e5e5] bg-white p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+          <ErrorState message={error} onRetry={() => void refresh()} />
+        </section>
+      ) : (
+        <>
+          {error && (
+            <div
+              role="alert"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] border border-[#dc2626]/25 bg-[#dc2626]/[0.05] px-4 py-3 text-[13px] text-[#dc2626]"
+            >
+              <span>{error}</span>
+              <button
+                type="button"
+                onClick={() => void refresh()}
+                disabled={loading}
+                className="shrink-0 rounded-full border border-[#dc2626]/40 px-3 py-1 text-[12.5px] font-medium hover:bg-[#dc2626]/10 disabled:opacity-60"
+              >
+                Try again
+              </button>
+            </div>
+          )}
 
       {activeTab === 'expired' && (
         <section className="rounded-[12px] border border-[#e5e5e5] bg-white p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
@@ -267,7 +286,7 @@ function RenewalsContent() {
             </p>
           </div>
           {loading ? (
-            <Loader />
+            <SkeletonTable rows={6} cols={4} />
           ) : expiredDomains.length === 0 ? (
             <div className="py-10 text-center">
               <p className="text-[14px] font-medium text-[#171717]">No expired or deleted domains.</p>
@@ -355,7 +374,7 @@ function RenewalsContent() {
           </div>
 
           {loading ? (
-            <Loader />
+            <SkeletonTable rows={6} cols={4} />
           ) : domains.length === 0 ? (
             <div className="py-8 text-center">
               <p className="text-[14px] text-[#525252]">No domains in your workspace yet.</p>
@@ -436,7 +455,7 @@ function RenewalsContent() {
             </p>
           </div>
           {loading ? (
-            <Loader />
+            <SkeletonTable rows={6} cols={4} />
           ) : renewalOps.length === 0 ? (
             <p className="py-10 text-center text-[13.5px] text-[#737373]">
               No renewal or domain recovery operations recorded yet.
@@ -526,7 +545,7 @@ function RenewalsContent() {
               Domain renewals
             </h2>
             {loading ? (
-              <Loader />
+              <SkeletonTable rows={6} cols={4} />
             ) : domains.length === 0 ? (
               <div className="py-8 text-center">
                 <p className="text-[14px] text-[#525252]">No domains available to renew yet.</p>
@@ -702,6 +721,8 @@ function RenewalsContent() {
               </div>
             )}
           </section>
+        </>
+      )}
         </>
       )}
     </div>
