@@ -6,6 +6,8 @@ import { fetchAdminSupportTickets, replyToAdminSupportTicket, updateAdminSupport
 import { Pagination, usePagination } from '@/components/ui/Pagination';
 import { SkeletonList } from '@/components/ui/Skeleton';
 import { ErrorState } from '@/components/ui/StateViews';
+import { ExportButton } from '@/components/ui/ListControls';
+import { downloadCsv } from '@/lib/csv';
 
 const STATUS_STYLE: Record<SupportTicketDto['status'], string> = {
   OPEN: 'bg-[#fef3c7] text-[#92400e]',
@@ -117,6 +119,23 @@ export function SupportTicketsPanel({
               {f === 'open' ? `Needs action (${tickets.filter((t) => t.status !== 'RESOLVED').length})` : `All (${tickets.length})`}
             </button>
           ))}
+          <ExportButton
+            onClick={() =>
+              downloadCsv(
+                `support-tickets-${new Date().toISOString().slice(0, 10)}`,
+                [
+                  { header: 'Reference', value: (t: SupportTicketDto) => t.reference },
+                  { header: 'Status', value: (t: SupportTicketDto) => t.status },
+                  { header: 'Category', value: (t: SupportTicketDto) => t.category },
+                  { header: 'Domain', value: (t: SupportTicketDto) => t.domainName ?? '' },
+                  { header: 'Subject', value: (t: SupportTicketDto) => t.subject },
+                  { header: 'Created', value: (t: SupportTicketDto) => t.createdAt },
+                ],
+                shown,
+              )
+            }
+            disabled={shown.length === 0}
+          />
           <button
             type="button"
             disabled={refreshing}

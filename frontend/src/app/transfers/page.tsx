@@ -175,8 +175,15 @@ function TransfersContent() {
     try {
       const updated = await reconcileOperation(operationId);
       setOperations((prev) => prev.map((op) => (op.id === updated.id ? updated : op)));
-    } catch {
-      // Surface nothing blocking; the status simply stays as-is on failure.
+      notify({
+        type: 'success',
+        message: `Status refreshed for ${updated.domainName}.`,
+      });
+    } catch (err) {
+      notify({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Unable to refresh transfer status.',
+      });
     } finally {
       setReconcilingId(null);
     }

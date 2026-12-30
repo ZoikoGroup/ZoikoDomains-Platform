@@ -179,8 +179,11 @@ function RenewalsContent() {
     try {
       await reconcileOperation(opId);
       await Promise.all([refresh(), refreshNotifications()]);
+      notify({ type: 'success', message: 'Operation status refreshed.' });
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to reconcile operation');
+      const msg = err instanceof Error ? err.message : 'Unable to reconcile operation';
+      setError(msg);
+      notify({ type: 'error', message: msg });
     } finally {
       setReconcilingId(null);
     }
