@@ -489,6 +489,34 @@ export async function updateDomainSettings(
   return data.domain;
 }
 
+export interface BulkDomainSettingsResult {
+  results: Array<{ domainId: string; status: 'UPDATED' | 'FAILED'; error?: string }>;
+  updated: ManagedDomainDto[];
+}
+
+/** Apply one settings change to several of the caller's domains at once. */
+export async function bulkUpdateDomainSettings(
+  domainIds: string[],
+  patch: {
+    autoRenew?: boolean;
+    registrarLock?: boolean;
+    dnssecEnabled?: boolean;
+    privacyEnabled?: boolean;
+  },
+): Promise<BulkDomainSettingsResult> {
+  const data = await apiFetch<BulkDomainSettingsResult>(
+    '/domains/bulk-settings',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ domainIds, patch }),
+    },
+    'Unable to update domains',
+  );
+  invalidateManagedDomainsCache();
+  return data;
+}
+
 let cachedOperations: { data: OperationDto[]; at: number } | null = null;
 let inFlightOperations: Promise<OperationDto[]> | null = null;
 
