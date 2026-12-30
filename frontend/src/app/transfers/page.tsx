@@ -27,6 +27,7 @@ import { PortalShell, usePortal } from '@/features/portal/PortalShell';
 import {
   listManagedDomains,
   listOperations,
+  reconcileOperation,
   updateDomainSettings,
   type ManagedDomainDto,
   type OperationDto,
@@ -164,6 +165,20 @@ function TransfersContent() {
   useEffect(() => {
     void loadData();
   }, []);
+
+  const [reconcilingId, setReconcilingId] = useState<string | null>(null);
+
+  async function handleReconcile(operationId: string) {
+    setReconcilingId(operationId);
+    try {
+      const updated = await reconcileOperation(operationId);
+      setOperations((prev) => prev.map((op) => (op.id === updated.id ? updated : op)));
+    } catch {
+      // Surface nothing blocking; the status simply stays as-is on failure.
+    } finally {
+      setReconcilingId(null);
+    }
+  }
 
   const [pushDomainId, setPushDomainId] = useState('');
   const [pushCustomerId, setPushCustomerId] = useState('');
@@ -1067,7 +1082,19 @@ function TransfersContent() {
                             {transferStateLabel(op.state)}
                           </span>
                         </td>
-                        <td className="py-3 pr-4 text-[#525252]">{transferStateDetail(op)}</td>
+                        <td className="py-3 pr-4 text-[#525252]">
+                          {transferStateDetail(op)}
+                          {op.state !== 'CONFIRMED' && op.state !== 'REJECTED' ? (
+                            <button
+                              type="button"
+                              onClick={() => void handleReconcile(op.id)}
+                              disabled={reconcilingId === op.id}
+                              className="ml-2 inline-flex items-center rounded-full border border-[#d4d4d8] px-2.5 py-0.5 text-[11.5px] font-medium text-[#404040] transition hover:bg-[#f4f4f5] disabled:cursor-not-allowed disabled:opacity-60"
+                            >
+                              {reconcilingId === op.id ? 'Checking…' : 'Check now'}
+                            </button>
+                          ) : null}
+                        </td>
                         <td className="py-3 text-right font-[family-name:var(--font-mono)] text-[12px] text-[#737373]">
                           {new Date(op.createdAt).toLocaleDateString()}
                         </td>
@@ -1097,9 +1124,21 @@ function TransfersContent() {
                       </span>
                     </div>
                     <p className="mt-2 text-[12.5px] text-[#525252]">{transferStateDetail(op)}</p>
-                    <p className="mt-1 font-[family-name:var(--font-mono)] text-[12px] text-[#737373]">
-                      {new Date(op.createdAt).toLocaleDateString()}
-                    </p>
+                    <div className="mt-1 flex items-center justify-between gap-2">
+                      <p className="font-[family-name:var(--font-mono)] text-[12px] text-[#737373]">
+                        {new Date(op.createdAt).toLocaleDateString()}
+                      </p>
+                      {op.state !== 'CONFIRMED' && op.state !== 'REJECTED' ? (
+                        <button
+                          type="button"
+                          onClick={() => void handleReconcile(op.id)}
+                          disabled={reconcilingId === op.id}
+                          className="inline-flex items-center rounded-full border border-[#d4d4d8] px-2.5 py-0.5 text-[11.5px] font-medium text-[#404040] transition hover:bg-[#f4f4f5] disabled:cursor-not-allowed disabled:opacity-60"
+                        >
+                          {reconcilingId === op.id ? 'Checking…' : 'Check now'}
+                        </button>
+                      ) : null}
+                    </div>
                   </div>
                 ))}
               </div>
