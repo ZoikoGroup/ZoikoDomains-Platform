@@ -9,6 +9,8 @@ import {
   type MonitoringSnapshotDto,
 } from '@/lib/admin-api';
 import { Pagination, usePagination } from '@/components/ui/Pagination';
+import { SkeletonTable } from '@/components/ui/Skeleton';
+import { ErrorState } from '@/components/ui/StateViews';
 
 const STATUS_BADGE: Record<'operational' | 'degraded' | 'outage', string> = {
   operational: 'bg-[#ecfccb] text-[#4d7c0f]',
@@ -28,11 +30,14 @@ export function MonitoringPanel({
   const [snapshot, setSnapshot] = useState<MonitoringSnapshotDto | null>(null);
   const [probing, setProbing] = useState(false);
   const [resolvingId, setResolvingId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
+    setError(null);
     try {
       setSnapshot(await fetchAdminMonitoring());
     } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load monitoring status');
       onError(err instanceof Error ? err.message : 'Unable to load monitoring status');
     }
   }, [onError]);
@@ -78,7 +83,7 @@ export function MonitoringPanel({
   const alertsPage = usePagination(snapshot?.alerts ?? [], 10);
 
   if (!snapshot) {
-    return <p className="text-[13px] text-[#737373]">Loading monitoring and error alerts…</p>;
+    return error ? <ErrorState message={error} onRetry={() => void load()} /> : <SkeletonTable rows={5} cols={4} />;
   }
 
   const unresolvedCount = snapshot.errors.filter((e) => !e.resolved).length;

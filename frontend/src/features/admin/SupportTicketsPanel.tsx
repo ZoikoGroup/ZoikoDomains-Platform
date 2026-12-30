@@ -4,6 +4,10 @@ import React, { useCallback, useEffect, useState } from 'react';
 import type { SupportTicketDto } from '@zoiko/shared';
 import { fetchAdminSupportTickets, replyToAdminSupportTicket, updateAdminSupportTicketStatus } from '@/lib/admin-api';
 import { Pagination, usePagination } from '@/components/ui/Pagination';
+import { SkeletonList } from '@/components/ui/Skeleton';
+import { ErrorState } from '@/components/ui/StateViews';
+import { ExportButton } from '@/components/ui/ListControls';
+import { downloadCsv } from '@/lib/csv';
 
 const STATUS_STYLE: Record<SupportTicketDto['status'], string> = {
   OPEN: 'bg-[#fef3c7] text-[#92400e]',
@@ -26,14 +30,17 @@ export function SupportTicketsPanel({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [filter, setFilter] = useState<'open' | 'all'>('open');
+  const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(
     async (showNotice = false) => {
       setRefreshing(true);
+      setError(null);
       try {
         setTickets(await fetchAdminSupportTickets());
         if (showNotice) onNotice('Support tickets refreshed.');
       } catch (err) {
+        setError(err instanceof Error ? err.message : 'Unable to load support tickets');
         onError(err instanceof Error ? err.message : 'Unable to load support tickets');
       } finally {
         setRefreshing(false);
@@ -85,7 +92,7 @@ export function SupportTicketsPanel({
   const shownPage = usePagination(shown, 10);
 
   if (!tickets) {
-    return <p className="text-[13px] text-[#737373]">Loading support tickets…</p>;
+    return error ? <ErrorState message={error} onRetry={() => void load()} /> : <SkeletonList rows={5} />;
   }
 
   return (
@@ -112,6 +119,23 @@ export function SupportTicketsPanel({
               {f === 'open' ? `Needs action (${tickets.filter((t) => t.status !== 'RESOLVED').length})` : `All (${tickets.length})`}
             </button>
           ))}
+          <ExportButton
+            onClick={() =>
+              downloadCsv(
+                `support-tickets-${new Date().toISOString().slice(0, 10)}`,
+                [
+                  { header: 'Reference', value: (t: SupportTicketDto) => t.reference },
+                  { header: 'Status', value: (t: SupportTicketDto) => t.status },
+                  { header: 'Category', value: (t: SupportTicketDto) => t.category },
+                  { header: 'Domain', value: (t: SupportTicketDto) => t.domainName ?? '' },
+                  { header: 'Subject', value: (t: SupportTicketDto) => t.subject },
+                  { header: 'Created', value: (t: SupportTicketDto) => t.createdAt },
+                ],
+                shown,
+              )
+            }
+            disabled={shown.length === 0}
+          />
           <button
             type="button"
             disabled={refreshing}

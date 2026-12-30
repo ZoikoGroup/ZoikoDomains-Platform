@@ -1,7 +1,7 @@
 'use client';
 
 import { PageBackButton } from '@/components/ui/PageBackButton';
-import React, { Suspense, useEffect, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
@@ -14,10 +14,14 @@ import {
 } from 'lucide-react';
 import { formatDisplayMoneyMinor, formatMoneyMinor, type OrderDto } from '@zoiko/shared';
 import { Loader } from '@/components/ui/Loader';
+import { SkeletonTable } from '@/components/ui/Skeleton';
+import { ErrorState } from '@/components/ui/StateViews';
 import { PortalShell, usePortal } from '@/features/portal/PortalShell';
-import { getPaymentConfig, listOrders } from '@/lib/domain-api';
+import { getPaymentConfig, listOrders, peekOrders } from '@/lib/domain-api';
 import { SavedCardsPanel } from '@/features/billing/SavedCardsPanel';
 import { Pagination, usePagination } from '@/components/ui/Pagination';
+import { SearchBox, ExportButton } from '@/components/ui/ListControls';
+import { downloadCsv } from '@/lib/csv';
 
 type BillingTab = 'orders' | 'payment-methods' | 'tax-details' | 'refunds';
 
@@ -39,34 +43,35 @@ function OrdersContent() {
 
   const { user } = usePortal();
   const displayCurrency = user.defaultCurrency ?? 'USD';
-  const [orders, setOrders] = useState<OrderDto[]>([]);
+  // Seed orders from the client cache so a quick revisit paints instantly.
+  const [orders, setOrders] = useState<OrderDto[]>(() => peekOrders() ?? []);
   const [stripeConfigured, setStripeConfigured] = useState<boolean | null>(null);
   const [publishableKey, setPublishableKey] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => peekOrders() === null);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    let active = true;
-    void Promise.all([
-      listOrders(),
-      getPaymentConfig().catch(() => ({ configured: false, publishableKey: null })),
-    ])
-      .then(([rows, cfg]) => {
-        if (!active) return;
-        setOrders(rows);
-        setStripeConfigured(cfg.configured);
-        setPublishableKey(cfg.publishableKey ?? null);
-      })
-      .catch((err) => {
-        if (active) setError(err instanceof Error ? err.message : 'Unable to load billing data');
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => {
-      active = false;
-    };
+  const reload = useCallback(async () => {
+    // Only show the skeleton when there's nothing cached; otherwise revalidate in the background.
+    if (peekOrders() === null) setLoading(true);
+    setError(null);
+    try {
+      const [rows, cfg] = await Promise.all([
+        listOrders(),
+        getPaymentConfig().catch(() => ({ configured: false, publishableKey: null })),
+      ]);
+      setOrders(rows);
+      setStripeConfigured(cfg.configured);
+      setPublishableKey(cfg.publishableKey ?? null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load billing data');
+    } finally {
+      setLoading(false);
+    }
   }, []);
+
+  useEffect(() => {
+    void reload();
+  }, [reload]);
 
   function selectTab(tab: BillingTab) {
     router.push(tab === 'orders' ? '/billing/orders' : `/billing/orders?tab=${tab}`, {
@@ -81,8 +86,66 @@ function OrdersContent() {
       o.paymentState === 'REFUNDED',
   );
 
-  const ordersPage = usePagination(orders, 10);
+  const [orderQuery, setOrderQuery] = useState('');
+  const [orderSort, setOrderSort] = useState<
+    'date-desc' | 'date-asc' | 'total-desc' | 'total-asc' | 'domain'
+  >('date-desc');
+
+  const visibleOrders = useMemo(() => {
+    const q = orderQuery.trim().toLowerCase();
+    const filtered = q
+      ? orders.filter(
+          (o) =>
+            o.domainName.toLowerCase().includes(q) ||
+            formatOrderReference(o.orderId, o.acceptedAt || o.createdAt)
+              .toLowerCase()
+              .includes(q),
+        )
+      : orders.slice();
+    const dateOf = (o: OrderDto) => new Date(o.updatedAt || o.createdAt).getTime();
+    filtered.sort((a, b) => {
+      switch (orderSort) {
+        case 'date-asc':
+          return dateOf(a) - dateOf(b);
+        case 'total-desc':
+          return b.totalMinor - a.totalMinor;
+        case 'total-asc':
+          return a.totalMinor - b.totalMinor;
+        case 'domain':
+          return a.domainName.localeCompare(b.domainName);
+        case 'date-desc':
+        default:
+          return dateOf(b) - dateOf(a);
+      }
+    });
+    return filtered;
+  }, [orders, orderQuery, orderSort]);
+
+  const ordersPage = usePagination(visibleOrders, 10);
   const releasedPage = usePagination(releasedOrders, 10);
+
+  function exportOrders() {
+    downloadCsv(
+      `orders-${new Date().toISOString().slice(0, 10)}`,
+      [
+        { header: 'Domain', value: (o: OrderDto) => o.domainName },
+        {
+          header: 'Reference',
+          value: (o: OrderDto) => formatOrderReference(o.orderId, o.acceptedAt || o.createdAt),
+        },
+        { header: 'Term (years)', value: (o: OrderDto) => o.years },
+        { header: 'Payment state', value: (o: OrderDto) => o.paymentState },
+        { header: 'Fulfillment state', value: (o: OrderDto) => o.fulfillmentState },
+        { header: 'Total', value: (o: OrderDto) => formatMoneyMinor(o.totalMinor, o.currency) },
+        { header: 'Currency', value: (o: OrderDto) => o.currency },
+        {
+          header: 'Date',
+          value: (o: OrderDto) => new Date(o.updatedAt || o.createdAt).toISOString(),
+        },
+      ],
+      visibleOrders,
+    );
+  }
 
   return (
     <div className="mx-auto w-full max-w-[1100px] space-y-5 px-0 py-5 sm:px-6 sm:py-8">
@@ -134,18 +197,15 @@ function OrdersContent() {
       </nav>
 
       {error && (
-        <div
-          role="alert"
-          className="rounded-[10px] border border-[#dc2626]/25 bg-[#dc2626]/[0.05] px-4 py-3 text-[13px] text-[#dc2626]"
-        >
-          {error}
-        </div>
+        <section className="rounded-[12px] border border-[#e5e5e5] bg-white p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+          <ErrorState message={error} onRetry={() => void reload()} retrying={loading} />
+        </section>
       )}
 
       {activeTab === 'orders' && (
         <section className="rounded-[12px] border border-[#e5e5e5] bg-white p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
           {loading ? (
-            <Loader />
+            <SkeletonTable rows={6} cols={4} />
           ) : orders.length === 0 ? (
             <div className="py-10 text-center">
               <p className="text-[14px] text-[#525252]">No domain orders placed yet.</p>
@@ -157,6 +217,33 @@ function OrdersContent() {
               </Link>
             </div>
           ) : (
+            <>
+            <div className="mb-4 flex flex-wrap items-center gap-2.5">
+              <SearchBox
+                value={orderQuery}
+                onChange={setOrderQuery}
+                placeholder="Search by domain or reference…"
+                className="min-w-[200px] flex-1"
+              />
+              <select
+                value={orderSort}
+                onChange={(e) => setOrderSort(e.target.value as typeof orderSort)}
+                aria-label="Sort orders"
+                className="h-9 rounded-[8px] border border-[#e5e5e5] bg-white px-2.5 text-[13px] text-[#171717] outline-none focus:border-[#84cc16]"
+              >
+                <option value="date-desc">Newest first</option>
+                <option value="date-asc">Oldest first</option>
+                <option value="total-desc">Total: high to low</option>
+                <option value="total-asc">Total: low to high</option>
+                <option value="domain">Domain A–Z</option>
+              </select>
+              <ExportButton onClick={exportOrders} disabled={visibleOrders.length === 0} />
+            </div>
+            {visibleOrders.length === 0 ? (
+              <p className="py-10 text-center text-[14px] text-[#525252]">
+                No orders match &ldquo;{orderQuery}&rdquo;.
+              </p>
+            ) : (
             <><div className="hidden overflow-x-auto md:block">
               <table className="w-full border-collapse text-left text-[13px]">
                 <thead>
@@ -305,6 +392,8 @@ function OrdersContent() {
               label="orders"
             />
             </>
+            )}
+            </>
           )}
         </section>
       )}
@@ -441,7 +530,7 @@ function OrdersContent() {
           </div>
 
           {loading ? (
-            <Loader />
+            <SkeletonTable rows={6} cols={4} />
           ) : releasedOrders.length === 0 ? (
             <div className="py-8 text-center">
               <p className="text-[14px] font-medium text-[#171717]">No voided or refunded orders.</p>

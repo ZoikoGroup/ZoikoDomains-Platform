@@ -11,6 +11,7 @@ import {
 } from '@/lib/admin-api';
 import { ADMIN_ROLE_HELP, ADMIN_ROLE_LABEL, type AdminRole } from '@/lib/admin-permissions';
 import { Pagination, usePagination } from '@/components/ui/Pagination';
+import { ErrorState } from '@/components/ui/StateViews';
 
 const EMPTY_FORM = { firstName: '', lastName: '', email: '', password: '', adminRole: 'support' as AdminRole };
 
@@ -28,11 +29,14 @@ export function AdminRolesPanel({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [form, setForm] = useState(EMPTY_FORM);
   const [creating, setCreating] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
+    setError(null);
     try {
       setAdmins(await fetchAdminAccounts());
     } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load administrators');
       onError(err instanceof Error ? err.message : 'Unable to load administrators');
     }
   }, [onError]);
@@ -149,7 +153,11 @@ export function AdminRolesPanel({
       </form>
 
       {!admins ? (
-        <p className="mt-4 text-[13px] text-[#737373]">Loading administrators…</p>
+        error ? (
+          <ErrorState message={error} onRetry={() => void load()} />
+        ) : (
+          <p className="mt-4 text-[13px] text-[#737373]">Loading administrators…</p>
+        )
       ) : (
         <ul className="mt-4 divide-y divide-[#f0f0f0] rounded-[8px] border border-[#e5e5e5]">
           {adminsPage.pageItems.map((a) => (

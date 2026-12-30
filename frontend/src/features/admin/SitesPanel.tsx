@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { fetchAdminSites, setAdminSiteSuspended, type AdminSite, type AdminSiteStatus } from '@/lib/admin-api';
 import { Button } from '@/components/ui/Button';
 import { Pagination, usePagination } from '@/components/ui/Pagination';
+import { ErrorState } from '@/components/ui/StateViews';
 
 const dateTime = (iso?: string | null) => (iso ? new Date(iso).toLocaleString() : '—');
 const fieldClass =
@@ -108,14 +109,17 @@ export function SitesPanel({
   const [search, setSearch] = useState('');
   const [sites, setSites] = useState<AdminSite[] | null>(null);
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const sitesPage = usePagination(sites ?? [], 10);
 
   const load = useCallback(async () => {
     setLoading(true);
+    setError(null);
     try {
       setSites(await fetchAdminSites({ status: status || undefined, q: search }));
       onError(null);
     } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load websites');
       onError(err instanceof Error ? err.message : 'Unable to load websites');
     } finally {
       setLoading(false);
@@ -167,7 +171,11 @@ export function SitesPanel({
       </div>
 
       {sites === null ? (
-        <p className="text-[13.5px] text-[#737373]">Loading websites…</p>
+        error ? (
+          <ErrorState message={error} onRetry={() => void load()} />
+        ) : (
+          <p className="text-[13.5px] text-[#737373]">Loading websites…</p>
+        )
       ) : sites.length === 0 ? (
         <p className="rounded-[10px] border border-dashed border-[#d4d4d4] bg-white p-6 text-center text-[13.5px] text-[#737373]">No websites found.</p>
       ) : (

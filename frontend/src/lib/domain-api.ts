@@ -133,6 +133,38 @@ async function apiFetch<T>(path: string, init: RequestInit = {}, fallbackError =
   return data;
 }
 
+/**
+ * Simple client cache for a GET list endpoint: a short TTL plus in-flight de-duplication, so
+ * revisiting a page within the window reuses the last result instead of refetching. `peek` returns
+ * the fresh value synchronously (or null) so a page can seed its initial state and skip the loading
+ * skeleton on a quick revisit. `invalidate` clears it after a mutation.
+ */
+function makeCachedList<T>(fetcher: () => Promise<T>, ttlMs = 15_000) {
+  let cached: { data: T; at: number } | null = null;
+  let inFlight: Promise<T> | null = null;
+  return {
+    get(forceRefresh = false): Promise<T> {
+      if (!forceRefresh && cached && Date.now() - cached.at < ttlMs) return Promise.resolve(cached.data);
+      if (inFlight) return inFlight;
+      inFlight = fetcher()
+        .then((data) => {
+          cached = { data, at: Date.now() };
+          return data;
+        })
+        .finally(() => {
+          inFlight = null;
+        });
+      return inFlight;
+    },
+    peek(): T | null {
+      return cached && Date.now() - cached.at < ttlMs ? cached.data : null;
+    },
+    invalidate(): void {
+      cached = null;
+    },
+  };
+}
+
 let cachedCatalog: { rows: CatalogExtensionDto[]; expiresAt: number } | null = null;
 
 export async function fetchCatalogTlds(): Promise<CatalogExtensionDto[]> {
@@ -323,6 +355,11 @@ export async function createOrderFromQuote(
 let cachedOrders: { data: OrderDto[]; at: number } | null = null;
 let inFlightOrders: Promise<OrderDto[]> | null = null;
 
+/** The fresh cached orders, or null — lets a page seed initial state and skip the loading skeleton. */
+export function peekOrders(): OrderDto[] | null {
+  return cachedOrders && Date.now() - cachedOrders.at < 15_000 ? cachedOrders.data : null;
+}
+
 export async function listOrders(forceRefresh = false): Promise<OrderDto[]> {
   if (!forceRefresh && cachedOrders && Date.now() - cachedOrders.at < 15_000) {
     return cachedOrders.data;
@@ -387,6 +424,13 @@ export function invalidateManagedDomainsCache(): void {
   cachedManagedDomainsAt = 0;
 }
 
+/** The fresh cached domains, or null — lets a page seed initial state and skip the loading skeleton. */
+export function peekManagedDomains(): ManagedDomainDto[] | null {
+  return cachedManagedDomains && Date.now() - cachedManagedDomainsAt < MANAGED_DOMAINS_TTL_MS
+    ? cachedManagedDomains
+    : null;
+}
+
 export async function listManagedDomains(forceRefresh = false): Promise<ManagedDomainDto[]> {
   if (
     !forceRefresh &&
@@ -443,6 +487,34 @@ export async function updateDomainSettings(
   );
   invalidateManagedDomainsCache();
   return data.domain;
+}
+
+export interface BulkDomainSettingsResult {
+  results: Array<{ domainId: string; status: 'UPDATED' | 'FAILED'; error?: string }>;
+  updated: ManagedDomainDto[];
+}
+
+/** Apply one settings change to several of the caller's domains at once. */
+export async function bulkUpdateDomainSettings(
+  domainIds: string[],
+  patch: {
+    autoRenew?: boolean;
+    registrarLock?: boolean;
+    dnssecEnabled?: boolean;
+    privacyEnabled?: boolean;
+  },
+): Promise<BulkDomainSettingsResult> {
+  const data = await apiFetch<BulkDomainSettingsResult>(
+    '/domains/bulk-settings',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ domainIds, patch }),
+    },
+    'Unable to update domains',
+  );
+  invalidateManagedDomainsCache();
+  return data;
 }
 
 let cachedOperations: { data: OperationDto[]; at: number } | null = null;
@@ -519,22 +591,38 @@ export async function markAllNotificationsRead(): Promise<void> {
   );
 }
 
-export async function listSupportTickets(): Promise<SupportTicketDto[]> {
+const supportTicketsCache = makeCachedList(async () => {
   const data = await apiFetch<{ tickets: SupportTicketDto[] }>(
     '/support/tickets',
     {},
     'Unable to load support requests',
   );
   return data.tickets;
+});
+
+export function invalidateSupportTicketsCache(): void {
+  supportTicketsCache.invalidate();
 }
 
-export async function listMyAbuseReports(): Promise<AbuseReportDto[]> {
+export async function listSupportTickets(forceRefresh = false): Promise<SupportTicketDto[]> {
+  return supportTicketsCache.get(forceRefresh);
+}
+
+const abuseReportsCache = makeCachedList(async () => {
   const data = await apiFetch<{ reports: AbuseReportDto[] }>(
     '/support/abuse-reports',
     {},
     'Unable to load abuse reports',
   );
   return data.reports;
+});
+
+export function invalidateMyAbuseReportsCache(): void {
+  abuseReportsCache.invalidate();
+}
+
+export async function listMyAbuseReports(forceRefresh = false): Promise<AbuseReportDto[]> {
+  return abuseReportsCache.get(forceRefresh);
 }
 
 export async function createSupportTicket(input: CreateSupportTicketInput): Promise<SupportTicketDto> {
@@ -803,8 +891,16 @@ export async function getDomainMailSummary(
   return apiFetch(`/domains/${encodeURIComponent(domainId)}/mail-summary`);
 }
 
-export async function listInternalTransfers(): Promise<InternalTransferDto[]> {
-  return apiFetch('/internal-transfers');
+const internalTransfersCache = makeCachedList<InternalTransferDto[]>(() =>
+  apiFetch('/internal-transfers'),
+);
+
+export function invalidateInternalTransfersCache(): void {
+  internalTransfersCache.invalidate();
+}
+
+export async function listInternalTransfers(forceRefresh = false): Promise<InternalTransferDto[]> {
+  return internalTransfersCache.get(forceRefresh);
 }
 
 export interface InternalTransferRecipientDto {

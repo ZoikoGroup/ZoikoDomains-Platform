@@ -13,6 +13,10 @@ import {
   type TransferVerification,
 } from '@/lib/admin-api';
 import { Pagination, usePagination } from '@/components/ui/Pagination';
+import { SkeletonTable } from '@/components/ui/Skeleton';
+import { ErrorState } from '@/components/ui/StateViews';
+import { ExportButton } from '@/components/ui/ListControls';
+import { downloadCsv } from '@/lib/csv';
 
 type Filter = 'active' | 'all';
 
@@ -75,11 +79,14 @@ export function TransfersPanel({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [verifications, setVerifications] = useState<Record<string, TransferVerification>>({});
   const [openId, setOpenId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
+    setError(null);
     try {
       setTransfers(await fetchAdminTransfers());
     } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load transfers');
       onError(err instanceof Error ? err.message : 'Unable to load transfers');
     }
   }, [onError]);
@@ -141,7 +148,7 @@ export function TransfersPanel({
     : [];
   const rowsPage = usePagination(rows, 10);
 
-  if (!transfers) return <p className="text-[13px] text-[#737373]">Loading transfers…</p>;
+  if (!transfers) return error ? <ErrorState message={error} onRetry={() => void load()} /> : <SkeletonTable rows={5} cols={4} />;
 
   const counts = {
     active: transfers.filter((t) => t.operationState && ACTIVE_STATES.has(t.operationState)).length,
@@ -190,13 +197,35 @@ export function TransfersPanel({
             {f === 'active' ? `In progress (${counts.active})` : `All (${transfers.length})`}
           </button>
         ))}
-        <button
-          type="button"
-          onClick={() => void load()}
-          className="ml-auto rounded-[8px] border border-[#e5e5e5] bg-white px-3 py-1 text-[12.5px] text-[#171717]"
-        >
-          Refresh
-        </button>
+        <div className="ml-auto flex items-center gap-2">
+          <ExportButton
+            onClick={() =>
+              downloadCsv(
+                `transfers-${new Date().toISOString().slice(0, 10)}`,
+                [
+                  { header: 'Domain', value: (t: AdminTransferDto) => t.domainName },
+                  { header: 'Customer', value: (t: AdminTransferDto) => t.customerEmail ?? '' },
+                  { header: 'Method', value: (t: AdminTransferDto) => t.method },
+                  { header: 'Status', value: (t: AdminTransferDto) => stateLabel(t) },
+                  { header: 'Operation state', value: (t: AdminTransferDto) => t.operationState ?? '' },
+                  { header: 'Payment state', value: (t: AdminTransferDto) => t.paymentState },
+                  { header: 'Total', value: (t: AdminTransferDto) => formatMoneyMinor(t.totalMinor, t.currency) },
+                  { header: 'Age (days)', value: (t: AdminTransferDto) => daysSince(t.createdAt) },
+                  { header: 'Created', value: (t: AdminTransferDto) => t.createdAt },
+                ],
+                rows,
+              )
+            }
+            disabled={rows.length === 0}
+          />
+          <button
+            type="button"
+            onClick={() => void load()}
+            className="rounded-[8px] border border-[#e5e5e5] bg-white px-3 py-1 text-[12.5px] text-[#171717]"
+          >
+            Refresh
+          </button>
+        </div>
       </div>
 
       {rows.length === 0 ? (

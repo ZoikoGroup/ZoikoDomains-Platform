@@ -5,6 +5,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { formatMoneyMinor, type AddonKey, type AddonPricingRuleDto, type PricingRoundingMode } from '@zoiko/shared';
 import { Button } from '@/components/ui/Button';
 import { fetchAdminAddonPricing, updateAdminAddonPricing } from '@/lib/admin-api';
+import { ErrorState } from '@/components/ui/StateViews';
 
 /** Same formula as the backend PricingService (wholesale -> retail). */
 function previewRetailMinor(wholesaleMinor: number, commissionBps: number, minMarginMinor: number, roundingMode: PricingRoundingMode) {
@@ -108,7 +109,7 @@ export function AddonCommissionSection({ onSaved }: { onSaved?: (message: string
         saved values immediately; quotes already shown to customers keep their locked price. Inactive add-ons are
         hidden from the cart and cannot be purchased.
       </p>
-      {error && (
+      {error && rules.length > 0 && (
         <div role="alert" className="mt-3 rounded-[6px] border border-[#dc2626]/25 bg-[#dc2626]/[0.05] px-3 py-2 text-[13px] text-[#dc2626]">
           {error}
         </div>
@@ -178,6 +179,13 @@ export function AddonCommissionSection({ onSaved }: { onSaved?: (message: string
             {rules.length === 0 && !error && (
               <tr>
                 <td colSpan={8} className="py-4 text-[#737373]">Loading add-on pricing…</td>
+              </tr>
+            )}
+            {rules.length === 0 && error && (
+              <tr>
+                <td colSpan={8} className="py-2">
+                  <ErrorState message={error} onRetry={() => void load()} />
+                </td>
               </tr>
             )}
           </tbody>

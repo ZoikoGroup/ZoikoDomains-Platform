@@ -5,8 +5,11 @@ import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { ArrowDown, ArrowRight, ArrowUp, Check, ChevronDown, Search, X } from 'lucide-react';
 import { Loader } from '@/components/ui/Loader';
+import { SkeletonTable } from '@/components/ui/Skeleton';
+import { ErrorState } from '@/components/ui/StateViews';
 import { PortalShell } from '@/features/portal/PortalShell';
-import { listManagedDomains, type ManagedDomainDto } from '@/lib/domain-api';
+import { listManagedDomains, peekManagedDomains, type ManagedDomainDto } from '@/lib/domain-api';
+import { BulkActionsBar } from '@/features/domains/BulkActionsBar';
 
 // Filters live in the URL so a filtered view can be bookmarked or shared.
 type FilterKey = 'status' | 'renew' | 'lock' | 'privacy' | 'dnssec' | 'ext' | 'exp' | 'ns';
@@ -143,14 +146,16 @@ function SortHeader({ k, label, sort, dir, onSort }: { k: SortKey; label: string
 function DomainsListContent() {
   const router = useRouter();
   const params = useSearchParams();
-  const [domains, setDomains] = useState<ManagedDomainDto[]>([]);
-  const [loading, setLoading] = useState(true);
+  // Seed from the client cache so a quick revisit paints instantly (skeleton only when truly empty).
+  const [domains, setDomains] = useState<ManagedDomainDto[]>(() => peekManagedDomains() ?? []);
+  const [loading, setLoading] = useState(() => peekManagedDomains() === null);
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState(params.get('q') ?? '');
 
   async function refresh(force = false) {
-    setLoading(true);
     setError(null);
+    // Only show the skeleton when we have nothing to show; otherwise revalidate in the background.
+    if (peekManagedDomains() === null && domains.length === 0) setLoading(true);
     try {
       setDomains(await listManagedDomains(force));
     } catch (err) {
@@ -251,6 +256,28 @@ function DomainsListContent() {
     ['off', 'Off'],
   ];
 
+  // Bulk selection over the currently-shown (filtered) domains.
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const shownIds = shown.map((d) => d.domainId);
+  const selectedShown = shownIds.filter((id) => selectedIds.has(id));
+  const allShownSelected = shownIds.length > 0 && selectedShown.length === shownIds.length;
+  const toggleSelect = (id: string) =>
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  const toggleSelectAllShown = () =>
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (allShownSelected) shownIds.forEach((id) => next.delete(id));
+      else shownIds.forEach((id) => next.add(id));
+      return next;
+    });
+  const clearSelection = () => setSelectedIds(new Set());
+  const nameFor = (id: string) => domains.find((d) => d.domainId === id)?.nameULabel ?? id;
+
   return (
     <div className="mx-auto w-full max-w-[1100px] space-y-5 px-0 py-5 sm:px-6 sm:py-8">
       <div className="flex flex-wrap items-center justify-between gap-4">
@@ -276,15 +303,27 @@ function DomainsListContent() {
         </div>
       </div>
 
-      {error && (
-        <div role="alert" className="rounded-[10px] border border-[#dc2626]/25 bg-[#dc2626]/[0.05] px-4 py-3 text-[13px] text-[#dc2626]">
-          {error}
+      {/* Error on refresh while a list is already shown: inline banner with retry. The empty-list
+          error is handled distinctly by ErrorState inside the section below. */}
+      {error && domains.length > 0 && (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] border border-[#dc2626]/25 bg-[#dc2626]/[0.05] px-4 py-3 text-[13px] text-[#dc2626]">
+          <span>{error}</span>
+          <button
+            type="button"
+            onClick={() => void refresh()}
+            disabled={loading}
+            className="shrink-0 rounded-full border border-[#dc2626]/40 px-3 py-1 text-[12.5px] font-medium hover:bg-[#dc2626]/10 disabled:opacity-60"
+          >
+            Try again
+          </button>
         </div>
       )}
 
       <section className="rounded-[12px] border border-[#e5e5e5] bg-white p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
         {loading ? (
-          <Loader />
+          <SkeletonTable rows={8} cols={5} />
+        ) : error && domains.length === 0 ? (
+          <ErrorState message={error} onRetry={() => void refresh()} />
         ) : domains.length === 0 ? (
           <div className="py-10 text-center">
             <p className="text-[14px] text-[#525252]">No domains registered yet.</p>
@@ -365,6 +404,15 @@ function DomainsListContent() {
               <table className="w-full border-collapse text-left text-[13px]">
                 <thead>
                   <tr className="border-b border-[#eeeeee] text-[11px] font-semibold uppercase tracking-[0.06em] text-[#6b7280]">
+                    <th className="w-8 py-2.5 pr-2">
+                      <input
+                        type="checkbox"
+                        aria-label="Select all shown domains"
+                        checked={allShownSelected}
+                        onChange={toggleSelectAllShown}
+                        className="h-4 w-4 cursor-pointer rounded border-[#d4d4d4] accent-[#4d7c0f]"
+                      />
+                    </th>
                     <th className="py-2.5 pr-4">
                       <SortHeader k="name" label="Domain" sort={sort} dir={dir} onSort={onSort} />
                     </th>
@@ -385,7 +433,7 @@ function DomainsListContent() {
                 <tbody>
                   {shown.length === 0 ? (
                     <tr>
-                      <td colSpan={7} className="py-10 text-center text-[13px] text-[#737373]">
+                      <td colSpan={8} className="py-10 text-center text-[13px] text-[#737373]">
                         No domains match these filters.
                       </td>
                     </tr>
@@ -394,7 +442,16 @@ function DomainsListContent() {
                       const bucket = expiryBucket(d, now);
                       const soon = bucket === 'expired' || bucket === '30';
                       return (
-                        <tr key={d.domainId} className="border-b border-[#f4f4f5] last:border-0">
+                        <tr key={d.domainId} className={`border-b border-[#f4f4f5] last:border-0 ${selectedIds.has(d.domainId) ? 'bg-[#f7fbe9]' : ''}`}>
+                          <td className="py-3 pr-2">
+                            <input
+                              type="checkbox"
+                              aria-label={`Select ${d.nameULabel}`}
+                              checked={selectedIds.has(d.domainId)}
+                              onChange={() => toggleSelect(d.domainId)}
+                              className="h-4 w-4 cursor-pointer rounded border-[#d4d4d4] accent-[#4d7c0f]"
+                            />
+                          </td>
                           <td className="py-3 pr-4 font-[family-name:var(--font-mono)] font-medium text-[#171717]">
                             <Link href={`/domains/${d.domainId}`} className="hover:underline">
                               {d.nameULabel}
@@ -445,8 +502,18 @@ function DomainsListContent() {
                       className="block rounded-[12px] border border-[#eeeeee] bg-white p-3.5 active:bg-[#fafafa]"
                     >
                       <div className="flex items-start justify-between gap-2">
-                        <span className="min-w-0 break-all font-[family-name:var(--font-mono)] text-[13.5px] font-medium text-[#171717]">
-                          {d.nameULabel}
+                        <span className="flex min-w-0 items-start gap-2">
+                          <input
+                            type="checkbox"
+                            aria-label={`Select ${d.nameULabel}`}
+                            checked={selectedIds.has(d.domainId)}
+                            onChange={() => toggleSelect(d.domainId)}
+                            onClick={(e) => e.preventDefault()}
+                            className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer rounded border-[#d4d4d4] accent-[#4d7c0f]"
+                          />
+                          <span className="min-w-0 break-all font-[family-name:var(--font-mono)] text-[13.5px] font-medium text-[#171717]">
+                            {d.nameULabel}
+                          </span>
                         </span>
                         <span className="shrink-0 rounded-full bg-[#D8EC36] px-2.5 py-0.5 text-[11px] font-semibold text-[#181a15]">
                           {d.lifecycleState}
@@ -483,6 +550,15 @@ function DomainsListContent() {
                 })
               )}
             </div>
+
+            {selectedIds.size > 0 && (
+              <BulkActionsBar
+                selectedIds={[...selectedIds]}
+                onClear={clearSelection}
+                onApplied={() => void refresh(true)}
+                nameFor={nameFor}
+              />
+            )}
           </>
         )}
       </section>

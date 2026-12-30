@@ -790,6 +790,42 @@ export class DomainDnsService {
     return updated;
   }
 
+  /**
+   * Apply the same settings patch to many domains the actor owns, one at a time, collecting a
+   * per-domain result so one failure (e.g. a TLD that forbids privacy, or an ICANN lock) never
+   * blocks the rest. Returns the per-domain outcomes and the domains that were updated.
+   */
+  async bulkUpdateSettings(
+    actor: AuthUser,
+    domainIds: readonly string[],
+    patch: {
+      autoRenew?: boolean;
+      registrarLock?: boolean;
+      dnssecEnabled?: boolean;
+      privacyEnabled?: boolean;
+    },
+  ): Promise<{
+    results: Array<{ domainId: string; status: 'UPDATED' | 'FAILED'; error?: string }>;
+    updated: DomainRecord[];
+  }> {
+    const results: Array<{ domainId: string; status: 'UPDATED' | 'FAILED'; error?: string }> = [];
+    const updated: DomainRecord[] = [];
+    for (const domainId of domainIds) {
+      try {
+        const row = await this.updateSettingsWithLog(actor, domainId, patch);
+        updated.push(row);
+        results.push({ domainId, status: 'UPDATED' });
+      } catch (err) {
+        results.push({
+          domainId,
+          status: 'FAILED',
+          error: err instanceof Error ? err.message : 'Update failed',
+        });
+      }
+    }
+    return { results, updated };
+  }
+
   async updateNameservers(
     actor: AuthUser,
     domainId: string,

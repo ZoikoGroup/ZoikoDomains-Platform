@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import {
   AlertTriangle,
@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { EXTENSIONS_CATALOG, formatDisplayMoneyMinor, type OrderDto } from '@zoiko/shared';
 import { Loader } from '@/components/ui/Loader';
+import { ErrorState } from '@/components/ui/StateViews';
 import { PortalShell, usePortal } from '@/features/portal/PortalShell';
 import {
   listManagedDomains,
@@ -84,31 +85,28 @@ function OverviewContent() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [togglingId, setTogglingId] = useState<string | null>(null);
 
-  useEffect(() => {
-    let active = true;
+  const reload = useCallback(async () => {
     setLoading(true);
-    Promise.all([
-      listManagedDomains(),
-      listOrders(),
-      listOperations().catch(() => [] as OperationDto[]),
-    ])
-      .then(([domainRows, orderRows, opRows]) => {
-        if (!active) return;
-        setDomains(domainRows);
-        setOrders(orderRows);
-        setOperations(opRows);
-      })
-      .catch((err) => {
-        if (!active) return;
-        setLoadError(err instanceof Error ? err.message : 'Unable to load workspace summary');
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => {
-      active = false;
-    };
+    setLoadError(null);
+    try {
+      const [domainRows, orderRows, opRows] = await Promise.all([
+        listManagedDomains(),
+        listOrders(),
+        listOperations().catch(() => [] as OperationDto[]),
+      ]);
+      setDomains(domainRows);
+      setOrders(orderRows);
+      setOperations(opRows);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Unable to load workspace summary');
+    } finally {
+      setLoading(false);
+    }
   }, []);
+
+  useEffect(() => {
+    void reload();
+  }, [reload]);
 
   async function handleToggleAutoRenew(domain: ManagedDomainDto) {
     const prevValue = domain.autoRenew;
@@ -278,12 +276,9 @@ function OverviewContent() {
       </div>
 
       {loadError && (
-        <div
-          role="alert"
-          className="rounded-[10px] border border-[#dc2626]/25 bg-[#dc2626]/[0.05] px-4 py-3 text-[13px] text-[#dc2626]"
-        >
-          {loadError}
-        </div>
+        <section className="rounded-[12px] border border-[#e5e5e5] bg-white p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+          <ErrorState message={loadError} onRetry={() => void reload()} retrying={loading} />
+        </section>
       )}
 
       {/* Alert & Security Status Strip */}

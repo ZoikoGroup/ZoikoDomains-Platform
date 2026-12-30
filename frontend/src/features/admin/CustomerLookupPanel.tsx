@@ -24,6 +24,8 @@ import type { ManagedDomainDto } from '@/lib/domain-api';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { Pagination, usePagination } from '@/components/ui/Pagination';
+import { SkeletonTable } from '@/components/ui/Skeleton';
+import { ErrorState } from '@/components/ui/StateViews';
 
 const dateOnly = (iso?: string | null) => (iso ? new Date(iso).toLocaleDateString() : '—');
 const dateTime = (iso?: string | null) => (iso ? new Date(iso).toLocaleString() : '—');
@@ -107,6 +109,8 @@ export function CustomerLookupPanel({ adminRole = 'super_admin' }: { adminRole?:
   const [safetyError, setSafetyError] = useState<string | null>(null);
   const [allCustomers, setAllCustomers] = useState<AuthUser[] | null>(null);
   const [allDomains, setAllDomains] = useState<ManagedDomainDto[]>([]);
+  const [directoryError, setDirectoryError] = useState<string | null>(null);
+  const [directoryReload, setDirectoryReload] = useState(0);
 
   const allCustomersPage = usePagination(allCustomers ?? [], 10);
   const resultsPage = usePagination(results ?? [], 10);
@@ -247,6 +251,7 @@ export function CustomerLookupPanel({ adminRole = 'super_admin' }: { adminRole?:
   useEffect(() => {
     let cancelled = false;
     const loadDirectory = async () => {
+      if (!cancelled) setDirectoryError(null);
       try {
         const [custs, doms] = await Promise.all([fetchAdminCustomers(), fetchAdminDomains()]);
         if (!cancelled) {
@@ -255,8 +260,9 @@ export function CustomerLookupPanel({ adminRole = 'super_admin' }: { adminRole?:
           );
           setAllDomains(doms);
         }
-      } catch {
-        if (!cancelled && allCustomers === null) setAllCustomers([]);
+      } catch (err) {
+        if (!cancelled && allCustomers === null)
+          setDirectoryError(err instanceof Error ? err.message : 'Unable to load customers');
       }
     };
     void loadDirectory();
@@ -273,7 +279,7 @@ export function CustomerLookupPanel({ adminRole = 'super_admin' }: { adminRole?:
       window.removeEventListener('focus', onFocus);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [detail, results]);
+  }, [detail, results, directoryReload]);
 
   const c = detail?.customer;
 
@@ -343,7 +349,11 @@ export function CustomerLookupPanel({ adminRole = 'super_admin' }: { adminRole?:
             <span className="text-[11.5px] text-[#737373]">Newest first · auto-updates</span>
           </div>
           {allCustomers === null ? (
-            <p className="py-4 text-[13px] text-[#737373]">Loading customers…</p>
+            directoryError ? (
+              <ErrorState message={directoryError} onRetry={() => setDirectoryReload((n) => n + 1)} />
+            ) : (
+              <SkeletonTable rows={5} cols={4} />
+            )
           ) : allCustomers.length === 0 ? (
             <p className="rounded-[8px] border border-[#e5e5e5] bg-[#fafafa] px-4 py-3 text-[13px] text-[#525252]">
               No customers found yet.

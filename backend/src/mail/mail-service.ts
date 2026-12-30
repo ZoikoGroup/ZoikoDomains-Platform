@@ -208,7 +208,14 @@ export class MailService {
         await this.importExistingMailboxes(actor, existing).catch(() => undefined);
         return domainDto(existing, await this.mail.listMailboxes(actor.tenantId));
       }
-      throw new ProblemError(409, 'MAIL_DOMAIN_TAKEN', 'Email for this domain is already set up in another account.');
+      // The domain is registered in THIS account (owned is set above), but a mail record still
+      // belongs to another tenant — the leftover of a previous owner whose email has not finished
+      // clearing after the domain changed hands. Say so plainly instead of "another account".
+      throw new ProblemError(
+        409,
+        'MAIL_DOMAIN_TRANSFER_PENDING',
+        `Email for ${owned.nameULabel} is still being cleared from its previous owner's setup. This usually finishes within a few minutes of a transfer — please try again shortly. If it keeps happening, contact support.`,
+      );
     }
 
     const { providerRef } = await this.callHost(() => this.host.enableDomain(domainName));

@@ -196,6 +196,15 @@ const domainSettingsBody = z.object({
   privacyEnabled: z.boolean().optional(),
 });
 
+/** Apply one settings change to up to 100 of the caller's domains at once. */
+const bulkDomainSettingsBody = z.object({
+  domainIds: z.array(z.string().uuid('Invalid identifier')).min(1).max(100),
+  patch: domainSettingsBody.refine(
+    (p) => Object.values(p).some((v) => v !== undefined),
+    'Choose at least one setting to change',
+  ),
+});
+
 const tldParamSchema = z
   .string()
   .trim()
@@ -2354,6 +2363,13 @@ export function buildApp(
       ? await domainDnsService.updateSettingsWithLog(user, domainId, patch)
       : await service.updateDomainSettings(user.tenantId, domainId, patch);
     return { domain };
+  });
+
+  app.post('/v1/domains/bulk-settings', async (req) => {
+    const user = await requireSession(req);
+    if (!domainDnsService) throw new ProblemError(503, 'DNS_UNAVAILABLE', 'DNS management not configured');
+    const body = bulkDomainSettingsBody.parse(req.body);
+    return domainDnsService.bulkUpdateSettings(user, body.domainIds, body.patch);
   });
 
   app.get<{ Params: { id: string } }>('/v1/domains/:id/management', async (req) => {

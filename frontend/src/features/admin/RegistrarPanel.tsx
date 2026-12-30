@@ -12,6 +12,8 @@ import {
 } from '@/lib/admin-api';
 import { Button } from '@/components/ui/Button';
 import { Pagination, usePagination } from '@/components/ui/Pagination';
+import { SkeletonTable } from '@/components/ui/Skeleton';
+import { ErrorState } from '@/components/ui/StateViews';
 
 const dateTime = (iso?: string | null) => (iso ? new Date(iso).toLocaleString() : '—');
 const ms = (n: number) => (n < 1000 ? `${n} ms` : `${(n / 1000).toFixed(1)} s`);
@@ -66,10 +68,12 @@ export function RegistrarPanel({
   const [reason, setReason] = useState('');
   const [syncBusy, setSyncBusy] = useState<'preview' | 'apply' | null>(null);
   const [preview, setPreview] = useState<RegistrarSyncResult | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(
     async (refreshBalance = false) => {
       setLoading(true);
+      setError(null);
       try {
         const [o, c] = await Promise.all([fetchRegistrarOverview(refreshBalance), fetchRegistrarCalls(filter)]);
         setOverview(o);
@@ -78,6 +82,7 @@ export function RegistrarPanel({
         setCritical(o.thresholds.criticalBelow === null ? '' : String(o.thresholds.criticalBelow));
         onError(null);
       } catch (err) {
+        setError(err instanceof Error ? err.message : 'Unable to load registrar diagnostics');
         onError(err instanceof Error ? err.message : 'Unable to load registrar diagnostics');
       } finally {
         setLoading(false);
@@ -133,7 +138,7 @@ export function RegistrarPanel({
 
   const callsPage = usePagination(calls ?? [], 10);
 
-  if (!overview) return <p className="text-[13.5px] text-[#737373]">{loading ? 'Loading…' : 'No data.'}</p>;
+  if (!overview) return loading ? <SkeletonTable rows={5} cols={4} /> : error ? <ErrorState message={error} onRetry={() => void load()} /> : <p className="text-[13.5px] text-[#737373]">No data.</p>;
   const { stats, balance } = overview;
   const failRate = stats.total ? Math.round((stats.failed / stats.total) * 100) : 0;
   const lowLevel =
@@ -299,7 +304,7 @@ export function RegistrarPanel({
         {!overview.loggingAvailable ? (
           <p className="mt-3 text-[13px] text-[#737373]">This registrar connection does not record API calls (the test registrar is in use).</p>
         ) : calls === null ? (
-          <p className="mt-3 text-[13px] text-[#737373]">Loading…</p>
+          <SkeletonTable rows={4} cols={4} />
         ) : calls.length === 0 ? (
           <p className="mt-3 text-[13px] text-[#737373]">{filter === 'failed' ? 'No failed calls recorded.' : filter === 'slow' ? 'No slow calls recorded.' : 'No calls recorded yet.'} Calls are kept for 14 days.</p>
         ) : (

@@ -23,6 +23,7 @@ import {
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { Loader } from '@/components/ui/Loader';
+import { ErrorState } from '@/components/ui/StateViews';
 import { AbuseReportForm } from '@/features/abuse/AbuseReportForm';
 import { PortalShell, usePortal } from '@/features/portal/PortalShell';
 import { createSupportTicket, listMyAbuseReports, listSupportTickets } from '@/lib/domain-api';
@@ -59,6 +60,7 @@ function SupportContent() {
   const [abuseReports, setAbuseReports] = useState<AbuseReportDto[]>([]);
   const [selectedRequest, setSelectedRequest] = useState<SupportRequestItem | null>(null);
   const [ticketsLoading, setTicketsLoading] = useState(true);
+  const [ticketsError, setTicketsError] = useState<string | null>(null);
 
   // Contact Support form state
   const [category, setCategory] = useState<'domains' | 'billing' | 'dns' | 'transfers' | 'security' | 'abuse' | 'other'>('domains');
@@ -70,6 +72,7 @@ function SupportContent() {
 
   async function loadTickets() {
     setTicketsLoading(true);
+    setTicketsError(null);
     try {
       const [ticketRows, abuseRows] = await Promise.all([
         listSupportTickets(),
@@ -77,8 +80,8 @@ function SupportContent() {
       ]);
       setTickets(ticketRows);
       setAbuseReports(abuseRows);
-    } catch {
-      // Keep UI responsive
+    } catch (err) {
+      setTicketsError(err instanceof Error ? err.message : 'Unable to load your support requests');
     } finally {
       setTicketsLoading(false);
     }
@@ -485,6 +488,8 @@ function SupportContent() {
 
           {ticketsLoading ? (
             <Loader />
+          ) : ticketsError ? (
+            <ErrorState message={ticketsError} onRetry={() => void loadTickets()} />
           ) : tickets.length === 0 && abuseReports.length === 0 ? (
             <div className="py-10 text-center">
               <p className="text-[14px] font-medium text-[#171717]">No support requests yet.</p>

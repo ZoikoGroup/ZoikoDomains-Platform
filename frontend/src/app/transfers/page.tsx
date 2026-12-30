@@ -1,7 +1,7 @@
 'use client';
 
 import { PageBackButton } from '@/components/ui/PageBackButton';
-import React, { Suspense, useEffect, useRef, useState } from 'react';
+import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
@@ -20,11 +20,16 @@ import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { InfoHint } from '@/components/ui/InfoHint';
 import { Loader } from '@/components/ui/Loader';
+import { SkeletonTable } from '@/components/ui/Skeleton';
+import { ErrorState } from '@/components/ui/StateViews';
 import { Pagination, usePagination } from '@/components/ui/Pagination';
+import { SearchBox, ExportButton } from '@/components/ui/ListControls';
+import { downloadCsv } from '@/lib/csv';
 import { PortalShell, usePortal } from '@/features/portal/PortalShell';
 import {
   listManagedDomains,
   listOperations,
+  reconcileOperation,
   updateDomainSettings,
   type ManagedDomainDto,
   type OperationDto,
@@ -91,6 +96,7 @@ function TransfersContent() {
   const [domains, setDomains] = useState<ManagedDomainDto[]>([]);
   const [operations, setOperations] = useState<OperationDto[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [transferDomain, setTransferDomain] = useState('');
   const [acceptedTerms, setAcceptedTerms] = useState(false);
   const [authCode, setAuthCode] = useState('');
@@ -141,6 +147,7 @@ function TransfersContent() {
 
   async function loadData() {
     setLoading(true);
+    setLoadError(null);
     try {
       const [domainRows, opRows, internalRows] = await Promise.all([
         listManagedDomains(),
@@ -151,10 +158,7 @@ function TransfersContent() {
       setOperations(opRows);
       setInternalTransfers(internalRows);
     } catch (err) {
-      notify({
-        type: 'error',
-        message: err instanceof Error ? err.message : 'Unable to load transfer data',
-      });
+      setLoadError(err instanceof Error ? err.message : 'Unable to load transfer data');
     } finally {
       setLoading(false);
     }
@@ -163,6 +167,27 @@ function TransfersContent() {
   useEffect(() => {
     void loadData();
   }, []);
+
+  const [reconcilingId, setReconcilingId] = useState<string | null>(null);
+
+  async function handleReconcile(operationId: string) {
+    setReconcilingId(operationId);
+    try {
+      const updated = await reconcileOperation(operationId);
+      setOperations((prev) => prev.map((op) => (op.id === updated.id ? updated : op)));
+      notify({
+        type: 'success',
+        message: `Status refreshed for ${updated.domainName}.`,
+      });
+    } catch (err) {
+      notify({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Unable to refresh transfer status.',
+      });
+    } finally {
+      setReconcilingId(null);
+    }
+  }
 
   const [pushDomainId, setPushDomainId] = useState('');
   const [pushCustomerId, setPushCustomerId] = useState('');
@@ -403,10 +428,48 @@ function TransfersContent() {
     }
   }
 
-  const transferOps = operations.filter(
+  const allTransferOps = operations.filter(
     (op) => String(op.action).toLowerCase() === 'transfer',
   );
+  const [transferQuery, setTransferQuery] = useState('');
+  const [transferSort, setTransferSort] = useState<'date-desc' | 'date-asc' | 'domain' | 'state'>(
+    'date-desc',
+  );
+  const transferOps = useMemo(() => {
+    const q = transferQuery.trim().toLowerCase();
+    const rows = q
+      ? allTransferOps.filter((op) => op.domainName.toLowerCase().includes(q))
+      : allTransferOps.slice();
+    const dateOf = (op: OperationDto) => new Date(op.createdAt).getTime();
+    rows.sort((a, b) => {
+      switch (transferSort) {
+        case 'date-asc':
+          return dateOf(a) - dateOf(b);
+        case 'domain':
+          return a.domainName.localeCompare(b.domainName);
+        case 'state':
+          return String(a.state).localeCompare(String(b.state));
+        case 'date-desc':
+        default:
+          return dateOf(b) - dateOf(a);
+      }
+    });
+    return rows;
+  }, [allTransferOps, transferQuery, transferSort]);
   const transferOpsPage = usePagination(transferOps, 10);
+
+  function exportTransfers() {
+    downloadCsv(
+      `transfer-requests-${new Date().toISOString().slice(0, 10)}`,
+      [
+        { header: 'Domain', value: (op: OperationDto) => op.domainName },
+        { header: 'State', value: (op: OperationDto) => String(op.state) },
+        { header: 'Detail', value: (op: OperationDto) => transferStateDetail(op) },
+        { header: 'Date', value: (op: OperationDto) => new Date(op.createdAt).toISOString() },
+      ],
+      transferOps,
+    );
+  }
   const lockDomainsPage = usePagination(domains, 10);
 
   return (
@@ -617,7 +680,9 @@ function TransfersContent() {
             </div>
 
             {loading ? (
-              <Loader />
+              <SkeletonTable rows={6} cols={4} />
+            ) : loadError ? (
+              <ErrorState message={loadError} onRetry={() => void loadData()} />
             ) : domains.length === 0 ? (
               <div className="px-5 py-10 text-center">
                 <p className="text-[13.5px] font-medium text-[#171717]">No domains in your portfolio yet.</p>
@@ -1026,12 +1091,40 @@ function TransfersContent() {
               Inbound Transfer Requests
             </h2>
             {loading ? (
-              <Loader />
-            ) : transferOps.length === 0 ? (
+              <SkeletonTable rows={6} cols={4} />
+            ) : loadError ? (
+              <ErrorState message={loadError} onRetry={() => void loadData()} />
+            ) : allTransferOps.length === 0 ? (
               <p className="py-8 text-center text-[13.5px] text-[#737373]">
                 No domain transfer requests submitted yet.
               </p>
             ) : (
+              <>
+              <div className="mt-4 flex flex-wrap items-center gap-2.5">
+                <SearchBox
+                  value={transferQuery}
+                  onChange={setTransferQuery}
+                  placeholder="Search by domain…"
+                  className="min-w-[200px] flex-1"
+                />
+                <select
+                  value={transferSort}
+                  onChange={(e) => setTransferSort(e.target.value as typeof transferSort)}
+                  aria-label="Sort transfer requests"
+                  className="h-9 rounded-[8px] border border-[#e5e5e5] bg-white px-2.5 text-[13px] text-[#171717] outline-none focus:border-[#84cc16]"
+                >
+                  <option value="date-desc">Newest first</option>
+                  <option value="date-asc">Oldest first</option>
+                  <option value="domain">Domain A–Z</option>
+                  <option value="state">State</option>
+                </select>
+                <ExportButton onClick={exportTransfers} disabled={transferOps.length === 0} />
+              </div>
+              {transferOps.length === 0 ? (
+                <p className="py-8 text-center text-[13.5px] text-[#737373]">
+                  No transfer requests match &ldquo;{transferQuery}&rdquo;.
+                </p>
+              ) : (
               <>
               <div className="mt-4 hidden overflow-x-auto md:block">
                 <table className="w-full border-collapse text-left text-[13px]">
@@ -1062,7 +1155,19 @@ function TransfersContent() {
                             {transferStateLabel(op.state)}
                           </span>
                         </td>
-                        <td className="py-3 pr-4 text-[#525252]">{transferStateDetail(op)}</td>
+                        <td className="py-3 pr-4 text-[#525252]">
+                          {transferStateDetail(op)}
+                          {op.state !== 'CONFIRMED' && op.state !== 'REJECTED' ? (
+                            <button
+                              type="button"
+                              onClick={() => void handleReconcile(op.id)}
+                              disabled={reconcilingId === op.id}
+                              className="ml-2 inline-flex items-center rounded-full border border-[#d4d4d8] px-2.5 py-0.5 text-[11.5px] font-medium text-[#404040] transition hover:bg-[#f4f4f5] disabled:cursor-not-allowed disabled:opacity-60"
+                            >
+                              {reconcilingId === op.id ? 'Checking…' : 'Check now'}
+                            </button>
+                          ) : null}
+                        </td>
                         <td className="py-3 text-right font-[family-name:var(--font-mono)] text-[12px] text-[#737373]">
                           {new Date(op.createdAt).toLocaleDateString()}
                         </td>
@@ -1092,9 +1197,21 @@ function TransfersContent() {
                       </span>
                     </div>
                     <p className="mt-2 text-[12.5px] text-[#525252]">{transferStateDetail(op)}</p>
-                    <p className="mt-1 font-[family-name:var(--font-mono)] text-[12px] text-[#737373]">
-                      {new Date(op.createdAt).toLocaleDateString()}
-                    </p>
+                    <div className="mt-1 flex items-center justify-between gap-2">
+                      <p className="font-[family-name:var(--font-mono)] text-[12px] text-[#737373]">
+                        {new Date(op.createdAt).toLocaleDateString()}
+                      </p>
+                      {op.state !== 'CONFIRMED' && op.state !== 'REJECTED' ? (
+                        <button
+                          type="button"
+                          onClick={() => void handleReconcile(op.id)}
+                          disabled={reconcilingId === op.id}
+                          className="inline-flex items-center rounded-full border border-[#d4d4d8] px-2.5 py-0.5 text-[11.5px] font-medium text-[#404040] transition hover:bg-[#f4f4f5] disabled:cursor-not-allowed disabled:opacity-60"
+                        >
+                          {reconcilingId === op.id ? 'Checking…' : 'Check now'}
+                        </button>
+                      ) : null}
+                    </div>
                   </div>
                 ))}
               </div>
@@ -1107,6 +1224,8 @@ function TransfersContent() {
                 to={transferOpsPage.to}
                 label="requests"
               />
+              </>
+              )}
               </>
             )}
           </section>
@@ -1121,7 +1240,9 @@ function TransfersContent() {
               </h2>
             </div>
             {loading ? (
-              <Loader />
+              <SkeletonTable rows={6} cols={4} />
+            ) : loadError ? (
+              <ErrorState message={loadError} onRetry={() => void loadData()} />
             ) : domains.length === 0 ? (
               <div className="px-5 py-8 text-center text-[13.5px] text-[#737373]">
                 No domains in your portfolio yet.

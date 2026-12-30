@@ -4,6 +4,8 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { formatMoneyMinor, mailPlanFloorMinor, type MailPlanAdminDto } from '@zoiko/shared';
 import { Button } from '@/components/ui/Button';
 import { fetchMailPlansAdmin, saveMailPlanAdmin } from '@/lib/admin-api';
+import { SkeletonTable } from '@/components/ui/Skeleton';
+import { ErrorState } from '@/components/ui/StateViews';
 
 interface Draft {
   code: string;
@@ -43,12 +45,15 @@ export function MailPlansPanel({ onNotice, onError }: { onNotice: (m: string) =>
   const [draft, setDraft] = useState<Draft>(EMPTY);
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
+    setError(null);
     try {
       setPlans(await fetchMailPlansAdmin());
     } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load email plans');
       onError(err instanceof Error ? err.message : 'Unable to load email plans');
     } finally {
       setLoading(false);
@@ -211,7 +216,9 @@ export function MailPlansPanel({ onNotice, onError }: { onNotice: (m: string) =>
       <div className="rounded-[12px] border border-[#e5e5e5] bg-white p-6">
         <h2 className="text-[16px] font-semibold text-[#171717]">Email plans</h2>
         {loading ? (
-          <p className="mt-3 text-[13px] text-[#737373]">Loading…</p>
+          <SkeletonTable rows={4} cols={3} />
+        ) : error ? (
+          <ErrorState message={error} onRetry={() => void load()} />
         ) : plans.length === 0 ? (
           <p className="mt-3 text-[13px] text-[#737373]">No email plans yet.</p>
         ) : (

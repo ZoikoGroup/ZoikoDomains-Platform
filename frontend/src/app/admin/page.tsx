@@ -67,6 +67,7 @@ import {
   type AdminOverviewDto,
 } from '@/lib/admin-api';
 import type { ManagedDomainDto } from '@/lib/domain-api';
+import { SkeletonTable } from '@/components/ui/Skeleton';
 
 type AdminTab = 'sites' | 'pricing' | 'coupons' | 'intro' | 'mail-plans' | 'zalfie-payments' | 'zalfie-controls' | 'zalfie-abuse' | 'mail-domains' | 'tickets' | 'abuse' | 'ticker' | 'reports' | 'overview' | 'orders' | 'fraud' | 'jobs' | 'registrar' | 'icann' | 'reconciliation' | 'directory' | 'customer-lookup' | 'audit' | 'monitoring' | 'transfers' | 'admins';
 
@@ -1274,7 +1275,7 @@ function AdminConsoleContent() {
 
       {tab === 'overview' && !overview && loading && (
         <div className="rounded-[10px] border border-[#e5e5e5] bg-white p-6 text-[13px] text-[#737373]">
-          Loading overview metrics…
+          <SkeletonTable rows={6} cols={4} />
         </div>
       )}
 

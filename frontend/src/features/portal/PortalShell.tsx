@@ -383,6 +383,31 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
     [visibleNotifications],
   );
 
+  // Stable context value so consumers of usePortal() don't re-render on every PortalShell render.
+  const portalValue = useMemo(
+    () => ({
+      // Non-null by the time the Provider renders (an earlier guard returns when user is null).
+      user: user!,
+      notifications: visibleNotifications,
+      unreadCount,
+      refreshNotifications,
+      refreshUser,
+      notify,
+      pendingVerifications,
+      refreshVerifications,
+    }),
+    [
+      user,
+      visibleNotifications,
+      unreadCount,
+      refreshNotifications,
+      refreshUser,
+      notify,
+      pendingVerifications,
+      refreshVerifications,
+    ],
+  );
+
   function handleDismissAll() {
     setDismissedIds((prev) => {
       const next = new Set(prev);
@@ -1214,18 +1239,7 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
   }
 
   return (
-    <PortalContext.Provider
-      value={{
-        user,
-        notifications: visibleNotifications,
-        unreadCount,
-        refreshNotifications,
-        refreshUser,
-        notify,
-        pendingVerifications,
-        refreshVerifications,
-      }}
-    >
+    <PortalContext.Provider value={portalValue}>
       <Suspense fallback={null}>
         <SearchSync onChange={setCurrentSearch} />
       </Suspense>
