@@ -4,6 +4,7 @@ import React from 'react';
 import { starterIntakeQuestions, type StarterPageCategory } from '@zoiko/shared';
 import {
   INTAKE_ANSWER_MAX,
+  INTAKE_STEP_TOTAL,
   setContactValue,
   setFieldValue,
   toggleDecided,
@@ -39,7 +40,7 @@ export function IntakeQuestions({
   return (
     <div className="mx-auto max-w-2xl text-center">
       <span className="inline-flex items-center gap-1.5 rounded-full bg-white/90 px-3.5 py-1.5 text-xs font-semibold text-neutral-700 shadow-sm backdrop-blur dark:bg-neutral-900/80 dark:text-neutral-200">
-        Step 2 of 3 · {categoryLabel}
+        Step 2 of {INTAKE_STEP_TOTAL} · {categoryLabel}
       </span>
       <h2 className="mt-3 text-2xl font-bold tracking-tight text-neutral-900 dark:text-white sm:text-4xl">
         Tell us about {domainLabel}

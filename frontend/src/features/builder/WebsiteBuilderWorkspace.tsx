@@ -52,7 +52,7 @@ import type {
   StarterPageDto,
   StarterWidgetKind,
 } from '@zoiko/shared';
-import { clipColoredText, isPageScopeQuestion, isSafeStarterBgColor, STARTER_MAX_NESTING, STARTER_RULES_SUMMARY, starterEditClearsSample, starterSampleBlocks, starterSubPageContent, STARTER_ANCHORS, normalizeStarterPath, starterHasContactPage, starterSectionAnchor, syncStarterMenuLink, type StarterPageSection } from '@zoiko/shared';
+import { parseSocialLinks, STARTER_SOCIAL_INFO, STARTER_SOCIAL_PLATFORMS, clipColoredText, isPageScopeQuestion, isSafeStarterBgColor, STARTER_MAX_NESTING, STARTER_RULES_SUMMARY, starterEditClearsSample, starterSampleBlocks, starterSubPageContent, STARTER_ANCHORS, normalizeStarterPath, starterHasContactPage, starterSectionAnchor, syncStarterMenuLink, type StarterPageSection } from '@zoiko/shared';
 import { PagesPanel } from './PagesPanel';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
@@ -90,7 +90,11 @@ import { BlockExtras, ContactLinkFields, FixedMenuOption, OuterMenuOption } from
 import { isLineBlockKind } from './LineBlockEditor';
 import { SampleBanner } from './SampleBanner';
 import { IntakeQuestions } from './IntakeQuestions';
-import { buildIntake, decideEverything, emptyIntakeForm, nameFromForm, withTypedName, type IntakeFormState } from './intake';
+import { IntakeBrand } from './IntakeBrand';
+import { IntakeContent } from './IntakeContent';
+import { IntakeFinish } from './IntakeFinish';
+import { FirstBuildScreen } from './FirstBuildScreen';
+import { buildIntake, decideBranding, decideContent, decideFinish, decideEverything, decideQuestions, emptyIntakeForm, INTAKE_STEP_TOTAL, nameFromForm, withTypedName, type IntakeFormState } from './intake';
 import { PreparingProjectScreen } from './PreparingProjectScreen';
 import { SelectionToolbar } from './SelectionToolbar';
 import { StarterPagePreview, type BuilderEditTarget } from './StarterPagePreview';
@@ -908,6 +912,8 @@ async function extractDocumentText(file: File): Promise<string> {
   throw new Error('Supported files: PNG, JPEG, WebP images, or .txt, .md, .docx, .pdf documents.');
 }
 
+const SOCIAL_ROWS = STARTER_SOCIAL_PLATFORMS.map((p) => [p, STARTER_SOCIAL_INFO[p].label, STARTER_SOCIAL_INFO[p].placeholder] as const);
+
 async function compressImageToDataUrl(file: File): Promise<string> {
   if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
     throw new Error('Please upload a PNG, JPEG, or WebP image.');
@@ -1143,7 +1149,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
   const [categories, setCategories] = useState<StarterPageCategoryInfo[]>([]);
 
   // Onboarding steps when no page exists yet (or when user clicks Guided Setup): 'category' -> 'questions' -> 'prompt'
-  const [onboardingStep, setOnboardingStep] = useState<'category' | 'questions' | 'prompt'>('category');
+  const [onboardingStep, setOnboardingStep] = useState<'category' | 'questions' | 'brand' | 'content' | 'finish' | 'review' | 'prompt'>('category');
   // Answers to the guided questions. `intake` is what is sent with the first build.
   const [intakeForm, setIntakeForm] = useState<IntakeFormState>(() => emptyIntakeForm());
   const [intake, setIntake] = useState<StarterIntake | undefined>(undefined);
@@ -1622,6 +1628,12 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
     setGenerating(true);
     setError(null);
 
+    if (!draft && !nextInstruction) {
+      const asked = description.trim() || `Build my ${activeCategoryInfo?.label.toLowerCase() ?? 'starter'} website, ${trimmedTitle}.`;
+      setChatHistory((prev) => [...prev, { role: 'user', text: asked.slice(0, 300) }]);
+      setLeftTab('chat');
+    }
+
     if (nextInstruction) {
       const snap = draft ? (JSON.parse(JSON.stringify(draft)) as StarterPageContent) : undefined;
       const shown = [nextInstruction, imageForChat ? `📎 ${imageForChat.name}` : '', docForChat ? `📎 ${docForChat.name}` : ''].filter(Boolean).join('\n');
@@ -1653,8 +1665,9 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
         instruction: nextInstruction,
         ...(namedPage ? { targetPage: namedPage } : {}),
         ...(desktopStyleKey && !namedPage && !previewedPage ? { selected: desktopStyleKey } : {}),
-        // Only the first build carries the answers; the server keeps them with the draft for later edits.
-        ...(!draft && intake ? { intake: withTypedName(intake, siteTitle) } : {}),
+        // Only a build from the wizard carries the answers (the first build, or a rebuild started from the wizard);
+        // the server keeps them with the draft for later edits.
+        ...((!draft || forceOnboarding) && !nextInstruction && intake ? { intake: withTypedName(intake, siteTitle) } : {}),
         ...(meter ?? {}),
         ...(chatHistory.length > 0
           ? { recentChat: chatHistory.slice(-4).map((t) => ({ role: t.role, text: t.text.slice(0, 300) })) }
@@ -2209,13 +2222,13 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
   const topBar = (
       <div className="flex flex-wrap items-center justify-between gap-3 px-1 py-0.5">
         <div className="flex items-center gap-3">
-          <Link href="/website-builder" onClick={leaveGuard('/website-builder')} aria-label="Zoiko Domains Zalfie, back to your projects" className="flex shrink-0 items-center">
+          <Link href="/zalfie" onClick={leaveGuard('/zalfie')} aria-label="Zoiko Domains Zalfie, back to your projects" className="flex shrink-0 items-center">
             <span className="text-xl font-extrabold tracking-tight text-neutral-900 dark:text-white">Zalfie<sup className="ml-0.5 text-[9px] font-semibold">TM</sup></span>
           </Link>
           <span aria-hidden="true" className="h-5 w-px bg-neutral-200 dark:bg-neutral-700" />
           <Link
-            href="/website-builder"
-            onClick={leaveGuard('/website-builder')}
+            href="/zalfie"
+            onClick={leaveGuard('/zalfie')}
             className="inline-flex shrink-0 items-center gap-1 rounded-full bg-neutral-100 py-1.5 pl-2 pr-3 text-xs font-semibold text-neutral-700 transition hover:bg-neutral-200 dark:bg-neutral-800 dark:text-neutral-200 dark:hover:bg-neutral-700"
           >
             <ChevronLeft className="h-5 w-5" /> Projects
@@ -2227,7 +2240,15 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                 setOnboardingStep('prompt');
                 setForceOnboarding(true);
               } else if (showOnboardingHero && onboardingStep === 'prompt') {
-                setOnboardingStep(intake ? 'questions' : 'category');
+                setOnboardingStep(intake ? 'review' : 'category');
+              } else if (showOnboardingHero && onboardingStep === 'review') {
+                setOnboardingStep('finish');
+              } else if (showOnboardingHero && onboardingStep === 'finish') {
+                setOnboardingStep('content');
+              } else if (showOnboardingHero && onboardingStep === 'content') {
+                setOnboardingStep('brand');
+              } else if (showOnboardingHero && onboardingStep === 'brand') {
+                setOnboardingStep('questions');
               } else if (showOnboardingHero && onboardingStep === 'questions') {
                 setOnboardingStep('category');
               }
@@ -2365,8 +2386,10 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
 
       {loadingPage ? (
         <PreparingProjectScreen />
+      ) : showOnboardingHero && generating && draft ? (
+        <PreparingProjectScreen title="Designing your website…" subtitle="writing your pages and choosing the look, usually under a minute" />
       ) : showOnboardingHero && generating ? (
-        <PreparingProjectScreen title="Creating your project" subtitle="just a few seconds" />
+        <FirstBuildScreen request={description.trim() || `Build my ${activeCategoryInfo?.label.toLowerCase() ?? 'starter'} website, ${(siteTitle || selectedDomain?.nameULabel || 'My Website').trim()}.`} />
       ) : showOnboardingHero ? (
         /* Centered Lovable-style Onboarding Hero */
         <div
@@ -2380,7 +2403,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
             /* Step 1: Ask Category First */
             <div className="mx-auto max-w-2xl text-center">
               <span className="inline-flex items-center gap-1.5 rounded-full bg-white/90 px-3.5 py-1.5 text-xs font-semibold text-neutral-700 shadow-sm backdrop-blur dark:bg-neutral-900/80 dark:text-neutral-200">
-                Step 1 of 3
+                Step 1 of {INTAKE_STEP_TOTAL}
               </span>
               <h2 className="mt-4 text-3xl font-bold tracking-tight text-neutral-900 dark:text-white sm:text-4xl">
                 What kind of site are you building?
@@ -2477,27 +2500,155 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
               onContinue={() => {
                 setIntake(buildIntake(category, intakeForm));
                 setSiteTitle(nameFromForm(intakeForm));
-                setOnboardingStep('prompt');
+                setOnboardingStep('brand');
               }}
               onDecideAll={() => {
-                const all = decideEverything(category, intakeForm);
+                // Only the questions are left to the builder here; the look is chosen on the next step.
+                const all = decideQuestions(category, intakeForm);
                 setIntakeForm(all);
                 setIntake(buildIntake(category, all));
                 setSiteTitle('');
-                setOnboardingStep('prompt');
+                setOnboardingStep('brand');
               }}
             />
-          ) : (
-            /* Step 3: Lovable-Style Centered Prompt Card */
+          ) : onboardingStep === 'brand' ? (
+            /* Step 3: the look and brand, all optional */
+            <IntakeBrand
+              categoryLabel={activeCategoryInfo?.label ?? 'Category'}
+              domainLabel={selectedDomain?.nameULabel ?? 'your website'}
+              form={intakeForm}
+              onChange={setIntakeForm}
+              pickLogo={prepareLogoDataUrl}
+              onError={(message) => notify({ type: 'error', message })}
+              onContinue={() => {
+                setIntake(buildIntake(category, intakeForm));
+                setOnboardingStep('content');
+              }}
+              onDecideAll={() => {
+                const all = decideBranding(intakeForm);
+                setIntakeForm(all);
+                setIntake(buildIntake(category, all));
+                setOnboardingStep('content');
+              }}
+            />
+          ) : onboardingStep === 'content' ? (
+            /* Step 4: content and links, all optional */
+            <IntakeContent
+              categoryLabel={activeCategoryInfo?.label ?? 'Category'}
+              isStore={category === 'store'}
+              form={intakeForm}
+              onChange={setIntakeForm}
+              pickImage={compressImageToDataUrl}
+              onError={(message) => notify({ type: 'error', message })}
+              onContinue={() => {
+                setIntake(buildIntake(category, intakeForm));
+                setOnboardingStep('finish');
+              }}
+              onDecideAll={() => {
+                const all = decideContent(intakeForm);
+                setIntakeForm(all);
+                setIntake(buildIntake(category, all));
+                setOnboardingStep('finish');
+              }}
+            />
+          ) : onboardingStep === 'finish' ? (
+            /* Step 5: pages and finish, all optional */
             <div className="mx-auto max-w-2xl text-center">
               <span className="inline-flex items-center gap-1.5 rounded-full bg-white/90 px-3.5 py-1.5 text-xs font-semibold text-neutral-700 shadow-sm backdrop-blur dark:bg-neutral-900/80 dark:text-neutral-200">
-                Step 3 of 3 · {activeCategoryInfo?.label ?? 'Category'}
+                Step {INTAKE_STEP_TOTAL} of {INTAKE_STEP_TOTAL} · {activeCategoryInfo?.label ?? 'Category'}
               </span>
-              <h2 className="mt-3 text-2xl font-bold tracking-tight text-neutral-900 dark:text-white sm:text-4xl">
-                Build something new
+              <h2 className="mt-3 text-2xl font-bold tracking-tight text-neutral-900 dark:text-white sm:text-4xl">Pages and finish</h2>
+              <p className="mt-2 text-sm text-neutral-600 dark:text-neutral-400">
+                Choose any extra pages, whether to show a contact form, and the tone of the writing. Skip anything you like, and we will decide.
+              </p>
+              <IntakeFinish
+                form={intakeForm}
+                onChange={(next) => {
+                  setIntakeForm(next);
+                  setIntake(buildIntake(category, next));
+                }}
+              />
+              <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const all = decideFinish(intakeForm);
+                    setIntakeForm(all);
+                    setIntake(buildIntake(category, all));
+                    setOnboardingStep('review');
+                  }}
+                  className="rounded-full bg-neutral-100 px-4 py-2 text-sm font-medium text-neutral-700 hover:bg-neutral-200 dark:bg-neutral-800 dark:text-neutral-200 dark:hover:bg-neutral-700"
+                >
+                  Decide everything for me
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIntake(buildIntake(category, intakeForm));
+                    setOnboardingStep('review');
+                  }}
+                  className="rounded-full bg-[#D8EC36] px-6 py-2 text-sm font-semibold text-[#171717] shadow-sm hover:brightness-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#D8EC36]/60"
+                >
+                  Continue
+                </button>
+              </div>
+            </div>
+          ) : onboardingStep === 'review' ? (
+            /* After the last step: build now, or add anything else first */
+            (() => {
+              const made = buildIntake(category, intakeForm);
+              const said = made.answers.filter((a) => a.source === 'customer').length;
+              const typedName = nameFromForm(intakeForm);
+              const lines = [
+                `Website type: ${activeCategoryInfo?.label ?? category}`,
+                `Name: ${typedName || 'we will suggest one'}`,
+                `About you: ${said ? `${said} answer${said === 1 ? '' : 's'} given` : 'we will decide'}`,
+                `Look and brand: ${made.branding ? 'your choices' : 'we will choose'}`,
+                `Content and links: ${made.content || made.links ? 'your content added' : 'we will write it'}`,
+                `Extra pages: ${made.finish?.pages.length ? made.finish.pages.join(', ') : 'none'}`,
+              ];
+              return (
+                <div className="mx-auto max-w-xl text-center">
+                  <h2 className="text-2xl font-bold tracking-tight text-neutral-900 dark:text-white sm:text-4xl">Ready to build?</h2>
+                  <p className="mt-2 text-sm text-neutral-600 dark:text-neutral-400">
+                    That is everything we asked. Build now, or add anything else you want us to know first.
+                  </p>
+                  <ul className="mt-5 space-y-1.5 rounded-3xl bg-white p-5 text-left text-sm text-neutral-700 shadow-xl shadow-black/5 ring-1 ring-neutral-200/70 dark:bg-[#161616] dark:text-neutral-200 dark:ring-neutral-800" data-testid="build-summary">
+                    {lines.map((l) => (
+                      <li key={l}>{l}</li>
+                    ))}
+                  </ul>
+                  <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => setOnboardingStep('prompt')}
+                      className="rounded-full bg-neutral-100 px-5 py-2.5 text-sm font-medium text-neutral-700 hover:bg-neutral-200 dark:bg-neutral-800 dark:text-neutral-200 dark:hover:bg-neutral-700"
+                    >
+                      Add more details
+                    </button>
+                    <button
+                      type="button"
+                      disabled={generating}
+                      onClick={() => {
+                        setIntake(made);
+                        void handleGenerate();
+                      }}
+                      className="rounded-full bg-[#171717] px-6 py-2.5 text-sm font-semibold text-[#D8EC36] shadow-sm hover:bg-black disabled:opacity-60 dark:bg-[#D8EC36] dark:text-[#171717]"
+                    >
+                      Build my website
+                    </button>
+                  </div>
+                </div>
+              );
+            })()
+          ) : (
+            /* Optional extra details, then build */
+            <div className="mx-auto max-w-2xl text-center">
+              <h2 className="text-2xl font-bold tracking-tight text-neutral-900 dark:text-white sm:text-4xl">
+                Anything else to add?
               </h2>
               <p className="mt-2 text-sm text-neutral-600 dark:text-neutral-400">
-                Describe your {activeCategoryInfo?.label.toLowerCase() ?? 'starter'} website, pick your colors, and launch in seconds.
+                Tell us anything more about your {activeCategoryInfo?.label.toLowerCase() ?? 'starter'} website, then build.
               </p>
 
               {/* Centered Lovable-style Prompt Box */}
@@ -2926,7 +3077,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                   <form
                     onSubmit={(e) => {
                       e.preventDefault();
-                      if (instruction.trim() || chatImage || chatDoc) handleGenerate();
+                      if (!generating && (instruction.trim() || chatImage || chatDoc)) handleGenerate();
                     }}
                     onDragOver={(e) => e.preventDefault()}
                     onDrop={(e) => {
@@ -3724,22 +3875,14 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                       Social Profiles (leave blank to hide an icon)
                                     </div>
                                     {(
-                                      [
-                                        ['instagram', 'Instagram', 'https://instagram.com/...'],
-                                        ['facebook', 'Facebook', 'https://facebook.com/...'],
-                                        ['email', 'Email', 'you@example.com'],
-                                        ['linkedin', 'LinkedIn', 'https://linkedin.com/in/...'],
-                                        ['x', 'X (Twitter)', 'https://x.com/...'],
-                                        ['youtube', 'YouTube', 'https://youtube.com/@...'],
-                                        ['whatsapp', 'WhatsApp', 'https://wa.me/15551234567'],
-                                        ['github', 'GitHub', 'https://github.com/...'],
-                                      ] as const
+                                      SOCIAL_ROWS
                                     ).map(([plat, label, ph]) => {
                                       const lines = sec.body.split(/\r?\n/).filter(Boolean);
                                       const curLine = lines.find((l) => l.toLowerCase().startsWith(`${plat}|`));
                                       const curVal = curLine ? curLine.slice(plat.length + 1) : '';
                                       return (
-                                        <div key={plat} className="flex items-center gap-2">
+                                        <div key={plat} className="space-y-1">
+                                        <div className="flex items-center gap-2">
                                           <span className="w-20 shrink-0 text-[11px] font-medium text-neutral-700 dark:text-neutral-300">
                                             {label}
                                           </span>
@@ -3760,6 +3903,10 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                             }}
                                             className="w-full rounded-md border border-neutral-200 bg-white px-2 py-1 text-xs text-neutral-900 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
                                           />
+                                        </div>
+                                        {curVal.trim() && parseSocialLinks(`${plat}|${curVal.trim()}`).length === 0 && (
+                                          <p className="ml-[88px] text-[11px] text-red-600">This does not look like a web address, so no icon is shown. Use a full address such as {ph}.</p>
+                                        )}
                                         </div>
                                       );
                                     })}
@@ -6419,22 +6566,14 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                       Social Profiles (leave blank to hide an icon)
                                     </div>
                                     {(
-                                      [
-                                        ['instagram', 'Instagram', 'https://instagram.com/...'],
-                                        ['facebook', 'Facebook', 'https://facebook.com/...'],
-                                        ['email', 'Email', 'you@example.com'],
-                                        ['linkedin', 'LinkedIn', 'https://linkedin.com/in/...'],
-                                        ['x', 'X (Twitter)', 'https://x.com/...'],
-                                        ['youtube', 'YouTube', 'https://youtube.com/@...'],
-                                        ['whatsapp', 'WhatsApp', 'https://wa.me/15551234567'],
-                                        ['github', 'GitHub', 'https://github.com/...'],
-                                      ] as const
+                                      SOCIAL_ROWS
                                     ).map(([plat, label, ph]) => {
                                       const lines = sec.body.split(/\r?\n/).filter(Boolean);
                                       const curLine = lines.find((l) => l.toLowerCase().startsWith(`${plat}|`));
                                       const curVal = curLine ? curLine.slice(plat.length + 1) : '';
                                       return (
-                                        <div key={plat} className="flex items-center gap-2">
+                                        <div key={plat} className="space-y-1">
+                                        <div className="flex items-center gap-2">
                                           <span className="w-20 shrink-0 text-[11px] font-medium text-neutral-700 dark:text-neutral-300">
                                             {label}
                                           </span>
@@ -6455,6 +6594,10 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                             }}
                                             className="w-full rounded-md border border-neutral-200 bg-white px-2 py-1 text-xs text-neutral-900 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
                                           />
+                                        </div>
+                                        {curVal.trim() && parseSocialLinks(`${plat}|${curVal.trim()}`).length === 0 && (
+                                          <p className="ml-[88px] text-[11px] text-red-600">This does not look like a web address, so no icon is shown. Use a full address such as {ph}.</p>
+                                        )}
                                         </div>
                                       );
                                     })}

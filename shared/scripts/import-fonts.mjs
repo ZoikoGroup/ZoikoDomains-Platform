@@ -35,6 +35,31 @@ const SPEC = {
   cormorant: { faces: [['cormorant-garamond-latin-wght-normal', '300 700']] },
   fredoka: { faces: [['fredoka-latin-wght-normal', '300 700']] },
   firacode: { faces: [['fira-code-latin-wght-normal', '300 700']] },
+  sourcesans: { faces: [['source-sans-3-latin-wght-normal', '200 900']] },
+  rubik: { faces: [['rubik-latin-wght-normal', '300 900']] },
+  karla: { faces: [['karla-latin-wght-normal', '200 800']] },
+  manrope: { faces: [['manrope-latin-wght-normal', '200 800']] },
+  outfit: { faces: [['outfit-latin-wght-normal', '100 900']] },
+  spacegrotesk: { faces: [['space-grotesk-latin-wght-normal', '300 700']] },
+  jost: { faces: [['jost-latin-wght-normal', '100 900']] },
+  quicksand: { faces: [['quicksand-latin-wght-normal', '300 700']] },
+  josefin: { faces: [['josefin-sans-latin-wght-normal', '100 700']] },
+  crimson: { faces: [['crimson-pro-latin-wght-normal', '200 900']] },
+  ebgaramond: { faces: [['eb-garamond-latin-wght-normal', '400 800']] },
+  librebaskerville: { faces: [['libre-baskerville-latin-wght-normal', '400 700']] },
+  spectral: { faces: [['spectral-latin-400-normal', '400'], ['spectral-latin-700-normal', '700']] },
+  // One-weight display faces: the file is declared for 400-900 so the browser never fakes a bold.
+  dmserif: { faces: [['dm-serif-display-latin-400-normal', '400 900']] },
+  oswald: { faces: [['oswald-latin-wght-normal', '200 700']] },
+  bebas: { faces: [['bebas-neue-latin-400-normal', '400 900']] },
+  anton: { faces: [['anton-latin-400-normal', '400 900']] },
+  abril: { faces: [['abril-fatface-latin-400-normal', '400 900']] },
+  pacifico: { faces: [['pacifico-latin-400-normal', '400 900']] },
+  dancing: { faces: [['dancing-script-latin-wght-normal', '400 700']] },
+  lobster: { faces: [['lobster-latin-400-normal', '400 900']] },
+  caveat: { faces: [['caveat-latin-wght-normal', '400 700']] },
+  jetbrains: { faces: [['jetbrains-mono-latin-wght-normal', '100 800']] },
+  spacemono: { faces: [['space-mono-latin-400-normal', '400'], ['space-mono-latin-700-normal', '700']] },
 };
 
 const src = process.argv[2];
@@ -43,13 +68,29 @@ if (!src) {
   process.exit(1);
 }
 
-rmSync(OUT, { recursive: true, force: true });
+// Files a published page may already point at are never deleted. A family whose package folder is not given
+// keeps the files it already has (read from the generated list), so new fonts can be added without re-downloading the rest.
 mkdirSync(join(OUT, 'licenses'), { recursive: true });
+const existing = {};
+const listFile = join(SHARED, 'src', 'design-font-files.ts');
+if (existsSync(listFile)) {
+  let cur = null;
+  for (const line of readFileSync(listFile, 'utf8').split('\n')) {
+    const fam = line.match(/^  (\w+): \[$/);
+    if (fam) { cur = fam[1]; existing[cur] = []; continue; }
+    const face = line.match(/\{ file: '([^']+)', weight: '([^']+)', bytes: (\d+) \}/);
+    if (face && cur) existing[cur].push({ file: face[1], weight: face[2], bytes: Number(face[3]) });
+  }
+}
 
 const manifest = {};
 for (const [id, spec] of Object.entries(SPEC)) {
   const pkg = join(resolve(src), id, 'package');
-  if (!existsSync(pkg)) throw new Error(`Missing package folder for ${id}: ${pkg}`);
+  if (!existsSync(pkg)) {
+    if (!existing[id]) throw new Error(`Missing package folder for ${id}: ${pkg}`);
+    manifest[id] = existing[id];
+    continue;
+  }
   manifest[id] = [];
   for (const [base, weight] of spec.faces) {
     const from = join(pkg, 'files', `${base}.woff2`);

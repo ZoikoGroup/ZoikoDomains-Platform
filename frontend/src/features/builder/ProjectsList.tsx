@@ -32,7 +32,7 @@ function plain(text: string): string {
 }
 
 function editorHref(domainId: string): string {
-  return `/website-builder/editor?domainId=${encodeURIComponent(domainId)}`;
+  return `/zalfie/editor?domainId=${encodeURIComponent(domainId)}`;
 }
 
 /** Shows the list of projects, or one project's overview when the address names it. */
@@ -182,7 +182,7 @@ function ProjectsList() {
   return (
     <div className={`${inter.className} min-h-[125vh] bg-white text-[#171717]`}>
       <header className="flex h-16 items-center justify-between px-6 sm:px-10">
-        <Link href="/website-builder" aria-label="Zalfie, your projects" className="relative inline-flex text-[#171717]">
+        <Link href="/zalfie" aria-label="Zalfie, your projects" className="relative inline-flex text-[#171717]">
           <span className={`${montserrat.className} text-[26px] font-extrabold leading-none tracking-[-0.5px]`}>Zalfie</span>
           <span className={`${montserrat.className} absolute -right-3 top-0 text-[10px] font-bold leading-none`}>™</span>
         </Link>

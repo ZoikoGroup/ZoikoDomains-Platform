@@ -78,7 +78,7 @@ export function FullPreviewPage() {
       onClose={() => {
         window.close();
         // If the browser keeps the tab open (it was not opened by the editor), go back to the editor.
-        window.setTimeout(() => router.push(`/website-builder/editor?domainId=${encodeURIComponent(projectId ?? '')}`), 150);
+        window.setTimeout(() => router.push(`/zalfie/editor?domainId=${encodeURIComponent(projectId ?? '')}`), 150);
       }}
     />
   );

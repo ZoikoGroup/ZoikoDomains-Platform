@@ -259,7 +259,7 @@ describe('changes to an existing page', () => {
     const second = await h.generator.generate(a.actor, a.domainId, { ...input, instruction: 'Make the headline shorter' });
     expect(second).toMatchObject({ source: 'unchanged', fallbackReason: 'AI_UNAVAILABLE' });
     expect(second.page.draft).toEqual(first.page.draft); // not replaced by template text
-    expect(second.message).toContain('left as it was');
+    expect(second.message).toContain('nothing on your page was changed');
   });
 
   it('applies a change when the AI answers', async () => {
@@ -587,6 +587,10 @@ describe('style commands are exact', () => {
     ['make the headline slightly smaller', (s) => s.headline?.fontSizePx === 46],
     ['centre the headline', (s) => s.headline?.align === 'center'],
     ['Change the main button: move it center', (s) => s.cta?.align === 'center'],
+    ['Change the main button: color darkgreen text white', (s) => s.cta?.bgColor === '#166534' && s.cta?.color === '#ffffff'],
+    ['it should match with header green button', (s) => /^#[0-9a-f]{6}$/i.test(s.cta?.bgColor) && /^#[0-9a-f]{6}$/i.test(s.cta?.color)],
+    ['make the button dark blue with white text', (s) => s.cta?.bgColor === '#1e3a8a' && s.cta?.color === '#ffffff'],
+    ['button background red and text yellow', (s) => /^#/.test(s.cta?.bgColor) && /^#/.test(s.cta?.color) && s.cta.bgColor !== s.cta.color],
     ['move the tagline to the right', (s) => s.tagline?.align === 'right'],
     ['make the second card title red', (s) => /^#/.test(s['card-1-title']?.color)],
     ['make the 3rd card bold', (s) => s['card-2']?.bold === true],
@@ -699,9 +703,17 @@ describe('social link icons', () => {
     expect(provider).not.toHaveBeenCalled();
   });
 
+  it('adds the newer platforms without asking the assistant', async () => {
+    const { say, provider } = await setup('social-f@example.com');
+    const r = await say('add tiktok, pinterest and telegram icons in social links');
+    expect(platformsOf(r.page)).toEqual(expect.arrayContaining(['tiktok', 'pinterest', 'telegram']));
+    expect(r.message).toMatch(/TikTok, Pinterest and Telegram/);
+    expect(provider).not.toHaveBeenCalled();
+  });
+
   it('hands a platform it does not know to the assistant instead of guessing', async () => {
     const { say, provider } = await setup('social-d@example.com');
-    await say('add tiktok icon in social links');
+    await say('add mastodon icon in social links');
     expect(provider).toHaveBeenCalled();
   });
 });
@@ -952,6 +964,135 @@ describe('short messages about the selected element', () => {
     expect(res.page.draft.layout).toEqual(before.layout);
     expect(res.page.draft.design).toEqual(before.design);
     expect(res.message).toMatch(/main button/);
+  });
+  it('"align center" applies to a selected top section, not to a block named earlier in the chat', async () => {
+    const provider = vi.fn(async () => reply());
+    const h = await harness({ provider });
+    const { actor, domainId } = await h.owner(`sel-hero-${Math.random().toString(36).slice(2)}@example.com`);
+    provider.mockImplementationOnce(async () => ({
+      text: JSON.stringify({ ...JSON.parse(reply().text), sections: [
+        { title: 'Menu', body: 'What we cook.', icon: 'star' },
+        { kind: 'accordion', title: 'Do I need to book a table?', body: 'Walk-ins are welcome.', icon: 'message' },
+        { title: 'Visit', body: 'Come by.', icon: 'heart' },
+      ] }),
+      inputTokens: 100, outputTokens: 100,
+    }));
+    await h.generator.generate(actor, domainId, { category: 'business', siteTitle: 'Acme', description: 'A local shop' });
+    provider.mockClear();
+    const res = await h.generator.generate(actor, domainId, {
+      category: 'business', siteTitle: 'Acme', description: 'A local shop',
+      instruction: 'Change this section: align center', selected: 'heroSection',
+      recentChat: [{ role: 'user', text: 'add FAQ heading above the accordions' }, { role: 'assistant', text: 'Added an FAQ heading above the accordion items.' }],
+    });
+    expect(provider).not.toHaveBeenCalled();
+    expect(res.page.draft.sections.some((x) => x.kind === 'accordion')).toBe(true);
+    expect(res.page.draft.styles?.heroSection?.align).toBe('center');
+    expect(Object.entries(res.page.draft.styles ?? {}).filter(([k, v]) => k.startsWith('card-') && v.align === 'center')).toEqual([]);
+    expect(res.message).toMatch(/top section/);
+  });
+  it('"add faq heading above accordion" adds the heading without the assistant', async () => {
+    const provider = vi.fn(async () => reply());
+    const h = await harness({ provider });
+    const { actor, domainId } = await h.owner(`faqh-${Math.random().toString(36).slice(2)}@example.com`);
+    provider.mockImplementationOnce(async () => ({
+      text: JSON.stringify({ ...JSON.parse(reply().text), sections: [
+        { title: 'Lessons', body: 'What we teach.', icon: 'star' },
+        { kind: 'accordion', title: 'Do I need any experience?', body: 'No.', icon: 'message' },
+        { kind: 'accordion', title: 'Can I try a lesson first?', body: 'Yes.', icon: 'message' },
+      ] }),
+      inputTokens: 100, outputTokens: 100,
+    }));
+    await h.generator.generate(actor, domainId, { category: 'business', siteTitle: 'Acme', description: 'A tutor' });
+    provider.mockClear();
+    const res = await h.generator.generate(actor, domainId, { category: 'business', siteTitle: 'Acme', description: 'A tutor', instruction: 'add faq heading above accordion' });
+    expect(provider).not.toHaveBeenCalled();
+    expect(res.source).not.toBe('unchanged');
+    const kinds = res.page.draft.sections.map((x) => x.kind ?? 'card');
+    const i = kinds.indexOf('accordion');
+    expect(res.page.draft.sections[i - 1]).toMatchObject({ kind: 'heading', title: 'Frequently asked questions' });
+    expect(kinds.filter((k) => k === 'accordion')).toHaveLength(2);
+  });
+  it('"Change this section: add heading FAQ" adds the heading, and a failed assistant call is tried twice', async () => {
+    const provider = vi.fn(async () => reply());
+    const h = await harness({ provider });
+    const { actor, domainId } = await h.owner(`faqh2-${Math.random().toString(36).slice(2)}@example.com`);
+    provider.mockImplementationOnce(async () => ({
+      text: JSON.stringify({ ...JSON.parse(reply().text), sections: [
+        { title: 'Lessons', body: 'What we teach.', icon: 'star' },
+        { kind: 'accordion', title: 'Do I need any experience?', body: 'No.', icon: 'message' },
+        { kind: 'accordion', title: 'Can I try a lesson first?', body: 'Yes.', icon: 'message' },
+      ] }),
+      inputTokens: 100, outputTokens: 100,
+    }));
+    await h.generator.generate(actor, domainId, { category: 'business', siteTitle: 'Acme', description: 'A tutor' });
+    provider.mockClear();
+    const res = await h.generator.generate(actor, domainId, { category: 'business', siteTitle: 'Acme', description: 'A tutor', instruction: 'Change this section: add heading FAQ', selected: 'gridSection-1' });
+    expect(provider).not.toHaveBeenCalled();
+    expect(res.page.draft.sections.some((x) => x.kind === 'heading' && x.title === 'Frequently asked questions')).toBe(true);
+    // The assistant fails once, then answers: the change still goes through.
+    provider.mockClear();
+    provider.mockImplementationOnce(async () => { throw new Error('busy'); });
+    const again = await h.generator.generate(actor, domainId, { category: 'business', siteTitle: 'Acme', description: 'A tutor', instruction: 'make the page feel warmer and friendlier' });
+    expect(provider).toHaveBeenCalledTimes(2);
+    expect(again.source).toBe('ai');
+  });
+  it('adds a named heading above a named block or the selected block without the assistant', async () => {
+    const provider = vi.fn(async () => reply());
+    const h = await harness({ provider });
+    const { actor, domainId } = await h.owner(`hd-${Math.random().toString(36).slice(2)}@example.com`);
+    provider.mockImplementationOnce(async () => ({
+      text: JSON.stringify({ ...JSON.parse(reply().text), sections: [
+        { title: 'Lessons', body: 'What we teach.', icon: 'star' },
+        { title: 'Pricing', body: 'Fair rates.', icon: 'star' },
+        { title: 'Contact us', body: 'Say hello.', icon: 'heart' },
+      ] }),
+      inputTokens: 100, outputTokens: 100,
+    }));
+    await h.generator.generate(actor, domainId, { category: 'business', siteTitle: 'Acme', description: 'A tutor' });
+    provider.mockClear();
+    const a = await h.generator.generate(actor, domainId, { category: 'business', siteTitle: 'Acme', description: 'A tutor', instruction: 'add heading Our rates above pricing' });
+    const titles = a.page.draft.sections.map((x) => x.title);
+    expect(titles.indexOf('Our rates')).toBe(titles.indexOf('Pricing') - 1);
+    const lessons = titles.indexOf('Lessons');
+    const b = await h.generator.generate(actor, domainId, { category: 'business', siteTitle: 'Acme', description: 'A tutor', instruction: 'Change this section: add heading What we teach', selected: `card-${lessons}` });
+    const t2 = b.page.draft.sections.map((x) => x.title);
+    expect(t2.indexOf('What we teach')).toBe(t2.indexOf('Lessons') - 1);
+    expect(provider).not.toHaveBeenCalled();
+  });
+  it('"need faq bg to all sections bg" copies the FAQ band colour to every band without the assistant', async () => {
+    const provider = vi.fn(async () => reply());
+    const h = await harness({ provider });
+    const { actor, domainId } = await h.owner(`faqbg-${Math.random().toString(36).slice(2)}@example.com`);
+    provider.mockImplementationOnce(async () => ({
+      text: JSON.stringify({ ...JSON.parse(reply().text), sections: [
+        { title: 'Menu', body: 'What we cook.', icon: 'star' },
+        { kind: 'divider', title: '', body: '', icon: 'spark' },
+        { kind: 'accordion', title: 'Q one?', body: 'A.', icon: 'message' },
+        { kind: 'accordion', title: 'Q two?', body: 'B.', icon: 'message' },
+      ] }),
+      inputTokens: 100, outputTokens: 100,
+    }));
+    const first = await h.generator.generate(actor, domainId, { category: 'business', siteTitle: 'Acme', description: 'A cafe' });
+    const secs = first.page.draft.sections;
+    const acc = secs.findIndex((x) => x.kind === 'accordion');
+    const divs = secs.slice(0, acc).filter((x) => x.kind === 'divider').length;
+    const key = divs === 0 ? 'gridSection' : `gridSection-${divs}`;
+    await h.pages.saveDraft(actor, domainId, { ...first.page.draft, styles: { ...(first.page.draft.styles ?? {}), [key]: { bgColor: '#067a56' } } });
+    provider.mockClear();
+    const res = await h.generator.generate(actor, domainId, { category: 'business', siteTitle: 'Acme', description: 'A cafe', instruction: 'need faq bg to all sectons bg' });
+    expect(provider).not.toHaveBeenCalled();
+    const st = res.page.draft.styles ?? {};
+    expect(st.heroSection).toMatchObject({ bgColor: '#067a56', color: '#ffffff' });
+    expect(st.descriptionSection?.bgColor).toBe('#067a56');
+    expect(st.contactSection?.bgColor).toBe('#067a56');
+    expect(Object.entries(st).filter(([k]) => k.startsWith('gridSection')).every(([, v]) => v.bgColor === '#067a56')).toBe(true);
+    const hdr = await h.generator.generate(actor, domainId, {
+      category: 'business', siteTitle: 'Acme', description: 'A cafe', instruction: 'header also',
+      recentChat: [{ role: 'user', text: 'need faq bg to all sectons bg' }, { role: 'assistant', text: 'Done.' }],
+    });
+    expect(provider).not.toHaveBeenCalled();
+    expect(hdr.page.draft.styles?.headerSection).toMatchObject({ bgColor: '#067a56', color: '#ffffff' });
+    expect(hdr.page.draft.styles?.footerSection?.bgColor).toBeUndefined();
   });
   it('"bigger" applies to the selected card title', async () => {
     const provider = vi.fn(async () => reply());

@@ -14,6 +14,9 @@ import {
   type StarterChromeLink,
   type StarterPageContent,
   type StarterSubPage,
+  STARTER_SOCIAL_INFO,
+  STARTER_SOCIAL_PLATFORMS,
+  parseSocialLinks,
 } from '@zoiko/shared';
 import {
   removeLayout, setCards, setDensity, setHeadings, setHero, STARTER_CARD_LABELS, STARTER_CARD_STYLES, STARTER_DENSITIES, STARTER_DENSITY_LABELS,
@@ -38,16 +41,7 @@ function Check({ label, checked, onChange }: { label: string; checked: boolean; 
   );
 }
 
-const SOCIAL_PLATFORMS = [
-  ['instagram', 'Instagram', 'https://instagram.com/...'],
-  ['facebook', 'Facebook', 'https://facebook.com/...'],
-  ['email', 'Email', 'you@example.com'],
-  ['linkedin', 'LinkedIn', 'https://linkedin.com/in/...'],
-  ['x', 'X (Twitter)', 'https://x.com/...'],
-  ['youtube', 'YouTube', 'https://youtube.com/@...'],
-  ['whatsapp', 'WhatsApp', 'https://wa.me/15551234567'],
-  ['github', 'GitHub', 'https://github.com/...'],
-] as const;
+const SOCIAL_PLATFORMS = STARTER_SOCIAL_PLATFORMS.map((p) => [p, STARTER_SOCIAL_INFO[p].label, STARTER_SOCIAL_INFO[p].placeholder] as const);
 
 const LINK_FIELD =
   'rounded-md border border-neutral-200 bg-white px-2 py-1 text-xs text-neutral-900 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100';
@@ -685,14 +679,19 @@ export function ChromeControls({
                     const curLine = socialLines.find((l) => l.toLowerCase().startsWith(`${plat}|`));
                     const curVal = curLine ? curLine.slice(plat.length + 1) : '';
                     return (
-                      <div key={plat} className="flex items-center gap-2">
-                        <span className="w-20 shrink-0 text-[11px] font-medium text-neutral-700 dark:text-neutral-300">{label}</span>
-                        <input
-                          value={curVal}
-                          placeholder={ph}
-                          onChange={(e) => updateSocialLink(plat, e.target.value)}
-                          className="w-full rounded-md border border-neutral-200 bg-white px-2 py-1 text-xs text-neutral-900 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
-                        />
+                      <div key={plat} className="space-y-1">
+                        <div className="flex items-center gap-2">
+                          <span className="w-20 shrink-0 text-[11px] font-medium text-neutral-700 dark:text-neutral-300">{label}</span>
+                          <input
+                            value={curVal}
+                            placeholder={ph}
+                            onChange={(e) => updateSocialLink(plat, e.target.value)}
+                            className="w-full rounded-md border border-neutral-200 bg-white px-2 py-1 text-xs text-neutral-900 focus:border-[#D8EC36] focus:outline-none dark:border-neutral-800 dark:bg-neutral-950 dark:text-neutral-100"
+                          />
+                        </div>
+                        {curVal.trim() && parseSocialLinks(`${plat}|${curVal.trim()}`).length === 0 && (
+                          <p className="ml-[88px] text-[11px] text-red-600">This does not look like a web address, so no icon is shown. Use a full address such as {ph}.</p>
+                        )}
                       </div>
                     );
                   })}

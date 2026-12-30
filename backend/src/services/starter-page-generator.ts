@@ -1,5 +1,16 @@
 import {
   defaultStarterChrome,
+  readableOn,
+  isSafeStarterMediaDataUrl,
+  parseSocialLinks,
+  uniqueStarterPagePath,
+  starterChromeModel,
+  type StarterChromeLink,
+  STARTER_SOCIAL_PLATFORMS,
+  STARTER_SOCIAL_INFO,
+  isStarterDesignFontId,
+  starterDesignPreset,
+  type StarterChrome,
   isStarterSampleKind,
   defaultStarterLayout,
   pickStarterPreset,
@@ -457,6 +468,9 @@ const SOCIAL_ALIASES: Record<string, StarterSocialPlatform> = {
   facebook: 'facebook', fb: 'facebook', instagram: 'instagram', insta: 'instagram', ig: 'instagram',
   linkedin: 'linkedin', twitter: 'x', x: 'x', youtube: 'youtube', yt: 'youtube', whatsapp: 'whatsapp',
   'whats app': 'whatsapp', github: 'github', mail: 'email', email: 'email', 'e-mail': 'email', gmail: 'email',
+  tiktok: 'tiktok', 'tik tok': 'tiktok', pinterest: 'pinterest', snapchat: 'snapchat', snap: 'snapchat', telegram: 'telegram',
+  threads: 'threads', reddit: 'reddit', twitch: 'twitch', discord: 'discord', medium: 'medium', behance: 'behance',
+  dribbble: 'dribbble', website: 'website', 'web site': 'website',
 };
 
 function editDistance(a: string, b: string): number {
@@ -486,13 +500,12 @@ function platformFor(key: string): StarterSocialPlatform | null {
   }
   return best?.p ?? null;
 }
-const SOCIAL_LABELS: Record<StarterSocialPlatform, string> = {
-  email: 'Email', instagram: 'Instagram', facebook: 'Facebook', linkedin: 'LinkedIn', x: 'X', youtube: 'YouTube', whatsapp: 'WhatsApp', github: 'GitHub',
-};
-const SOCIAL_PLACEHOLDERS: Record<StarterSocialPlatform, string> = {
-  email: '', instagram: 'https://instagram.com/yourbrand', facebook: 'https://facebook.com/yourpage', linkedin: 'https://linkedin.com/in/yourbrand',
-  x: 'https://x.com/yourbrand', youtube: 'https://youtube.com/@yourbrand', whatsapp: 'https://wa.me/15551234567', github: 'https://github.com/yourbrand',
-};
+const SOCIAL_LABELS = Object.fromEntries(
+  STARTER_SOCIAL_PLATFORMS.map((p) => [p, p === 'x' ? 'X' : p === 'website' ? 'Website' : STARTER_SOCIAL_INFO[p].label]),
+) as Record<StarterSocialPlatform, string>;
+const SOCIAL_PLACEHOLDERS = Object.fromEntries(
+  STARTER_SOCIAL_PLATFORMS.map((p) => [p, p === 'email' ? '' : STARTER_SOCIAL_INFO[p].placeholder]),
+) as Record<StarterSocialPlatform, string>;
 
 function joinNames(items: string[]): string {
   return items.length <= 2 ? items.join(" and ") : `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
@@ -524,6 +537,8 @@ function lineKey(line: string): string {
 const TEXT_COLORS: Record<string, string> = {
   white: '#ffffff', black: '#111111', gray: '#6b7280', grey: '#6b7280', red: '#dc2626', blue: '#2563eb', green: '#16a34a',
   yellow: '#ca8a04', orange: '#ea580c', purple: '#7c3aed', pink: '#db2777', teal: '#0d9488', brown: '#92400e', navy: '#1e3a8a', gold: '#b45309',
+  darkgreen: '#166534', darkblue: '#1e3a8a', darkred: '#991b1b', darkgrey: '#374151', darkgray: '#374151', darkpurple: '#5b21b6', darkorange: '#c2410c',
+  lightgreen: '#86efac', lightblue: '#93c5fd', lightgrey: '#e5e7eb', lightgray: '#e5e7eb', lightyellow: '#fde68a', lightpink: '#fbcfe8',
 };
 const ORDINALS: Record<string, number> = {
   first: 0, '1st': 0, one: 0, second: 1, '2nd': 1, two: 1, third: 2, '3rd': 2, three: 2, fourth: 3, '4th': 3, four: 3,
@@ -698,7 +713,8 @@ function tryBulkStyleRevision(
   selected?: string,
 ): { content: StarterPageContent; message: string } | null {
   const t = text.trim().replace(/[.!]+$/, '');
-  const words = t.toLowerCase().split(/[^a-z#0-9]+/).filter(Boolean);
+  // "dark green" and "darkgreen" are the same colour word.
+  const words = t.toLowerCase().replace(/\b(dark|light)\s+(green|blue|red|grey|gray|purple|orange|yellow|pink)\b/g, '$1$2').split(/[^a-z#0-9]+/).filter(Boolean);
   if (words.length < 1 || words.length > 16 || (words.length < 2 && !selected)) return null;
   // Changing the words themselves, or adding/removing/moving blocks, is not a style request.
   // "move it to the centre" is an alignment; "move the card up" is not.
@@ -754,9 +770,22 @@ function tryBulkStyleRevision(
   const patch: Partial<StarterBlockStyle> = {};
   const notes: string[] = [];
   const wantsBg = words.some((w) => w === 'background' || w === 'bg');
-  const colorWord = words.find((w) => w in TEXT_COLORS || findAccent(w));
+  const isColourWord = (w: string) => w in TEXT_COLORS || Boolean(findAccent(w));
+  const colorWord = words.find(isColourWord);
   const color = colorWord ? TEXT_COLORS[colorWord] ?? findAccent(colorWord) : null;
-  if (color) {
+  // "color darkgreen text white" on a button: the first colour fills it, the one after "text" is the writing.
+  const textAt = words.findIndex((w) => w === 'text' || w === 'font' || w === 'label');
+  const colourAfterText = textAt >= 0 ? words.slice(textAt + 1).find(isColourWord) : undefined;
+  // "dark blue with white text": no colour after "text", so the one just before it is the writing.
+  const beforeText = textAt > 0 && isColourWord(words[textAt - 1]!) ? words[textAt - 1] : undefined;
+  const earlier = textAt > 0 ? words.slice(0, textAt - 1).find(isColourWord) : undefined;
+  const textColourWord = colourAfterText ?? (beforeText && earlier && earlier !== beforeText ? beforeText : undefined);
+  const fillColourWord = colorWord && colorWord !== textColourWord ? colorWord : words.find((w) => isColourWord(w) && w !== textColourWord);
+  if (textColourWord && fillColourWord && textColourWord !== fillColourWord && keys.length === 1 && keys[0] === 'cta') {
+    patch.bgColor = TEXT_COLORS[fillColourWord] ?? findAccent(fillColourWord)!;
+    patch.color = TEXT_COLORS[textColourWord] ?? findAccent(textColourWord)!;
+    notes.push(`${fillColourWord} background`, `${textColourWord} text`);
+  } else if (color) {
     const buttonFill = keys.length === 1 && keys[0] === 'cta' && !words.some((w) => ['text', 'font', 'label', 'words'].includes(w));
     if (wantsBg || buttonFill) { patch.bgColor = color; notes.push(`${colorWord} background`); }
     else { patch.color = color; notes.push(colorWord!); }
@@ -769,6 +798,14 @@ function tryBulkStyleRevision(
   const alignAlias = mentionsAlign
     ? words.find((w) => ['end', 'last', 'middle', 'start', 'beginning'].includes(w))
     : undefined;
+  // Nothing named: the change is for the element the customer has selected ("center", "bigger", "make it bold").
+  if (keys.length === 0 && selected && /^[A-Za-z0-9-]+$/.test(selected) && (selected in (base.styles ?? {}) || /^(?:cta|headline|tagline|description|siteTitle|contact|heroSection|descriptionSection|contactSection|gridSection-[A-Za-z0-9-]+|footer-[A-Za-z0-9-]+|card-\d+(?:-(?:title|body|icon))?)$/.test(selected))) {
+    keys.push(selected);
+    const m = selected.match(/^card-(\d+)(?:-(title|body|icon))?$/);
+    const sec = m ? base.sections[Number(m[1])] : undefined;
+    what = m ? `${sec?.title ? `"${sec.title}"` : `block ${Number(m[1]) + 1}`}${m[2] ? ` ${m[2] === 'body' ? 'text' : m[2]}` : ''}` : selected === 'cta' ? 'the main button' : selected === 'siteTitle' ? 'the site name' : selected === 'heroSection' ? 'the top section' : selected === 'descriptionSection' ? 'the introduction section' : selected === 'contactSection' ? 'the contact section' : selected.startsWith('footer-') ? 'this footer column' : selected.startsWith('gridSection-') ? 'this section' : `the ${selected}`;
+  }
+  // Only when nothing is selected does "center" fall back to the block the chat last talked about.
   if (keys.length === 0 && (alignWord || alignAlias) && recentChat?.length) {
     for (let ci = recentChat.length - 1; ci >= 0; ci--) {
       const msg = recentChat[ci]!.text.toLowerCase();
@@ -785,13 +822,6 @@ function tryBulkStyleRevision(
         break;
       }
     }
-  }
-  // Nothing named: the change is for the element the customer has selected ("center", "bigger", "make it bold").
-  if (keys.length === 0 && selected && /^[A-Za-z0-9-]+$/.test(selected) && (selected in (base.styles ?? {}) || /^(?:cta|headline|tagline|description|siteTitle|contact|card-\d+(?:-(?:title|body|icon))?)$/.test(selected))) {
-    keys.push(selected);
-    const m = selected.match(/^card-(\d+)(?:-(title|body|icon))?$/);
-    const sec = m ? base.sections[Number(m[1])] : undefined;
-    what = m ? `${sec?.title ? `"${sec.title}"` : `block ${Number(m[1]) + 1}`}${m[2] ? ` ${m[2] === 'body' ? 'text' : m[2]}` : ''}` : selected === 'cta' ? 'the main button' : selected === 'siteTitle' ? 'the site name' : `the ${selected}`;
   }
   if (keys.length === 0) return null;
   if (alignWord && !/\b(?:arrow|side|corner)\b/i.test(t)) {
@@ -925,6 +955,41 @@ function trySocialRevision(
  * "I need About us as a separate page" when the site already has that page: nothing new is added. Anything the home
  * page holds under that name moves into the existing page, and the reply says what was found and where it is.
  */
+/** The content bands as the renderer groups them (a divider starts a new one), as lists of section positions. */
+function gridBandGroups(base: StarterPageContent): number[][] {
+  const groups: number[][] = [];
+  let cur: number[] = [];
+  base.sections.forEach((x, i) => {
+    if (x.placement && x.placement !== 'grid') return;
+    if ((x.kind ?? 'card') === 'divider') { if (cur.length) groups.push(cur); cur = []; return; }
+    cur.push(i);
+  });
+  if (cur.length) groups.push(cur);
+  return groups;
+}
+const bandStyleKey = (g: number) => (g === 0 ? 'gridSection' : `gridSection-${g}`);
+/** The solid background colour of the band that holds the FAQ questions, when it has one. */
+function faqBandColor(base: StarterPageContent): string | null {
+  const accIdx = base.sections.findIndex((x) => x.kind === 'accordion');
+  const g = gridBandGroups(base).findIndex((grp) => grp.includes(accIdx));
+  const color = g >= 0 ? base.styles?.[bandStyleKey(g)]?.bgColor : undefined;
+  return color && /^#[0-9a-fA-F]{6}$/.test(color.trim()) ? color.trim() : null;
+}
+
+/**
+ * "it should match with header green button", "make the main button the same colour as the header button":
+ * the page's main button takes the exact colours of the header button (the design's main colour and its readable text).
+ */
+function tryMatchHeaderButton(base: StarterPageContent, t: string): { content: StarterPageContent; message: string } | null {
+  if (!/\b(?:match(?:es|ing)?|same|like)\b/i.test(t) || !/\b(?:header|top|nav(?:igation)?|menu)\b[\w\s]{0,20}\bbutton\b/i.test(t)) return null;
+  const tk = base.design ? resolveStarterDesign(base.design) : null;
+  const fill = tk?.a ?? base.accentColor;
+  if (!fill || !/^#[0-9a-fA-F]{6}$/.test(fill)) return null;
+  const text = tk?.onA ?? readableOn(fill);
+  const styles = { ...(base.styles ?? {}), cta: { ...(base.styles?.cta ?? {}), bgColor: fill, color: text } };
+  return { content: { ...base, styles }, message: 'Made the main button the same colours as the header button.' };
+}
+
 function tryExistingPageRequest(
   base: StarterPageContent,
   text: string,
@@ -1034,12 +1099,188 @@ export function designForNewPage(
 ): StarterDesign {
   const mood = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as { mood?: unknown }).mood : undefined;
   const said = (input.intake?.answers ?? []).filter((a) => a.source === 'customer').map((a) => a.value).join(' ');
-  const preset = pickStarterPreset({ category: input.category, mood, text: `${input.siteTitle} ${input.description} ${said}` });
-  const design = repairStarterDesign(raw, preset);
-  if (preferredColour && preferredColour.toLowerCase() !== DEFAULT_ACCENT) {
+  const brand = input.intake?.branding;
+  // A ready-made look the customer picked is used as it is; the model's own design only fills in when nothing was picked.
+  const picked = brand?.presetId ? starterDesignPreset(brand.presetId) : null;
+  const preset = picked ?? pickStarterPreset({ category: input.category, mood, text: `${input.siteTitle} ${input.description} ${said}` });
+  const base = repairStarterDesign(picked ? undefined : raw, preset);
+  const design = brand ? applyBranding(base, brand) : base;
+  // The accent from the prompt box only counts when the brand step did not choose a main colour.
+  if (preferredColour && preferredColour.toLowerCase() !== DEFAULT_ACCENT && !brand?.primary) {
     return { ...design, palette: { ...design.palette, primary: preferredColour.toLowerCase() } };
   }
   return design;
+}
+
+const HEX_COLOUR = /^#[0-9a-f]{6}$/i;
+
+/**
+ * What the customer chose on the brand step, laid over the design. Only the fields they filled in are used; everything
+ * else stays as the builder chose it. The page and card colours follow the light or dark choice, and a second colour is
+ * worked out from the main one when only the main one was given, so the colours belong together.
+ */
+export function applyBranding(design: StarterDesign, brand: NonNullable<StarterIntake['branding']>): StarterDesign {
+  const palette = { ...design.palette };
+  if (HEX_COLOUR.test(brand.primary)) palette.primary = brand.primary.toLowerCase();
+  if (HEX_COLOUR.test(brand.secondary)) palette.secondary = brand.secondary.toLowerCase();
+  else if (HEX_COLOUR.test(brand.primary)) palette.secondary = mixHex(palette.primary, design.scheme === 'dark' || brand.scheme === 'dark' ? '#ffffff' : '#000000', 0.25);
+  if (HEX_COLOUR.test(brand.highlight)) palette.highlight = brand.highlight.toLowerCase();
+  const scheme = brand.scheme || design.scheme;
+  if (scheme !== design.scheme) {
+    palette.background = scheme === 'dark' ? '#0f1117' : '#ffffff';
+    palette.surface = scheme === 'dark' ? mixHex(palette.background, '#ffffff', 0.08) : mixHex(palette.background, palette.primary, 0.04);
+  }
+  const font = (id: string, role: 'heading' | 'body') => {
+    const f = isStarterDesignFontId(id) ? STARTER_DESIGN_FONTS.find((x) => x.id === id) : undefined;
+    return f && f.suits.includes(role) ? f.id : null;
+  };
+  return {
+    ...design,
+    scheme,
+    radius: brand.radius || design.radius,
+    fonts: { heading: font(brand.headingFont, 'heading') ?? design.fonts.heading, body: font(brand.bodyFont, 'body') ?? design.fonts.body },
+    palette,
+  };
+}
+
+/** The header and footer of a new page. A logo the customer uploaded goes in the header, and in the footer when the footer is light. */
+export function chromeForNewPage(category: string, intake: StarterIntake | undefined, siteTitle: string): StarterChrome {
+  const base = defaultStarterChrome(category);
+  const socials = socialLinesFromIntake(intake);
+  const chrome: StarterChrome = socials ? { ...base, footer: { ...base.footer, social: true, socialLinksBody: socials } } : base;
+  const logo = intake?.branding?.logoDataUrl;
+  if (!logo || !isSafeStarterMediaDataUrl(logo)) return chrome;
+  const alt = /[<>]/.test(siteTitle) ? '' : `${siteTitle} logo`.slice(0, 80);
+  const mark = { brand: 'logo' as const, logo, logoHeight: 40, ...(alt ? { logoAlt: alt } : {}) };
+  return {
+    ...chrome,
+    header: { ...chrome.header, ...mark },
+    // A dark footer would hide a dark logo, so it keeps the name as text. The customer can switch it on in the footer settings.
+    footer: chrome.footer.layout === 'dark' ? chrome.footer : { ...chrome.footer, ...mark },
+  };
+}
+
+/** The social profiles the customer gave, as the footer's "platform|handle" lines. Anything that is not a safe link is left out. */
+export function socialLinesFromIntake(intake: StarterIntake | undefined): string {
+  const links = intake?.links;
+  if (!links) return '';
+  const lines: string[] = [];
+  for (const p of STARTER_SOCIAL_PLATFORMS) {
+    const v = (links[p] ?? '').trim();
+    if (v && (/^https?:\/\//i.test(v) || !v.includes(':')) && parseSocialLinks(`${p}|${v}`).length === 1) lines.push(`${p}|${v}`);
+  }
+  // The footer holds 400 characters: keep whole lines, never a cut-off one.
+  const kept: string[] = [];
+  let used = 0;
+  for (const l of lines) {
+    if (used + l.length + (kept.length ? 1 : 0) > 400) break;
+    kept.push(l);
+    used += l.length + (kept.length > 1 ? 1 : 0);
+  }
+  return kept.join('\n');
+}
+
+const BLANK_PAGES = {
+  gallery: { path: '/gallery', title: 'Gallery', headline: 'Gallery', text: 'Add your photos here. Click this block to replace this text.' },
+  blog: { path: '/blog', title: 'Blog', headline: 'Blog', text: 'Share news and stories here. Click this block to replace this text.' },
+} as const;
+
+/**
+ * The extra pages, contact form and voice chosen on the last step. Each chosen page is made from what the customer already gave
+ * and linked from the header and footer. Nothing is added when nothing was chosen.
+ */
+export function applyIntakeFinish(content: StarterPageContent, intake: StarterIntake | undefined): StarterPageContent {
+  const f = intake?.finish;
+  if (!f) return content;
+  let site: StarterPageContent = content;
+  for (const kind of f.pages) {
+    if ((site.pages ?? []).length >= STARTER_MAX_SUBPAGES) break;
+    if (kind === 'about' || kind === 'services' || kind === 'contact') {
+      site = addStarterPageToSite(site, kind).site;
+    } else {
+      const b = BLANK_PAGES[kind];
+      const path = uniqueStarterPagePath(site, b.path);
+      const photos = intake?.content?.gallery ?? [];
+      const sections: StarterPageContent['sections'] = kind === 'gallery' && photos.length
+        ? [{ kind: 'gallery', title: 'Our photos', body: '', icon: 'image', galleryImages: photos.map((imageDataUrl) => ({ imageDataUrl })) }]
+        : [{ kind: 'text', title: b.headline, body: b.text, icon: 'star', sample: true }];
+      const page = { path, title: b.title, headline: b.headline, tagline: '', description: '', sections };
+      const chrome = site.chrome ?? defaultStarterChrome(site.category);
+      const link = (list: StarterChromeLink[]) => (list.length < 8 && !list.some((l) => l.href === path) ? [...list, { label: b.title, href: path }] : list);
+      const model = starterChromeModel({ ...site, chrome })!;
+      site = {
+        ...site,
+        pages: [...(site.pages ?? []), page],
+        chrome: {
+          ...chrome,
+          header: chrome.header.menu ? { ...chrome.header, menuLinks: link(chrome.header.menuLinks ?? model.header.menu) } : chrome.header,
+          footer: chrome.footer.links ? { ...chrome.footer, customLinks: link(chrome.footer.customLinks ?? model.footer.links) } : chrome.footer,
+        },
+      };
+    }
+  }
+  if (f.contactForm === 'on') site = { ...site, contactForm: true };
+  if (f.contactForm === 'off') { const { contactForm: _c, ...rest } = site; void _c; site = rest; }
+  return site;
+}
+
+const isPlainCard = (x: StarterPageContent['sections'][number]) => !x.kind || x.kind === 'card';
+
+/**
+ * The customer's own services, testimonials and photos become real blocks. Their services replace the generic
+ * cards, their testimonials replace the sample reviews, and their photos replace a sample gallery. A part they left
+ * empty is not touched. Real testimonials are never marked as samples.
+ */
+export function sectionsWithIntakeContent(
+  category: string,
+  sections: StarterPageContent['sections'],
+  intake: StarterIntake | undefined,
+): StarterPageContent['sections'] {
+  const c = intake?.content;
+  if (!c) return sections;
+  let out = [...sections];
+  const closingAt = (list: typeof out) => {
+    const i = list.findIndex((x) => x.kind === 'accordion' || x.kind === 'booking_band');
+    return i < 0 ? list.length : i;
+  };
+  if (c.services.length) {
+    const first = out.findIndex(isPlainCard);
+    const kept = out.filter((x) => !isPlainCard(x));
+    const at = first < 0 ? 0 : out.slice(0, first).filter((x) => !isPlainCard(x)).length;
+    const store = category === 'store';
+    const heading = at > 0 && kept[at - 1]?.kind === 'heading'
+      ? []
+      : [{ kind: 'heading' as const, title: store ? 'Our products' : 'Our services', body: '', icon: 'spark' }];
+    const cards = c.services.map((x) => ({ title: x.title, body: x.body || '', icon: 'star' }));
+    out = [...kept.slice(0, at), ...heading, ...cards, ...kept.slice(at)];
+  }
+  if (c.testimonials.length) {
+    const rows = c.testimonials.map((t) => `${t.quote}|${t.name || 'A customer'}|5`).join('\n').slice(0, 400);
+    const block = { kind: 'reviews' as const, title: 'What customers say', body: rows, icon: 'message' };
+    const i = out.findIndex((x) => x.kind === 'reviews');
+    if (i >= 0) out[i] = block;
+    else out.splice(closingAt(out), 0, block);
+  }
+  if (c.gallery.length) {
+    const block = {
+      kind: 'gallery' as const, title: 'Gallery', body: '', icon: 'image',
+      galleryImages: c.gallery.map((imageDataUrl) => ({ imageDataUrl })),
+    };
+    const i = out.findIndex((x) => x.kind === 'gallery');
+    if (i >= 0) out[i] = block;
+    else out.splice(closingAt(out), 0, block);
+  }
+  return out.slice(0, 24);
+}
+
+/** The intake kept with the page: the pictures are already in the header, so they are not stored a second time. */
+export function intakeWithoutImages(intake: StarterIntake | undefined): StarterIntake | undefined {
+  if (!intake?.branding && !intake?.content?.gallery.length) return intake;
+  return {
+    ...intake,
+    ...(intake.branding ? { branding: { ...intake.branding, logoDataUrl: '', faviconDataUrl: '' } } : {}),
+    ...(intake.content ? { content: { ...intake.content, gallery: [] } } : {}),
+  };
 }
 
 /** Every typed intake answer, so the same content screening that covers the description covers these. */
@@ -1050,6 +1291,11 @@ export function intakeStrings(intake: StarterIntake | undefined): string[] {
     intake.contact?.phone ?? '',
     intake.contact?.address ?? '',
     intake.contact?.hours ?? '',
+    intake.content?.tagline ?? '',
+    intake.content?.ctaLabel ?? '',
+    ...(intake.content?.services ?? []).flatMap((x) => [x.title, x.body]),
+    ...(intake.content?.testimonials ?? []).flatMap((x) => [x.quote, x.name]),
+    ...Object.values(intake.links ?? {}),
   ].filter((s) => s.length > 0);
 }
 
@@ -1071,8 +1317,17 @@ export function intakeForModel(category: StarterPageCategory, intake: StarterInt
   const contact = c && (c.phone || c.address || c.hours)
     ? { ...(c.phone ? { phone: c.phone } : {}), ...(c.address ? { address: c.address } : {}), ...(c.hours ? { hours: c.hours } : {}) }
     : undefined;
-  if (answers.length === 0 && !contact) return null;
-  return { answers, ...(contact ? { contact } : {}) };
+  const k = intake.content;
+  const content = k && (k.tagline || k.ctaLabel || k.services.length)
+    ? {
+        ...(k.tagline ? { tagline: k.tagline } : {}),
+        ...(k.ctaLabel ? { ctaLabel: k.ctaLabel } : {}),
+        ...(k.services.length ? { services: k.services.map((x) => x.title) } : {}),
+      }
+    : undefined;
+  const tone = intake.finish?.tone || undefined;
+  if (answers.length === 0 && !contact && !content && !tone) return null;
+  return { answers, ...(contact ? { contact } : {}), ...(content ? { content } : {}), ...(tone ? { tone } : {}) };
 }
 
 const SYSTEM_PROMPT = `You write short website copy and structured Elementor-style page blocks for a small business homepage.
@@ -1094,7 +1349,7 @@ Available widget kinds for each section's "kind":
 - "spacer": vertical spacing block between sections
 - "quote": highlighted blockquote or testimonial (body is quote, title is author/source)
 - "accordion": collapsible FAQ item (title is question, body is answer)
-- "social_links": row of clickable social icons. "body" MUST ONLY use supported platform keys from [instagram, facebook, linkedin, x, youtube, whatsapp, github] (e.g. "instagram|@handle\nfacebook|pagename\nlinkedin|handle\nx|@handle\nyoutube|@handle\nwhatsapp|15551234567\ngithub|handle"). Use "x" for Twitter. When asked to add a platform without a handle, use a clear placeholder such as "facebook|yourpage" or "whatsapp|15551234567" and add the platform to the EXISTING social_links block instead of creating a duplicate.
+- "social_links": row of clickable social icons. "body" MUST ONLY use supported platform keys from [${STARTER_SOCIAL_PLATFORMS.filter((p) => p !== 'email').join(', ')}] (e.g. "instagram|@handle\nfacebook|pagename\nlinkedin|handle\nx|@handle\nyoutube|@handle\nwhatsapp|15551234567\ngithub|handle\ntiktok|@handle"). Use "x" for Twitter. When asked to add a platform without a handle, use a clear placeholder such as "facebook|yourpage" or "whatsapp|15551234567" and add the platform to the EXISTING social_links block instead of creating a duplicate.
 - "gallery": multi-image grid (2-4 photos side-by-side; title is gallery heading, body is optional subtitle)
 - "booking_band": a full-width coloured call-to-action strip (title is the short line, body is one supporting sentence, ctaLabel is the button, e.g. "Book a visit"). The button goes to the contact section, so never say visitors can book online
 - "stats": a row of 3 or 4 headline figures; each line of body is "value|label" (value up to 12 characters), e.g. "15+|Years in business"
@@ -1118,6 +1373,7 @@ When task is "create" (build a complete, modern homepage like GoDaddy Airo / Hos
 - The message may include "intake": the customer's answers to guided questions, each {question, answer, source}. A "customer" answer is a fact to use: let the audience, location, launch details and goal shape the copy, and pick a "ctaLabel" that suits the goal and leads to the contact section (for example "Ask about a booking", "Get a quote", "See our work").
 - A "decided" answer (empty answer) means the customer left it to you: choose sensible wording from the category and description. Never invent facts such as an address, opening hours, prices, years in business or statistics, and if the location was decided do not name a place.
 - If the intake's name answer was decided, also return "siteTitle": a short, fitting business name (2 to 80 characters, plain text) based on the description. Otherwise do not return "siteTitle".
+- "intake.tone", when present, is the voice the customer wants: write every headline, description and section in that voice (friendly, professional, playful, luxury, bold or calm) while staying clear and honest.
 - "intake.contact" holds details the customer gave for the page (phone, address, hours). You may quote them exactly in the description or a section, and hours suit an "accordion" item. Leave out any of them that are missing.
 - Also return "design", the look of the page: {"mood": one of ${DESIGN_MOOD_LIST}, "scheme": "light" or "dark", "radius": "sharp", "soft" or "round", "fonts": {"heading": <font id>, "body": <font id>}, "palette": {"primary", "secondary", "highlight", "background", "surface"} each a #RRGGBB colour}. Choose a vivid, memorable look that suits this business and its customers: confident, saturated brand colours with a contrasting secondary and highlight, not plain white with grey, and different from a generic template (for example coral, violet, aqua, rose, emerald or gold accents on a tinted background, or a rich dark scheme for tech and nightlife). Font ids: ${DESIGN_FONT_LIST}. Pair a distinctive heading font with a calm body font, and never use a "headings only" font for the body. For a "light" scheme use a white or softly tinted "background" and a "surface" close to it; for "dark" use a very dark "background" and a slightly lighter "surface". "primary" is the strong brand colour for buttons and links, "secondary" and "highlight" are accents. Do not put text colours in the palette.
 - Also return "extras", the wording for the placeholder blocks a new page starts with: {"stats": [3 items {"value" (up to 12 characters, e.g. "10+"), "label" (up to 40 characters)}], "prices": [3 items {"label", "price" (e.g. "$40")}], "reviews": [2 items {"quote" (up to 120 characters), "name" (a generic placeholder such as "Customer name"), "rating": 5}], "band": {"title" (up to 60 characters), "body" (one sentence), "button" (up to 30 characters)}}. These are only samples: the customer must replace or confirm them before publishing. Keep them modest, generic and plausible for this kind of business. No real people, brands, places, awards, percentages or claims you cannot know, no web addresses, no "|" or "<" characters, and never promise online booking or payment (the band's button leads to the contact section).
@@ -1132,6 +1388,7 @@ When task is "revise":
   * Style-only change (font, fontSizePx, bold/italic/underline, color, bgColor, padding, margin, alignment, borderRadiusPx, shadow): return ONLY "styles". Use "card-<idx>-title" for title/heading-only styling (so body/description text is NOT changed), "card-<idx>-body" for description-only styling, and "card-<idx>" for the block box.
   * When asked to style "all headings" / "all other headings" / "every heading" (even with typos like "heaing"), apply the style to "headline" AND to "card-<idx>-title" on every heading/text/card block in "current.sections" (do NOT color "card-<idx>" itself unless asked to color the body text too).
   * The top hero area is NOT one of "sections". "current.heroLayout" is one of "centered", "split", "image", "minimal" and "current.heroHasPicture" says whether a picture is set. In "split" without a picture the hero shows a big coloured tile with the first letter of the business name (the "P block", "letter", "big square" or "colour panel" beside the headline). To remove that tile return {"heroLayout": "centered"} (or "minimal" for no picture area at all). Never choose "image" for this: it fills the whole hero with a flat colour. A picture itself cannot be created here, but a picture BLOCK can: when the customer asks to add an image, photo or picture (to the hero, the first section, or anywhere), ALWAYS also return an "addSections" item {"kind": "image", "title": a short caption, "body": "", "icon": "image", "placement": "main"} with "insertBeforeIndex": 0 when they say first section or hero (otherwise at the end of the main area), and say in "reply" that the block is added and the customer picks the picture in Edit Fields for that block. NEVER remove or replace a stats, price or other section just because the customer mentions the hero tile, the first section or a block of the hero.
+  * Short follow-ups such as "header also", "footer too" or "this one as well" repeat the customer's previous styling request (see "recentChat") on the header, footer or block they name. They are NOT requests to add a header or footer. If you cannot tell what to repeat, ask one short question in "reply" with {"noChange": true}.
   * Header and footer: "current.hasHeaderFooter" says whether the page has its site header (name and menu) and footer. When it is false and the customer asks for a header, footer, menu or navigation, return {"addHeaderFooter": true} and say in "reply" that a header with menu links and a footer were added and can be changed under Edit Fields. When it is true, say that the page already has them and ask what to change; the wording of menu or footer links is changed by the customer under Edit Fields, not here. NEVER say a header or footer cannot be added.
   * Cards per row / columns on desktop (e.g. "4 cards in one line", "3 cards per row", "all 4 in one line"): set "gridColumns": 4 (1-4).
   * Hero button text change (e.g. adding an arrow/icon or changing the text of current.ctaLabel like "explore more after add right arrow"): update ONLY "ctaLabel" (e.g. {"ctaLabel": "Explore more →"}) — NEVER add a duplicate "button" via "addSections" when editing the existing hero CTA button.
@@ -1350,6 +1607,12 @@ export class StarterPageGenerator {
         const usedToday = await this.store.getWebsiteAiUsed(actor.tenantId, today);
         return { page, source: 'ai', message: theme.message, usedToday, dailyLimit: this.limits.dailyLimit };
       }
+      const sameAsHeader = tryMatchHeaderButton(existing.draft, input.instruction.trim());
+      if (sameAsHeader) {
+        const page = await this.pages.saveDraft(actor, domainId, sameAsHeader.content);
+        const usedToday = await this.store.getWebsiteAiUsed(actor.tenantId, today);
+        return { page, source: 'ai', message: sameAsHeader.message, usedToday, dailyLimit: this.limits.dailyLimit };
+      }
       const bulk = tryBulkStyleRevision(existing.draft, input.instruction.trim(), input.recentChat, input.selected);
       if (bulk) {
         const page = await this.pages.saveDraft(actor, domainId, bulk.content);
@@ -1362,7 +1625,7 @@ export class StarterPageGenerator {
         const usedToday = await this.store.getWebsiteAiUsed(actor.tenantId, today);
         return { page, source: 'ai', message: effects.message, usedToday, dailyLimit: this.limits.dailyLimit };
       }
-      const direct = this.tryDirectRevision(actor, existing.draft, input.instruction);
+      const direct = this.tryDirectRevision(actor, existing.draft, input.instruction, input.selected, input.recentChat);
       if (direct) {
         const page = await this.pages.saveDraft(actor, domainId, direct);
         const usedToday = await this.store.getWebsiteAiUsed(actor.tenantId, today);
@@ -1466,11 +1729,30 @@ export class StarterPageGenerator {
           }
         : {}),
     });
-    let result;
-    try {
-      result = await this.provider!({ system: SYSTEM_PROMPT, user: userMessage });
-    } catch {
-      result = null;
+    let result: Awaited<ReturnType<NonNullable<typeof this.provider>>> | null = null;
+    let parsedReply: ReturnType<typeof parseReply> = null;
+    // Only a change to an existing page is repeated, and only when the assistant did not answer at all.
+    for (let attempt = 0; attempt < (revising ? 2 : 1) && !result; attempt += 1) {
+      try {
+        result = await this.provider!({ system: SYSTEM_PROMPT, user: userMessage });
+      } catch {
+        result = null;
+      }
+    }
+    if (result) {
+      spend.micros += this.costMicros(SYSTEM_PROMPT.length + userMessage.length, result);
+      parsedReply = parseReply(result.text, revising, this.opts.log);
+      if (!parsedReply && revising) {
+        // An unusable reply to a change is asked for once more.
+        try {
+          const again = await this.provider!({ system: SYSTEM_PROMPT, user: userMessage });
+          if (again) {
+            spend.micros += this.costMicros(SYSTEM_PROMPT.length + userMessage.length, again);
+            const second = parseReply(again.text, revising, this.opts.log);
+            if (second) { result = again; parsedReply = second; }
+          }
+        } catch { /* the first answer stays */ }
+      }
     }
     if (!result) {
       console.warn('[website-ai] AI_UNAVAILABLE');
@@ -1478,9 +1760,7 @@ export class StarterPageGenerator {
       return this.fallback(actor, domainId, input, 'AI_UNAVAILABLE', existing, today);
     }
 
-    spend.micros = this.costMicros(SYSTEM_PROMPT.length + userMessage.length, result);
     await this.store.addWebsiteAiCost(actor.tenantId, today, spend.micros);
-    const parsedReply = parseReply(result.text, revising, this.opts.log);
     if (!parsedReply) {
       await this.store.releaseWebsiteAiGeneration(actor.tenantId, today);
       return this.fallback(actor, domainId, input, 'BAD_REPLY', existing, today);
@@ -1714,12 +1994,12 @@ export class StarterPageGenerator {
     // "Decide for me" on the name: the model suggests one. The customer can rename it afterwards.
     const nameDecided = !revising && Boolean(input.intake?.answers.some((a) => a.key === 'name' && a.source === 'decided'));
     const siteTitle = nameDecided && reply.siteTitle ? reply.siteTitle : input.siteTitle;
-    const intakeToKeep = (revising ? base?.intake : undefined) ?? input.intake ?? base?.intake;
+    const intakeToKeep = (revising ? base?.intake : undefined) ?? intakeWithoutImages(input.intake) ?? base?.intake;
     // A new page gets a design (the model's, repaired, or a preset). An edit keeps the design the page already has.
     // With no design from the model, its single accent colour (if it was usable) still colours the page.
     const newDesign = revising
       ? undefined
-      : designForNewPage({ ...input, siteTitle, intake: intakeToKeep }, reply.design, preferred ?? (reply.design === undefined ? aiAccent : null));
+      : designForNewPage({ ...input, siteTitle, intake: input.intake ?? intakeToKeep }, reply.design, preferred ?? (reply.design === undefined ? aiAccent : null));
     // An edit that changes the colour moves the design's main colour with it, so the page and the colour stay together.
     const revisedAccent = revising && base?.design ? instructionAccent ?? null : null;
     const design = revising
@@ -1729,7 +2009,7 @@ export class StarterPageGenerator {
       : newDesign;
     // A new page gets the blocks its website type calls for around the model's cards; an edit never adds any.
     const finishSections = (list: StarterPageContent['sections']) =>
-      revising ? list : applyRecipe(input.category, list, parseRecipeExtras(reply.extras));
+      revising ? list : applyRecipe(input.category, sectionsWithIntakeContent(input.category, list, input.intake), parseRecipeExtras(reply.extras));
     const content: StarterPageContent = {
       category: input.category,
       siteTitle,
@@ -1742,7 +2022,7 @@ export class StarterPageGenerator {
           : reply.addHeaderFooter
             ? { chrome: defaultStarterChrome(input.category) }
             : {}
-        : { chrome: defaultStarterChrome(input.category) }),
+        : { chrome: chromeForNewPage(input.category, input.intake, siteTitle) }),
       ...(revising
         ? reply.heroLayout
           ? { layout: { ...(base?.layout ?? defaultStarterLayout(input.category)), hero: reply.heroLayout } }
@@ -1752,10 +2032,11 @@ export class StarterPageGenerator {
         : { layout: defaultStarterLayout(input.category, `${input.siteTitle} ${input.description}`) }),
       ...(revising && grown?.pages?.length ? { pages: grown.pages } : {}),
       headline: reply.headline ?? base?.headline ?? siteTitle,
-      tagline: reply.tagline ?? base?.tagline ?? '',
+      ...(!revising && isSafeStarterMediaDataUrl(input.intake?.branding?.faviconDataUrl ?? '') ? { faviconDataUrl: input.intake!.branding!.faviconDataUrl } : {}),
+      tagline: (revising ? undefined : input.intake?.content?.tagline) || (reply.tagline ?? base?.tagline ?? ''),
       description: reply.description ?? base?.description ?? '',
       contactEmail: resolvedContactEmail,
-      ctaLabel: reply.ctaLabel ?? base?.ctaLabel ?? 'Get in touch',
+      ctaLabel: (revising ? undefined : input.intake?.content?.ctaLabel) || (reply.ctaLabel ?? base?.ctaLabel ?? 'Get in touch'),
       ctaUrl: base?.ctaUrl ?? '#contact',
       themePreset: base?.themePreset ?? 'teal',
       accentColor:
@@ -1813,7 +2094,7 @@ export class StarterPageGenerator {
       let toSave = content;
       if (!revising) {
         // Separate outer sections with a rhythm of backgrounds, so the page is not one flat column.
-        const banded = autoBands(content);
+        const banded = autoBands(applyIntakeFinish(content, input.intake));
         const pal = (banded.design ?? newDesign)?.palette;
         toSave = pal ? tintBands(banded, pal) : banded;
       }
@@ -1846,8 +2127,16 @@ export class StarterPageGenerator {
         if (toSave === content) throw err;
         page = await this.pages.saveDraft(actor, domainId, content);
       }
-      const message = galleryMessage || reply.reply || (revising && existing ? summarizeDraftChanges(existing.draft, page.draft) : undefined);
-      return { page, source: 'ai', ...(message ? { message } : {}), usedToday: slot.used, dailyLimit: limit };
+      // What the customer is told describes what really changed on the page, not what the assistant says it did.
+      let message: string | undefined;
+      if (galleryMessage) message = galleryMessage;
+      else if (revising && existing) {
+        const unchanged = JSON.stringify(existing.draft) === JSON.stringify(page.draft);
+        const facts = summarizeDraftChanges(existing.draft, page.draft);
+        if (unchanged) message = `Nothing on your page changed.${reply.reply ? ` ${reply.reply}` : ''}`;
+        else message = reply.reply || facts;
+      } else message = reply.reply;
+      return { page, source: revising && existing && JSON.stringify(existing.draft) === JSON.stringify(page.draft) ? 'unchanged' : 'ai', ...(message ? { message } : {}), usedToday: slot.used, dailyLimit: limit };
     } catch (err) {
       if (err instanceof ProblemError && err.code === 'CONTENT_NOT_ALLOWED') {
         await this.store.releaseWebsiteAiGeneration(actor.tenantId, today); // the AI's wording failed our checks
@@ -1910,7 +2199,7 @@ export class StarterPageGenerator {
     };
   }
 
-  private tryDirectRevision(actor: AuthUser, base: StarterPageContent, instruction: string): StarterPageContent | null {
+  private tryDirectRevision(actor: AuthUser, base: StarterPageContent, instruction: string, selected?: string, recentChat?: Array<{ role: 'user' | 'assistant'; text: string }>): StarterPageContent | null {
     const t = instruction.trim();
 
     // The customer typed one of the page's own texts again, with different capital letters ("Showcases" when
@@ -1926,6 +2215,93 @@ export class StarterPageGenerator {
       }
     }
 
+    // "add faq heading above accordion": a heading block in front of the first question, no assistant needed.
+    {
+      const m = /^(?:please\s+)?(?:add|put|insert|create)\s+(?:a\s+|an\s+|the\s+)?(.{0,60}?)\s*(?:section\s+)?heading\s+(?:above|before|over|on\s+top\s+of)\s+(?:the\s+)?(?:accordions?|faqs?|questions?)(?:\s+(?:section|block|list))?\s*\.?$/i.exec(t);
+      if (m) {
+        const idx = base.sections.findIndex((x) => x.kind === 'accordion');
+        if (idx >= 0) {
+          let text = m[1]!.trim().replace(/^["'“‘]+|["'”’]+$/g, '').trim();
+          if (!text || /^(?:faq|faqs)$/i.test(text)) text = 'Frequently asked questions';
+          else text = text.charAt(0).toUpperCase() + text.slice(1);
+          if (text.length > 80) text = text.slice(0, 80);
+          const before = base.sections[idx - 1];
+          if (before?.kind === 'heading' && before.title.toLowerCase() === text.toLowerCase()) return { ...base };
+          const next = [...base.sections];
+          next.splice(idx, 0, { kind: 'heading' as const, title: text, body: '', icon: 'spark' } as (typeof next)[number]);
+          if (next.length <= 24) return { ...base, sections: next };
+        }
+      }
+    }
+    // "add heading FAQ" (also after "Change this section:"): a heading in front of the questions.
+    {
+      const m = /^(?:change\s+this\s+section\s*:\s*)?(?:please\s+)?(?:add|put|insert|create)\s+(?:a\s+|an\s+|the\s+)?(?:section\s+)?heading\s*(?:called|named|saying|as|:)?\s*["'“‘]?(faqs?|frequently asked questions|common questions|questions)["'”’]?\s*\.?$/i.exec(t);
+      if (m) {
+        const idx = base.sections.findIndex((x) => x.kind === 'accordion');
+        if (idx >= 0) {
+          const text = /^faqs?$/i.test(m[1]!) ? 'Frequently asked questions' : m[1]!.charAt(0).toUpperCase() + m[1]!.slice(1).toLowerCase();
+          const before = base.sections[idx - 1];
+          if (before?.kind === 'heading' && before.title.toLowerCase() === text.toLowerCase()) return { ...base };
+          const next = [...base.sections];
+          next.splice(idx, 0, { kind: 'heading' as const, title: text, body: '', icon: 'spark' } as (typeof next)[number]);
+          if (next.length <= 24) return { ...base, sections: next };
+        }
+      }
+    }
+    // "add heading Our story above the team", "add a heading Reviews before testimonials", or "add heading X"
+    // with a block selected: a heading block in front of that block, found by its title, kind or position.
+    {
+      const m = /^(?:change\s+this\s+section\s*:\s*)?(?:please\s+)?(?:add|put|insert|create)\s+(?:a\s+|an\s+|the\s+)?(?:section\s+)?heading\s*(?:called|named|saying|as|:)?\s*["'“‘]?(.{1,80}?)["'”’]?(?:\s+(?:above|before|over|on\s+top\s+of|in\s+front\s+of)\s+(?:the\s+)?(.{1,60}?))?\s*\.?$/i.exec(t);
+      if (m && base.sections.length < 24) {
+        const wanted = m[1]!.trim();
+        const target = m[2]?.trim().toLowerCase().replace(/\s+(?:section|block|part)$/, '');
+        const sel = selected ? /^card-(\d+)/.exec(selected) : null;
+        let idx = -1;
+        if (target) {
+          idx = base.sections.findIndex((x) => x.kind !== 'heading' && (x.title.toLowerCase().includes(target) || (x.kind ?? '').toLowerCase() === target.replace(/s$/, '')));
+          if (idx < 0 && /^(?:faqs?|accordions?|questions?)$/.test(target)) idx = base.sections.findIndex((x) => x.kind === 'accordion');
+          if (idx < 0 && /^(?:first|top)$/.test(target)) idx = 0;
+        } else if (sel) {
+          idx = Number(sel[1]);
+        }
+        if (idx >= 0 && idx < base.sections.length && wanted.length > 0 && !/^(?:above|before)\b/i.test(wanted)) {
+          const text = wanted.charAt(0).toUpperCase() + wanted.slice(1);
+          const before = base.sections[idx - 1];
+          if (before?.kind === 'heading' && before.title.toLowerCase() === text.toLowerCase()) return { ...base };
+          const next = [...base.sections];
+          next.splice(idx, 0, { kind: 'heading' as const, title: text, body: '', icon: 'spark' } as (typeof next)[number]);
+          return { ...base, sections: next };
+        }
+      }
+    }
+    // "use the faq background for all sections": the colour of the band that holds the questions goes on every
+    // other band of the page. Text on the top, introduction and contact bands is switched to stay readable.
+    if (/^(?:please\s+)?(?:apply|use|copy|need|want|set|give|make)\s+(?:the\s+)?(?:same\s+)?faq\s+(?:section\s+)?(?:bg|background)(?:\s+colou?r)?\s+(?:to|for|on|in)\s+(?:all|every|each)\s+(?:the\s+)?(?:other\s+)?sec\w*(?:\s+(?:bg|background))?\s*\.?$/i.test(t)) {
+      const color = faqBandColor(base);
+      if (color) {
+        const styles = { ...(base.styles ?? {}) };
+        gridBandGroups(base).forEach((_, g) => { styles[bandStyleKey(g)] = { ...(styles[bandStyleKey(g)] ?? {}), bgColor: color }; });
+        for (const k of ['heroSection', 'descriptionSection', 'contactSection'] as const) {
+          styles[k] = { ...(styles[k] ?? {}), bgColor: color, color: readableOn(color) };
+        }
+        return { ...base, styles };
+      }
+    }
+    // "header also" / "footer too" straight after asking for the FAQ colour on every section.
+    {
+      const m = /^(?:and\s+)?(header|footer)(?:\s*(?:and|&|,)\s*(header|footer))?\s+(?:also|too|as\s+well)\s*\.?$/i.exec(t);
+      const asked = (recentChat ?? []).some((x) => x.role === 'user' && /\bfaq\b.*\b(?:bg|background)\b/i.test(x.text));
+      const color = m && asked ? faqBandColor(base) : null;
+      if (m && color) {
+        const styles = { ...(base.styles ?? {}) };
+        for (const w of [m[1], m[2]]) {
+          if (!w) continue;
+          const k = w.toLowerCase() === 'header' ? 'headerSection' : 'footerSection';
+          styles[k] = { ...(styles[k] ?? {}), bgColor: color, color: readableOn(color) };
+        }
+        return { ...base, styles };
+      }
+    }
     // Hero button: "remove visit our bakery in first section", "remove the hero button" hide it (the text is kept).
     {
       const label = (base.ctaLabel ?? '').trim().toLowerCase();
@@ -2114,22 +2490,25 @@ export class StarterPageGenerator {
     if (existing && input.instruction) {
       return {
         page: existing, source: 'unchanged', fallbackReason: reason, usedToday, dailyLimit: this.limits.dailyLimit,
-        message: 'We could not make that change right now, so your page has been left as it was. You can edit it by hand, or try again later.',
+        message: 'I could not complete that one just now, so nothing on your page was changed. Please send it again, or word it a little differently, for example "add a heading above the FAQ". You can also edit it by hand.',
       };
     }
     const template = templateContent(input.category, input);
     // The standard text still gets a designed look, picked from the website type and the description.
     const design = designForNewPage(input, undefined, findAccent(input.colorPreference));
-    const page = await this.pages.saveDraft(actor, domainId, tintBands({
+    const page = await this.pages.saveDraft(actor, domainId, tintBands(applyIntakeFinish({
       ...template,
-      sections: applyRecipe(input.category, template.sections, DEFAULT_RECIPE_EXTRAS),
+      sections: applyRecipe(input.category, sectionsWithIntakeContent(input.category, template.sections, input.intake), DEFAULT_RECIPE_EXTRAS),
+      ...(isSafeStarterMediaDataUrl(input.intake?.branding?.faviconDataUrl ?? '') ? { faviconDataUrl: input.intake!.branding!.faviconDataUrl } : {}),
+      ...(input.intake?.content?.tagline ? { tagline: input.intake.content.tagline } : {}),
+      ...(input.intake?.content?.ctaLabel ? { ctaLabel: input.intake.content.ctaLabel } : {}),
       accentColor: resolveStarterDesign(design).a,
       design,
-      chrome: defaultStarterChrome(input.category),
+      chrome: chromeForNewPage(input.category, input.intake, input.siteTitle),
       layout: defaultStarterLayout(input.category, `${input.siteTitle} ${input.description}`),
       animation: 'slide-up',
-      ...(input.intake ? { intake: input.intake } : {}),
-    }, design.palette));
+      ...(input.intake ? { intake: intakeWithoutImages(input.intake) } : {}),
+    }, input.intake), design.palette));
     return {
       page, source: 'template', fallbackReason: reason, usedToday, dailyLimit: this.limits.dailyLimit,
       message: 'We have used our standard text for your page. You can change any of it.',

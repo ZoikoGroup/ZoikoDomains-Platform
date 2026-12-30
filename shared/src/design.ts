@@ -14,6 +14,10 @@ import { STARTER_FONT_FILES, STARTER_FONT_LATIN_RANGE } from './design-font-file
 export const STARTER_DESIGN_FONT_IDS = [
   'inter', 'poppins', 'montserrat', 'lato', 'opensans', 'raleway', 'nunito', 'dmsans', 'worksans',
   'playfair', 'merriweather', 'lora', 'cormorant', 'fredoka', 'firacode',
+  'sourcesans', 'rubik', 'karla', 'manrope', 'outfit', 'spacegrotesk', 'jost', 'quicksand', 'josefin',
+  'crimson', 'ebgaramond', 'librebaskerville', 'spectral', 'dmserif',
+  'oswald', 'bebas', 'anton', 'abril', 'pacifico', 'dancing', 'lobster', 'caveat',
+  'jetbrains', 'spacemono',
 ] as const;
 export type StarterDesignFontId = (typeof STARTER_DESIGN_FONT_IDS)[number];
 
@@ -46,6 +50,30 @@ export const STARTER_DESIGN_FONTS: readonly StarterDesignFont[] = [
   { id: 'cormorant', family: 'Cormorant Garamond', kind: 'serif', suits: ['heading'] },
   { id: 'fredoka', family: 'Fredoka', kind: 'rounded', suits: ['heading'] },
   { id: 'firacode', family: 'Fira Code', kind: 'mono', suits: ['heading', 'body'] },
+  { id: 'sourcesans', family: 'Source Sans 3', kind: 'sans', suits: ['heading', 'body'] },
+  { id: 'rubik', family: 'Rubik', kind: 'sans', suits: ['heading', 'body'] },
+  { id: 'karla', family: 'Karla', kind: 'sans', suits: ['heading', 'body'] },
+  { id: 'manrope', family: 'Manrope', kind: 'sans', suits: ['heading', 'body'] },
+  { id: 'outfit', family: 'Outfit', kind: 'sans', suits: ['heading', 'body'] },
+  { id: 'spacegrotesk', family: 'Space Grotesk', kind: 'sans', suits: ['heading', 'body'] },
+  { id: 'jost', family: 'Jost', kind: 'sans', suits: ['heading', 'body'] },
+  { id: 'quicksand', family: 'Quicksand', kind: 'rounded', suits: ['heading', 'body'] },
+  { id: 'josefin', family: 'Josefin Sans', kind: 'sans', suits: ['heading'] },
+  { id: 'crimson', family: 'Crimson Pro', kind: 'serif', suits: ['heading', 'body'] },
+  { id: 'ebgaramond', family: 'EB Garamond', kind: 'serif', suits: ['heading', 'body'] },
+  { id: 'librebaskerville', family: 'Libre Baskerville', kind: 'serif', suits: ['heading', 'body'] },
+  { id: 'spectral', family: 'Spectral', kind: 'serif', suits: ['heading', 'body'] },
+  { id: 'dmserif', family: 'DM Serif Display', kind: 'serif', suits: ['heading'] },
+  { id: 'oswald', family: 'Oswald', kind: 'sans', suits: ['heading'] },
+  { id: 'bebas', family: 'Bebas Neue', kind: 'sans', suits: ['heading'] },
+  { id: 'anton', family: 'Anton', kind: 'sans', suits: ['heading'] },
+  { id: 'abril', family: 'Abril Fatface', kind: 'serif', suits: ['heading'] },
+  { id: 'pacifico', family: 'Pacifico', kind: 'rounded', suits: ['heading'] },
+  { id: 'dancing', family: 'Dancing Script', kind: 'serif', suits: ['heading'] },
+  { id: 'lobster', family: 'Lobster', kind: 'serif', suits: ['heading'] },
+  { id: 'caveat', family: 'Caveat', kind: 'rounded', suits: ['heading'] },
+  { id: 'jetbrains', family: 'JetBrains Mono', kind: 'mono', suits: ['heading', 'body'] },
+  { id: 'spacemono', family: 'Space Mono', kind: 'mono', suits: ['heading', 'body'] },
 ];
 
 const FONT_BY_ID: ReadonlyMap<string, StarterDesignFont> = new Map(STARTER_DESIGN_FONTS.map((f) => [f.id, f]));

@@ -207,7 +207,10 @@ class ApiAuthAdapter {
       cache: 'no-store',
     })
       .then(async (res) => {
-        if (!res.ok) return null;
+        // Only a clear "you are not signed in" answer signs the person out. A busy or restarting server
+        // (5xx, 429, a dropped connection) must not look like a sign out: keep the person where they are.
+        if (res.status === 401) return null;
+        if (!res.ok) throw new Error(`Session check failed (${res.status})`);
         const data = (await res.json()) as AuthSessionResponse;
         return data.authenticated ? data.user : null;
       })

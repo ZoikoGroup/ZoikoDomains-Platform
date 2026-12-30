@@ -63,4 +63,78 @@ export const STARTER_FONT_FILES: Readonly<Record<string, readonly StarterFontFac
   firacode: [
     { file: 'firacode-300-700.771bf4b79a.woff2', weight: '300 700', bytes: 36276 },
   ],
+  sourcesans: [
+    { file: 'sourcesans-200-900.6fc321ded1.woff2', weight: '200 900', bytes: 29648 },
+  ],
+  rubik: [
+    { file: 'rubik-300-900.174597b316.woff2', weight: '300 900', bytes: 34376 },
+  ],
+  karla: [
+    { file: 'karla-200-800.e4f76d8f02.woff2', weight: '200 800', bytes: 32700 },
+  ],
+  manrope: [
+    { file: 'manrope-200-800.8f0d4877be.woff2', weight: '200 800', bytes: 23588 },
+  ],
+  outfit: [
+    { file: 'outfit-100-900.9e30df840c.woff2', weight: '100 900', bytes: 31492 },
+  ],
+  spacegrotesk: [
+    { file: 'spacegrotesk-300-700.c30bc6cc90.woff2', weight: '300 700', bytes: 24924 },
+  ],
+  jost: [
+    { file: 'jost-100-900.a06bf73529.woff2', weight: '100 900', bytes: 26232 },
+  ],
+  quicksand: [
+    { file: 'quicksand-300-700.cbe81c76d6.woff2', weight: '300 700', bytes: 29012 },
+  ],
+  josefin: [
+    { file: 'josefin-100-700.e9bb997599.woff2', weight: '100 700', bytes: 29932 },
+  ],
+  crimson: [
+    { file: 'crimson-200-900.f0486030c6.woff2', weight: '200 900', bytes: 54032 },
+  ],
+  ebgaramond: [
+    { file: 'ebgaramond-400-800.7776671efc.woff2', weight: '400 800', bytes: 48112 },
+  ],
+  librebaskerville: [
+    { file: 'librebaskerville-400-700.446819272e.woff2', weight: '400 700', bytes: 33864 },
+  ],
+  spectral: [
+    { file: 'spectral-400.9f80481198.woff2', weight: '400', bytes: 24156 },
+    { file: 'spectral-700.ffbc7686e6.woff2', weight: '700', bytes: 25616 },
+  ],
+  dmserif: [
+    { file: 'dmserif-400-900.e345f3d887.woff2', weight: '400 900', bytes: 24184 },
+  ],
+  oswald: [
+    { file: 'oswald-200-700.43c5e3dac0.woff2', weight: '200 700', bytes: 29536 },
+  ],
+  bebas: [
+    { file: 'bebas-400-900.fe3f7f59ac.woff2', weight: '400 900', bytes: 12948 },
+  ],
+  anton: [
+    { file: 'anton-400-900.5868ee5347.woff2', weight: '400 900', bytes: 19640 },
+  ],
+  abril: [
+    { file: 'abril-400-900.f689b22f0b.woff2', weight: '400 900', bytes: 12732 },
+  ],
+  pacifico: [
+    { file: 'pacifico-400-900.6cf14f0b2b.woff2', weight: '400 900', bytes: 33476 },
+  ],
+  dancing: [
+    { file: 'dancing-400-700.264960c35e.woff2', weight: '400 700', bytes: 43432 },
+  ],
+  lobster: [
+    { file: 'lobster-400-900.98d6e916b5.woff2', weight: '400 900', bytes: 36640 },
+  ],
+  caveat: [
+    { file: 'caveat-400-700.64e0cfdfd2.woff2', weight: '400 700', bytes: 73560 },
+  ],
+  jetbrains: [
+    { file: 'jetbrains-100-800.71994b5818.woff2', weight: '100 800', bytes: 39540 },
+  ],
+  spacemono: [
+    { file: 'spacemono-400.2b687c676a.woff2', weight: '400', bytes: 16904 },
+    { file: 'spacemono-700.271ed97e87.woff2', weight: '700', bytes: 17284 },
+  ],
 };
