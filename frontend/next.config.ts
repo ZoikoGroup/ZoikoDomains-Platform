@@ -75,6 +75,13 @@ const nextConfig: NextConfig = {
   experimental: {
     optimizePackageImports: ['lucide-react', '@zoiko/shared'],
   },
+  async redirects() {
+    // The builder moved from /website-builder to /zalfie. Old links, bookmarks and open tabs keep working (the query string is kept).
+    return [
+      { source: '/website-builder', destination: '/zalfie', permanent: false },
+      { source: '/website-builder/:path*', destination: '/zalfie/:path*', permanent: false },
+    ];
+  },
   async rewrites() {
     // mail.zoikodomains.com/ shows the webmail; everything else on that host works as usual.
     // beforeFiles: "/" is a real page (it redirects to /login), so a plain rewrite never fires.

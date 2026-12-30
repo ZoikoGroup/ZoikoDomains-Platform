@@ -19,7 +19,7 @@ export function builderWindowHref(href: string): string {
   const fromPath = /^\/domains\/([^/]+)\/builder$/.exec(pathOf(href))?.[1];
   const query = href.includes('?') ? href.split('?')[1]!.split('#')[0]! : '';
   const domainId = fromPath ?? new URLSearchParams(query).get('domainId');
-  return domainId ? `/website-builder?domainId=${encodeURIComponent(domainId)}` : '/website-builder';
+  return domainId ? `/zalfie?domainId=${encodeURIComponent(domainId)}` : '/zalfie';
 }
 
 export function openBuilderWindow(href: string): void {

@@ -853,6 +853,8 @@ export interface Store {
     }>
   >;
   revokeSessionByTokenHash(tokenHash: string): Promise<void>;
+  /** Pushes a live session's expiry later (never earlier). */
+  extendSessionExpiry(tokenHash: string, expiresAt: string): Promise<void>;
   revokeUserSessionById(userId: string, sessionId: string): Promise<boolean>;
   revokeAllUserSessions(userId: string, exceptTokenHash?: string): Promise<void>;
   /** All administrator accounts (newest first). */

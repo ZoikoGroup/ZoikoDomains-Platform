@@ -10,6 +10,7 @@ import {
   isSafeStarterMediaDataUrl,
   STARTER_LOOPING_ANIMATIONS,
   parseSocialLinks,
+  STARTER_SOCIAL_EXTRA_ICONS,
   parseStarterPills,
   parseStarterReviews,
   parseStarterStats,
@@ -34,6 +35,9 @@ import { DARK_FOOTER_CSS } from './chrome';
 import { HERO_VARIANT_CSS } from './layout';
 
 const SOCIAL_SVG_NODES: Record<StarterSocialPlatform, React.ReactNode> = {
+  ...(Object.fromEntries(
+    Object.entries(STARTER_SOCIAL_EXTRA_ICONS).map(([k, v]) => [k, <g key={k} dangerouslySetInnerHTML={{ __html: v }} />]),
+  ) as Record<keyof typeof STARTER_SOCIAL_EXTRA_ICONS, React.ReactNode>),
   instagram: (
     <>
       <rect x="2" y="2" width="20" height="20" rx="5" />
@@ -1271,7 +1275,11 @@ export function StarterPagePreview({
             {dupBadge}
             {blockMarks}
             <details open>
-              <summary className="cursor-pointer text-[16px] font-semibold text-[#171717]" style={titleStyle}><RichText text={s.title} /></summary>
+              <summary className="flex cursor-pointer list-none items-center justify-between gap-4 text-[16px] font-semibold text-[#171717] [&::-webkit-details-marker]:hidden" style={titleStyle}>
+                <span><RichText text={s.title} /></span>
+                <span aria-hidden className="inline-flex h-7 w-7 flex-none items-center justify-center rounded-full text-[22px] font-normal leading-none [details[open]_&]:hidden">+</span>
+                <span aria-hidden className="hidden h-7 w-7 flex-none items-center justify-center rounded-full text-[22px] font-normal leading-none [details[open]_&]:inline-flex">×</span>
+              </summary>
               <p
                 {...inlineProps(`${styleKey}-body`, { path, prop: 'body' })}
                 className="mt-2.5 whitespace-pre-line text-[14px] text-[#525252] outline-none"
@@ -1889,6 +1897,7 @@ export function StarterPagePreview({
           {onInlineEdit && <ColorToolbar accent={canvasAccent(draft)} />}
           {draft.design && <style>{canvasDesignCss(draft.design)}</style>}
           {draft.layout && <style>{HERO_VARIANT_CSS}</style>}
+          <style>{'[data-bandfg] .zf-head h2,[data-bandfg] .zf-head p,[data-bandfg] .zf-text{color:var(--bandfg)}'}</style>
           {draft.layout && <style>{layoutVariantCss(draft.layout, { card: '.zf-canvas .zf-card', head: '.zf-canvas .zf-head', icon: '.zf-canvas .zf-card .shrink-0>svg', v: (n) => `--zf-${n}` })}</style>}
           {draft.siteFont && FONT_STACKS[draft.siteFont] && (
             <style>{`[data-builder-preview] :is(h1,h2,h3,h4,h5,h6,p,a,li,span,div,button,input,textarea,label,summary,small,blockquote,figcaption){font-family:${FONT_STACKS[draft.siteFont]}}`}</style>
@@ -2165,6 +2174,8 @@ export function StarterPagePreview({
                         selectWithSize({ kind: 'cta' }, e.currentTarget);
                       }}
                       title="Click to edit Button or drag into a container"
+                      data-cbg={styleFor('cta')?.bgColor ? '1' : undefined}
+                      data-cfg={styleFor('cta')?.color ? '1' : undefined}
                       className={`select-none cursor-grab active:cursor-grabbing inline-block rounded-[8px] px-6 py-3 text-[15px] font-semibold text-white transition ${
                         sameTarget(selectedTarget, { kind: 'cta' }) ? 'ring-4 ring-[#D8EC36]' : 'hover:opacity-90'
                       }`}
@@ -2350,16 +2361,19 @@ export function StarterPagePreview({
                 .map((group, gIdx) => {
                   const styleKey = gIdx === 0 ? 'gridSection' : `gridSection-${gIdx}`;
                   const target: BuilderEditTarget = gIdx === 0 ? { kind: 'gridSection' } : { kind: 'gridSection', part: gIdx };
+                  const bandSt = styleFor(styleKey);
+                  const bandFg = bandSt?.bgColor && !bandSt.color && /^#[0-9a-fA-F]{6}$/.test(bandSt.bgColor.trim()) ? readableOn(bandSt.bgColor.trim()) : null;
                   return (
                     <section
                       key={styleKey}
                       data-zanchor={gIdx === 0 ? 'services' : undefined}
+                      data-bandfg={bandFg ? '1' : undefined}
                       onClick={(e) => {
                         e.stopPropagation();
                         onSelectTarget(target);
                       }}
                       title="Click to edit outer Content section (background, color, padding, margin)"
-                      style={toReactStyle(styleFor(styleKey))}
+                      style={{ ...toReactStyle(styleFor(styleKey)), ...(bandFg ? ({ '--bandfg': bandFg } as React.CSSProperties) : {}) }}
                       onDragOver={(e) => {
                         if (onDropWidget || dragFromIdxRef.current !== null || dragElementRef.current !== null) {
                           e.preventDefault();

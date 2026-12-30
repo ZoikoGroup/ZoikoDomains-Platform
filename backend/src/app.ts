@@ -546,12 +546,23 @@ export function buildApp(
     });
   });
 
+  app.addHook('onSend', async (req, reply, payload) => {
+    const renewed = (req as FastifyRequest & { renewedSession?: { token: string; maxAgeSec: number } }).renewedSession;
+    if (renewed && !reply.hasHeader('set-cookie') && reply.statusCode < 400) setSessionCookie(reply, renewed.token, renewed.maxAgeSec, isProd);
+    return payload;
+  });
+
   async function requireSession(req: FastifyRequest, requireCompletedOnboarding = true): Promise<AuthUser> {
     const token = readCookie(req, SESSION_COOKIE);
     const user = await authService.getSessionUser(token);
     if (!user || !user.emailVerified) {
       throw new ProblemError(401, 'AUTHENTICATION_REQUIRED', 'Sign in with a verified account to continue');
     }
+    // Using the site keeps the session going; the cookie is refreshed with the reply (see the onSend hook).
+    try {
+      const renewed = await authService.renewSession(token);
+      if (renewed && token) (req as FastifyRequest & { renewedSession?: { token: string; maxAgeSec: number } }).renewedSession = { token, maxAgeSec: renewed.maxAgeSec };
+    } catch { /* renewing is best effort */ }
     if (requireCompletedOnboarding && !user.onboardingCompleted) {
       throw new ProblemError(403, 'ONBOARDING_INCOMPLETE', 'Complete account onboarding before continuing');
     }
@@ -927,12 +938,16 @@ export function buildApp(
     return resolveVisitorGeo(req.headers, { localDevLookup: Boolean(opts.geoLocalDevLookup) });
   });
 
-  app.get('/v1/auth/me', async (req) => {
+  app.get('/v1/auth/me', async (req, reply) => {
     const token = readCookie(req, SESSION_COOKIE);
     const user = await authService.getSessionUser(token);
     if (!user || !user.emailVerified) {
       return { authenticated: false, user: null };
     }
+    try {
+      const renewed = await authService.renewSession(token);
+      if (renewed && token) setSessionCookie(reply, token, renewed.maxAgeSec, isProd);
+    } catch { /* renewing is best effort */ }
     return { authenticated: true, user };
   });
 
@@ -2702,7 +2717,7 @@ export function buildApp(
       .send(html);
   });
 
-  app.post<{ Params: { id: string } }>('/v1/domains/:id/starter-page/generate', async (req) => {
+  app.post<{ Params: { id: string } }>('/v1/domains/:id/starter-page/generate', { bodyLimit: 4 * 1024 * 1024 }, async (req) => {
     const user = await requireSession(req);
     const generator = requireStarterGenerator();
     const domainId = uuidParamSchema.parse(req.params.id);

@@ -700,11 +700,30 @@ describe('Support Chatbot (/v1/support/chat)', () => {
 
     const aiBuilderRes = ask('ai chat builder means');
     expect(aiBuilderRes.reply).toContain('Guided Builder');
-    expect(aiBuilderRes.action).toMatchObject({ href: '/builder' });
+    expect(aiBuilderRes.action).toMatchObject({ href: '/zalfie' });
 
     const widgetsRes = ask('what widgets are in website builder?');
     expect(widgetsRes.reply).toContain('drag-and-drop widgets');
     expect(widgetsRes.reply).not.toMatch(/\bfree\b/i);
-    expect(widgetsRes.action).toMatchObject({ href: '/builder' });
+    expect(widgetsRes.action).toMatchObject({ href: '/zalfie' });
+  });
+
+  it('answers Zalfie questions about the builder, not Account Security', () => {
+    const ask = (message: string) => buildChatbotReply({ message, authenticated: true, domains: [] });
+    for (const q of ['How do I use the website builder?', 'What is Zalfie?', 'How do I publish my website?', 'How do I edit sections and alignment in the builder?', 'What widgets are in website builder?']) {
+      const r = ask(q);
+      expect(r.action, q).toMatchObject({ href: '/zalfie' });
+      expect(r.reply, q).not.toMatch(/Account Security|2FA/);
+      expect(r.reply, q).not.toContain('/builder');
+    }
+    expect(ask('How do I edit sections and alignment in the builder?').reply).toMatch(/Alignment/);
+    expect(ask('How do I publish my website?').reply).toContain('Publish Live');
+    expect(ask('How do I add pages in Zalfie?').reply).toContain('Pages');
+    expect(ask('How much does Zalfie cost?').action).toMatchObject({ href: '/zalfie/pricing' });
+    expect(ask('How do I edit the header and logo in Zalfie?').reply).toContain('Header');
+    expect(ask('How do I undo or reset in Zalfie?').reply).toContain('Undo');
+    expect(ask('How do I preview my site on mobile in Zalfie?').reply).toContain('Mobile');
+    // Real account-security questions still go to Account Security.
+    expect(ask('how do I turn on two factor login').action).toMatchObject({ href: '/account?tab=security' });
   });
 });

@@ -5,6 +5,7 @@ import {
   STARTER_LOOPING_ANIMATIONS,
   isSafeStarterMediaDataUrl,
   parseSocialLinks,
+  STARTER_SOCIAL_EXTRA_ICONS,
   parseStarterPills,
   parseStarterReviews,
   parseStarterStats,
@@ -147,6 +148,7 @@ const ICONS: Record<string, string> = {
   shoppingBag: '<path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z"/><line x1="3" y1="6" x2="21" y2="6"/><path d="M16 10a4 4 0 0 1-8 0"/>',
 };
 const SOCIAL_SVG: Record<StarterSocialPlatform, string> = {
+  ...STARTER_SOCIAL_EXTRA_ICONS,
   instagram: '<rect x="2" y="2" width="20" height="20" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17.5" cy="6.5" r="1"/>',
   email: '<rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-10 7L2 7"/>',
   facebook: '<path d="M18 2h-3a5 5 0 0 0-5 5v3H7v4h3v8h4v-8h3l1-4h-4V7a1 1 0 0 1 1-1h3z"/>',
@@ -351,7 +353,7 @@ const CHROME_CSS = [
   '.zf-grid a{text-decoration:none}.zf-grid a:hover{text-decoration:underline}',
   '.zf-base{border-top:1px solid var(--line);margin-top:28px;padding-top:16px}',
   '.zf-dark{background:var(--zf-bg);color:var(--zf-mut);border-top:0}.zf-dark .zf-name,.zf-dark h4{color:var(--zf-fg)}.zf-dark .zf-base{border-top-color:var(--zf-line)}.zf-dark .mail{color:var(--zf-fg)}.zf-dark .soc-btn{background:transparent;border-color:var(--zf-line);color:var(--zf-fg)}.zf-dark .soc-btn:hover{color:var(--zf-fg);border-color:var(--zf-fg)}',
-  '@media (max-width:640px){.nav-b{display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--line);border-radius:8px;padding:7px;cursor:pointer;color:var(--fg)}.nav-t:not(:checked)+.nav-b .nav-x{display:none}.zh-in{gap:10px;padding-top:8px;padding-bottom:8px}.zh-cta{padding:7px 12px;font-size:13px}.zh-nav{display:none;width:100%;flex-direction:column;gap:12px;order:5;padding:6px 0 12px}.nav-t:checked~.zh-nav{display:flex}.zh-stacked .zh-in{align-items:center}}',
+  '@media (max-width:640px){.nav-b{display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--line);border-radius:8px;padding:7px;cursor:pointer;color:var(--fg)}.nav-t:not(:checked)+.nav-b .nav-x{display:none}.zh-in{gap:10px;padding-top:8px;padding-bottom:8px}.zh-cta{padding:7px 12px;font-size:13px}.zh-nav{display:none;width:100%;flex-direction:column;gap:12px;order:5;padding:6px 0 12px}.nav-t:checked~.zh-nav{display:flex}.zh:not(.zh-sticky){position:relative}.zh:has(.nav-t:checked){position:sticky;top:0;z-index:40;background:var(--bg)}.nav-t:checked~.zh-nav{position:absolute;left:0;right:0;top:100%;width:auto;order:0;padding:12px 16px 16px;background:var(--bg);border-bottom:1px solid var(--line);box-shadow:0 14px 24px -14px rgba(0,0,0,.35)}.zh-stacked .zh-in{align-items:center}}',
 ].join('\n');
 
 const hasBand = (list: StarterPageContent['sections']): boolean => list.some((x) => x.kind === 'booking_band' || (x.children ? hasBand(x.children) : false));
@@ -647,7 +649,14 @@ export function renderStarterPageHtml(
   const gridHtml = gridGroups
     .map((groupHtml, gIdx) => {
       const styleKey = gIdx === 0 ? 'gridSection' : `gridSection-${gIdx}`;
-      return `<section${gIdx === 0 ? anchor(STARTER_ANCHORS.main) : ''} class="sec-div"${styleAttr(c.styles?.[styleKey], styleKey)}><div class="wrap grid" style="padding-top:40px">${groupHtml}</div></section>`;
+      // A band given a solid background colour (and no text colour of its own) gets readable heading text.
+      const bandSt = c.styles?.[styleKey];
+      let bandAttr = styleAttr(bandSt, styleKey);
+      if (bandSt?.bgColor && !bandSt.color && /^#[0-9a-fA-F]{6}$/.test(bandSt.bgColor.trim())) {
+        const fg = readableOn(bandSt.bgColor.trim());
+        bandAttr = bandAttr.includes(' style="') ? bandAttr.replace(' style="', ` style="--bandfg:${fg};`) : `${bandAttr} style="--bandfg:${fg}"`;
+      }
+      return `<section${gIdx === 0 ? anchor(STARTER_ANCHORS.main) : ''} class="sec-div"${bandAttr}><div class="wrap grid" style="padding-top:40px">${groupHtml}</div></section>`;
     })
     .join('');
   const afterContact = c.sections
@@ -768,14 +777,15 @@ export function renderStarterPageHtml(
     })
     .filter(Boolean)
     .join('');
-  const mobileMedia = `@media (max-width:640px){.wrap{padding:0 16px}.hero{padding:44px 0 36px}[data-sb]{max-width:100%!important}.zf-grid{flex-direction:column}.zf-grid>div{flex:1 1 auto;width:auto!important}${mobileCssRules}}`;
+  const mobileMedia = `@media (max-width:640px){.wrap{padding-left:16px;padding-right:16px}.hero{padding:44px 0 36px}[data-sb]{max-width:100%!important}.zf-grid{flex-direction:column}.zf-grid>div{flex:1 1 auto;width:auto!important}${mobileCssRules}}`;
   return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${esc(title)}</title>
-<meta name="description" content="${esc(summary)}">
+${c.faviconDataUrl && isSafeStarterMediaDataUrl(c.faviconDataUrl) ? `<link rel="icon" href="${esc(c.faviconDataUrl)}">
+` : ''}<meta name="description" content="${esc(summary)}">
 <style>
 :root{--a:${accent};--bg:#ffffff;--fg:#171717;--mut:#525252;--card:#f6f7f6;--line:#e5e5e5}
 @media (prefers-color-scheme:dark){:root{--bg:#121212;--fg:#f5f5f5;--mut:#b3b3b3;--card:#1c1c1c;--line:#2e2e2e}}
@@ -807,11 +817,11 @@ header .wrap{display:flex;align-items:center;min-height:64px;font-weight:700;fon
 .blk-container{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:28px}.blk-container h3{margin:0 0 8px;font-size:20px}.blk-container p{margin:0;color:var(--mut);white-space:pre-line}.blk-container-items{margin-top:16px}.blk-container-items.blk-row>*{flex:1 1 200px}
 .blk-div{border:0;border-top:2px solid var(--line);margin:8px 0;width:100%}
 .blk-quote{margin:0;background:var(--card);border:1px solid var(--line);border-left:4px solid var(--a);border-radius:12px;padding:20px 24px}.blk-quote p{margin:0 0 8px;font-style:italic;font-size:17px}.blk-quote cite{font-style:normal;font-weight:600;color:var(--mut);font-size:14px}
-.blk-acc{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px 20px}.blk-acc summary{cursor:pointer;font-weight:600;font-size:16px}.blk-acc p{margin:10px 0 0;color:var(--mut);white-space:pre-line}
+.blk-acc{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px 20px}.blk-acc summary{cursor:pointer;font-weight:600;font-size:16px;list-style:none;display:flex;align-items:center;justify-content:space-between;gap:16px}.blk-acc summary::-webkit-details-marker{display:none}.blk-acc summary::marker{content:''}.blk-acc summary::after{content:'+';flex:none;font-size:24px;font-weight:400;line-height:1;width:28px;height:28px;display:inline-flex;align-items:center;justify-content:center;border-radius:50%;border:0;color:inherit}.blk-acc[open] summary::after{content:'\\00d7'}.blk-acc p{margin:10px 0 0;color:var(--mut);white-space:pre-line}
 .blk-soc{padding:8px 0}.blk-soc h3{margin:0 0 10px;font-size:16px}.soc-row{display:flex;flex-wrap:wrap;gap:10px}.soc-btn{display:inline-flex;align-items:center;justify-content:center;width:40px;height:40px;border-radius:9999px;border:1px solid var(--line);background:var(--card);color:var(--fg);text-decoration:none}.soc-btn svg{width:18px;height:18px}.soc-btn:hover{border-color:var(--a);color:var(--a)}
 .blk-gal{padding:8px 0}.blk-gal h3{margin:0 0 4px;font-size:18px}.blk-gal p{margin:0 0 12px;color:var(--mut)}.gal-grid{display:grid;gap:12px}.gal-item{margin:0}.gal-item img{display:block;width:100%;height:170px;object-fit:cover;border-radius:10px;border:1px solid var(--line)}.gal-item figcaption{margin-top:4px;font-size:13px;color:var(--mut)}
 @media (max-width:640px){.gal-grid{grid-template-columns:1fr!important}}
-.blk-head{padding:12px 0 4px}.blk-head h2{margin:0 0 6px;font-size:26px;letter-spacing:-.01em}.blk-head p{margin:0;color:var(--mut)}
+.sec-div[style*="--bandfg"] .blk-head h2,.sec-div[style*="--bandfg"] .blk-head p,.sec-div[style*="--bandfg"] .blk-text{color:var(--bandfg)}.blk-head{padding:12px 0 4px}.blk-head h2{margin:0 0 6px;font-size:26px;letter-spacing:-.01em}.blk-head p{margin:0;color:var(--mut)}
 .blk-text{padding:8px 0}.blk-text h3{margin:0 0 6px;font-size:18px}.blk-text p{margin:0;color:var(--mut);white-space:pre-line}
 .blk-text[style*="font-size"] h3,.blk-text[style*="font-size"] p,.card[style*="font-size"] h3,.card[style*="font-size"] p{font-size:inherit}
 .blk-text[style*="font-weight"] h3,.card[style*="font-weight"] h3{font-weight:inherit}

@@ -48,5 +48,6 @@ export const HERO_VARIANT_CSS = `
 .zf-hv-image{color:var(--hv-on);padding-top:80px!important;padding-bottom:70px!important}
 .zf-hv-photo{color:#fff}
 .zf-hv-image h1,.zf-hv-image p{color:inherit!important}
-.zf-hv-image button[title^="Click to edit Button"]{background:var(--hv-on)!important;color:var(--hv-a)!important}
+.zf-hv-image button[title^="Click to edit Button"]:not([data-cbg]){background:var(--hv-on)!important}
+.zf-hv-image button[title^="Click to edit Button"]:not([data-cfg]){color:var(--hv-a)!important}
 `;

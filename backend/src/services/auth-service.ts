@@ -709,6 +709,24 @@ export class AuthService {
     return found ? toPublicUser(found.user) : null;
   }
 
+  /**
+   * Keeps a signed-in person signed in while they are using the site: each time the session is used and has
+   * lost more than an hour of its life, its expiry moves forward again. A session that was started with
+   * "remember me" keeps its 30 days, any other keeps 24 hours. Returns the new cookie life, or null when
+   * nothing changed. Only an explicit sign out, a password reset, or no use for the whole window ends it.
+   */
+  async renewSession(rawToken: string | undefined): Promise<{ maxAgeSec: number } | null> {
+    if (!rawToken) return null;
+    const tokenHash = hashToken(rawToken);
+    const found = await this.store.findSessionByTokenHash(tokenHash);
+    if (!found) return null;
+    const remainingSec = (Date.parse(found.expiresAt) - Date.now()) / 1000;
+    const windowSec = remainingSec > SHORT_SESSION_SEC ? REMEMBER_SESSION_SEC : SHORT_SESSION_SEC;
+    if (remainingSec > windowSec - 60 * 60) return null;
+    await this.store.extendSessionExpiry(tokenHash, new Date(Date.now() + windowSec * 1000).toISOString());
+    return { maxAgeSec: windowSec };
+  }
+
   async revokeSession(rawToken: string | undefined): Promise<void> {
     if (!rawToken) return;
     await this.store.revokeSessionByTokenHash(hashToken(rawToken));

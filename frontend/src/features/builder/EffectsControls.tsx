@@ -109,6 +109,20 @@ export function PageEffectsControls({
           }}
         />
       </div>
+      <div>
+        <label className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">Browser tab icon (favicon)</label>
+        <ImagePicker
+          value={draft.faviconDataUrl ?? undefined}
+          label="Favicon"
+          pickImage={pickImage}
+          onError={onError}
+          onPick={(url) => onChange({ ...draft, faviconDataUrl: url })}
+          onClear={() => {
+            const { faviconDataUrl: _f, ...rest } = draft;
+            onChange(rest as StarterPageContent);
+          }}
+        />
+      </div>
       {draft.backgroundImageDataUrl && (
         <div>
           <label className="mb-1 block text-[11px] font-medium text-neutral-600 dark:text-neutral-400">

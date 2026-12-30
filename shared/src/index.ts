@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { StarterDesignSchema } from './design.js';
+import { StarterDesignSchema, STARTER_DESIGN_FONT_IDS, STARTER_DESIGN_PRESET_IDS, STARTER_DESIGN_RADII } from './design.js';
 import { defaultStarterChrome, StarterChromeSchema, starterMapHref } from './chrome.js';
 import { StarterLayoutSchema } from './layout.js';
 
@@ -2815,8 +2815,51 @@ export const STARTER_WIDGET_KINDS = [
 ] as const;
 export type StarterWidgetKind = (typeof STARTER_WIDGET_KINDS)[number];
 
-export const STARTER_SOCIAL_PLATFORMS = ['instagram', 'facebook', 'linkedin', 'x', 'youtube', 'whatsapp', 'github', 'email'] as const;
+export const STARTER_SOCIAL_PLATFORMS = [
+  'instagram', 'facebook', 'linkedin', 'x', 'youtube', 'whatsapp', 'github', 'email',
+  'tiktok', 'pinterest', 'snapchat', 'telegram', 'threads', 'reddit', 'twitch', 'discord', 'medium', 'behance', 'dribbble', 'website',
+] as const;
 export type StarterSocialPlatform = (typeof STARTER_SOCIAL_PLATFORMS)[number];
+
+/** How each platform is named and what a typical address looks like, for every list and hint in the product. */
+export const STARTER_SOCIAL_INFO: Record<StarterSocialPlatform, { label: string; placeholder: string }> = {
+  instagram: { label: 'Instagram', placeholder: 'https://instagram.com/yourbrand' },
+  facebook: { label: 'Facebook', placeholder: 'https://facebook.com/yourpage' },
+  linkedin: { label: 'LinkedIn', placeholder: 'https://linkedin.com/in/yourbrand' },
+  x: { label: 'X (Twitter)', placeholder: 'https://x.com/yourbrand' },
+  youtube: { label: 'YouTube', placeholder: 'https://youtube.com/@yourbrand' },
+  whatsapp: { label: 'WhatsApp', placeholder: 'https://wa.me/15551234567' },
+  github: { label: 'GitHub', placeholder: 'https://github.com/yourbrand' },
+  email: { label: 'Email', placeholder: 'you@example.com' },
+  tiktok: { label: 'TikTok', placeholder: 'https://tiktok.com/@yourbrand' },
+  pinterest: { label: 'Pinterest', placeholder: 'https://pinterest.com/yourbrand' },
+  snapchat: { label: 'Snapchat', placeholder: 'https://snapchat.com/add/yourbrand' },
+  telegram: { label: 'Telegram', placeholder: 'https://t.me/yourbrand' },
+  threads: { label: 'Threads', placeholder: 'https://threads.net/@yourbrand' },
+  reddit: { label: 'Reddit', placeholder: 'https://reddit.com/u/yourbrand' },
+  twitch: { label: 'Twitch', placeholder: 'https://twitch.tv/yourbrand' },
+  discord: { label: 'Discord', placeholder: 'https://discord.gg/yourinvite' },
+  medium: { label: 'Medium', placeholder: 'https://medium.com/@yourbrand' },
+  behance: { label: 'Behance', placeholder: 'https://behance.net/yourbrand' },
+  dribbble: { label: 'Dribbble', placeholder: 'https://dribbble.com/yourbrand' },
+  website: { label: 'Website or other link', placeholder: 'https://example.com' },
+};
+
+/** Icons for the platforms added after the first eight: 24x24, stroke only, like the others. */
+export const STARTER_SOCIAL_EXTRA_ICONS: Record<Exclude<StarterSocialPlatform, 'instagram' | 'facebook' | 'linkedin' | 'x' | 'youtube' | 'whatsapp' | 'github' | 'email'>, string> = {
+  tiktok: '<path d="M14 3v11.5a3.5 3.5 0 1 1-3.5-3.5"/><path d="M14 3c.4 2.4 2 4 4.5 4.2"/>',
+  pinterest: '<circle cx="12" cy="12" r="9"/><path d="M10.5 20.5 12 13"/><path d="M9.5 11a3 3 0 1 1 5.2 2c-.6.7-1.7.9-2.4.2"/>',
+  snapchat: '<path d="M12 3a5 5 0 0 0-5 5v3l-2 1.5 2 1c-.3 1.4-1.2 2.3-2 2.8 1.6.3 3 .7 3.7 2 .6.3 1.2.2 1.8-.1.5-.3 1-.4 1.5-.4s1 .1 1.5.4c.6.3 1.2.4 1.8.1.7-1.3 2.1-1.7 3.7-2-.8-.5-1.7-1.4-2-2.8l2-1-2-1.5V8a5 5 0 0 0-5-5z"/>',
+  telegram: '<path d="M21.5 3 2.5 10.5l6 2.2L10.5 20l3-3.5 4.5 3.3z"/><path d="m8.5 12.7 9-6.2"/>',
+  threads: '<path d="M17.5 9.5C16.8 6.5 14.7 5 12 5c-3.3 0-5.5 2.6-5.5 7s2.2 7 5.5 7c2.6 0 4.5-1.4 4.5-3.5 0-2.2-2-3.2-4.2-3.2-1.7 0-2.8.8-2.8 2 0 1 .9 1.7 2.1 1.7 2 0 3.2-1.6 3.2-4.5"/>',
+  reddit: '<circle cx="12" cy="14" r="6"/><circle cx="9.5" cy="13.5" r=".8" fill="currentColor"/><circle cx="14.5" cy="13.5" r=".8" fill="currentColor"/><path d="M9.5 16.5c1.5 1 3.5 1 5 0M12 8l1-4 3.5.8"/><circle cx="17.5" cy="5" r="1"/>',
+  twitch: '<path d="M4 3h16v11l-4 4h-4l-3 3v-3H4z"/><path d="M15 8v4M11 8v4"/>',
+  discord: '<path d="M7 6.5c1.6-.8 3.2-1.2 5-1.2s3.4.4 5 1.2c1.6 3 2.4 6 2.5 9.5-1.4 1-2.8 1.6-4.2 2l-1-1.7M7 6.5c-1.6 3-2.4 6-2.5 9.5 1.4 1 2.8 1.6 4.2 2l1-1.7"/><circle cx="9.5" cy="12" r="1.2"/><circle cx="14.5" cy="12" r="1.2"/>',
+  medium: '<circle cx="7.5" cy="12" r="4.5"/><ellipse cx="16" cy="12" rx="2.2" ry="4.5"/><path d="M21 8v8"/>',
+  behance: '<path d="M3 6h5a3 3 0 0 1 0 6H3V6zM3 12h5.5a3 3 0 0 1 0 6H3v-6z"/><path d="M14 7h6"/><path d="M14 14.5h6a3 3 0 1 0-6 0 3 3 0 0 0 5.5 1.6"/>',
+  dribbble: '<circle cx="12" cy="12" r="9"/><path d="M5 8.5c4.5 1 9 .5 13.5-2M8.5 4c3 3 5 7 6 13M3.5 13c5-1 11-1 16 1"/>',
+  website: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.5 3.5 5.5 3.5 9s-1 6.5-3.5 9c-2.5-2.5-3.5-5.5-3.5-9s1-6.5 3.5-9z"/>',
+};
 
 export function parseSocialLinks(body: string): Array<{ platform: StarterSocialPlatform; url: string }> {
   const baseUrls: Record<StarterSocialPlatform, string> = {
@@ -2828,6 +2871,18 @@ export function parseSocialLinks(body: string): Array<{ platform: StarterSocialP
     whatsapp: 'https://wa.me/',
     github: 'https://github.com/',
     email: 'mailto:',
+    tiktok: 'https://tiktok.com/@',
+    pinterest: 'https://pinterest.com/',
+    snapchat: 'https://snapchat.com/add/',
+    telegram: 'https://t.me/',
+    threads: 'https://threads.net/@',
+    reddit: 'https://reddit.com/u/',
+    twitch: 'https://twitch.tv/',
+    discord: 'https://discord.gg/',
+    medium: 'https://medium.com/@',
+    behance: 'https://behance.net/',
+    dribbble: 'https://dribbble.com/',
+    website: 'https://',
   };
   const detectPlatform = (val: string): StarterSocialPlatform => {
     const low = val.toLowerCase();
@@ -2837,7 +2892,19 @@ export function parseSocialLinks(body: string): Array<{ platform: StarterSocialP
     if (low.includes('youtube') || low.includes('youtu.be')) return 'youtube';
     if (low.includes('whatsapp') || low.includes('wa.me')) return 'whatsapp';
     if (low.includes('github')) return 'github';
-    return 'x';
+    if (low.includes('tiktok')) return 'tiktok';
+    if (low.includes('pinterest') || low.includes('pin.it')) return 'pinterest';
+    if (low.includes('snapchat')) return 'snapchat';
+    if (low.includes('t.me/') || low.includes('telegram')) return 'telegram';
+    if (low.includes('threads.net') || low.includes('threads.com')) return 'threads';
+    if (low.includes('reddit')) return 'reddit';
+    if (low.includes('twitch')) return 'twitch';
+    if (low.includes('discord')) return 'discord';
+    if (low.includes('medium.com')) return 'medium';
+    if (low.includes('behance')) return 'behance';
+    if (low.includes('dribbble')) return 'dribbble';
+    if (low.includes('x.com') || low.includes('twitter')) return 'x';
+    return /^https?:\/\//i.test(val) ? 'website' : 'x';
   };
   const out: Array<{ platform: StarterSocialPlatform; url: string }> = [];
   for (const rawLine of body.split(/\r?\n/)) {
@@ -2862,8 +2929,14 @@ export function parseSocialLinks(body: string): Array<{ platform: StarterSocialP
     }
     if (!target) continue;
     let url = target;
+    if (!/^https?:\/\//i.test(url) && platform !== 'email' && /^(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)+\/\S*$|^www\.\S+$/i.test(url)) {
+      url = `https://${url}`;
+    } else if (!/^https?:\/\//i.test(url) && platform === 'website' && /^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i.test(url)) {
+      url = `https://${url}`;
+    }
     if (!/^https?:\/\//i.test(url)) {
       const cleanHandle = url.replace(/^@/, '');
+      if (platform === 'website') continue;
       url = platform === 'email' ? `mailto:${url}` : platform === 'whatsapp' ? `${baseUrls.whatsapp}${cleanHandle.replace(/[^\d]/g, '')}` : `${baseUrls[platform]}${cleanHandle}`;
     }
     if (isSafeStarterLink(url)) {
@@ -3075,6 +3148,91 @@ export const StarterIntakeAnswerSchema = z.object({
   source: z.enum(STARTER_INTAKE_SOURCES).default('customer'),
 });
 
+/** A colour like #0a7c78, or empty when the customer left it to the builder. */
+const intakeColour = z.string().trim().regex(/^(#[0-9a-fA-F]{6})?$/, 'Use a colour like #0a7c78 or leave it empty').default('');
+/** A small inline image (PNG, JPEG or WebP, 120 KB at most), or empty. */
+const intakeImage = z
+  .string()
+  .trim()
+  .max(160_000)
+  .refine((v) => v === '' || isSafeStarterMediaDataUrl(v), 'Use a PNG, JPEG, or WebP image under 120 KB')
+  .default('');
+/** A choice from a fixed list, or empty when left to the builder. */
+const intakeChoice = <T extends readonly [string, ...string[]]>(values: T) => z.enum(['', ...values] as ['', ...T[number][]]).default('');
+
+/**
+ * The look the customer picked before the first build. It speaks the design system's own vocabulary
+ * (palette colours, scheme, radius, fonts, preset) and is only a starting point: every field may be empty,
+ * and an empty field means "decide for me". The background and surface colours are always worked out by the builder.
+ */
+export const StarterIntakeBrandingSchema = z.object({
+  primary: intakeColour,
+  secondary: intakeColour,
+  highlight: intakeColour,
+  scheme: intakeChoice(['light', 'dark'] as const),
+  radius: intakeChoice(STARTER_DESIGN_RADII),
+  headingFont: intakeChoice(STARTER_DESIGN_FONT_IDS),
+  bodyFont: intakeChoice(STARTER_DESIGN_FONT_IDS),
+  presetId: intakeChoice(STARTER_DESIGN_PRESET_IDS),
+  logoDataUrl: intakeImage,
+  faviconDataUrl: intakeImage,
+});
+export type StarterIntakeBranding = z.output<typeof StarterIntakeBrandingSchema>;
+
+/**
+ * What the customer wants said on the page, from the content step. Every part is optional and never invented:
+ * empty means "decide for me". Real testimonials only: the builder never makes one up from this.
+ */
+export const StarterIntakeContentSchema = z.object({
+  tagline: intakeText(140).default(''),
+  ctaLabel: intakeText(28).default(''),
+  services: z.array(z.object({ title: intakeText(40), body: intakeText(200).default('') }).refine((x) => x.title.length > 0, 'Add a name')).max(8).default([]),
+  testimonials: z.array(z.object({ quote: intakeText(160), name: intakeText(40).default('') }).refine((x) => x.quote.length > 0, 'Add the words')).max(4).default([]),
+  gallery: z.array(intakeImage.refine((v) => v !== '', 'Add an image')).max(4).default([]),
+});
+export type StarterIntakeContent = z.output<typeof StarterIntakeContentSchema>;
+
+/** Social profiles, one web address or handle per platform. Empty when not given. */
+export const StarterIntakeLinksSchema = z.object({
+  instagram: intakeText(120).default(''),
+  facebook: intakeText(120).default(''),
+  linkedin: intakeText(120).default(''),
+  x: intakeText(120).default(''),
+  youtube: intakeText(120).default(''),
+  whatsapp: intakeText(120).default(''),
+  github: intakeText(120).default(''),
+  email: intakeText(120).default(''),
+  tiktok: intakeText(120).default(''),
+  pinterest: intakeText(120).default(''),
+  snapchat: intakeText(120).default(''),
+  telegram: intakeText(120).default(''),
+  threads: intakeText(120).default(''),
+  reddit: intakeText(120).default(''),
+  twitch: intakeText(120).default(''),
+  discord: intakeText(120).default(''),
+  medium: intakeText(120).default(''),
+  behance: intakeText(120).default(''),
+  dribbble: intakeText(120).default(''),
+  website: intakeText(120).default(''),
+});
+export type StarterIntakeLinks = z.output<typeof StarterIntakeLinksSchema>;
+
+export const STARTER_INTAKE_PAGES = ['about', 'services', 'contact', 'gallery', 'blog'] as const;
+export type StarterIntakePage = (typeof STARTER_INTAKE_PAGES)[number];
+export const STARTER_INTAKE_TONES = ['friendly', 'professional', 'playful', 'luxury', 'bold', 'calm'] as const;
+export type StarterIntakeTone = (typeof STARTER_INTAKE_TONES)[number];
+
+/**
+ * The last step: which extra pages to start with, the contact form, and the voice of the writing.
+ * Home is always there. Every field may be empty, which means "decide for me".
+ */
+export const StarterIntakeFinishSchema = z.object({
+  pages: z.array(z.enum(STARTER_INTAKE_PAGES)).max(STARTER_INTAKE_PAGES.length).default([]),
+  contactForm: z.enum(['', 'on', 'off']).default(''),
+  tone: z.enum(['', ...STARTER_INTAKE_TONES]).default(''),
+});
+export type StarterIntakeFinish = z.output<typeof StarterIntakeFinishSchema>;
+
 export const StarterIntakeSchema = z.object({
   version: z.literal(1).default(1),
   answers: z.array(StarterIntakeAnswerSchema).max(6).default([]),
@@ -3086,6 +3244,14 @@ export const StarterIntakeSchema = z.object({
       hours: intakeText(160).default(''),
     })
     .optional(),
+  /** The look chosen on the brand step. Left out when nothing was chosen. */
+  branding: StarterIntakeBrandingSchema.optional(),
+  /** Words and pictures from the content step. Left out when nothing was given. */
+  content: StarterIntakeContentSchema.optional(),
+  /** Social profiles from the content step. Left out when none were given. */
+  links: StarterIntakeLinksSchema.optional(),
+  /** Pages, contact form and tone from the last step. Left out when nothing was chosen. */
+  finish: StarterIntakeFinishSchema.optional(),
 });
 export type StarterIntake = z.output<typeof StarterIntakeSchema>;
 export type StarterIntakeAnswer = z.output<typeof StarterIntakeAnswerSchema>;
@@ -3204,6 +3370,11 @@ export const StarterPageContentSchema = z.object({
   contactForm: z.boolean().optional(),
   /** Picture behind the whole page. */
   backgroundImageDataUrl: z.preprocess(
+    (v) => (v === '' ? null : v),
+    z.string().trim().max(160_000).refine(isSafeStarterMediaDataUrl, 'Use a PNG, JPEG, or WebP image under 120 KB').nullable(),
+  ).optional(),
+  /** The small icon shown on the browser tab. */
+  faviconDataUrl: z.preprocess(
     (v) => (v === '' ? null : v),
     z.string().trim().max(160_000).refine(isSafeStarterMediaDataUrl, 'Use a PNG, JPEG, or WebP image under 120 KB').nullable(),
   ).optional(),
@@ -3821,6 +3992,7 @@ const CHATBOT_ALLOWED_ROUTE_PREFIXES = [
   '/domains/search',
   '/domains',
   '/builder',
+  '/zalfie',
   '/cart',
   '/checkout',
   '/dns-security',
@@ -4606,6 +4778,94 @@ export function buildChatbotReply(input: {
     };
   }
 
+  // Zalfie (the website builder). Read from the customer's own words: the spelling correction above turns words such
+  // as "sections" into "sessions", which sent builder questions to Account Security.
+  {
+    const own = raw.toLowerCase();
+    const builderTopic = /\b(zalfie|website builder|page builder|guided builder|ai builder|ai chat builder|starter (?:website|page)|edit fields)\b|\bthe builder\b/.test(own) && !/\b(?:domain|email|dns)\s+builder\b/.test(own);
+    const publishTopic = /\b(publish|go live|unpublish|rollback|restore previous)\b[\w\s]{0,20}\b(website|site|page|it)\b|\b(website|site|page)\b[\w\s]{0,20}\b(publish|go live|unpublish|rollback|restore)\b/.test(own);
+    if (builderTopic || publishTopic) {
+      const open = { type: 'navigate' as const, label: 'Open Zalfie', href: '/zalfie', autoRedirect: false };
+      const asksWidgets = /\bwidgets?\b|\bblocks?\b available/.test(own);
+      const asksPublish = publishTopic || /\b(publish|go live|unpublish|put (?:it|my (?:site|website)) live)\b/.test(own);
+      const asksPages = /\b(pages?|subpages?|about page|contact page|multi-?page)\b/.test(own);
+      const asksPricing = /\b(cost|price|pricing|plan|plans|free|paid|credit|credits|billing|subscription)\b/.test(own);
+      const asksHeaderFooter = /\b(header|footer|logo|nav|navigation|menu|social links?|copyright)\b/.test(own);
+      const asksUndoRollback = /\b(undo|redo|reset|revert|rollback|restore|previous version)\b/.test(own);
+      const asksPreviewMobile = /\b(preview|mobile|desktop|share link|shareable)\b/.test(own);
+      const asksWizard = /\b(wizard|steps?|start|create|setup|brand|branding|decide for me|first build)\b/.test(own);
+      const asksEdit = /\b(edit|change|align|alignment|centre|center|section|sections|outer section|style|colou?rs?|fonts?|move|reorder|resize|spacing|padding|margin|apply to all)\b/.test(own);
+      if (asksWidgets) {
+        return makeChatbotResult({
+          reply: 'In Zalfie, open Edit Fields and use the drag-and-drop widgets: Heading, Text, Image, Image Card, Button, Divider, Spacer, Bullets, Points, Quote, Accordion (FAQ), Gallery, Social Links, Pricing Card, Stats, Price list and Reviews. Drag one into the page, then style it under Style.',
+          action: open,
+          suggestions: ['How do I edit sections and alignment?', 'How do I publish my website?'],
+        });
+      }
+      if (asksUndoRollback && !asksPublish) {
+        return makeChatbotResult({
+          reply: 'In Zalfie, use Undo/Redo (Ctrl+Z / Ctrl+Y) in the top bar, click Reset Field to clear an element or Outer Section style, or click "Reset to before this message" on a Guided Builder chat turn. For live sites, you can also restore the previous published version.',
+          action: open,
+          suggestions: ['How do I publish my website?', 'How do I edit sections and alignment?'],
+        });
+      }
+      if (asksPublish) {
+        return makeChatbotResult({
+          reply: 'Open Zalfie for your domain, check the preview, then click Publish Live at the top right (or Unpublish / Restore previous version if already live). Save Draft keeps your changes without publishing. Replace any block marked SAMPLE first, because those block publishing.',
+          action: open,
+          suggestions: ['What widgets are in Zalfie?', 'How do I edit sections and alignment?'],
+        });
+      }
+      if (asksPages) {
+        return makeChatbotResult({
+          reply: 'In Zalfie, open the Pages tab on the left to add pages like About us, Services, Contact, Privacy Policy, Terms of Use, or a Blank page. Each page can have its own introduction and content blocks, and you can link them in your header or footer.',
+          action: open,
+          suggestions: ['How do I edit sections and alignment?', 'How do I publish my website?'],
+        });
+      }
+      if (asksPricing) {
+        return makeChatbotResult({
+          reply: 'You can view current Zalfie plans and credit details on the Zalfie Pricing page (/zalfie/pricing) or manage your plan in Zalfie Billing (/zalfie/billing). For custom plan questions, contact Support at /support.',
+          action: { type: 'navigate' as const, label: 'View Zalfie Pricing', href: '/zalfie/pricing', autoRedirect: false },
+          suggestions: ['What is Zalfie?', 'How do I publish my website?'],
+        });
+      }
+      if (asksHeaderFooter) {
+        return makeChatbotResult({
+          reply: 'In Zalfie, click the Header or Footer in the preview (or use Outer Section) to upload your logo, edit menu links, header button, contact details, social links, and copyright text, or adjust alignment and background styling.',
+          action: open,
+          suggestions: ['How do I edit sections and alignment?', 'How do I add pages in Zalfie?'],
+        });
+      }
+      if (asksPreviewMobile) {
+        return makeChatbotResult({
+          reply: 'Use the Desktop and Mobile toggles at the top of the Zalfie editor to preview and style each layout separately, or click Full Preview to inspect the rendered site and share a preview link before publishing.',
+          action: open,
+          suggestions: ['How do I edit sections and alignment?', 'How do I publish my website?'],
+        });
+      }
+      if (asksEdit) {
+        return makeChatbotResult({
+          reply: 'In Zalfie, click any section or block in the preview (or click Outer Section to select the outer wrapper), then use Content, Style, and Advanced in Edit Fields to set Alignment, colours, fonts, padding, and margin—or click Apply to all on cards. You can also ask the Guided Builder chat (e.g. "centre the headline").',
+          action: open,
+          suggestions: ['What widgets are in Zalfie?', 'How do I publish my website?'],
+        });
+      }
+      if (asksWizard) {
+        return makeChatbotResult({
+          reply: 'To start in Zalfie (/zalfie), click + Create Project → Create with Zalfie and walk through the 5-step setup: Category, About, Look & Brand (colours, fonts, logo), Content & Links, and Pages & Finish. Every field is optional with "Decide for me", and you can refine everything afterward in Guided Builder or Edit Fields.',
+          action: open,
+          suggestions: ['What widgets are in Zalfie?', 'How do I publish my website?'],
+        });
+      }
+      return makeChatbotResult({
+        reply: 'Zalfie is the Zoiko Website Builder. Open it at /zalfie, choose your domain, and complete the 5-step setup (or let AI decide for you). Then refine your site using the Guided Builder AI chat, Edit Fields (widgets, Outer Section styling, Desktop/Mobile overrides), and Pages tab—and use Save Draft or Publish Live when ready.',
+        action: open,
+        suggestions: ['What widgets are in Zalfie?', 'How do I edit sections and alignment?', 'How do I publish my website?'],
+      });
+    }
+  }
+
   if (input.suggestedDomains && input.suggestedDomains.length > 0) {
     const avail = input.suggestedDomains.filter((d) => d.available);
     if (avail.length > 0) {
@@ -4794,19 +5054,19 @@ export function buildChatbotReply(input: {
         next: ['What are nameservers?', 'Manage DNS records'],
       },
       {
-        re: /\b(ai chat builder|guided builder|ai builder|website builder|starter website|starter page|edit fields|page builder)\b/,
+        re: /\b(zalfie|ai chat builder|guided builder|ai builder|website builder|starter website|starter page|edit fields|page builder)\b/,
         reply:
-          'Zoiko Website Builder (/builder) is a single-page website builder for your Zoiko domain. For pricing and plan availability, please contact Support. Its Guided Builder (AI chat builder) lets you generate and refine your site with plain-English prompts (with dynamic suggestions, Copy, and Reset-to-turn), while Edit Fields gives you 12 drag-and-drop widgets, separate Box/Title/Description styling, independent Desktop & Mobile overrides, Navigator reordering, Undo/Redo, Full Preview, Save Draft, and Publish Live.',
-        label: 'Open Website Builder',
-        href: '/builder',
+          'Zalfie is the Zoiko Website Builder (/zalfie): the AI website builder for your Zoiko domain. For pricing and plan availability, please contact Support. Its Guided Builder (AI chat builder) lets you generate and refine your site with plain-English prompts (with dynamic suggestions, Copy, and Reset-to-turn), while Edit Fields gives you 12 drag-and-drop widgets, separate Box/Title/Description styling, independent Desktop & Mobile overrides, Navigator reordering, Undo/Redo, Full Preview, Save Draft, and Publish Live.',
+        label: 'Open Zalfie',
+        href: '/zalfie',
         next: ['What widgets are in Website Builder?', 'How do Desktop and Mobile styles work?'],
       },
       {
         re: /\b(widgets?|navigator|undo|redo|style target|full preview|publish live|save draft)\b/,
         reply:
-          'In Website Builder (/builder), Edit Fields includes drag-and-drop widgets (such as Heading, Text, Image, Button, Divider, Spacer, Image Card, Bullets, Points, Quote, Accordion, Gallery, Social Links, Pricing Card), a Style Target switcher (Box, Title, Description), independent Desktop & Mobile style modes, drag-and-drop Navigator reordering, Undo/Redo (Ctrl+Z / Ctrl+Y), Full Preview, Save Draft, and Publish Live.',
-        label: 'Open Website Builder',
-        href: '/builder',
+          'In Zalfie, the Website Builder (/zalfie), Edit Fields includes drag-and-drop widgets (such as Heading, Text, Image, Button, Divider, Spacer, Image Card, Bullets, Points, Quote, Accordion, Gallery, Social Links, Pricing Card), a Style Target switcher (Box, Title, Description), independent Desktop & Mobile style modes, drag-and-drop Navigator reordering, Undo/Redo (Ctrl+Z / Ctrl+Y), Full Preview, Save Draft, and Publish Live.',
+        label: 'Open Zalfie',
+        href: '/zalfie',
         next: ['What is Guided Builder?', 'How do I publish my website?'],
       },
       {
@@ -7254,7 +7514,7 @@ export function starterChromeModel(c: StarterPageContent): StarterChromeModel | 
       contactTitle: (ch.footer.contactTitle || 'Contact').trim(),
       contact,
       followTitle: (ch.footer.followTitle || 'Follow').trim(),
-      social: ch.footer.social && footerSocialBody ? parseSocialLinks(footerSocialBody).slice(0, 6) : [],
+      social: ch.footer.social && footerSocialBody ? parseSocialLinks(footerSocialBody).slice(0, 20) : [],
       ...(ch.footer.copyright ? { copyright: ch.footer.copyright } : {}),
     },
   };

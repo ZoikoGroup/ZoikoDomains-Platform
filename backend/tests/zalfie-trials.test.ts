@@ -78,7 +78,7 @@ describe('free preview: one full build and two edits', () => {
 
   it('does not count an edit that changed nothing or failed', async () => {
     let n = 0;
-    const h = await trialHarness({ provider: async () => (++n <= 2 ? reply() : n === 3 ? null : reply({ headline: 'Brand new headline', reply: 'Done.' })) });
+    const h = await trialHarness({ provider: async () => (++n <= 2 ? reply() : n <= 4 ? null : reply({ headline: 'Brand new headline', reply: 'Done.' })) });
     const a = await h.owner('nochange@example.com');
     await h.generator.generate(a.actor, a.domainId, h.ok(1));
     expect((await h.generator.generate(a.actor, a.domainId, h.edit(2))).source).toBe('unchanged'); // same page back

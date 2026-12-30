@@ -731,7 +731,7 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
           ],
         },
         {
-          href: '/website-builder',
+          href: '/zalfie',
           label: 'Website Builder',
           icon: <Sparkles className="h-[17px] w-[17px]" strokeWidth={1.75} />,
           matchPrefix: true,

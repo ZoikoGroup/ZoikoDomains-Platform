@@ -1371,6 +1371,11 @@ export class MemoryStore implements Store {
       }));
   }
 
+  async extendSessionExpiry(tokenHash: string, expiresAt: string): Promise<void> {
+    const s = this.sessions.get(tokenHash);
+    if (s && !s.revokedAt && Date.parse(expiresAt) > Date.parse(s.expiresAt)) s.expiresAt = expiresAt;
+  }
+
   async revokeSessionByTokenHash(tokenHash: string): Promise<void> {
     const s = this.sessions.get(tokenHash);
     if (s) s.revokedAt = new Date().toISOString();

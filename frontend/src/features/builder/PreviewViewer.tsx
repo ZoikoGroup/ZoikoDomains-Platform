@@ -4,10 +4,10 @@ import React, { useEffect, useRef, useState } from 'react';
 import { normalizeStarterPath } from '@zoiko/shared';
 
 /** The site keeps its content in a column up to 960px wide; for a wide preview the column is made wider. */
-function widen(html: string): string {
-  const css = '<style>.wrap{max-width:1240px!important}</style>';
+function inject(html: string, css: string): string {
   return html.includes('</head>') ? html.replace('</head>', `${css}</head>`) : css + html;
 }
+const widen = (html: string) => inject(html, '<style>.wrap{max-width:1240px!important}</style>');
 
 /** A full-window view of a site: a slim bar on top, then the site, following its own page links. */
 export function PreviewViewer({
@@ -46,7 +46,8 @@ export function PreviewViewer({
   pagesRef.current = pages;
 
   return (
-    <div className="flex flex-col overflow-hidden bg-white" style={{ height: zoom ? `${100 / zoom}vh` : '100vh', ...(zoom ? { zoom } : {}) }}>
+    // Fixed to the window, so the bottom of the site is always inside the visible area and can be scrolled to.
+    <div className="fixed inset-0 z-50 flex flex-col overflow-hidden bg-white">
       <div className="flex h-12 shrink-0 items-center justify-between border-b border-neutral-200 bg-white px-5">
         <div className="flex items-center gap-2 text-[13px] font-semibold text-neutral-900">
           <span>{title}</span>
@@ -81,16 +82,33 @@ export function PreviewViewer({
             const current = pathRef.current;
             const target = m[1] ? normalizeStarterPath(m[1]) : current;
             const hash = m[2];
+            // A tapped menu link closes the phone menu, so it never stays open over the page.
+            const menu = doc.getElementById('nav-t') as HTMLInputElement | null;
+            if (menu) menu.checked = false;
+            // Scroll only the site inside this frame. scrollIntoView would also move the page around the frame.
+            const scrollTo = (d: Document, id: string | undefined) => {
+              const el = id ? d.getElementById(id) : null;
+              const bar = (d.querySelector('header.zh-sticky') as HTMLElement | null)?.offsetHeight ?? 0;
+              const top = el ? el.getBoundingClientRect().top + (d.defaultView?.scrollY ?? 0) - bar : 0;
+              d.documentElement.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+            };
             if (target !== current && pagesRef.current[target]) {
               setPath(target);
               if (hash) {
-                window.setTimeout(() => (document.querySelector('iframe[title="Full website preview"]') as HTMLIFrameElement | null)?.contentDocument?.getElementById(hash)?.scrollIntoView(), 150);
+                window.setTimeout(() => {
+                  const d = (document.querySelector('iframe[title="Full website preview"]') as HTMLIFrameElement | null)?.contentDocument;
+                  if (d) scrollTo(d, hash);
+                }, 150);
               }
-            } else if (hash) doc.getElementById(hash)?.scrollIntoView({ behavior: 'smooth' });
-            else doc.documentElement.scrollTo({ top: 0, behavior: 'smooth' });
+            } else scrollTo(doc, hash);
           });
         }}
-        srcDoc={wide ? widen(pages[path] ?? pages['/']!) : (pages[path] ?? pages['/'])}
+        srcDoc={(() => {
+          const html = pages[path] ?? pages['/']!;
+          const wider = wide ? widen(html) : html;
+          // The scale is applied to the site itself, not to the window around it.
+          return zoom ? inject(wider, `<style>html{zoom:${zoom}}</style>`) : wider;
+        })()}
         referrerPolicy="no-referrer"
         className="min-h-0 w-full flex-1 border-0 bg-white"
       />

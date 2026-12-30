@@ -39,7 +39,7 @@ const heading = `${montserrat.className} font-extrabold`;
  * so the Website Builder window is never replaced by the rest of the platform.
  */
 function NavLink({ href, ...rest }: React.ComponentProps<typeof Link>) {
-  const inWindow = typeof href === 'string' && href.startsWith('/website-builder');
+  const inWindow = typeof href === 'string' && /^\/zalfie(\/editor)?($|[?#])/.test(href);
   return <Link href={href} {...(inWindow ? {} : { target: '_blank', rel: 'noopener noreferrer' })} {...rest} />;
 }
 
@@ -50,7 +50,7 @@ const Icon = ({ n, size }: { n: number; size: number }) => (
 
 /** The editor, shown inside this window's own layout. */
 function editorHref(domainId: string | null): string {
-  return domainId ? `/website-builder/editor?domainId=${encodeURIComponent(domainId)}` : '/website-builder/editor';
+  return domainId ? `/zalfie/editor?domainId=${encodeURIComponent(domainId)}` : '/zalfie/editor';
 }
 
 function initialsOf(user: AuthUser): string {
@@ -352,7 +352,7 @@ export function ProjectOverview() {
   const siteTone: Tone = page?.suspended ? 'amber' : live ? 'green' : !page ? 'grey' : 'amber';
 
   function selectDomain(id: string) {
-    router.replace(`/website-builder?domainId=${encodeURIComponent(id)}`);
+    router.replace(`/zalfie?domainId=${encodeURIComponent(id)}`);
   }
 
   /* No domains yet */

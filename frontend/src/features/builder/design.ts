@@ -3,6 +3,7 @@ import {
   resolveStarterDesign,
   starterDesignPreset,
   starterFontFaceCss,
+  STARTER_DESIGN_FONTS,
   STARTER_DESIGN_PRESETS,
   STARTER_DESIGN_PRESET_IDS,
   type StarterDesign,
@@ -24,6 +25,11 @@ export const PALETTE_LABELS: Record<PaletteKey, string> = {
   background: 'Page background',
   surface: 'Cards',
 };
+
+/** The font files for every choosable font, so a list of fonts can show each name in its own typeface. */
+export function allFontFacesCss(): string {
+  return starterFontFaceCss(STARTER_DESIGN_FONTS.map((f) => f.id), (file) => `${CANVAS_FONT_PATH}${file}`);
+}
 
 /**
  * Makes the editor canvas look like the published page: the same colours, fonts and corner radius.

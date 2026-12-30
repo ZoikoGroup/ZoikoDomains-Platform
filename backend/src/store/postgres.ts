@@ -1852,6 +1852,13 @@ export class PostgresStore implements Store {
     }));
   }
 
+  async extendSessionExpiry(tokenHash: string, expiresAt: string): Promise<void> {
+    await this.pool.query(
+      `UPDATE auth_sessions SET expires_at = $2 WHERE token_hash = $1 AND revoked_at IS NULL AND expires_at < $2`,
+      [tokenHash, expiresAt],
+    );
+  }
+
   async revokeSessionByTokenHash(tokenHash: string): Promise<void> {
     await this.pool.query(
       `UPDATE auth_sessions SET revoked_at = now() WHERE token_hash = $1 AND revoked_at IS NULL`,
