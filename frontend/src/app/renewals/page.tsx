@@ -1,16 +1,18 @@
 'use client';
 
 import { PageBackButton } from '@/components/ui/PageBackButton';
-import React, { Suspense, useEffect, useState } from 'react';
+import React, { Suspense, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { AlertTriangle, History, RefreshCw, RotateCw } from 'lucide-react';
-import { formatDisplayMoneyMinor } from '@zoiko/shared';
+import { formatDisplayMoneyMinor, formatMoneyMinor } from '@zoiko/shared';
 import { Button } from '@/components/ui/Button';
 import { Loader } from '@/components/ui/Loader';
 import { SkeletonTable } from '@/components/ui/Skeleton';
 import { ErrorState } from '@/components/ui/StateViews';
 import { Pagination, usePagination } from '@/components/ui/Pagination';
+import { SearchBox, ExportButton } from '@/components/ui/ListControls';
+import { downloadCsv } from '@/lib/csv';
 import { PortalShell, usePortal } from '@/features/portal/PortalShell';
 import {
   createQuote,
@@ -190,9 +192,34 @@ function RenewalsContent() {
       d.lifecycleState === 'DELETED' ||
       (d.expiresAt !== null && new Date(d.expiresAt).getTime() <= nowMs),
   );
-  const renewalOps = operations.filter(
+  const allRenewalOps = operations.filter(
     (op) => op.action === 'renew' || String(op.action).toLowerCase() === 'restore',
   );
+  const [historyQuery, setHistoryQuery] = useState('');
+  const renewalOps = useMemo(() => {
+    const q = historyQuery.trim().toLowerCase();
+    return q
+      ? allRenewalOps.filter((op) => op.domainName.toLowerCase().includes(q))
+      : allRenewalOps;
+  }, [allRenewalOps, historyQuery]);
+
+  function exportHistory() {
+    downloadCsv(
+      `renewal-history-${new Date().toISOString().slice(0, 10)}`,
+      [
+        { header: 'Domain', value: (op: OperationDto) => op.domainName },
+        { header: 'Action', value: (op: OperationDto) => op.action },
+        { header: 'Term (years)', value: (op: OperationDto) => op.years },
+        { header: 'State', value: (op: OperationDto) => String(op.state) },
+        {
+          header: 'Price',
+          value: (op: OperationDto) => formatMoneyMinor(op.price.amountMinor, op.price.currency),
+        },
+        { header: 'Date', value: (op: OperationDto) => new Date(op.createdAt).toISOString() },
+      ],
+      renewalOps,
+    );
+  }
 
   const expiredPage = usePagination(expiredDomains, 10);
   const autoDomainsPage = usePagination(domains, 10);
@@ -456,11 +483,26 @@ function RenewalsContent() {
           </div>
           {loading ? (
             <SkeletonTable rows={6} cols={4} />
-          ) : renewalOps.length === 0 ? (
+          ) : allRenewalOps.length === 0 ? (
             <p className="py-10 text-center text-[13.5px] text-[#737373]">
               No renewal or domain recovery operations recorded yet.
             </p>
           ) : (
+            <>
+            <div className="mt-4 flex flex-wrap items-center gap-2.5">
+              <SearchBox
+                value={historyQuery}
+                onChange={setHistoryQuery}
+                placeholder="Search by domain…"
+                className="min-w-[200px] flex-1"
+              />
+              <ExportButton onClick={exportHistory} disabled={renewalOps.length === 0} />
+            </div>
+            {renewalOps.length === 0 ? (
+              <p className="py-10 text-center text-[13.5px] text-[#737373]">
+                No operations match &ldquo;{historyQuery}&rdquo;.
+              </p>
+            ) : (
             <div className="mt-4 overflow-x-auto">
               <table className="w-full border-collapse text-left text-[13px]">
                 <thead>
@@ -533,6 +575,8 @@ function RenewalsContent() {
                 label="operations"
               />
             </div>
+            )}
+            </>
           )}
         </section>
       )}

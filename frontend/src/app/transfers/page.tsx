@@ -1,7 +1,7 @@
 'use client';
 
 import { PageBackButton } from '@/components/ui/PageBackButton';
-import React, { Suspense, useEffect, useRef, useState } from 'react';
+import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
@@ -23,6 +23,8 @@ import { Loader } from '@/components/ui/Loader';
 import { SkeletonTable } from '@/components/ui/Skeleton';
 import { ErrorState } from '@/components/ui/StateViews';
 import { Pagination, usePagination } from '@/components/ui/Pagination';
+import { SearchBox, ExportButton } from '@/components/ui/ListControls';
+import { downloadCsv } from '@/lib/csv';
 import { PortalShell, usePortal } from '@/features/portal/PortalShell';
 import {
   listManagedDomains,
@@ -419,10 +421,48 @@ function TransfersContent() {
     }
   }
 
-  const transferOps = operations.filter(
+  const allTransferOps = operations.filter(
     (op) => String(op.action).toLowerCase() === 'transfer',
   );
+  const [transferQuery, setTransferQuery] = useState('');
+  const [transferSort, setTransferSort] = useState<'date-desc' | 'date-asc' | 'domain' | 'state'>(
+    'date-desc',
+  );
+  const transferOps = useMemo(() => {
+    const q = transferQuery.trim().toLowerCase();
+    const rows = q
+      ? allTransferOps.filter((op) => op.domainName.toLowerCase().includes(q))
+      : allTransferOps.slice();
+    const dateOf = (op: OperationDto) => new Date(op.createdAt).getTime();
+    rows.sort((a, b) => {
+      switch (transferSort) {
+        case 'date-asc':
+          return dateOf(a) - dateOf(b);
+        case 'domain':
+          return a.domainName.localeCompare(b.domainName);
+        case 'state':
+          return String(a.state).localeCompare(String(b.state));
+        case 'date-desc':
+        default:
+          return dateOf(b) - dateOf(a);
+      }
+    });
+    return rows;
+  }, [allTransferOps, transferQuery, transferSort]);
   const transferOpsPage = usePagination(transferOps, 10);
+
+  function exportTransfers() {
+    downloadCsv(
+      `transfer-requests-${new Date().toISOString().slice(0, 10)}`,
+      [
+        { header: 'Domain', value: (op: OperationDto) => op.domainName },
+        { header: 'State', value: (op: OperationDto) => String(op.state) },
+        { header: 'Detail', value: (op: OperationDto) => transferStateDetail(op) },
+        { header: 'Date', value: (op: OperationDto) => new Date(op.createdAt).toISOString() },
+      ],
+      transferOps,
+    );
+  }
   const lockDomainsPage = usePagination(domains, 10);
 
   return (
@@ -1047,11 +1087,37 @@ function TransfersContent() {
               <SkeletonTable rows={6} cols={4} />
             ) : loadError ? (
               <ErrorState message={loadError} onRetry={() => void loadData()} />
-            ) : transferOps.length === 0 ? (
+            ) : allTransferOps.length === 0 ? (
               <p className="py-8 text-center text-[13.5px] text-[#737373]">
                 No domain transfer requests submitted yet.
               </p>
             ) : (
+              <>
+              <div className="mt-4 flex flex-wrap items-center gap-2.5">
+                <SearchBox
+                  value={transferQuery}
+                  onChange={setTransferQuery}
+                  placeholder="Search by domain…"
+                  className="min-w-[200px] flex-1"
+                />
+                <select
+                  value={transferSort}
+                  onChange={(e) => setTransferSort(e.target.value as typeof transferSort)}
+                  aria-label="Sort transfer requests"
+                  className="h-9 rounded-[8px] border border-[#e5e5e5] bg-white px-2.5 text-[13px] text-[#171717] outline-none focus:border-[#84cc16]"
+                >
+                  <option value="date-desc">Newest first</option>
+                  <option value="date-asc">Oldest first</option>
+                  <option value="domain">Domain A–Z</option>
+                  <option value="state">State</option>
+                </select>
+                <ExportButton onClick={exportTransfers} disabled={transferOps.length === 0} />
+              </div>
+              {transferOps.length === 0 ? (
+                <p className="py-8 text-center text-[13.5px] text-[#737373]">
+                  No transfer requests match &ldquo;{transferQuery}&rdquo;.
+                </p>
+              ) : (
               <>
               <div className="mt-4 hidden overflow-x-auto md:block">
                 <table className="w-full border-collapse text-left text-[13px]">
@@ -1151,6 +1217,8 @@ function TransfersContent() {
                 to={transferOpsPage.to}
                 label="requests"
               />
+              </>
+              )}
               </>
             )}
           </section>

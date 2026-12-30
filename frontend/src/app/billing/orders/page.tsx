@@ -1,7 +1,7 @@
 'use client';
 
 import { PageBackButton } from '@/components/ui/PageBackButton';
-import React, { Suspense, useCallback, useEffect, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
@@ -20,6 +20,8 @@ import { PortalShell, usePortal } from '@/features/portal/PortalShell';
 import { getPaymentConfig, listOrders, peekOrders } from '@/lib/domain-api';
 import { SavedCardsPanel } from '@/features/billing/SavedCardsPanel';
 import { Pagination, usePagination } from '@/components/ui/Pagination';
+import { SearchBox, ExportButton } from '@/components/ui/ListControls';
+import { downloadCsv } from '@/lib/csv';
 
 type BillingTab = 'orders' | 'payment-methods' | 'tax-details' | 'refunds';
 
@@ -84,8 +86,66 @@ function OrdersContent() {
       o.paymentState === 'REFUNDED',
   );
 
-  const ordersPage = usePagination(orders, 10);
+  const [orderQuery, setOrderQuery] = useState('');
+  const [orderSort, setOrderSort] = useState<
+    'date-desc' | 'date-asc' | 'total-desc' | 'total-asc' | 'domain'
+  >('date-desc');
+
+  const visibleOrders = useMemo(() => {
+    const q = orderQuery.trim().toLowerCase();
+    const filtered = q
+      ? orders.filter(
+          (o) =>
+            o.domainName.toLowerCase().includes(q) ||
+            formatOrderReference(o.orderId, o.acceptedAt || o.createdAt)
+              .toLowerCase()
+              .includes(q),
+        )
+      : orders.slice();
+    const dateOf = (o: OrderDto) => new Date(o.updatedAt || o.createdAt).getTime();
+    filtered.sort((a, b) => {
+      switch (orderSort) {
+        case 'date-asc':
+          return dateOf(a) - dateOf(b);
+        case 'total-desc':
+          return b.totalMinor - a.totalMinor;
+        case 'total-asc':
+          return a.totalMinor - b.totalMinor;
+        case 'domain':
+          return a.domainName.localeCompare(b.domainName);
+        case 'date-desc':
+        default:
+          return dateOf(b) - dateOf(a);
+      }
+    });
+    return filtered;
+  }, [orders, orderQuery, orderSort]);
+
+  const ordersPage = usePagination(visibleOrders, 10);
   const releasedPage = usePagination(releasedOrders, 10);
+
+  function exportOrders() {
+    downloadCsv(
+      `orders-${new Date().toISOString().slice(0, 10)}`,
+      [
+        { header: 'Domain', value: (o: OrderDto) => o.domainName },
+        {
+          header: 'Reference',
+          value: (o: OrderDto) => formatOrderReference(o.orderId, o.acceptedAt || o.createdAt),
+        },
+        { header: 'Term (years)', value: (o: OrderDto) => o.years },
+        { header: 'Payment state', value: (o: OrderDto) => o.paymentState },
+        { header: 'Fulfillment state', value: (o: OrderDto) => o.fulfillmentState },
+        { header: 'Total', value: (o: OrderDto) => formatMoneyMinor(o.totalMinor, o.currency) },
+        { header: 'Currency', value: (o: OrderDto) => o.currency },
+        {
+          header: 'Date',
+          value: (o: OrderDto) => new Date(o.updatedAt || o.createdAt).toISOString(),
+        },
+      ],
+      visibleOrders,
+    );
+  }
 
   return (
     <div className="mx-auto w-full max-w-[1100px] space-y-5 px-0 py-5 sm:px-6 sm:py-8">
@@ -157,6 +217,33 @@ function OrdersContent() {
               </Link>
             </div>
           ) : (
+            <>
+            <div className="mb-4 flex flex-wrap items-center gap-2.5">
+              <SearchBox
+                value={orderQuery}
+                onChange={setOrderQuery}
+                placeholder="Search by domain or reference…"
+                className="min-w-[200px] flex-1"
+              />
+              <select
+                value={orderSort}
+                onChange={(e) => setOrderSort(e.target.value as typeof orderSort)}
+                aria-label="Sort orders"
+                className="h-9 rounded-[8px] border border-[#e5e5e5] bg-white px-2.5 text-[13px] text-[#171717] outline-none focus:border-[#84cc16]"
+              >
+                <option value="date-desc">Newest first</option>
+                <option value="date-asc">Oldest first</option>
+                <option value="total-desc">Total: high to low</option>
+                <option value="total-asc">Total: low to high</option>
+                <option value="domain">Domain A–Z</option>
+              </select>
+              <ExportButton onClick={exportOrders} disabled={visibleOrders.length === 0} />
+            </div>
+            {visibleOrders.length === 0 ? (
+              <p className="py-10 text-center text-[14px] text-[#525252]">
+                No orders match &ldquo;{orderQuery}&rdquo;.
+              </p>
+            ) : (
             <><div className="hidden overflow-x-auto md:block">
               <table className="w-full border-collapse text-left text-[13px]">
                 <thead>
@@ -304,6 +391,8 @@ function OrdersContent() {
               to={ordersPage.to}
               label="orders"
             />
+            </>
+            )}
             </>
           )}
         </section>

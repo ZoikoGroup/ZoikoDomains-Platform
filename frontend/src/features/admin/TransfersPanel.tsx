@@ -15,6 +15,8 @@ import {
 import { Pagination, usePagination } from '@/components/ui/Pagination';
 import { SkeletonTable } from '@/components/ui/Skeleton';
 import { ErrorState } from '@/components/ui/StateViews';
+import { ExportButton } from '@/components/ui/ListControls';
+import { downloadCsv } from '@/lib/csv';
 
 type Filter = 'active' | 'all';
 
@@ -195,13 +197,35 @@ export function TransfersPanel({
             {f === 'active' ? `In progress (${counts.active})` : `All (${transfers.length})`}
           </button>
         ))}
-        <button
-          type="button"
-          onClick={() => void load()}
-          className="ml-auto rounded-[8px] border border-[#e5e5e5] bg-white px-3 py-1 text-[12.5px] text-[#171717]"
-        >
-          Refresh
-        </button>
+        <div className="ml-auto flex items-center gap-2">
+          <ExportButton
+            onClick={() =>
+              downloadCsv(
+                `transfers-${new Date().toISOString().slice(0, 10)}`,
+                [
+                  { header: 'Domain', value: (t: AdminTransferDto) => t.domainName },
+                  { header: 'Customer', value: (t: AdminTransferDto) => t.customerEmail ?? '' },
+                  { header: 'Method', value: (t: AdminTransferDto) => t.method },
+                  { header: 'Status', value: (t: AdminTransferDto) => stateLabel(t) },
+                  { header: 'Operation state', value: (t: AdminTransferDto) => t.operationState ?? '' },
+                  { header: 'Payment state', value: (t: AdminTransferDto) => t.paymentState },
+                  { header: 'Total', value: (t: AdminTransferDto) => formatMoneyMinor(t.totalMinor, t.currency) },
+                  { header: 'Age (days)', value: (t: AdminTransferDto) => daysSince(t.createdAt) },
+                  { header: 'Created', value: (t: AdminTransferDto) => t.createdAt },
+                ],
+                rows,
+              )
+            }
+            disabled={rows.length === 0}
+          />
+          <button
+            type="button"
+            onClick={() => void load()}
+            className="rounded-[8px] border border-[#e5e5e5] bg-white px-3 py-1 text-[12.5px] text-[#171717]"
+          >
+            Refresh
+          </button>
+        </div>
       </div>
 
       {rows.length === 0 ? (

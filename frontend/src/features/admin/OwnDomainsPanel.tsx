@@ -7,6 +7,8 @@ import { activateOwnDomainAdmin, closeOwnDomainAdmin, fetchOwnDomainsAdmin, setO
 import { Pagination, usePagination } from '@/components/ui/Pagination';
 import { SkeletonList } from '@/components/ui/Skeleton';
 import { ErrorState } from '@/components/ui/StateViews';
+import { ExportButton } from '@/components/ui/ListControls';
+import { downloadCsv } from '@/lib/csv';
 
 const inputCls =
   'h-9 w-full rounded-[8px] border border-[#d4d4d4] bg-white px-3 font-mono text-[12.5px] text-[#171717] focus:border-[#65a30d] focus:outline-none';
@@ -103,6 +105,26 @@ export function OwnDomainsPanel({ onNotice, onError }: { onNotice: (m: string) =
           <Button variant="secondary" onClick={() => void load()}>
             Refresh
           </Button>
+          <ExportButton
+            onClick={() =>
+              downloadCsv(
+                `own-domains-${new Date().toISOString().slice(0, 10)}`,
+                [
+                  { header: 'Domain', value: (r: AdminExternalDomainDto) => r.domainName },
+                  { header: 'Stage', value: (r: AdminExternalDomainDto) => r.stage },
+                  { header: 'Customer ID', value: (r: AdminExternalDomainDto) => r.customer?.customerId ?? '' },
+                  { header: 'Customer name', value: (r: AdminExternalDomainDto) => r.customer?.name ?? '' },
+                  { header: 'Customer email', value: (r: AdminExternalDomainDto) => r.customer?.email ?? '' },
+                  { header: 'Mailboxes', value: (r: AdminExternalDomainDto) => r.mailboxCount },
+                  { header: 'Requested', value: (r: AdminExternalDomainDto) => r.createdAt ?? '' },
+                  { header: 'Ownership verified', value: (r: AdminExternalDomainDto) => r.verifiedAt ?? '' },
+                  { header: 'Closed reason', value: (r: AdminExternalDomainDto) => r.closedReason ?? '' },
+                ],
+                filtered,
+              )
+            }
+            disabled={filtered.length === 0}
+          />
         </div>
       </div>
 
