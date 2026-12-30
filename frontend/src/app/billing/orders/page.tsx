@@ -17,7 +17,7 @@ import { Loader } from '@/components/ui/Loader';
 import { SkeletonTable } from '@/components/ui/Skeleton';
 import { ErrorState } from '@/components/ui/StateViews';
 import { PortalShell, usePortal } from '@/features/portal/PortalShell';
-import { getPaymentConfig, listOrders } from '@/lib/domain-api';
+import { getPaymentConfig, listOrders, peekOrders } from '@/lib/domain-api';
 import { SavedCardsPanel } from '@/features/billing/SavedCardsPanel';
 import { Pagination, usePagination } from '@/components/ui/Pagination';
 
@@ -41,14 +41,16 @@ function OrdersContent() {
 
   const { user } = usePortal();
   const displayCurrency = user.defaultCurrency ?? 'USD';
-  const [orders, setOrders] = useState<OrderDto[]>([]);
+  // Seed orders from the client cache so a quick revisit paints instantly.
+  const [orders, setOrders] = useState<OrderDto[]>(() => peekOrders() ?? []);
   const [stripeConfigured, setStripeConfigured] = useState<boolean | null>(null);
   const [publishableKey, setPublishableKey] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => peekOrders() === null);
   const [error, setError] = useState<string | null>(null);
 
   const reload = useCallback(async () => {
-    setLoading(true);
+    // Only show the skeleton when there's nothing cached; otherwise revalidate in the background.
+    if (peekOrders() === null) setLoading(true);
     setError(null);
     try {
       const [rows, cfg] = await Promise.all([

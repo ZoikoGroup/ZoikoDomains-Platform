@@ -8,7 +8,7 @@ import { Loader } from '@/components/ui/Loader';
 import { SkeletonTable } from '@/components/ui/Skeleton';
 import { ErrorState } from '@/components/ui/StateViews';
 import { PortalShell } from '@/features/portal/PortalShell';
-import { listManagedDomains, type ManagedDomainDto } from '@/lib/domain-api';
+import { listManagedDomains, peekManagedDomains, type ManagedDomainDto } from '@/lib/domain-api';
 
 // Filters live in the URL so a filtered view can be bookmarked or shared.
 type FilterKey = 'status' | 'renew' | 'lock' | 'privacy' | 'dnssec' | 'ext' | 'exp' | 'ns';
@@ -145,14 +145,16 @@ function SortHeader({ k, label, sort, dir, onSort }: { k: SortKey; label: string
 function DomainsListContent() {
   const router = useRouter();
   const params = useSearchParams();
-  const [domains, setDomains] = useState<ManagedDomainDto[]>([]);
-  const [loading, setLoading] = useState(true);
+  // Seed from the client cache so a quick revisit paints instantly (skeleton only when truly empty).
+  const [domains, setDomains] = useState<ManagedDomainDto[]>(() => peekManagedDomains() ?? []);
+  const [loading, setLoading] = useState(() => peekManagedDomains() === null);
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState(params.get('q') ?? '');
 
   async function refresh(force = false) {
-    setLoading(true);
     setError(null);
+    // Only show the skeleton when we have nothing to show; otherwise revalidate in the background.
+    if (peekManagedDomains() === null && domains.length === 0) setLoading(true);
     try {
       setDomains(await listManagedDomains(force));
     } catch (err) {
