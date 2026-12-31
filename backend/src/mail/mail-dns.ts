@@ -192,15 +192,14 @@ export class MailDnsLinker {
     private readonly resolver: MailDnsResolver = systemResolver,
   ) {}
 
-  /** Records Zoiko Mail needs, plus mail-client autoconfig for the provider's mail host. */
-  desired(providerRecords: MailDnsRecordDto[], mailHost: string): MailDnsRecordDto[] {
-    const out = providerRecords.map((r) => ({ ...r, name: r.name.toLowerCase() }));
-    if (mailHost && mailHost.includes('.')) {
-      for (const name of ['autoconfig', 'autodiscover']) {
-        if (!out.some((r) => r.name === name)) out.push({ type: 'CNAME', name, value: mailHost, purpose: 'AUTOCONFIG' });
-      }
-    }
-    return out;
+  /**
+   * The records to write into the zone. Zoiko Mail is the single source of truth: whatever it
+   * publishes (MX, SPF, DKIM, DMARC, ownership, and optionally autoconfig/autodiscover) is applied
+   * as-is. ZoikoDomains no longer adds autoconfig/autodiscover itself — if those client-autosetup
+   * records are wanted, Zoiko Mail includes them in its published set pointing at its own mail host.
+   */
+  desired(providerRecords: MailDnsRecordDto[], _mailHost: string): MailDnsRecordDto[] {
+    return providerRecords.map((r) => ({ ...r, name: r.name.toLowerCase() }));
   }
 
   /** Compare the zone with what is needed. */
@@ -230,6 +229,11 @@ export class MailDnsLinker {
       if (d.purpose === 'AUTOCONFIG' && at(d.name, 'CNAME').length > 0) {
         // Optional mail-app setup: an existing CNAME (often the provider's own) is fine.
         return { record: d, zone: 'OK', live: 'UNKNOWN' };
+      }
+      if (d.purpose === 'OWNERSHIP') {
+        // A verification TXT coexists with other TXT (e.g. SPF) on the same name: match by value only.
+        const ok = at(d.name, 'TXT').some((r) => norm(unquote(r.value)) === norm(d.value));
+        return { record: d, zone: ok ? 'OK' : 'MISSING', live: 'UNKNOWN' };
       }
       const same = at(d.name, d.type).find((r) => norm(unquote(r.value)) === norm(d.value));
       const taken = zone.some((r) => r.name === d.name && (r.type === d.type || r.type === 'CNAME' || d.type === 'CNAME'));
@@ -298,6 +302,12 @@ export class MailDnsLinker {
         } else if (norm(unquote(existing.value)) !== norm(d.value)) {
           await this.writer.update(actor, domainId, existing.recordId, { value: d.value });
           counts.updated++;
+        }
+      } else if (d.purpose === 'OWNERSHIP') {
+        // A verification TXT: additive and coexists with SPF/other TXT on the same name.
+        if (!at(d.name, 'TXT').some((r) => norm(unquote(r.value)) === norm(d.value))) {
+          await this.writer.create(actor, domainId, { type: 'TXT', name: d.name, value: d.value, ttl: TTL });
+          counts.added++;
         }
       } else if (d.type === 'CNAME') {
         // Only on a free name: never overwrite something the customer set up.

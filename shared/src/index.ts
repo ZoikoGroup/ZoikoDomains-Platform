@@ -6357,6 +6357,8 @@ export interface MailPlanDto {
   code: string;
   name: string;
   storageGb: number;
+  /** AI (Alet) credits included per mailbox per month. 0 = no AI assistant on this plan. */
+  monthlyCredits: number;
   priceMonthMinor: number;
   priceYearMinor: number;
   currency: string;
@@ -6377,7 +6379,8 @@ export interface MailDnsRecordDto {
   name: string;
   value: string;
   priority?: number;
-  purpose: 'RECEIVE' | 'SPF' | 'DKIM' | 'DMARC' | 'AUTOCONFIG';
+  /** OWNERSHIP: a domain-verification TXT the mail provider issued (written additively). */
+  purpose: 'RECEIVE' | 'SPF' | 'DKIM' | 'DMARC' | 'AUTOCONFIG' | 'OWNERSHIP';
 }
 
 /** Zone = the domain's Zoiko DNS records; live = what public DNS answers right now. */
@@ -6412,58 +6415,6 @@ export interface MailDomainDto {
   createdAt: string;
   /** Registered at another registrar: the customer edits its DNS there. */
   registeredElsewhere?: boolean;
-  /**
-   * Ownership check for a domain registered elsewhere, while it is PENDING_VERIFICATION.
-   * `value` is null until our team has issued the code.
-   */
-  verification?: { host: string; value: string | null } | null;
-}
-
-/** A DNS record the customer adds at their own DNS provider. */
-export interface ExternalDnsRecordDto {
-  type: 'TXT';
-  /** Name relative to the domain, for providers that add the domain themselves. */
-  name: string;
-  /** Full name. */
-  fqdn: string;
-  /** null until it is ready (our team prepares the activation record). */
-  value: string | null;
-}
-
-/**
- * Where an own domain is:
- * OWNERSHIP (prove control) → ACTIVATION (mail service record, finished by our team) →
- * DNS (add the mail records) → READY. CONFLICT: another account has it. CLOSED: cancelled/expired.
- */
-export type ExternalDomainStage = 'OWNERSHIP' | 'ACTIVATION' | 'DNS' | 'READY' | 'CONFLICT' | 'CLOSED';
-export type ExternalDomainClaimStatus = 'PENDING' | 'VERIFIED' | 'CONFLICT' | 'CANCELED' | 'EXPIRED';
-
-/** A domain registered elsewhere that this account uses (or wants to use) for email. */
-export interface ExternalDomainDto {
-  claimId: string;
-  domainName: string;
-  status: ExternalDomainClaimStatus;
-  stage: ExternalDomainStage;
-  ownershipRecord: ExternalDnsRecordDto;
-  /** The ownership record is live (null: not checked yet). */
-  ownershipFound: boolean | null;
-  /** After verification: still in place at the last daily check. */
-  ownershipOk: boolean | null;
-  lastCheckedAt: string | null;
-  verifiedAt: string | null;
-  mailDomainId: string | null;
-  mailStatus: MailDomainStatus | null;
-  mailboxCount: number;
-  activationRecord: ExternalDnsRecordDto | null;
-  activationFound: boolean | null;
-  closedReason: string | null;
-  createdAt: string;
-}
-
-/** Admin view of an own domain, with the customer who asked for it. */
-export interface AdminExternalDomainDto extends ExternalDomainDto {
-  tenantId: string;
-  customer: { customerId: string; name: string; email: string } | null;
 }
 
 export interface MailboxDto {
@@ -6560,29 +6511,6 @@ export const EnableMailDomainSchema = z.object({
   domainName: z.string().trim().toLowerCase().min(3).max(253),
 });
 
-/** A domain name we can put email on: letters, digits, hyphens, at least one dot. */
-const MAIL_DOMAIN_NAME_RE = /^(?=.{3,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})$/;
-
-export const RequestExternalMailDomainSchema = z.object({
-  domainName: z
-    .string()
-    .trim()
-    .toLowerCase()
-    .transform((v) => v.replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/[/.]+$/, ''))
-    .refine((v) => MAIL_DOMAIN_NAME_RE.test(v), 'Enter a domain name like example.com'),
-});
-export type RequestExternalMailDomainInput = z.infer<typeof RequestExternalMailDomainSchema>;
-
-/** The code shown in the Openprovider control panel when the domain is added there. */
-export const SetMailVerificationCodeSchema = z.object({
-  code: z
-    .string()
-    .trim()
-    .min(4, 'Paste the full code from the Openprovider panel')
-    .max(255)
-    .regex(/^[A-Za-z0-9._=:+\/-]+$/, 'The code has unexpected characters: paste only the code, without quotes or spaces'),
-});
-
 export const CreateMailboxSchema = z.object({
   mailDomainId: z.string().uuid(),
   localPart: localPartSchema,
@@ -6651,6 +6579,7 @@ export const UpsertMailPlanSchema = z
       .regex(/^[a-z0-9][a-z0-9-]{1,30}$/, 'Use 2-31 lowercase letters, numbers or hyphens'),
     name: z.string().trim().min(2).max(60),
     storageGb: z.number().int().min(1).max(1000),
+    monthlyCredits: z.number().int().min(0).max(1_000_000).default(0),
     priceMonthMinor: z.number().int().min(0).max(1_000_000),
     priceYearMinor: z.number().int().min(0).max(10_000_000),
     wholesaleMonthMinor: z.number().int().min(0).max(1_000_000),

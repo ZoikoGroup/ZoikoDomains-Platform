@@ -133,8 +133,6 @@ export class LifecycleJobs {
   zalfieBilling?: { runBilling(): Promise<{ renewed: number; failed: number; lapsed: number; errors: string[] }> };
   /** Set after construction: free-preview spend check and clean-up of old unbought drafts. */
   zalfieControls?: { runMaintenance(): Promise<{ spentTodayMicros: number; autoPaused: boolean; draftsDeleted: number }> };
-  /** Set after construction: ownership checks for email on domains registered elsewhere. */
-  externalMailDomains?: { runChecks(): Promise<unknown> };
 
   private lastIdleRecordAt = 0;
   private lastPruneAt = 0;
@@ -281,9 +279,6 @@ export class LifecycleJobs {
       summary.zalfieTrialSpendMicros = r.spentTodayMicros;
       summary.zalfieTrialsAutoPaused = r.autoPaused;
       summary.zalfieDraftsDeleted = r.draftsDeleted;
-    });
-    await step('own-domains', async () => {
-      await this.externalMailDomains?.runChecks();
     });
     await step('invoices', async () => {
       if (this.invoices) summary.invoicesIssued = await this.invoices.issueDue();

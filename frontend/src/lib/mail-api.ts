@@ -6,7 +6,6 @@ import type {
   MailDnsCheckDto,
   MailDnsRecordDto,
   MailDomainDto,
-  ExternalDomainDto,
   MailForwardDto,
   MailOverviewDto,
   MailPlanDto,
@@ -69,19 +68,6 @@ export const mailApi = {
 
   enableDomain: (domainName: string, replaceMx = false) =>
     call<MailDnsApplyResult>('/mail/domains', { method: 'POST', body: body({ domainName, replaceMx }) }, 'Unable to add email to this domain'),
-  /** Own domains: registered at another registrar (GoDaddy, Namecheap...). */
-  ownDomains: () => call<{ domains: ExternalDomainDto[] }>('/mail/own-domains', {}, 'Unable to load your domains').then((r) => r.domains),
-  addOwnDomain: (domainName: string) =>
-    call<{ domain: ExternalDomainDto }>('/mail/own-domains', { method: 'POST', body: body({ domainName }) }, 'Unable to add this domain').then(
-      (r) => r.domain,
-    ),
-  ownDomain: (id: string) =>
-    call<{ domain: ExternalDomainDto }>(`/mail/own-domains/${encodeURIComponent(id)}`, {}, 'Unable to load this domain').then((r) => r.domain),
-  checkOwnDomain: (id: string) =>
-    call<{ domain: ExternalDomainDto }>(`/mail/own-domains/${encodeURIComponent(id)}/check`, { method: 'POST' }, 'Unable to check this domain').then(
-      (r) => r.domain,
-    ),
-  removeOwnDomain: (id: string) => call<void>(`/mail/own-domains/${encodeURIComponent(id)}`, { method: 'DELETE' }, 'Unable to remove this domain'),
   applyDns: (id: string, replaceMx = false) =>
     call<MailDnsApplyResult>(
       `/mail/domains/${encodeURIComponent(id)}/dns/apply`,
@@ -123,7 +109,7 @@ export const mailApi = {
       (r) => r.mailbox,
     ),
   webmailTicket: (id: string) =>
-    call<{ ticket: string; address: string; passwordKnown: boolean }>(
+    call<{ address: string; redirectUrl: string }>(
       `/mail/mailboxes/${encodeURIComponent(id)}/webmail-ticket`,
       { method: 'POST', body: body({}) },
       'Unable to open webmail',

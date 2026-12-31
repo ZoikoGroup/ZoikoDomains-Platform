@@ -52,17 +52,18 @@ describe('SPF merge', () => {
 });
 
 describe('MailDnsLinker', () => {
-  it('adds autoconfig/autodiscover for the mail host', () => {
+  it('returns the provider records as-is (Zoiko Mail owns autoconfig, ZoikoDomains adds nothing)', () => {
     const l = new MailDnsLinker(zoneWriter().writer);
     const d = l.desired(wanted, 'mail.zoikodomains.com');
-    expect(d.filter((r) => r.purpose === 'AUTOCONFIG').map((r) => r.name)).toEqual(['autoconfig', 'autodiscover']);
+    expect(d.filter((r) => r.purpose === 'AUTOCONFIG')).toHaveLength(0);
+    expect(d.map((r) => r.purpose)).toEqual(['RECEIVE', 'SPF', 'DKIM', 'DMARC']);
   });
 
   it('writes all records into an empty zone', async () => {
     const { zone, writer } = zoneWriter([{ type: 'A', name: '@', value: '1.2.3.4' }]);
     const l = new MailDnsLinker(writer);
     const res = await l.apply(actor, 'd1', l.desired(wanted, 'mail.z.com'), { replaceMx: false });
-    expect(res.added).toBe(6);
+    expect(res.added).toBe(4);
     expect(zone.find((r) => r.type === 'MX')).toMatchObject({ value: 'mx.mail.test', priority: 10 });
     expect(zone.find((r) => r.type === 'A')).toBeTruthy(); // website untouched
     // Re-applying changes nothing.
@@ -100,10 +101,11 @@ describe('MailDnsLinker', () => {
     expect(zone.filter((r) => r.name === 'autoconfig')).toHaveLength(1);
   });
 
-  it('accepts the provider\'s own autoconfig CNAME', () => {
+  it('accepts an autoconfig CNAME supplied in the provider record set', () => {
     const l = new MailDnsLinker(zoneWriter().writer);
     const zone = [{ recordId: 'x', domainId: 'd1', type: 'CNAME', name: 'autoconfig', value: 'mail-stg.op-email.eu', ttl: 900, priority: null, createdAt: '', updatedAt: '' }] as DnsRecordDto[];
-    const { statuses } = l.inspect(zone, l.desired([], 'mail.z.com'));
+    const providerAutoconfig = [{ type: 'CNAME', name: 'autoconfig', value: 'mail-stg.op-email.eu', purpose: 'AUTOCONFIG' }] as MailDnsRecordDto[];
+    const { statuses } = l.inspect(zone, l.desired(providerAutoconfig, ''));
     expect(statuses.find((s) => s.record.name === 'autoconfig')!.zone).toBe('OK');
   });
 

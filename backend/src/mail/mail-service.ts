@@ -20,7 +20,7 @@ import { createHmac, randomBytes, randomInt, timingSafeEqual } from 'node:crypto
 const RECOVERY_TTL_MS = 10 * 60_000;
 const RECOVERY_RESEND_MS = 60_000;
 const RECOVERY_MAX_ATTEMPTS = 5;
-import type { MailboxVault, WebmailTickets } from './vault.js';
+import type { ZoikoMailSso } from './zoikomail-sso.js';
 import { ProblemError } from '../services/errors.js';
 import { usesZoikoDns } from '../domain/nameservers.js';
 import type { Store } from '../store/types.js';
@@ -90,6 +90,7 @@ export class MailService {
       code: input.code,
       name: input.name,
       storageGb: input.storageGb,
+      monthlyCredits: input.monthlyCredits,
       priceMonthMinor: input.priceMonthMinor,
       priceYearMinor: input.priceYearMinor,
       wholesaleMonthMinor: input.wholesaleMonthMinor,
@@ -170,13 +171,6 @@ export class MailService {
   }
 
   // ---------------------------------------------------------------- domains
-
-  private onSuspended?: (address: string) => void;
-
-  /** Called with a mailbox address when it is suspended (ends its webmail sessions). */
-  setSuspendHandler(fn: (address: string) => void): void {
-    this.onSuspended = fn;
-  }
 
   /** Turn on email for a domain this workspace owns in ZoikoDomains. */
   async enableDomain(actor: MailActor, domainNameRaw: string): Promise<MailDomainDto> {
@@ -417,39 +411,6 @@ export class MailService {
     await this.removeDomain(actor, d.mailDomainId);
   }
 
-  // ---------------------------------------------------- domains registered elsewhere
-  //
-  // Ownership is proved first with the account's own Zoiko TXT record (ExternalMailDomains). After
-  // that, the provider (Openprovider) still wants its own TXT check, which has no API: our team
-  // adds the domain in the Openprovider control panel, saves the code here, and presses Verify
-  // there. Until then the domain stays PENDING_VERIFICATION and nothing can be ordered or billed.
-
-  /** Email record for a domain whose ownership this account has proved. Taken anywhere: MAIL_DOMAIN_TAKEN. */
-  async createExternalMailDomain(actor: MailActor, domainName: string): Promise<MailDomainRecord> {
-    const existing = await this.mail.findMailDomainByName(domainName);
-    if (existing) {
-      if (existing.tenantId === actor.tenantId) return existing;
-      throw new ProblemError(409, 'MAIL_DOMAIN_TAKEN', 'Email for this domain is already set up in another account.');
-    }
-    try {
-      const created = await this.mail.createMailDomain({
-        tenantId: actor.tenantId,
-        domainId: null,
-        domainName,
-        dnsMode: 'EXTERNAL',
-        status: 'PENDING_VERIFICATION',
-        providerRef: null,
-      });
-      await this.event(actor, 'EXTERNAL_DOMAIN_ADDED', domainName, {});
-      return created;
-    } catch (err) {
-      if (err instanceof MailUniqueViolation) {
-        throw new ProblemError(409, 'MAIL_DOMAIN_TAKEN', 'Email for this domain is already set up in another account.');
-      }
-      throw err;
-    }
-  }
-
   /** Any account's mail domain (admin and background jobs). */
   async findMailDomain(mailDomainId: string): Promise<MailDomainRecord | null> {
     return (await this.mail.listAllMailDomains()).find((x) => x.mailDomainId === mailDomainId) ?? null;
@@ -457,67 +418,6 @@ export class MailService {
 
   async mailboxCount(tenantId: string, mailDomainId: string): Promise<number> {
     return (await this.mail.listMailboxes(tenantId)).filter((m) => m.mailDomainId === mailDomainId).length;
-  }
-
-  /** Is the provider's ownership TXT record (with the saved code) live? null: no code saved yet. */
-  async providerTxtFound(d: MailDomainRecord): Promise<boolean | null> {
-    if (!d.verificationCode) return null;
-    try {
-      const txt = await this.resolver.resolveTxt(verificationHost(d.domainName), d.domainName);
-      const want = d.verificationCode.trim();
-      return txt.some((parts) => parts.join('').trim().replace(/^"|"$/g, '') === want);
-    } catch {
-      return false; // not published yet (or not visible): never treat a lookup error as found
-    }
-  }
-
-  private async requirePendingExternal(mailDomainId: string): Promise<MailDomainRecord> {
-    const d = await this.findMailDomain(mailDomainId);
-    if (!d || d.domainId !== null) throw new ProblemError(404, 'MAIL_DOMAIN_NOT_FOUND', 'Email domain not found');
-    if (d.status !== 'PENDING_VERIFICATION') {
-      throw new ProblemError(409, 'MAIL_DOMAIN_ALREADY_VERIFIED', `${d.domainName} is already activated.`);
-    }
-    return d;
-  }
-
-  /** Admin: save the code the Openprovider panel showed when the domain was added there. */
-  async adminSetVerificationCode(admin: MailActor, mailDomainId: string, code: string): Promise<MailDomainRecord> {
-    const d = await this.requirePendingExternal(mailDomainId);
-    const updated = await this.mail.updateMailDomain(d.tenantId, d.mailDomainId, { verificationCode: code });
-    await this.event({ ...admin, tenantId: d.tenantId }, 'EXTERNAL_DOMAIN_CODE_SET', d.domainName, {});
-    return updated ?? d;
-  }
-
-  /**
-   * Admin: the domain was verified in the Openprovider panel. Requires the provider's TXT record
-   * to be live (the panel's check needs it too), then links the domain at the provider.
-   */
-  async adminMarkVerified(admin: MailActor & { email: string }, mailDomainId: string): Promise<MailDomainRecord> {
-    const d = await this.requirePendingExternal(mailDomainId);
-    if (!d.verificationCode) {
-      throw new ProblemError(409, 'MAIL_VERIFICATION_CODE_MISSING', 'Save the code from the Openprovider panel first.');
-    }
-    if (!(await this.providerTxtFound(d))) {
-      throw new ProblemError(
-        409,
-        'MAIL_VERIFICATION_TXT_MISSING',
-        `The TXT record ${verificationHost(d.domainName)} with this code is not visible in public DNS yet. Ask the customer to add it, wait a few minutes, then try again.`,
-      );
-    }
-    const { providerRef } = await this.callHost(() => this.host.enableDomain(d.domainName));
-    await this.mail.updateMailDomain(d.tenantId, d.mailDomainId, {
-      status: 'PENDING_DNS',
-      providerRef,
-      verifiedAt: new Date().toISOString(),
-      verifiedBy: admin.email,
-    });
-    const actor = { ...admin, tenantId: d.tenantId };
-    await this.event(actor, 'EXTERNAL_DOMAIN_VERIFIED', d.domainName, {});
-    const fresh = await this.requireDomain(d.tenantId, d.mailDomainId);
-    await this.importExistingMailboxes(actor, fresh).catch((err: unknown) => {
-      console.warn(`[mail] importing existing mailboxes for ${d.domainName} failed: ${String(err)}`);
-    });
-    return fresh;
   }
 
   // ---------------------------------------------------------------- mailboxes
@@ -549,7 +449,7 @@ export class MailService {
     const { box, plan } = await this.mail.withSeatLock(actor.tenantId, async () => {
       const { plan } = await this.requireSeat(actor.tenantId);
       await this.requireFreeAddress(address);
-      const { providerRef } = await this.callHost(() =>
+      const { providerRef, zoikomailMailboxId } = await this.callHost(() =>
         this.host.createMailbox({
           domainRef: d.providerRef ?? '',
           address,
@@ -570,6 +470,7 @@ export class MailService {
           usedMb: 0,
           suspendedByBilling: false,
           providerRef,
+          zoikomailMailboxId: zoikomailMailboxId ?? null,
           recoveryEmail: null,
         });
         return { box: created, plan };
@@ -582,7 +483,6 @@ export class MailService {
       }
     });
 
-    await this.remember(address, input.password);
     await this.event(actor, 'MAILBOX_CREATED', address, {});
     // A recovery email given at creation is saved once its code is entered.
     if (input.recoveryEmail) {
@@ -599,16 +499,8 @@ export class MailService {
       await this.callHost(() => this.host.updateMailbox(box.providerRef!, { displayName: input.displayName }));
     }
     if (input.suspended !== undefined && (box.status === 'SUSPENDED') !== input.suspended && box.providerRef) {
+      // Zoiko Mail handles suspend/restore on its side (blocks sign-in + SSO, keeps the password).
       await this.callHost(() => this.host.setSuspended(box.providerRef!, input.suspended!));
-      if (input.suspended) {
-        // Open webmail sessions end now, not when they next touch the mail server.
-        this.onSuspended?.(box.address);
-      } else {
-        // Suspending replaced the password at the provider: put the saved one back so the user
-        // signs in as before. Without a saved copy they set a new one (page shows how).
-        const saved = await this.vault?.load(box.address).catch(() => null);
-        if (saved) await this.callHost(() => this.host.setPassword(box.providerRef!, saved));
-      }
     }
     if (input.recoveryEmail !== undefined) {
       // Adding or changing it needs the emailed code (startRecoveryVerification); only removing is direct.
@@ -633,7 +525,6 @@ export class MailService {
   async setPassword(actor: MailActor, mailboxId: string, password: string): Promise<void> {
     const box = await this.requireMailbox(actor.tenantId, mailboxId);
     if (box.providerRef) await this.callHost(() => this.host.setPassword(box.providerRef!, password));
-    await this.remember(box.address, password);
     await this.event(actor, 'MAILBOX_PASSWORD_SET', box.address, {});
   }
 
@@ -708,32 +599,45 @@ export class MailService {
 
   // ---------------------------------------------------------------- one-click webmail
 
-  private vault?: MailboxVault;
-  private tickets?: WebmailTickets;
+  private zoikoMailSso?: ZoikoMailSso;
 
-  /** Enables "Open webmail" (sign in to a mailbox from Zoiko Domains without its password). */
-  enableWebmailSso(vault: MailboxVault, tickets: WebmailTickets): void {
-    this.vault = vault;
-    this.tickets = tickets;
+  /** Route "Open webmail" to the standalone Zoiko Mail product (the only webmail backend). */
+  enableZoikoMailSso(sso: ZoikoMailSso): void {
+    this.zoikoMailSso = sso;
   }
 
-  /** Saves the password for one-click sign-in; never blocks the action that set it. */
-  private async remember(address: string, password: string): Promise<void> {
-    await this.vault?.save(address, password).catch((err: unknown) => console.warn('[mail] could not save mailbox password', err));
-  }
-
-  /** A single-use ticket that opens this mailbox in webmail; the mailbox must belong to the caller's account. */
-  async webmailTicket(actor: MailActor, mailboxId: string): Promise<{ ticket: string; address: string; passwordKnown: boolean }> {
-    if (!this.vault || !this.tickets) {
+  /**
+   * One-click "Open webmail" for a mailbox the caller owns. The mailbox must be provisioned in the
+   * standalone Zoiko Mail product (has a zoikomailMailboxId); this returns a `redirectUrl` the browser
+   * opens directly (Zoiko Mail mints the session).
+   */
+  async webmailTicket(
+    actor: MailActor,
+    mailboxId: string,
+  ): Promise<{ address: string; redirectUrl: string }> {
+    if (!this.zoikoMailSso) {
       throw new ProblemError(503, 'WEBMAIL_SSO_UNAVAILABLE', 'One-click webmail is not set up on this server.');
     }
     const box = await this.requireMailbox(actor.tenantId, mailboxId);
     if (box.status !== 'ACTIVE' || box.suspendedByBilling) {
       throw new ProblemError(409, 'MAILBOX_SUSPENDED', 'This mailbox is suspended. Restore it first.');
     }
-    const passwordKnown = (await this.vault.load(box.address)) !== null;
-    await this.event(actor, 'MAILBOX_WEBMAIL_OPENED', box.address, {});
-    return { ticket: this.tickets.issue(box.address), address: box.address, passwordKnown };
+    if (!box.zoikomailMailboxId) {
+      throw new ProblemError(409, 'WEBMAIL_NOT_LINKED', 'This mailbox is not linked to Zoiko Mail yet.');
+    }
+    let redirectUrl: string;
+    try {
+      redirectUrl = await this.zoikoMailSso.openWebmailUrl(box.zoikomailMailboxId);
+    } catch (err) {
+      const retryable = (err as { retryable?: boolean }).retryable ?? false;
+      throw new ProblemError(
+        retryable ? 503 : 502,
+        'WEBMAIL_SSO_FAILED',
+        'Could not open webmail right now. Please try again shortly.',
+      );
+    }
+    await this.event(actor, 'MAILBOX_WEBMAIL_OPENED', box.address, { via: 'zoikomail' });
+    return { address: box.address, redirectUrl };
   }
 
   /** Permanently delete a mailbox and its aliases. The route requires a fresh step-up. */
@@ -752,7 +656,6 @@ export class MailService {
     const release = immediate ? 'IMMEDIATE' : mode === 'STOP_PAYING' ? 'RENEWAL' : 'NONE';
     const res = await this.mail.deleteMailboxAndSeat(actor.tenantId, mailboxId, release);
     if (!res.deleted) return; // a concurrent delete already finished the job
-    await this.vault?.forget(box.address).catch(() => undefined);
     await this.mail.deleteMailboxTwoFactor(box.address).catch(() => undefined);
     await this.event(actor, 'MAILBOX_DELETED', box.address, { mode, release, seatReleased: res.seatReleased, wasCancelled: Boolean(box.cancelAtRenewal) });
     // The provider ended that seat with the mailbox; buy it back only when we keep a reusable paid slot.
@@ -1009,6 +912,7 @@ function planDto(p: MailPlanRecord): MailPlanDto {
     code: p.code,
     name: p.name,
     storageGb: p.storageGb,
+    monthlyCredits: p.monthlyCredits,
     priceMonthMinor: p.priceMonthMinor,
     priceYearMinor: p.priceYearMinor,
     currency: p.currency,
@@ -1041,14 +945,7 @@ function domainDto(d: MailDomainRecord, boxes: MailboxRecord[]): MailDomainDto {
     mailboxCount: boxes.filter((m) => m.mailDomainId === d.mailDomainId).length,
     createdAt: d.createdAt,
     registeredElsewhere: d.domainId === null,
-    verification:
-      d.status === 'PENDING_VERIFICATION' ? { host: verificationHost(d.domainName), value: d.verificationCode ?? null } : null,
   };
-}
-
-/** Where the owner publishes the provider's ownership code. */
-export function verificationHost(domainName: string): string {
-  return `_openprovider-domain-verification.${domainName}`;
 }
 
 function mailboxDto(m: MailboxRecord, plan: MailPlanRecord | null, aliases: Array<{ aliasId: string; address: string }>): MailboxDto {

@@ -1,94 +1,18 @@
 'use client';
-// Email domains list, and "own domains" (registered at another registrar): each domain opens
-// its own page (/email/domains/[id], or /email/own-domains/[id] while ownership is proved).
+// Email domains list: every domain registered with Zoiko that has email. Each domain opens its
+// own page (/email/domains/[id]). Domains registered at another registrar are not handled here —
+// those customers use Zoiko Mail directly.
 import { BackButton } from '@/components/ui/PageBackButton';
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { ChevronRight, ExternalLink, Globe, Plus, X } from 'lucide-react';
-import type { ExternalDomainDto, ExternalDomainStage, MailOverviewDto } from '@zoiko/shared';
+import type { MailOverviewDto } from '@zoiko/shared';
 import { Button } from '@/components/ui/Button';
-import { mailApi } from '@/lib/mail-api';
-import { AddDomainSection, card, DomainKind, inputCls, StatusPill, type Feedback } from './EmailSections';
+import { AddDomainSection, card, DomainKind, StatusPill, type Feedback } from './EmailSections';
 
-export const STAGE_LABEL: Record<ExternalDomainStage, [string, string]> = {
-  OWNERSHIP: ['Verify ownership', 'bg-[#e0f2fe] text-[#075985]'],
-  ACTIVATION: ['Activating', 'bg-[#ede9fe] text-[#5b21b6]'],
-  DNS: ['Add email records', 'bg-[#fef3c7] text-[#92400e]'],
-  READY: ['Active', 'bg-[#dcfce7] text-[#166534]'],
-  CONFLICT: ['Needs support', 'bg-[#fee2e2] text-[#991b1b]'],
-  CLOSED: ['Closed', 'bg-[#f4f4f5] text-[#52525b]'],
-};
-
-export function StagePill({ stage }: { stage: ExternalDomainStage }) {
-  const [label, cls] = STAGE_LABEL[stage];
-  return <span className={`rounded-full px-2 py-0.5 text-[11.5px] font-medium ${cls}`}>{label}</span>;
-}
-
-/** What the customer should do next, in one line. */
-export function nextStep(d: ExternalDomainDto): string {
-  switch (d.stage) {
-    case 'OWNERSHIP':
-      return 'Add the ownership TXT record at your DNS provider.';
-    case 'ACTIVATION':
-      return d.activationRecord?.value ? 'Add the activation TXT record. Our team then turns on email.' : 'Ownership verified. Our team is preparing email (usually within one business day).';
-    case 'DNS':
-      return 'Email is on. Add the email records (MX, SPF, DKIM…) at your DNS provider.';
-    case 'READY':
-      return d.mailboxCount > 0 ? `${d.mailboxCount} mailbox${d.mailboxCount === 1 ? '' : 'es'}` : 'Ready: create your first mailbox.';
-    case 'CONFLICT':
-      return 'Another account already uses email on this domain. Contact support.';
-    default:
-      return d.closedReason ?? 'Closed';
-  }
-}
-
-/** "Use a domain registered elsewhere": add it, then continue on its own page. */
-export function AddOwnDomainForm({ fb, bare = false }: { fb: Feedback; bare?: boolean }) {
-  const router = useRouter();
-  const [name, setName] = useState('');
-  const [busy, setBusy] = useState(false);
-
-  async function add(e: React.FormEvent) {
-    e.preventDefault();
-    if (!name.trim()) return;
-    setBusy(true);
-    try {
-      const d = await mailApi.addOwnDomain(name.trim());
-      router.push(`/email/own-domains/${d.claimId}`);
-    } catch (err) {
-      fb.fail(err, 'Unable to add this domain');
-      setBusy(false);
-    }
-  }
-
-  return (
-    <form onSubmit={(e) => void add(e)} className={bare ? '' : card}>
-      {!bare && <h2 className="text-[15px] font-semibold text-[#171717]">Use a domain registered elsewhere</h2>}
-      <p className="mt-0.5 text-[13px] text-[#737373]">
-        Keep your domain at GoDaddy, Namecheap, Cloudflare or any registrar and use Zoiko Mail with it. You prove you own it with a DNS record;
-        nobody else can use it for email after that.
-      </p>
-      <div className="mt-3 flex flex-wrap items-end gap-2">
-        <label className="flex min-w-[260px] flex-1 flex-col gap-1 text-[12.5px] font-medium text-[#404040] sm:max-w-[380px]">
-          Domain name
-          <input
-            className={inputCls}
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder="example.com"
-            autoComplete="off"
-            spellCheck={false}
-            inputMode="url"
-          />
-        </label>
-        <Button type="submit" variant="primary" loading={busy} loadingText="Adding" disabled={!name.trim()}>
-          Add domain
-        </Button>
-      </div>
-    </form>
-  );
-}
+/** Where a customer with a domain registered elsewhere is sent: Zoiko Mail, direct. */
+const ZOIKOMAIL_URL = process.env.NEXT_PUBLIC_ZOIKOMAIL_URL ?? '';
 
 type AddStep = 'choose' | 'zoiko' | 'elsewhere';
 
@@ -119,7 +43,7 @@ function AddDomainDialog({
     {
       id: 'elsewhere',
       title: 'Registered elsewhere',
-      text: 'At GoDaddy, Namecheap, Cloudflare or any registrar. You prove ownership with a DNS record.',
+      text: 'At GoDaddy, Namecheap, Cloudflare or any registrar. Email for these is handled by Zoiko Mail directly.',
     },
   ];
 
@@ -167,6 +91,27 @@ function AddDomainDialog({
               </button>
             ))}
           </div>
+        ) : step === 'elsewhere' ? (
+          <div className="mt-4 space-y-3">
+            <div className={card}>
+              <h3 className="text-[15px] font-semibold text-[#171717]">Domain registered elsewhere?</h3>
+              <p className="mt-1 text-[13px] leading-[1.6] text-[#525252]">
+                Zoiko Domains sets up email only for domains registered here. If your domain is at GoDaddy, Namecheap,
+                Cloudflare or another registrar, you can still get Zoiko Mail — you just sign up with{' '}
+                <span className="font-semibold">Zoiko Mail</span> directly and point your DNS to it.
+              </p>
+              {ZOIKOMAIL_URL ? (
+                <a
+                  href={ZOIKOMAIL_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="mt-3 inline-flex items-center gap-1.5 text-[13px] font-semibold text-[#4d7c0f] hover:underline"
+                >
+                  Go to Zoiko Mail <ExternalLink className="h-4 w-4" />
+                </a>
+              ) : null}
+            </div>
+          </div>
         ) : (
           <div className="mt-4 space-y-3">
             {body}
@@ -177,12 +122,8 @@ function AddDomainDialog({
   );
 }
 
-/**
- * Every domain with email, in one list: registered with us and registered elsewhere, each
- * labelled, each opening its own page. Requests still proving ownership are listed too.
- */
+/** Every domain registered with Zoiko that has email, each opening its own page. */
 export function EmailDomainsSection({ overview, reload, fb }: { overview: MailOverviewDto; reload: () => Promise<void>; fb: Feedback }) {
-  const [own, setOwn] = useState<ExternalDomainDto[] | null>(null);
   const [adding, setAdding] = useState<AddStep | null>(null);
   const params = useSearchParams();
   const router = useRouter();
@@ -193,18 +134,6 @@ export function EmailDomainsSection({ overview, reload, fb }: { overview: MailOv
       router.replace('/email?tab=domains', { scroll: false });
     }
   }, [params, router]);
-
-  useEffect(() => {
-    mailApi
-      .ownDomains()
-      .then(setOwn)
-      .catch(() => setOwn([]));
-  }, []);
-
-  const byMailId = new Map((own ?? []).filter((c) => c.mailDomainId).map((c) => [c.mailDomainId!, c]));
-  // Own domains not yet on email (still proving ownership, or in conflict).
-  const pending = (own ?? []).filter((c) => !c.mailDomainId && c.stage !== 'CLOSED');
-  const closed = (own ?? []).filter((c) => c.stage === 'CLOSED');
 
   return (
     <div className="space-y-4">
@@ -235,70 +164,37 @@ export function EmailDomainsSection({ overview, reload, fb }: { overview: MailOv
                   fb={fb}
                   bare
                 />
-              ) : adding === 'elsewhere' ? (
-                <AddOwnDomainForm fb={fb} bare />
               ) : null
             }
           />
         )}
 
-        {overview.domains.length === 0 && pending.length === 0 ? (
+        {overview.domains.length === 0 ? (
           <p className="mt-4 text-[13px] text-[#737373]">No domains have email yet. Click Add domain to start.</p>
         ) : (
           <ul className="mt-4 divide-y divide-[#f4f4f5] rounded-[10px] border border-[#f4f4f5]">
-            {overview.domains.map((d) => {
-              const claim = byMailId.get(d.mailDomainId);
-              return (
-                <li key={d.mailDomainId}>
-                  <Link
-                    href={`/email/domains/${encodeURIComponent(d.mailDomainId)}`}
-                    className="flex flex-wrap items-center gap-3 px-4 py-3.5 hover:bg-[#fafafa]"
-                  >
-                    <Globe className="h-4 w-4 shrink-0 text-[#737373]" strokeWidth={1.75} />
-                    <span className="min-w-0 flex-1">
-                      <span className="flex flex-wrap items-center gap-2">
-                        <span className="font-mono text-[14px] font-semibold text-[#171717]">{d.domainName}</span>
-                        <DomainKind elsewhere={Boolean(d.registeredElsewhere)} />
-                      </span>
-                      <span className="block text-[12.5px] text-[#737373]">
-                        {claim ? nextStep(claim) : `${d.mailboxCount} mailbox${d.mailboxCount === 1 ? '' : 'es'}`}
-                      </span>
-                    </span>
-                    {claim && claim.stage !== 'READY' ? <StagePill stage={claim.stage} /> : <StatusPill status={d.status} />}
-                    <ChevronRight className="h-4 w-4 text-[#a3a3a3]" />
-                  </Link>
-                </li>
-              );
-            })}
-            {pending.map((c) => (
-              <li key={c.claimId}>
-                <Link href={`/email/own-domains/${c.claimId}`} className="flex flex-wrap items-center gap-3 px-4 py-3.5 hover:bg-[#fafafa]">
+            {overview.domains.map((d) => (
+              <li key={d.mailDomainId}>
+                <Link
+                  href={`/email/domains/${encodeURIComponent(d.mailDomainId)}`}
+                  className="flex flex-wrap items-center gap-3 px-4 py-3.5 hover:bg-[#fafafa]"
+                >
                   <Globe className="h-4 w-4 shrink-0 text-[#737373]" strokeWidth={1.75} />
                   <span className="min-w-0 flex-1">
                     <span className="flex flex-wrap items-center gap-2">
-                      <span className="font-mono text-[14px] font-semibold text-[#171717]">{c.domainName}</span>
-                      <DomainKind elsewhere />
+                      <span className="font-mono text-[14px] font-semibold text-[#171717]">{d.domainName}</span>
+                      <DomainKind elsewhere={Boolean(d.registeredElsewhere)} />
                     </span>
-                    <span className="block text-[12.5px] text-[#737373]">{nextStep(c)}</span>
+                    <span className="block text-[12.5px] text-[#737373]">
+                      {`${d.mailboxCount} mailbox${d.mailboxCount === 1 ? '' : 'es'}`}
+                    </span>
                   </span>
-                  <StagePill stage={c.stage} />
+                  <StatusPill status={d.status} />
                   <ChevronRight className="h-4 w-4 text-[#a3a3a3]" />
                 </Link>
               </li>
             ))}
           </ul>
-        )}
-        {closed.length > 0 && (
-          <details className="mt-3 text-[12.5px] text-[#737373]">
-            <summary className="cursor-pointer">Closed requests ({closed.length})</summary>
-            <ul className="mt-2 space-y-1">
-              {closed.map((d) => (
-                <li key={d.claimId}>
-                  <span className="font-mono">{d.domainName}</span> — {d.closedReason ?? 'Closed'}
-                </li>
-              ))}
-            </ul>
-          </details>
         )}
       </div>
     </div>

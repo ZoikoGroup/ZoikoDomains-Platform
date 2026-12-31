@@ -739,7 +739,7 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
             { href: '/email?tab=domains', label: 'Email Domains' },
             { href: '/email?tab=users', label: 'All Mailboxes' },
             { href: '/email?tab=billing', label: 'Plan & Billing' },
-            // Locally /webmail; in production mail.zoikodomains.com.
+            // Standalone Zoiko Mail product (local: set NEXT_PUBLIC_WEBMAIL_URL; prod: mail.zoikodomains.com).
             { href: process.env.NEXT_PUBLIC_WEBMAIL_URL || 'https://mail.zoikodomains.com', label: 'Open Webmail' },
           ],
         },

@@ -1403,9 +1403,15 @@ export function DomainsSection({
                       <tr key={`${r.type}-${r.name}-${r.value}`}>
                         <td className="py-1.5 pr-3">{r.type}</td>
                         <td className="py-1.5 pr-3">{r.name}</td>
-                        <td className="break-all py-1.5 pr-3">
-                          {r.priority !== undefined ? `${r.priority} ` : ''}
-                          {r.value}
+                        <td className="py-1.5 pr-3">
+                          <div
+                            tabIndex={0}
+                            title={r.value}
+                            className="max-w-[360px] overflow-x-auto whitespace-nowrap rounded-[5px] border border-[#eeeeee] bg-[#fafafa] px-2 py-1 [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden focus:outline-none focus:ring-1 focus:ring-[#84cc16]"
+                          >
+                            {r.priority !== undefined ? `${r.priority} ` : ''}
+                            {r.value}
+                          </div>
                         </td>
                         <td className="py-1.5 pr-3 font-sans text-[#737373]">{r.purpose}</td>
                         {!external && <td className="py-1.5 pr-3">{pill(zone)}</td>}
@@ -1435,10 +1441,14 @@ export function DomainsSection({
                         {pill(live)}
                       </div>
                     </div>
-                    <p className="mt-1.5 break-all font-mono text-[12px] text-[#171717]">
+                    <div
+                      tabIndex={0}
+                      title={r.value}
+                      className="mt-1.5 overflow-x-auto whitespace-nowrap rounded-[5px] border border-[#eeeeee] bg-[#fafafa] px-2 py-1 font-mono text-[12px] text-[#171717] [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden focus:outline-none focus:ring-1 focus:ring-[#84cc16]"
+                    >
                       {r.priority !== undefined ? `${r.priority} ` : ''}
                       {r.value}
-                    </p>
+                    </div>
                     <p className="mt-1 text-[11.5px] text-[#737373]">{r.purpose}</p>
                   </div>
                 ))

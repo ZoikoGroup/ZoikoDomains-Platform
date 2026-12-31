@@ -259,11 +259,11 @@ describe('admin-managed mail plans', () => {
   it('lets admins add, reprice and hide plans; customers only see active ones', async () => {
     const { mail } = setup();
     await mail.savePlan({
-      code: 'pro', name: 'Pro Email', storageGb: 50, priceMonthMinor: 399, priceYearMinor: 3990,
+      code: 'pro', name: 'Pro Email', storageGb: 50, monthlyCredits: 2000, priceMonthMinor: 399, priceYearMinor: 3990,
       wholesaleMonthMinor: 120, active: true, sortOrder: 2,
     });
     await mail.savePlan({
-      code: 'business', name: 'Business Email', storageGb: 15, priceMonthMinor: 249, priceYearMinor: 2490,
+      code: 'business', name: 'Business Email', storageGb: 15, monthlyCredits: 0, priceMonthMinor: 249, priceYearMinor: 2490,
       wholesaleMonthMinor: 70, active: false, sortOrder: 1,
     });
     expect((await mail.listPlans()).map((p) => p.code)).toEqual(['pro']);
