@@ -32,7 +32,7 @@ export function IntakeFinish({ form, onChange }: { form: IntakeFormState; onChan
       </div>
 
       <div>
-        <p className="text-xs font-medium text-neutral-700 dark:text-neutral-300">Extra pages <span className="font-normal text-neutral-500">(Home is always included)</span></p>
+        <p className="text-xs font-medium text-neutral-700 dark:text-neutral-300">Extra pages <span className="font-normal text-neutral-500">(optional, Home is always included)</span></p>
         <div className="mt-2 flex flex-wrap gap-2" role="group" aria-label="Extra pages">
           {STARTER_INTAKE_PAGES.map((p) => (
             <button key={p} type="button" aria-pressed={f.pages.includes(p)} className={chip(f.pages.includes(p))} onClick={() => onChange(togglePage(form, p))}>
@@ -43,7 +43,7 @@ export function IntakeFinish({ form, onChange }: { form: IntakeFormState; onChan
       </div>
 
       <div>
-        <p className="text-xs font-medium text-neutral-700 dark:text-neutral-300">Contact form</p>
+        <p className="text-xs font-medium text-neutral-700 dark:text-neutral-300">Contact form<span className="font-normal text-neutral-500 dark:text-neutral-400"> (optional)</span></p>
         <div className="mt-2 flex flex-wrap gap-2" role="group" aria-label="Contact form">
           <button type="button" aria-pressed={f.contactForm === 'on'} className={chip(f.contactForm === 'on')} onClick={() => onChange(setContactForm(form, 'on'))}>Show a form</button>
           <button type="button" aria-pressed={f.contactForm === 'off'} className={chip(f.contactForm === 'off')} onClick={() => onChange(setContactForm(form, 'off'))}>No form</button>
@@ -51,7 +51,7 @@ export function IntakeFinish({ form, onChange }: { form: IntakeFormState; onChan
       </div>
 
       <div>
-        <p className="text-xs font-medium text-neutral-700 dark:text-neutral-300">Tone of voice</p>
+        <p className="text-xs font-medium text-neutral-700 dark:text-neutral-300">Tone of voice<span className="font-normal text-neutral-500 dark:text-neutral-400"> (optional)</span></p>
         <div className="mt-2 flex flex-wrap gap-2" role="group" aria-label="Tone of voice">
           {STARTER_INTAKE_TONES.map((t) => (
             <button key={t} type="button" aria-pressed={f.tone === t} className={chip(f.tone === t)} onClick={() => onChange(setTone(form, t))}>

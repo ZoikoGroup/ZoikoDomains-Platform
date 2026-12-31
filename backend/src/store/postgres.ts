@@ -498,6 +498,31 @@ export class PostgresStore implements Store {
     );
   }
 
+  async reserveWebsiteAiImages(tenantId: string, day: string, count: number, dailyLimit: number): Promise<{ ok: boolean; used: number }> {
+    if (dailyLimit <= 0 || count <= 0 || count > dailyLimit) return { ok: false, used: await this.getWebsiteAiImagesUsed(tenantId, day) };
+    // One statement, so a burst cannot pass the limit.
+    const r = await this.pool.query(
+      `INSERT INTO website_ai_usage (tenant_id, day, images) VALUES ($1, $2::date, $3)
+       ON CONFLICT (tenant_id, day) DO UPDATE SET images = website_ai_usage.images + $3
+         WHERE website_ai_usage.images + $3 <= $4
+       RETURNING images`,
+      [tenantId, day, count, dailyLimit],
+    );
+    return r.rows[0] ? { ok: true, used: Number(r.rows[0].images) } : { ok: false, used: await this.getWebsiteAiImagesUsed(tenantId, day) };
+  }
+
+  async releaseWebsiteAiImages(tenantId: string, day: string, count: number): Promise<void> {
+    await this.pool.query(
+      `UPDATE website_ai_usage SET images = GREATEST(images - $3, 0) WHERE tenant_id = $1 AND day = $2::date`,
+      [tenantId, day, Math.max(0, count)],
+    );
+  }
+
+  async getWebsiteAiImagesUsed(tenantId: string, day: string): Promise<number> {
+    const r = await this.pool.query(`SELECT images FROM website_ai_usage WHERE tenant_id = $1 AND day = $2::date`, [tenantId, day]);
+    return r.rows[0] ? Number(r.rows[0].images) : 0;
+  }
+
   async getWebsiteAiUsed(tenantId: string, day: string): Promise<number> {
     const r = await this.pool.query(`SELECT generations FROM website_ai_usage WHERE tenant_id = $1 AND day = $2::date`, [tenantId, day]);
     return r.rows[0] ? Number(r.rows[0].generations) : 0;

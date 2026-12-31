@@ -372,16 +372,37 @@ describe('header menu from home page headings', () => {
 });
 
 describe('automatic menu with separate pages', () => {
-  it('points Contact at its own page and keeps the headings', () => {
+  it('header jumps to home page sections, and the footer goes to the separate pages', () => {
     const c = StarterPageContentSchema.parse({
       ...base,
       chrome: { version: 1 },
       sections: [{ kind: 'heading', title: 'Our Story', body: 'x', icon: 'star', navLabel: 'Story' }, { kind: 'card', title: 'Cake', body: 'y', icon: 'star' }],
       pages: [{ path: '/contact', title: 'Contact', headline: 'Contact', tagline: '', description: '', sections: [] }],
     });
-    const menu = starterChromeModel(c)!.header.menu;
-    expect(menu.find((l) => l.label === 'Contact')?.href).toBe('/contact');
+    const model = starterChromeModel(c)!;
+    const menu = model.header.menu;
+    expect(menu.find((l) => l.label === 'Contact')?.href).toBe('#contact'); // a spot on the home page
     expect(menu.map((l) => l.label)).toContain('Story');
+    expect(menu.every((l) => l.href.startsWith('#'))).toBe(true);
+    expect(model.footer.links.find((l) => l.label === 'Contact')?.href).toBe('/contact'); // the separate page
+  });
+
+  it('keeps About and Services pages out of the header and in the footer', () => {
+    const c = StarterPageContentSchema.parse({
+      ...base,
+      chrome: { version: 1 },
+      pages: [
+        { path: '/about', title: 'About us', headline: 'About', tagline: '', description: '', sections: [] },
+        { path: '/gallery', title: 'Gallery', headline: 'Gallery', tagline: '', description: '', sections: [] },
+      ],
+    });
+    const model = starterChromeModel(c)!;
+    expect(model.header.menu.every((l) => l.href.startsWith('#'))).toBe(true);
+    expect(model.footer.links.map((l) => l.href)).toEqual(expect.arrayContaining(['/about', '/gallery']));
+    // On a separate page the header still leads back to the home page's sections.
+    const onAbout = starterChromeModel(starterSubPageContent(c, c.pages![0]!))!;
+    expect(onAbout.header.menu.every((l) => l.href.startsWith('/#'))).toBe(true);
+    expect(onAbout.footer.links.some((l) => l.href === '/about')).toBe(true);
   });
 });
 

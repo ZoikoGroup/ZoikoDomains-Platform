@@ -124,7 +124,7 @@ describe('free preview: AI cost cap', () => {
     // A failed AI call still costs the supplier. Three million tokens of cost pushes the preview over a $0.15 cap.
     let n = 0;
     const h = await trialHarness({
-      provider: async () => (++n === 1 ? { text: 'not json', inputTokens: 500_000, outputTokens: 500_000 } : reply()),
+      provider: async () => (++n <= 2 ? { text: 'not json', inputTokens: 500_000, outputTokens: 500_000 } : reply()),
     });
     const a = await h.owner('cap@example.com');
     const first = await h.generator.generate(a.actor, a.domainId, h.ok(1));

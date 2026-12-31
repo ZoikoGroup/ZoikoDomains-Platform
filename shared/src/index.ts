@@ -4028,6 +4028,10 @@ export function extractChatbotDomainsFromText(text: string): string[] {
   const out: string[] = [];
   for (const m of text.matchAll(new RegExp('\\b(' + CHATBOT_DOMAIN_PATTERN + ')\\b', 'gi'))) {
     const d = m[1]!.toLowerCase();
+    // ".co.uk" or "org.uk" on its own is an extension, not a domain name to look up.
+    const parts = d.split('.');
+    if (EXTENSIONS_CATALOG.some((e) => e.tld.slice(1) === d)) continue;
+    if (parts.length === 2 && ['co', 'org', 'me', 'ltd', 'plc', 'net', 'com', 'ac', 'gov', 'sch', 'nhs'].includes(parts[0]!) && parts[1]!.length === 2) continue;
     if (!out.includes(d)) out.push(d);
   }
   return out;
@@ -4061,7 +4065,9 @@ function extractChatbotTldMentions(text: string) {
     const m = new RegExp(`(^|[\\s(,"'])${escaped}(\\b|\\s|$|[?!.,)"'])`, 'i').exec(text);
     if (m) found.push({ ext, at: m.index });
   }
-  return found.sort((a, b) => a.at - b.at).map((x) => x.ext);
+  // ".co" inside ".co.uk" is part of the longer extension, not a second one.
+  const whole = found.filter((x) => !found.some((y) => y !== x && y.at === x.at && y.ext.tld.length > x.ext.tld.length));
+  return whole.sort((a, b) => a.at - b.at).map((x) => x.ext);
 }
 
 const CHATBOT_DEFAULT_SUGGESTIONS = [
@@ -5324,7 +5330,7 @@ export function buildChatbotReply(input: {
     });
   }
 
-  if (input.availabilityCheck && domainMention && !ownedDomain) {
+  if (input.availabilityCheck && domainMention && !ownedDomain && !/\btransfer\b/i.test(q)) {
     const chk = input.availabilityCheck;
     const wantsAddToCart = /\b(add|put|place)\b.*\bcart\b|\bto\s+(?:my\s+)?cart\b/i.test(q);
     if (chk.available) {
@@ -6009,6 +6015,18 @@ export function buildChatbotReply(input: {
     return makeChatbotResult({
       reply: `${lines.join(' ')} ${advice}`,
       suggestions: ['Search a .com domain', 'What extensions do you support?', 'How do coupons work?'],
+    });
+  }
+
+  // "How do I transfer a .co.uk domain to Zoiko?": the steps, not the price list, and never a Domain Search redirect.
+  if (tldMention && !domainMention && /\b(?:how|steps?|process)\b[^?]*\b(?:transfer|move)\b|\b(?:transfer|move)\b[^?]*\b(?:to|into|over to)\s+zoiko\b/.test(q)) {
+    const uk = /^\.(?:uk|co\.uk|org\.uk|me\.uk|ltd\.uk|plc\.uk)$/.test(tldMention.tld);
+    return makeChatbotResult({
+      reply: uk
+        ? `${tldMention.tld} is a UK extension, so it moves with a Nominet IPS tag, not an EPP code. Place your transfer order at Zoiko Domains first (Transfers), then ask your current registrar to change the domain's IPS tag to ${OPENPROVIDER_IPS_TAG}. The transfer completes once they do.`
+        : `To transfer a ${tldMention.tld} domain to Zoiko: unlock it at your current registrar, get its EPP (auth) code, then open Transfers and enter the domain and code. A successful transfer adds one year, and the standard 60-day lock applies afterwards.`,
+      action: { type: 'navigate', label: 'Open Transfers', href: '/transfers', autoRedirect: false },
+      suggestions: ['How do transfers and 60-day lock work?', 'What is an IPS tag?', 'Check transfer price'],
     });
   }
 
@@ -7461,10 +7479,17 @@ export function starterChromeModel(c: StarterPageContent): StarterChromeModel | 
   if (headed.length > 0) for (const h of headed) nav.push({ label: h.title.slice(0, 24), href: `#${starterSectionAnchor(h.idx)}` });
   else if (hasMain) nav.push({ label: MAIN_SECTION_LABEL[c.category] ?? 'Highlights', href: `#${STARTER_ANCHORS.main}` });
   if (!hid.has('contact')) nav.push({ label: nm.contact || 'Contact', href: `#${STARTER_ANCHORS.contact}` });
+  // The header menu only jumps to spots on the home page. The footer links go to the separate pages (/about, /contact...),
+  // built below from a copy of the same list.
+  const homeNav: StarterChromeLink[] = nav.map((l) => ({ ...l }));
   // Separate pages: a page with the same name replaces that spot of the home page, the rest follow Contact.
   for (const p of c.pages ?? []) {
     if (/^\/(privacy|terms)/.test(p.path)) continue;
-    const same = nav.findIndex((l) => l.label.toLowerCase() === p.title.trim().toLowerCase());
+    // The About, Services and Contact pages take over the matching spot of the home page ("About" -> the About us page),
+    // so the menu never lists the same thing twice.
+    const spot = p.path === '/about' ? STARTER_ANCHORS.about : p.path === '/contact' ? STARTER_ANCHORS.contact : p.path === '/services' ? STARTER_ANCHORS.main : null;
+    const byAnchor = spot ? nav.findIndex((l) => l.href === `#${spot}`) : -1;
+    const same = byAnchor >= 0 ? byAnchor : nav.findIndex((l) => l.label.toLowerCase() === p.title.trim().toLowerCase());
     if (same >= 0) nav[same] = { label: nav[same]!.label, href: p.path };
     else if (nav.length < 8) nav.push({ label: p.title.trim().slice(0, 24), href: p.path });
   }
@@ -7489,7 +7514,7 @@ export function starterChromeModel(c: StarterPageContent): StarterChromeModel | 
     header: {
       layout: ch.header.layout,
       sticky: ch.header.sticky,
-      menu: ch.header.menu ? (ch.header.menuLinks ?? nav).map((l) => ({ ...l, href: safeStarterChromeHref(l.href) })) : [],
+      menu: ch.header.menu ? (ch.header.menuLinks ?? homeNav).map((l) => ({ ...l, href: safeStarterChromeHref(l.href) })) : [],
       button: ch.header.button && btnLabel && safeBtnUrl ? { label: btnLabel, url: safeBtnUrl } : null,
       home: ch.header.homeHref ?? `#${STARTER_ANCHORS.home}`,
       ...(ch.header.brand === 'logo' && ch.header.logo ? { logo: { src: ch.header.logo, alt: ch.header.logoAlt || c.siteTitle, height: ch.header.logoHeight ?? 40 } } : {}),

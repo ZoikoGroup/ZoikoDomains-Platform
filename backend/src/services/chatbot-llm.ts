@@ -199,7 +199,7 @@ async function callGroq(prompt: string, apiKey: string, system: string): Promise
 }
 
 async function callGemini(prompt: string, apiKey: string, system: string): Promise<LlmStructuredOutput | null> {
-  const model = process.env.GEMINI_MODEL?.trim() || 'gemini-2.5-flash';
+  const model = process.env.GEMINI_MODEL?.trim() || 'gemini-3.5-flash-lite';
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 2_800);
   try {

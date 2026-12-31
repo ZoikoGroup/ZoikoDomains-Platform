@@ -72,6 +72,8 @@ import {
   publishStarterPage,
   restorePreviousStarterPage,
   saveStarterPageDraft,
+  fillStarterImages,
+  getStarterImageStatus,
   createStarterShare,
   type StarterShareDto,
   previewStarterPages,
@@ -89,6 +91,7 @@ import { ChromeControls, HeroStyleControls } from './ChromeControls';
 import { BlockExtras, ContactLinkFields, FixedMenuOption, OuterMenuOption } from './BlockExtras';
 import { isLineBlockKind } from './LineBlockEditor';
 import { SampleBanner } from './SampleBanner';
+import { AiImagePanel } from './AiImagePanel';
 import { IntakeQuestions } from './IntakeQuestions';
 import { IntakeBrand } from './IntakeBrand';
 import { IntakeContent } from './IntakeContent';
@@ -1063,6 +1066,13 @@ function applyFixedMenu(
   return next;
 }
 
+function normalizeHexColorInput(raw: string): string | null {
+  const v = raw.replace(/^#/, '');
+  if (/^[0-9a-fA-F]{6}$/.test(v)) return '#' + v.toLowerCase();
+  if (/^[0-9a-fA-F]{3}$/.test(v)) return '#' + v.split('').map((c) => c + c).join('').toLowerCase();
+  return null;
+}
+
 export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?: string }) {
   const { notify, user: portalUser } = usePortal();
 
@@ -1195,6 +1205,10 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
   const [leftTab, setLeftTab] = useState<'chat' | 'edit' | 'pages'>('chat');
   // The extra page being shown in the preview while the Pages tab is open (null: the home page).
   const [previewPagePath, setPreviewPagePath] = useState<string | null>(null);
+  // Edit Fields always edits the Home page, so a page opened earlier in the Pages tab must not carry over into the chat.
+  useEffect(() => {
+    if (leftTab === 'edit') setPreviewPagePath(null);
+  }, [leftTab]);
   const [editOverviewTab, setEditOverviewTab] = useState<'widgets' | 'navigator'>('widgets');
   const [widgetSearch, setWidgetSearch] = useState('');
   const [inspectorTab, setInspectorTab] = useState<'content' | 'style' | 'advanced'>('content');
@@ -1336,6 +1350,17 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
   // Busy & confirmation states
   const [generating, setGenerating] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [fillingImages, setFillingImages] = useState(false);
+  /** Whether the server can draw pictures (needs an image key). The "Draw with AI" controls only show when it can. */
+  const [imagesEnabled, setImagesEnabled] = useState(false);
+  useEffect(() => {
+    if (!selectedDomainId) return;
+    let cancelled = false;
+    getStarterImageStatus(selectedDomainId)
+      .then((st) => { if (!cancelled) setImagesEnabled(Boolean(st.enabled)); })
+      .catch(() => { if (!cancelled) setImagesEnabled(false); });
+    return () => { cancelled = true; };
+  }, [selectedDomainId]);
   const [publishing, setPublishing] = useState(false);
   const [confirmPublish, setConfirmPublish] = useState(false);
   // Publishing a draft that has no domain yet: the domain picked, and which domains already carry a website.
@@ -1663,7 +1688,7 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
         description: combinedDescription,
         colorPreference: colorPreference.trim(),
         instruction: nextInstruction,
-        ...(namedPage ? { targetPage: namedPage } : {}),
+        ...(namedPage || (leftTab === 'chat' && previewedPage) ? { targetPage: namedPage ?? previewedPage!.path } : {}),
         ...(desktopStyleKey && !namedPage && !previewedPage ? { selected: desktopStyleKey } : {}),
         // Only a build from the wizard carries the answers (the first build, or a rebuild started from the wizard);
         // the server keeps them with the draft for later edits.
@@ -1725,6 +1750,12 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
         setLeftTab('pages');
         setPreviewPagePath(res.focus.slice(5));
       }
+      if (res.focus === 'logo') {
+        // A logo is uploaded by hand: open the header settings where the Logo picker is.
+        setLeftTab('edit');
+        setInspectorTab('content');
+        setSelectedTarget({ kind: 'headerSection' });
+      }
       if (res.focus === 'footer-social') {
         // Take the customer to the footer's social icons, where the real links are entered.
         setLeftTab('edit');
@@ -1744,6 +1775,46 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
       notify({ type: 'error', message: msg });
     } finally {
       setGenerating(false);
+    }
+  }
+
+  /** Saves the draft without a message, so a picture is drawn to suit what is on the page now. */
+  async function saveBeforeDrawing(): Promise<boolean> {
+    if (!selectedDomainId || !draft) return false;
+    try {
+      const res = await saveStarterPageDraft(selectedDomainId, draft);
+      setPage(res.page);
+      setPreviewHtml(res.previewHtml);
+      setPublishedHtml(res.publishedHtml ?? null);
+      setChangedElsewhere(false);
+      return true;
+    } catch (err) {
+      if (isDraftChangedError(err)) {
+        setChangedElsewhere(true);
+        return false;
+      }
+      notify({ type: 'error', message: err instanceof Error ? err.message : 'Unable to save the draft first' });
+      return false;
+    }
+  }
+
+  /** Draws a picture for every empty picture spot on the home page and the other pages, and saves the draft. */
+  async function handleFillSiteImages() {
+    if (!selectedDomainId || !draft || fillingImages) return;
+    setFillingImages(true);
+    try {
+      if (!(await saveBeforeDrawing())) return;
+      const r = await fillStarterImages(selectedDomainId, { scope: ['hero', 'gallery', 'card'] });
+      setPage(r.page);
+      setDraft(r.page.draft);
+      setPreviewHtml(r.previewHtml);
+      setPublishedHtml(r.publishedHtml ?? null);
+      setPendingMediaDataUrl(r.page.draft.mediaDataUrl ?? null);
+      notify({ type: r.made > 0 ? 'success' : 'error', message: r.message });
+    } catch (err) {
+      notify({ type: 'error', message: err instanceof Error ? err.message : 'Could not draw the pictures' });
+    } finally {
+      setFillingImages(false);
     }
   }
 
@@ -2839,9 +2910,8 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
               <button
                 type="button"
                 onClick={() => {
-                  // The Guided Builder works on the home page, so it shows the home page.
+                  // The Guided Builder edits the page that is open: the home page, or the separate page chosen under Pages.
                   setLeftTab('chat');
-                  setPreviewPagePath(null);
                 }}
                 className={`flex-1 rounded-full px-3 py-1.5 text-xs font-semibold transition ${leftTab === 'chat'
                   ? 'bg-white text-neutral-900 shadow-sm dark:bg-neutral-800 dark:text-white'
@@ -2876,6 +2946,14 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
 
             {leftTab === 'chat' ? (
               <div className="flex flex-1 min-h-0 flex-col gap-2.5">
+                {previewedPage && (
+                  <div className="flex shrink-0 items-center justify-between gap-2 rounded-xl bg-neutral-100 px-3 py-1.5 text-xs text-neutral-700 dark:bg-neutral-900 dark:text-neutral-300" data-testid="chat-page-scope">
+                    <span>Editing the {previewedPage.title || previewedPage.path} page</span>
+                    <button type="button" onClick={() => setPreviewPagePath(null)} className="font-semibold text-neutral-900 underline dark:text-white">
+                      Back to Home
+                    </button>
+                  </div>
+                )}
                 <div className="flex-1 min-h-0 space-y-4 overflow-y-auto px-1 py-1">
                   {chatHistory.length === 0 ? (
                     <p className="text-[13px] leading-relaxed text-neutral-500 dark:text-neutral-400">
@@ -3651,6 +3729,20 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                   </>
                                 )}
                               </div>
+                              {selectedDomainId && imagesEnabled && (
+                                <AiImagePanel
+                                  domainId={selectedDomainId}
+                                  slot="hero"
+                                  testId="ai-image-hero-selected"
+                                  saveFirst={saveBeforeDrawing}
+                                  onError={(m) => notify({ type: 'error', message: m })}
+                                  onUse={([img]) => {
+                                    if (!img) return;
+                                    setDraft({ ...draft, mediaDataUrl: img.dataUrl, mediaAlt: img.alt });
+                                    setPendingMediaDataUrl(img.dataUrl);
+                                  }}
+                                />
+                              )}
                             </div>
                           )}
 
@@ -4011,6 +4103,28 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                           </button>
                                         </div>
                                       ))}
+                                      {selectedDomainId && imagesEnabled && (sec.galleryImages?.length ?? 0) < 4 && (
+                                        <AiImagePanel
+                                          domainId={selectedDomainId}
+                                          slot="gallery"
+                                          maxCount={4 - (sec.galleryImages?.length ?? 0)}
+                                          subject={sec.title}
+                                          saveFirst={saveBeforeDrawing}
+                                          onError={(m) => notify({ type: 'error', message: m })}
+                                          onUse={(imgs) => {
+                                            setDraft({
+                                              ...draft,
+                                              sections: updateSectionAtPath(draft.sections, activeCardPath, (cur) => ({
+                                                ...cur,
+                                                galleryImages: [
+                                                  ...(cur.galleryImages ?? []),
+                                                  ...imgs.map((i) => ({ imageDataUrl: i.dataUrl, alt: i.alt })),
+                                                ].slice(0, 4),
+                                              })),
+                                            });
+                                          }}
+                                        />
+                                      )}
                                       {(sec.galleryImages?.length ?? 0) < 4 && (
                                         <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-dashed border-neutral-300 bg-white px-2.5 py-1.5 text-xs font-medium text-neutral-700 hover:border-[#D8EC36] hover:bg-[#D8EC36]/10 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-200">
                                           <ImagePlus className="h-3.5 w-3.5" /> Add Photo ({sec.galleryImages?.length ?? 0}/4)
@@ -4126,6 +4240,28 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                       >
                                         Remove image
                                       </button>
+                                    )}
+                                    {selectedDomainId && imagesEnabled && (sec.kind === 'image' || sec.kind === 'image_card') && (
+                                      <div className="w-full">
+                                        <AiImagePanel
+                                          domainId={selectedDomainId}
+                                          slot="card"
+                                          subject={`${sec.title}. ${sec.body}`.slice(0, 160)}
+                                          saveFirst={saveBeforeDrawing}
+                                          onError={(m) => notify({ type: 'error', message: m })}
+                                          onUse={([img]) => {
+                                            if (!img) return;
+                                            setDraft({
+                                              ...draft,
+                                              sections: updateSectionAtPath(draft.sections, activeCardPath, (cur) => ({
+                                                ...cur,
+                                                imageDataUrl: img.dataUrl,
+                                                imageAlt: img.alt,
+                                              })),
+                                            });
+                                          }}
+                                        />
+                                      </div>
                                     )}
                                   </div>
                                 )}
@@ -5215,8 +5351,24 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                           const trimmed = v.trim();
                                           if (trimmed === '') {
                                             updateElementStyle({ color: undefined });
-                                          } else if (/^#[0-9a-fA-F]{6}$/.test(trimmed)) {
-                                            updateElementStyle({ color: trimmed });
+                                          } else {
+                                            const hex = normalizeHexColorInput(trimmed);
+                                            if (hex) updateElementStyle({ color: hex });
+                                          }
+                                        }}
+                                        onBlur={() => {
+                                          const hex = normalizeHexColorInput(colorInput.trim());
+                                          if (hex) {
+                                            setColorInput(hex);
+                                            updateElementStyle({ color: hex });
+                                          }
+                                        }}
+                                        onKeyDown={(e) => {
+                                          if (e.key !== 'Enter') return;
+                                          const hex = normalizeHexColorInput(colorInput.trim());
+                                          if (hex) {
+                                            setColorInput(hex);
+                                            updateElementStyle({ color: hex });
                                           }
                                         }}
                                         placeholder={selectedTarget.kind === 'cta' ? '#ffffff' : '#171717'}
@@ -5281,6 +5433,9 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                             updateElementStyle({ bgColor: undefined });
                                           } else if (isSafeStarterBgColor(trimmed)) {
                                             updateElementStyle({ bgColor: trimmed });
+                                          } else {
+                                            const hex = normalizeHexColorInput(trimmed);
+                                            if (hex) updateElementStyle({ bgColor: hex });
                                           }
                                         }}
                                         placeholder={selectedTarget.kind === 'cta' ? draft.accentColor : 'Transparent or linear-gradient(...)'}
@@ -6235,6 +6390,31 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                                 </>
                               )}
                             </div>
+                            {selectedDomainId && imagesEnabled && (
+                              <AiImagePanel
+                                domainId={selectedDomainId}
+                                slot="hero"
+                                saveFirst={saveBeforeDrawing}
+                                onError={(m) => notify({ type: 'error', message: m })}
+                                onUse={([img]) => {
+                                  if (!img) return;
+                                  setDraft({ ...draft, mediaDataUrl: img.dataUrl, mediaAlt: img.alt });
+                                  setPendingMediaDataUrl(img.dataUrl);
+                                }}
+                              />
+                            )}
+                            {selectedDomainId && imagesEnabled && (
+                              <button
+                                type="button"
+                                data-testid="ai-fill-site-images"
+                                onClick={handleFillSiteImages}
+                                disabled={fillingImages}
+                                className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-violet-300 bg-white px-3 py-1.5 text-xs font-medium text-violet-800 hover:bg-violet-50 disabled:opacity-60 dark:border-violet-800 dark:bg-transparent dark:text-violet-300"
+                              >
+                                <Sparkles className="h-3.5 w-3.5" />
+                                {fillingImages ? 'Drawing pictures… this can take a minute' : 'Fill every empty picture spot with AI'}
+                              </button>
+                            )}
                           </div>
 
                           <SampleBanner draft={draft} onChange={setDraft} onSelect={selectSampleBlock} />
@@ -7461,6 +7641,50 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
           </div>
         </div>
       )}
+      {(() => {
+        // The bar above the main (hero) picture: replace, crop, draw with AI, remove, or ask Zalfie.
+        const t = selectedTarget;
+        if (!(editBarOn && draft && t?.kind === 'media' && draft.mediaDataUrl && !previewedPage && previewMode === 'draft')) return null;
+        return (
+          <SelectionToolbar
+            active
+            mode="image"
+            selectionKey="media"
+            style={{}}
+            defaultSizePx={16}
+            onStyle={() => undefined}
+            onReplace={() => editorFileRef.current?.click()}
+            onCrop={() => {
+              setCropBox({ xPct: 10, yPct: 10, wPct: 80, hPct: 80 });
+              setCropModalOpen(true);
+            }}
+            {...(imagesEnabled
+              ? {
+                  onDraw: () => {
+                    setLeftTab('edit');
+                    window.setTimeout(() => {
+                      (document.querySelector('[data-testid="ai-image-hero-selected"] button') as HTMLButtonElement | null)?.click();
+                    }, 80);
+                  },
+                }
+              : {})}
+            onDelete={() => {
+              setDraft({ ...draft, mediaDataUrl: null });
+              setPendingMediaDataUrl(null);
+              setSelectedTarget(null);
+            }}
+            onAsk={() => {
+              setLeftTab('chat');
+              setInstruction('Change the main picture: ');
+              window.setTimeout(() => {
+                const box = document.querySelector('input[placeholder="Ask Zalfie..."]') as HTMLInputElement | null;
+                box?.focus();
+                box?.setSelectionRange(box.value.length, box.value.length);
+              }, 60);
+            }}
+          />
+        );
+      })()}
       {(() => {
         // The edit bar above the selected element (text-like elements of the home page).
         const t = selectedTarget;

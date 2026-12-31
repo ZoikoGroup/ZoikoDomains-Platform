@@ -80,18 +80,18 @@ export function IntakeContent({
         <section aria-labelledby="content-words" className="grid gap-3 sm:grid-cols-2">
           <h3 id="content-words" className="sr-only">Your words</h3>
           <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300">
-            Tagline
+            Tagline<span className="font-normal text-neutral-500 dark:text-neutral-400"> (optional)</span>
             <input className={`${inputClass} mt-1`} value={c.tagline} maxLength={CONTENT_LIMITS.tagline} placeholder="We will write one" onChange={(e) => onChange(setContentText(form, 'tagline', e.target.value))} />
           </label>
           <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300">
-            Main button wording
+            Main button wording<span className="font-normal text-neutral-500 dark:text-neutral-400"> (optional)</span>
             <input className={`${inputClass} mt-1`} value={c.ctaLabel} maxLength={CONTENT_LIMITS.ctaLabel} placeholder="Get in touch" onChange={(e) => onChange(setContentText(form, 'ctaLabel', e.target.value))} />
           </label>
         </section>
 
         <section aria-labelledby="content-services">
           <div className="flex items-center justify-between gap-3">
-            <h3 id="content-services" className="text-sm font-semibold text-neutral-900 dark:text-neutral-100">{isStore ? 'Products' : 'Services'}</h3>
+            <h3 id="content-services" className="text-sm font-semibold text-neutral-900 dark:text-neutral-100">{isStore ? 'Products' : 'Services'}<span className="font-normal text-neutral-500 dark:text-neutral-400"> (optional)</span></h3>
             <button type="button" className={smallButton} disabled={c.services.length >= CONTENT_LIMITS.services} onClick={() => onChange(addService(form))}>
               Add a {noun}
             </button>
@@ -112,7 +112,7 @@ export function IntakeContent({
         </section>
 
         <section aria-labelledby="content-links">
-          <h3 id="content-links" className="text-sm font-semibold text-neutral-900 dark:text-neutral-100">Social links</h3>
+          <h3 id="content-links" className="text-sm font-semibold text-neutral-900 dark:text-neutral-100">Social links<span className="font-normal text-neutral-500 dark:text-neutral-400"> (optional)</span></h3>
           <div className="mt-3 grid gap-2.5 sm:grid-cols-2">
             {shown.map((p) => (
               <label key={p} className="block text-xs font-medium text-neutral-700 dark:text-neutral-300">
@@ -158,7 +158,7 @@ export function IntakeContent({
 
         <section aria-labelledby="content-testimonials">
           <div className="flex items-center justify-between gap-3">
-            <h3 id="content-testimonials" className="text-sm font-semibold text-neutral-900 dark:text-neutral-100">Customer words</h3>
+            <h3 id="content-testimonials" className="text-sm font-semibold text-neutral-900 dark:text-neutral-100">Customer words<span className="font-normal text-neutral-500 dark:text-neutral-400"> (optional)</span></h3>
             <button type="button" className={smallButton} disabled={c.testimonials.length >= CONTENT_LIMITS.testimonials} onClick={() => onChange(addTestimonial(form))}>
               Add one
             </button>
@@ -179,7 +179,7 @@ export function IntakeContent({
 
         <section aria-labelledby="content-photos">
           <div className="flex items-center justify-between gap-3">
-            <h3 id="content-photos" className="text-sm font-semibold text-neutral-900 dark:text-neutral-100">Photos</h3>
+            <h3 id="content-photos" className="text-sm font-semibold text-neutral-900 dark:text-neutral-100">Photos<span className="font-normal text-neutral-500 dark:text-neutral-400"> (optional)</span></h3>
             <button type="button" className={smallButton} disabled={busy || c.gallery.length >= CONTENT_LIMITS.gallery} onClick={() => fileRef.current?.click()}>
               {busy ? 'Reading…' : 'Add a photo'}
             </button>

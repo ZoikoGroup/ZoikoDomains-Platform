@@ -38,11 +38,18 @@ export const HERO_VARIANT_CSS = `
 @media (prefers-reduced-motion:reduce){.zf-hv::before,.zf-hv::after{animation:none}}
 .zf-hv-centered .zf-hv-inner{text-align:center}
 .zf-hv-centered .zf-hv-inner h1,.zf-hv-centered .zf-hv-inner p{margin-left:auto;margin-right:auto}
+.zf-hv-centered[style*="text-align: left"] .zf-hv-inner,.zf-hv-centered[style*="text-align:left"] .zf-hv-inner{text-align:left}
+.zf-hv-centered[style*="text-align: left"] .zf-hv-inner h1,.zf-hv-centered[style*="text-align:left"] .zf-hv-inner h1,.zf-hv-centered[style*="text-align: left"] .zf-hv-inner p,.zf-hv-centered[style*="text-align:left"] .zf-hv-inner p{margin-left:0;margin-right:auto}
+.zf-hv-centered[style*="text-align: right"] .zf-hv-inner,.zf-hv-centered[style*="text-align:right"] .zf-hv-inner{text-align:right}
+.zf-hv-centered[style*="text-align: right"] .zf-hv-inner h1,.zf-hv-centered[style*="text-align:right"] .zf-hv-inner h1,.zf-hv-centered[style*="text-align: right"] .zf-hv-inner p,.zf-hv-centered[style*="text-align:right"] .zf-hv-inner p{margin-left:auto;margin-right:0}
 .zf-hv-minimal{padding-top:32px!important;padding-bottom:20px!important}
 .zf-hv-split .zf-hv-inner{display:grid;grid-template-columns:1.1fr .9fr;column-gap:40px;align-items:center}
 .zf-hv-split .zf-hv-inner>*{grid-column:1}
 .zf-hv-split .zf-hv-inner>.zf-hv-art,.zf-hv-split .zf-hv-inner>div.mt-7{grid-column:2;grid-row:1 / span 3;margin-top:0}
-.zf-hv-m.zf-hv-split .zf-hv-inner{display:block}
+.zf-hv-split-left .zf-hv-inner{display:grid;grid-template-columns:.9fr 1.1fr;column-gap:40px;align-items:center}
+.zf-hv-split-left .zf-hv-inner>*{grid-column:2}
+.zf-hv-split-left .zf-hv-inner>.zf-hv-art,.zf-hv-split-left .zf-hv-inner>div.mt-7{grid-column:1;grid-row:1 / span 3;margin-top:0}
+.zf-hv-m.zf-hv-split .zf-hv-inner,.zf-hv-m.zf-hv-split-left .zf-hv-inner{display:block}
 .zf-hv-art{min-height:240px;border-radius:21px;background:radial-gradient(circle at 85% 15%,rgba(255,255,255,.1),transparent 55%),var(--hv-a);display:flex;align-items:center;justify-content:center;font-size:110px;font-weight:800;color:var(--hv-on)}
 .zf-hv-m .zf-hv-art{min-height:150px;font-size:72px;margin-top:20px}
 .zf-hv-image{color:var(--hv-on);padding-top:80px!important;padding-bottom:70px!important}

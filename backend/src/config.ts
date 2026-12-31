@@ -99,6 +99,10 @@ const schema = z.object({
   // Estimated price per million tokens, used to count spend against the cap. Set these to your provider's real prices.
   WEBSITE_AI_PRICE_IN_PER_MTOK_USD: z.coerce.number().min(0).max(1000).default(0.15),
   WEBSITE_AI_PRICE_OUT_PER_MTOK_USD: z.coerce.number().min(0).max(1000).default(0.6),
+  // Website builder: AI pictures (hero, gallery, cards, background). Uses GEMINI_API_KEY; with no key the feature is off.
+  WEBSITE_AI_IMAGE_DAILY_LIMIT: z.coerce.number().int().min(0).max(1000).default(12),
+  // Estimated price of one picture, counted against the same monthly cap as AI text.
+  WEBSITE_AI_IMAGE_COST_USD: z.coerce.number().min(0).max(10).default(0.06),
   // Zalfie charging model. All off by default: the catalog can be read, but nothing is metered or sold.
   ZALFIE_METERING_ENABLED: z.enum(['true', 'false']).default('false').transform((v) => v === 'true'),
   ZALFIE_PAID_ENABLED: z.enum(['true', 'false']).default('false').transform((v) => v === 'true'),

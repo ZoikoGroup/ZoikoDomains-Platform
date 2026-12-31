@@ -7,7 +7,7 @@ import { normalizeStarterPath } from '@zoiko/shared';
 function inject(html: string, css: string): string {
   return html.includes('</head>') ? html.replace('</head>', `${css}</head>`) : css + html;
 }
-const widen = (html: string) => inject(html, '<style>.wrap{max-width:1240px!important}</style>');
+const widen = (html: string) => inject(html, '<style>.wrap{max-width:1120px!important;margin-left:auto!important;margin-right:auto!important}</style>');
 
 /** A full-window view of a site: a slim bar on top, then the site, following its own page links. */
 export function PreviewViewer({
@@ -47,17 +47,17 @@ export function PreviewViewer({
 
   return (
     // Fixed to the window, so the bottom of the site is always inside the visible area and can be scrolled to.
-    <div className="fixed inset-0 z-50 flex flex-col overflow-hidden bg-white">
-      <div className="flex h-12 shrink-0 items-center justify-between border-b border-neutral-200 bg-white px-5">
-        <div className="flex items-center gap-2 text-[13px] font-semibold text-neutral-900">
+    <div className="fixed inset-0 z-50 flex flex-col overflow-hidden bg-white dark:bg-neutral-950">
+      <div className="flex h-12 shrink-0 items-center justify-between border-b border-neutral-200 bg-white px-5 dark:border-neutral-800 dark:bg-neutral-900">
+        <div className="flex items-center gap-2 text-[13px] font-semibold text-neutral-900 dark:text-neutral-100">
           <span>{title}</span>
-          <span className="rounded-full bg-neutral-100 px-2 py-0.5 text-[11px] font-medium text-neutral-600">{badge}</span>
+          <span className="rounded-full bg-neutral-100 px-2 py-0.5 text-[11px] font-medium text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300">{badge}</span>
         </div>
         {onClose && (
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg border border-neutral-200 px-3 py-1.5 text-[12px] font-medium text-neutral-700 hover:bg-neutral-50"
+            className="rounded-lg border border-neutral-200 px-3 py-1.5 text-[12px] font-medium text-neutral-700 hover:bg-neutral-50 dark:border-neutral-700 dark:text-neutral-200 dark:hover:bg-neutral-800"
           >
             Close preview
           </button>

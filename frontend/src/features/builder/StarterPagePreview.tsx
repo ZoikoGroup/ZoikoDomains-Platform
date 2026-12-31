@@ -1454,7 +1454,7 @@ export function StarterPagePreview({
                       alt={g.caption || s.title}
                       style={toImageReactStyle(styleFor(styleKey))}
                       className={`block w-full rounded-[10px] border border-[#e5e5e5] object-cover ${
-                        s.galleryLayout === 'feature' && imgs.length >= 2 && i === 0 && device !== 'mobile' ? 'h-full min-h-[280px]' : 'h-[170px]'
+                        s.galleryLayout === 'feature' && imgs.length >= 2 && i === 0 && device !== 'mobile' ? 'h-full min-h-[280px]' : 'aspect-[4/3] h-auto'
                       }`}
                     />
                     {g.caption && (
@@ -1629,12 +1629,16 @@ export function StarterPagePreview({
             </div>
             <h3 className="mb-2 mt-3 text-[18px] font-semibold" style={titleStyle}><RichText text={s.title} /></h3>
             <ul className="m-0 list-none space-y-1.5 p-0 text-[15px] text-[#525252]" style={{ color: blockStyle?.color, ...bodyStyle }}>
-              {items.map((item, i) => (
-                <li key={i} className="flex items-start gap-2">
-                  <span className="font-bold" style={{ color: accent }}>&#10003;</span>
-                  <span>{item}</span>
-                </li>
-              ))}
+              {items.map((item, i) => {
+                const ptAlign = styleFor(`${styleKey}-body`)?.align ?? styleFor(styleKey)?.align;
+                const ptJustify = ptAlign === 'center' ? 'justify-center' : ptAlign === 'right' ? 'justify-end' : '';
+                return (
+                  <li key={i} className={`flex items-start gap-2 ${ptJustify}`}>
+                    <span className="font-bold" style={{ color: accent }}>&#10003;</span>
+                    <span>{item}</span>
+                  </li>
+                );
+              })}
             </ul>
           </article>
         );
@@ -2186,7 +2190,7 @@ export function StarterPagePreview({
                   </div>
                 )}
 
-                {heroV === 'split' && !mediaSrc && (
+                {(heroV === 'split' || heroV === 'split-left') && !mediaSrc && (
                   <div
                     role="button"
                     tabIndex={0}
@@ -2420,17 +2424,24 @@ export function StarterPagePreview({
                         group.map((g) => g.idx),
                       )}
                       <div
-                        className={`mx-auto grid max-w-[960px] gap-4 px-6 ${
-                          device === 'mobile'
-                            ? 'grid-cols-1'
-                            : draft.gridColumns === 4
-                              ? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-4'
-                              : draft.gridColumns === 3
-                                ? 'grid-cols-1 sm:grid-cols-3'
-                                : draft.gridColumns === 1
-                                  ? 'grid-cols-1'
-                                  : 'grid-cols-1 sm:grid-cols-2'
-                        }`}
+                        className={`mx-auto grid max-w-[960px] gap-4 px-6 ${(() => {
+                          if (device === 'mobile') return 'grid-cols-1';
+                          const FULL_KINDS = new Set(['heading', 'text', 'image', 'quote', 'accordion', 'gallery', 'stats', 'price_pills', 'reviews', 'booking_band', 'social_links', 'spacer', 'divider']);
+                          const cardCount = group.filter(({ s, idx }) => {
+                            const kind = s.kind ?? 'card';
+                            const boxW = styleFor(`card-${idx}`)?.boxWidthPx;
+                            return !FULL_KINDS.has(kind) && !(typeof boxW === 'number' && boxW > 460);
+                          }).length;
+                          if (cardCount === 1) return 'grid-cols-1';
+                          if (cardCount === 2 && (draft.gridColumns ?? 2) >= 3) return 'grid-cols-1 sm:grid-cols-2';
+                          return draft.gridColumns === 4
+                            ? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-4'
+                            : draft.gridColumns === 3
+                              ? 'grid-cols-1 sm:grid-cols-3'
+                              : draft.gridColumns === 1
+                                ? 'grid-cols-1'
+                                : 'grid-cols-1 sm:grid-cols-2';
+                        })()}`}
                       >
                         {group.map(({ s, idx }) =>
                           headedIdx.has(idx) ? (

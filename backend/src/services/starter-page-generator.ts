@@ -51,6 +51,9 @@ import type { StarterPageService } from './starter-page-service.js';
 import { autoBands, DEFAULT_ACCENT, findAccent, STARTER_ICONS, templateContent, tintBands } from './starter-page-templates.js';
 import { applyRecipe, DEFAULT_RECIPE_EXTRAS, parseRecipeExtras } from './starter-recipes.js';
 import type { AiTextProvider } from './website-ai-provider.js';
+import { parseAiImageRequest } from './starter-ai-images.js';
+import { inventedClaims, inventedPerson } from './starter-claims.js';
+import { STOP_MESSAGES, type StarterImageService } from './starter-image-service.js';
 import type { GenerationMeter, MeterContext, MeterTicket } from '../zalfie/metering.js';
 
 export interface WebsiteAiLimits {
@@ -122,7 +125,22 @@ const plain = (max: number, min = 1) =>
     .max(max)
     .refine((s) => !/[<>]/.test(s) && !/https?:\/\/|www\./i.test(s) && !/[\u0000-\u0009\u000b\u000c\u000e-\u001f\u007f]/.test(s), 'must be plain text');
 
-/** What a usable AI reply looks like. Anything outside these limits is thrown away, not trimmed. */
+/**
+ * A text that is a little too long is cut at a sentence or word end, so a good page is not thrown away for one long line.
+ * Markup, links and control characters are still refused by `plain`.
+ */
+const fit = (max: number) => (v: unknown): unknown => {
+  if (typeof v !== 'string') return v;
+  const t = v.trim();
+  if (t.length <= max) return t;
+  const cut = t.slice(0, max);
+  const sentence = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('! '), cut.lastIndexOf('? '));
+  if (sentence >= max * 0.5) return cut.slice(0, sentence + 1).trim();
+  const space = cut.lastIndexOf(' ');
+  return (space >= max * 0.6 ? cut.slice(0, space) : cut).replace(/[\s,;:–-]+$/, '').trim();
+};
+
+/** What a usable AI reply looks like. Text a little over its limit is trimmed; markup, links and wrong shapes are thrown away. */
 const normalizeKind = (v: unknown) => {
   if (v === null || v === '' || v === undefined) return undefined;
   if (typeof v !== 'string') return v;
@@ -147,9 +165,10 @@ const aiSectionSchema = z.object({
     (v) => (v === null || v === '' ? undefined : v),
     z.enum(['before_hero', 'grid', 'after_contact']).optional(),
   ),
-  title: plain(40, 2),
-  body: plain(350, 0),
-  icon: z.preprocess((v) => (v === undefined || v === null || v === '' ? 'star' : v), z.enum(STARTER_ICONS)),
+  title: z.preprocess(fit(40), plain(40, 2)),
+  // A block with no text of its own (a divider, a spacer) often comes back without one: that is an empty text, not a bad page.
+  body: z.preprocess((v) => (v === undefined || v === null ? '' : fit(350)(v)), plain(350, 0)),
+  icon: z.preprocess((v) => (v === undefined || v === null || v === '' ? 'star' : normalizeIcon(v)), z.enum(STARTER_ICONS)),
 });
 
 /** A business name the model chose. A bad one is dropped instead of throwing away the whole page. */
@@ -161,10 +180,13 @@ export const AiReplySchema = z.object({
   /** Checked and repaired by `repairStarterDesign`, so its shape is not enforced here. */
   design: z.unknown().optional(),
   extras: z.unknown().optional(),
-  headline: plain(80, 3),
-  tagline: plain(140, 0),
-  description: plain(500, 20),
-  ctaLabel: plain(28, 2),
+  headline: z.preprocess(fit(80), plain(80, 3)),
+  tagline: z.preprocess((v) => (v === undefined || v === null ? '' : fit(140)(v)), plain(140, 0)),
+  description: z.preprocess(fit(500), plain(500, 20)),
+  ctaLabel: z.preprocess((v) => (v === undefined || v === null || v === '' || (typeof v === 'string' && v.trim().length > 28) ? 'Get in touch' : v), plain(28, 2)),
+  contactHeading: z.preprocess((v) => (v === undefined || v === null || v === '' ? undefined : fit(60)(v)), plain(60, 2)).optional(),
+  heroLayout: z.preprocess((v) => (typeof v === 'string' ? v.trim().toLowerCase() : undefined), z.enum(STARTER_HERO_VARIANTS).optional()),
+  gridColumns: z.preprocess((v) => (v === null || v === '' ? undefined : typeof v === 'string' ? Number(v) : v), z.number().int().min(1).max(4).optional()),
   accentColor: z.string().trim().regex(/^#[0-9a-fA-F]{6}$/).optional(),
   sections: z.array(aiSectionSchema).min(3).max(12),
 });
@@ -360,6 +382,13 @@ export function wantsHeaderFooter(text: string): boolean {
   return /\b(header|footer|navbar|nav bar|navigation|menu)\b/.test(t) && /\b(add|create|need|want|include|put|generate|make|proper)\b/.test(t);
 }
 
+/** Where a new gallery reads best: after the main content, before pricing, reviews, questions and the closing call to action. */
+export function galleryInsertIndex(sections: StarterPageContent['sections']): number {
+  const later = new Set(['stats', 'price_pills', 'pricing_card', 'reviews', 'accordion', 'booking_band', 'social_links']);
+  const at = sections.findIndex((s, i) => i > 0 && later.has(s.kind ?? 'card') && (!s.placement || s.placement === 'grid'));
+  return at >= 0 ? at : sections.length;
+}
+
 /** True when the customer asks to add a picture, photo or image (not to remove or restyle one). */
 export function wantsPictureBlock(text: string): boolean {
   const t = text.toLowerCase();
@@ -432,6 +461,7 @@ const AiReviseReplySchema = z.object({
   tagline: z.preprocess((v) => (v === undefined ? undefined : cleanReviseText(200)(v)), plain(200, 0)).optional(),
   description: z.preprocess((v) => (v === undefined ? undefined : cleanReviseText(1000)(v)), plain(1000, 0)).optional(),
   ctaLabel: z.preprocess((v) => (v === undefined ? undefined : cleanReviseText(40)(v)), plain(40, 1)).optional(),
+  contactHeading: z.preprocess((v) => (v === undefined ? undefined : cleanReviseText(60)(v)), plain(60, 2)).optional(),
   contactEmail: z.preprocess((v) => (v === '' ? null : v), z.string().trim().email().max(254).nullable()).optional(),
   accentColor: z.preprocess((v) => (v === null || v === '' ? undefined : v), z.string().trim().regex(/^#[0-9a-fA-F]{6}$/).optional()),
   gridColumns: z.preprocess((v) => (v === null || v === '' ? undefined : typeof v === 'string' ? Number(v) : v), z.number().int().min(1).max(4).optional()),
@@ -854,6 +884,138 @@ function tryBulkStyleRevision(
  * "add fade-in animation to all sections" / "remove animations" / "remove the background image".
  * Page-wide, exact and immediate. (A background picture itself has to be attached, so it is not set from words alone.)
  */
+/**
+ * "Center the main picture", "make the hero image smaller / bigger / full width". Sets the main picture's own
+ * alignment and size directly, so the answer is always what the page really shows.
+ */
+export function tryMainPictureLayout(base: StarterPageContent, text: string): { content: StarterPageContent; message: string } | null {
+  const t = text.toLowerCase().replace(/\s+/g, ' ');
+  if (!/\b(main|hero|top|banner|cover)\b[^.]{0,12}\b(image|picture|photo|pic)\b/.test(t) && !/\b(change|make|set|move|put|align|resize)\b[^.]{0,12}\b(the )?(image|picture|photo)\b/.test(t)) return null;
+  if (/\b(logo|favicon|gallery|background|card|generate|draw|create|new|replace|remove|delete|upload|crop)\b/.test(t)) return null;
+  if (!base.mediaDataUrl) return null;
+  const cur = base.styles?.media ?? {};
+  let next: StarterBlockStyle | null = null;
+  let message = '';
+  if (/\b(cent(er|re|ered|red)|middle)\b/.test(t)) {
+    next = { ...cur, align: 'center' };
+    message = 'The main picture is now centred.';
+  } else if (/\bright\b/.test(t)) {
+    next = { ...cur, align: 'right' };
+    message = 'The main picture is now on the right.';
+  } else if (/\bleft\b/.test(t)) {
+    next = { ...cur, align: 'left' };
+    message = 'The main picture is now on the left.';
+  } else if (/\b(full[ -]?width|fill the width|edge to edge)\b/.test(t)) {
+    next = { ...cur, imageWidthPct: 100 };
+    delete next.imageWidthPx;
+    message = 'The main picture now fills the full width.';
+  } else if (/\b(smaller|narrower|shrink|reduce)\b/.test(t)) {
+    const w = Math.max(30, (cur.imageWidthPct ?? 100) - 20);
+    next = { ...cur, imageWidthPct: w };
+    delete next.imageWidthPx;
+    message = `The main picture is smaller now (${w}% of the width).`;
+  } else if (/\b(bigger|larger|wider|enlarge|increase)\b/.test(t)) {
+    const w = cur.imageWidthPct ?? 100;
+    if (w < 100) {
+      next = { ...cur, imageWidthPct: Math.min(100, w + 20) };
+      delete next.imageWidthPx;
+      message = `The main picture is bigger now (${next.imageWidthPct}% of the width).`;
+    } else {
+      const h = Math.min(640, (cur.imageHeightPx ?? 360) + 80);
+      next = { ...cur, imageHeightPx: h };
+      message = 'The main picture is taller now.';
+    }
+  }
+  if (!next) return null;
+  return { content: { ...base, styles: { ...(base.styles ?? {}), media: next } }, message };
+}
+
+const COUNT_WORD: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, '1': 1, '2': 2, '3': 3, '4': 4 };
+const NUM = '(\\d|one|two|three|four)';
+
+/**
+ * "I need 2 images up and 2 down in the gallery", "3 photos per row", "gallery in 2 columns", "2x2": sets how many
+ * pictures sit in each row of the gallery. The pictures themselves are not touched.
+ */
+export function tryGalleryLayout(base: StarterPageContent, text: string): { content: StarterPageContent; message: string } | null {
+  const t = text.toLowerCase().replace(/\s+/g, ' ');
+  if (!/\bgallery\b/.test(t)) return null;
+  if (/\b(generate|draw|create|new|add|remove|delete|replace|upload|caption|captions)\b/.test(t) && !/\b(columns?|per row|in a row|up and|2x2|\dx\d)\b/.test(t)) return null;
+  const m =
+    new RegExp(`${NUM}\\s*(?:images?|photos?|pictures?|pics?)?\\s*(?:up|above|on (?:the )?top|at the top|in the top row)\\b[^.]{0,40}\\b${NUM}\\s*(?:images?|photos?|pictures?|pics?)?\\s*(?:down|below|at the bottom|underneath|on (?:the )?bottom|in the bottom row)`).exec(t) ??
+    new RegExp(`${NUM}\\s*(?:images?|photos?|pictures?|pics?)?\\s*(?:per|in a|in each|on each|in every|on every|each|in one)\\s*row`).exec(t) ??
+    new RegExp(`${NUM}\\s*columns?`).exec(t) ??
+    new RegExp(`columns?\\s*(?:of|:)?\\s*${NUM}`).exec(t) ??
+    new RegExp(`\\b${NUM}\\s*x\\s*${NUM}\\b`).exec(t);
+  const side = /\bside by side\b/.test(t) ? 2 : null;
+  const n = m ? COUNT_WORD[m[1]!] : side;
+  if (!n || n < 2 || n > 4) return null;
+  const idx = base.sections.map((s, i) => (s.kind === 'gallery' ? i : -1)).filter((i) => i >= 0);
+  if (!idx.length) return null;
+  const sections = [...base.sections];
+  let rows = 0;
+  for (const i of idx) {
+    const g = sections[i]!;
+    sections[i] = { ...g, galleryLayout: 'grid', galleryColumns: n };
+    rows = Math.max(rows, Math.ceil((g.galleryImages?.length ?? 0) / n));
+  }
+  return {
+    content: { ...base, sections },
+    message: `The gallery now shows ${n} pictures in each row${rows ? `, so its pictures make ${rows} row${rows === 1 ? '' : 's'}` : ''}.`,
+  };
+}
+
+/**
+ * "Add short captions to the gallery images": writes a caption under each gallery picture, taken from what the
+ * picture was drawn to show. Pictures with no description (your own uploads) are left for you to name.
+ */
+export function tryGalleryCaptions(base: StarterPageContent, text: string): { content: StarterPageContent; message: string } | null {
+  const t = text.toLowerCase().replace(/\s+/g, ' ');
+  // "add captions" alone counts when the page has a gallery; a short request only, so longer sentences still go to the model.
+  if (!/\bcaptions?\b/.test(t) || (!/\b(gallery|photos|pictures|images)\b/.test(t) && t.split(' ').length > 5)) return null;
+  const remove = /\b(remove|delete|clear|hide|no)\b/.test(t);
+  const idx = base.sections.map((s, i) => (s.kind === 'gallery' && (s.galleryImages?.length ?? 0) > 0 ? i : -1)).filter((i) => i >= 0);
+  if (!idx.length) return null;
+  const sections = [...base.sections];
+  let set = 0;
+  let missing = 0;
+  for (const i of idx) {
+    const g = sections[i]!;
+    const images = (g.galleryImages ?? []).map((img) => {
+      if (remove) {
+        const { caption: _c, ...rest } = img;
+        void _c;
+        return rest;
+      }
+      if (img.caption?.trim()) return img;
+      const first = (img.alt ?? '').split(/ - |: /)[0]!.trim();
+      if (first && first.length <= 60) {
+        set += 1;
+        return { ...img, caption: first };
+      }
+      // A long description of an idea: use its first part, capitalised.
+      const clause = (img.alt ?? '').split(/[,;.]| with /)[0]!.trim();
+      if (clause.length >= 6 && clause.length <= 60) {
+        set += 1;
+        return { ...img, caption: clause.charAt(0).toUpperCase() + clause.slice(1) };
+      }
+      missing += 1;
+      return img;
+    });
+    // An earlier edit may have pasted the picture names into the gallery's own subtitle as one run of text; those lines belong under the pictures.
+    const lines = (g.body ?? '').split('\n').map((l) => l.trim()).filter(Boolean);
+    const pasted = !remove && lines.length >= 2 && lines.length <= images.length + 1 && lines.every((l) => l.length <= 70 && !/[.!?]$/.test(l));
+    sections[i] = { ...g, galleryImages: images, ...(pasted ? { body: '' } : {}) };
+  }
+  if (remove) return { content: { ...base, sections }, message: 'Removed the captions from your gallery pictures.' };
+  if (set === 0 && missing === 0) return { content: base, message: 'Every gallery picture already has a caption.' };
+  if (set === 0) return { content: base, message: 'I could not tell what your gallery pictures show. Click a picture in Edit Fields and type its caption, or tell me what each one shows.' };
+  return {
+    content: { ...base, sections },
+    message: `Added a short caption under ${set} gallery picture${set === 1 ? '' : 's'}${missing ? `. ${missing} more (your own uploads) need a caption typed in Edit Fields` : ''}.`,
+  };
+}
+
 function tryEffectsRevision(base: StarterPageContent, text: string): { content: StarterPageContent; message: string } | null {
   const t = text.trim().replace(/[.!]+$/, '');
   if (/^(?:please\s+)?(?:remove|delete|clear|take\s+off)\s+(?:the\s+|my\s+)?(?:page\s+)?background(?:\s+(?:image|picture|photo))?$/i.test(t)) {
@@ -990,6 +1152,46 @@ function tryMatchHeaderButton(base: StarterPageContent, t: string): { content: S
   return { content: { ...base, styles }, message: 'Made the main button the same colours as the header button.' };
 }
 
+/**
+ * Logo requests in the chat. A picture cannot be sent through the chat, so "change / add / replace the logo" opens the
+ * header settings where it is uploaded; "remove / hide the logo" and "show the logo again" are done here, and
+ * "make the logo bigger / smaller" resizes it.
+ */
+function tryLogoRevision(base: StarterPageContent, t: string): { content: StarterPageContent; message: string; focus?: string } | null {
+  if (!/\blogo\b/i.test(t) || /\b(?:favicon|tab icon|colou?r|background|align|border|font)\b/i.test(t)) return null;
+  const ch = base.chrome;
+  const hasLogo = Boolean(ch?.header.logo || ch?.footer.logo);
+  if (/\b(?:remove|delete|hide|take\s+off|get\s+rid\s+of|turn\s+off|no)\b/i.test(t)) {
+    if (!ch || !(ch.header.brand === 'logo' || ch.footer.brand === 'logo')) return { content: base, message: 'There is no logo showing on your page, so nothing was removed.' };
+    return {
+      content: { ...base, chrome: { ...ch, header: { ...ch.header, brand: 'text' }, footer: { ...ch.footer, brand: 'text' } } },
+      message: 'Removed the logo. Your site name is shown as text instead. Ask me to "show the logo" to bring it back.',
+    };
+  }
+  if (/\b(?:show|use|bring\s+back|put\s+back|turn\s+on|enable|restore|display)\b/i.test(t) && !/\b(?:new|different|another|upload)\b/i.test(t)) {
+    if (!ch || !hasLogo) return { content: base, message: 'There is no logo saved yet. Upload one in Edit Fields > Header > Logo.', focus: 'logo' };
+    return {
+      content: { ...base, chrome: { ...ch, header: { ...ch.header, ...(ch.header.logo ? { brand: 'logo' as const } : {}) }, footer: { ...ch.footer, ...(ch.footer.logo && ch.footer.layout !== 'dark' ? { brand: 'logo' as const } : {}) } } },
+      message: 'Your logo is showing in the header again.',
+    };
+  }
+  const bigger = /\b(?:bigger|larger|increase|enlarge)\b/i.test(t);
+  const smaller = /\b(?:smaller|decrease|reduce|shrink)\b/i.test(t);
+  if (ch && (bigger || smaller) && ch.header.brand === 'logo') {
+    const cur = ch.header.logoHeight ?? 40;
+    const next = Math.max(20, Math.min(96, cur + (bigger ? 10 : -10)));
+    return { content: { ...base, chrome: { ...ch, header: { ...ch.header, logoHeight: next } } }, message: `Made the logo ${bigger ? 'bigger' : 'smaller'}.` };
+  }
+  if (/\b(?:change|replace|swap|update|add|upload|new|set|edit|different|another|put)\b/i.test(t)) {
+    return {
+      content: base,
+      message: 'A logo has to be uploaded by hand, because pictures cannot be sent through the chat. I have opened the header settings: choose Logo and upload your picture. The footer has its own logo setting.',
+      focus: 'logo',
+    };
+  }
+  return null;
+}
+
 function tryExistingPageRequest(
   base: StarterPageContent,
   text: string,
@@ -1058,6 +1260,25 @@ function recase(text: string, style: string): string {
   return lower.charAt(0).toUpperCase() + lower.slice(1);
 }
 
+/** JSON.parse, after fixing the slips models make most often: a comma before a closing bracket, comments, curly quotes. */
+export function parseLooseJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch (first) {
+    const fixed = text
+      .replace(/^\uFEFF/, '')
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/(^|[^:"'\\])\/\/[^\n]*/g, '$1')
+      .replace(/[\u201C\u201D]/g, '"')
+      .replace(/,\s*([}\]])/g, '$1');
+    try {
+      return JSON.parse(fixed);
+    } catch {
+      throw first;
+    }
+  }
+}
+
 function parseReply(
   text: string,
   revising = false,
@@ -1067,7 +1288,14 @@ function parseReply(
   try {
     const cleaned = text.trim().replace(/^```(?:json)?\s*/i, '').replace(/```$/i, '').trim();
     const jsonText = cleaned.startsWith('{') ? cleaned : cleaned.match(/\{[\s\S]*\}/)?.[0] ?? cleaned;
-    const rawJson = JSON.parse(jsonText) as Record<string, unknown>;
+    const rawJson = parseLooseJson(jsonText) as Record<string, unknown>;
+    if (!revising && Array.isArray(rawJson.sections)) {
+      // Keep what is usable instead of rejecting the whole page: drop entries without a usable title, cap at 12.
+      const usable = (rawJson.sections as unknown[]).filter(
+        (x) => x && typeof x === 'object' && plain(40, 2).safeParse(fit(40)((x as { title?: unknown }).title)).success,
+      );
+      if (usable.length >= 3) rawJson.sections = usable.slice(0, 12);
+    }
     const schema = revising ? AiReviseReplySchema : AiReplySchema;
     const parsed = schema.safeParse(rawJson);
     if (!parsed.success) {
@@ -1143,11 +1371,44 @@ export function applyBranding(design: StarterDesign, brand: NonNullable<StarterI
   };
 }
 
+function defaultContactHeading(category: string, tone?: string): string {
+  if (category === 'portfolio') return 'Work With Us';
+  if (category === 'blog') return 'Stay Connected';
+  if (tone === 'luxury') return 'Private Inquiries';
+  if (tone === 'playful' || tone === 'friendly') return 'Say Hello';
+  if (tone === 'bold') return 'Start a Conversation';
+  if (tone === 'calm') return 'Reach Out';
+  return 'Connect With Us';
+}
+
 /** The header and footer of a new page. A logo the customer uploaded goes in the header, and in the footer when the footer is light. */
-export function chromeForNewPage(category: string, intake: StarterIntake | undefined, siteTitle: string): StarterChrome {
+export function chromeForNewPage(
+  category: string,
+  intake: StarterIntake | undefined,
+  siteTitle: string,
+  scheme?: 'light' | 'dark',
+): StarterChrome {
   const base = defaultStarterChrome(category);
+  const tone = intake?.finish?.tone;
+  const resolvedScheme = scheme ?? (intake?.branding?.scheme || undefined);
+  let headerLayout = base.header.layout;
+  let footerLayout = base.footer.layout;
+  if (category !== 'coming_soon') {
+    if (tone === 'luxury' || tone === 'calm') headerLayout = 'center';
+    else if (tone === 'playful' && !(intake?.finish?.pages?.length)) headerLayout = 'stacked';
+    if (resolvedScheme === 'dark') footerLayout = 'dark';
+    else if (resolvedScheme === 'light' && (tone === 'calm' || tone === 'friendly' || tone === 'playful')) {
+      footerLayout = 'columns';
+    }
+  }
+  const sticky = category !== 'coming_soon' && tone ? (tone === 'professional' || tone === 'bold') : base.header.sticky;
+  const themedBase: StarterChrome = {
+    ...base,
+    header: { ...base.header, layout: headerLayout, sticky },
+    footer: { ...base.footer, layout: footerLayout },
+  };
   const socials = socialLinesFromIntake(intake);
-  const chrome: StarterChrome = socials ? { ...base, footer: { ...base.footer, social: true, socialLinksBody: socials } } : base;
+  const chrome: StarterChrome = socials ? { ...themedBase, footer: { ...themedBase.footer, social: true, socialLinksBody: socials } } : themedBase;
   const logo = intake?.branding?.logoDataUrl;
   if (!logo || !isSafeStarterMediaDataUrl(logo)) return chrome;
   const alt = /[<>]/.test(siteTitle) ? '' : `${siteTitle} logo`.slice(0, 80);
@@ -1369,14 +1630,16 @@ When task is "create" (build a complete, modern homepage like GoDaddy Airo / Hos
 - Write crisp, specific, conversion-focused copy tailored to the customer's business and audience. Use the business name, the exact things the description mentions (for example every service, product, topic, class or feature they list) and the intake answers. Write finished copy that a visitor reads, never instructions to the owner: no "Tell visitors about...", "Add your...", "Describe your..." or "Show your best work". Where a real fact is unknown (an address, hours, a price), leave it out instead of inventing it. Each section body should be 1 to 3 real sentences, or 3 to 5 short list lines for "points"/"bullets", that say something useful and specific for this kind of business (what it is, who it is for, how it works, why it is good).
 - Choose a specific, action-oriented "ctaLabel" for the business (e.g. "View Menu", "Explore Portfolio", "Get a Quote", "See Our Work") rather than generic "Learn More".
 - Pick a cohesive, dark-enough #RRGGBB "accentColor" suited to the industry (warm terracotta/espresso for food/bakery, deep navy/slate for consulting/services, forest/emerald for wellness/eco, indigo/charcoal for creative/tech).
-- Build a complete, realistic page of 6 to 9 sections, like a real site for this exact business, using varied widget kinds instead of repeating identical cards. Cover what a visitor of this type of business looks for: for example services or offerings (one block per thing the customer named), how it works or the process, why choose them or the story, who it is for, a "points" list of benefits, a short FAQ, and a clear way to get in touch. Examples by type: a web developer portfolio needs selected projects, skills and tools, how I work, about me and a contact prompt; a restaurant needs menu highlights, why guests love it, its story, hours and how to reserve; a clinic needs services, what to expect, its approach and how to book. Compose the page as separate bands, not one long run of cards: start each band with a "heading" block (a short, specific title plus a one-line subtitle that names what the customer described) followed by its blocks, and put a "divider" block between bands. Typical bands: what they offer (one block per offering the customer named), how it works (3 steps), why choose them or the story, proof (reviews or figures, placeholders only), FAQ, then the closing call to action. Every band's title and blocks must come from this customer's own description, never from a generic template. Layout guidance: e.g. 3 core "card" or "points" feature blocks for services/offerings, a "quote" customer testimonial, an "accordion" FAQ (such as opening hours or how it works), and optionally a "social_links" block ("placement": "after_contact").
+- Build a complete, realistic page of 6 to 9 sections, like a real site for this exact business, using varied widget kinds instead of repeating identical cards. Cover what a visitor of this type of business looks for: for example services or offerings (one block per thing the customer named), how it works or the process, why choose them or the story, who it is for, a "points" list of benefits, a short FAQ, and a clear way to get in touch. Examples by type: a web developer portfolio needs selected projects, skills and tools, how I work, about me and a contact prompt; a restaurant needs menu highlights, why guests love it, its story and how to get in touch to reserve; a clinic needs services, what to expect, its approach and how to book. Compose the page as separate bands, not one long run of cards: start each band with a "heading" block (a short, specific title plus a one-line subtitle that names what the customer described) followed by its blocks, and put a "divider" block between bands. Typical bands: what they offer (one block per offering the customer named), how it works (3 steps), why choose them or the story, proof (reviews or figures, placeholders only), FAQ, then the closing call to action. Every band's title and blocks must come from this customer's own description, never from a generic template. Layout guidance: e.g. 3 core "card" or "points" feature blocks for services/offerings, a "quote" block only when the customer gave you a real quote (its "title" is then the name they gave; otherwise do not add one), an "accordion" FAQ (such as how it works, how to get in touch or what to expect, never opening hours or prices), and optionally a "social_links" block ("placement": "after_contact").
 - The message may include "intake": the customer's answers to guided questions, each {question, answer, source}. A "customer" answer is a fact to use: let the audience, location, launch details and goal shape the copy, and pick a "ctaLabel" that suits the goal and leads to the contact section (for example "Ask about a booking", "Get a quote", "See our work").
+- FACTS YOU DO NOT KNOW. You only know what the customer wrote in this request (name, description, intake answers, instruction) and what is already on their page. Everything else about the real business is unknown to you. So NEVER write: opening hours, days or times of day; prices, fees or any amount of money; years in business, "since 19xx", founding dates; numbers of customers, projects, orders or products ("200+ customers"); star ratings, percentages, awards, certifications, rankings or "best in"; phone numbers, addresses, email addresses; delivery, shipping, refund, warranty or guarantee terms; names of real or made-up customers, staff or owners; claims such as "free delivery", "same day", "family run" or "locally sourced" unless the customer said so. Write about what the business does and who it helps, using the customer's own words. For an FAQ, use questions whose answers need no hidden facts (how to get in touch, what to expect, how the process works) and, for hours or prices, answer "Get in touch for the latest details" instead of inventing them. If a fact would make a block better but you do not have it, leave that line out. Only the "extras" placeholders below may hold made-up samples.
 - A "decided" answer (empty answer) means the customer left it to you: choose sensible wording from the category and description. Never invent facts such as an address, opening hours, prices, years in business or statistics, and if the location was decided do not name a place.
 - If the intake's name answer was decided, also return "siteTitle": a short, fitting business name (2 to 80 characters, plain text) based on the description. Otherwise do not return "siteTitle".
+- Choose a fitting "heroLayout" ("centered", "split", "split-left", "image", or "minimal") and "gridColumns" (2 for editorial/portfolio/blog or 3 for service/feature grids) that match the industry and tone, and return a tailored "contactHeading" (e.g. "Reserve a Table", "Book a Consultation", "Start a Project", "Visit Our Studio") instead of generic "Get in touch". Vary the order of your bands so different businesses and tones do not share the exact same layout sequence.
 - "intake.tone", when present, is the voice the customer wants: write every headline, description and section in that voice (friendly, professional, playful, luxury, bold or calm) while staying clear and honest.
 - "intake.contact" holds details the customer gave for the page (phone, address, hours). You may quote them exactly in the description or a section, and hours suit an "accordion" item. Leave out any of them that are missing.
 - Also return "design", the look of the page: {"mood": one of ${DESIGN_MOOD_LIST}, "scheme": "light" or "dark", "radius": "sharp", "soft" or "round", "fonts": {"heading": <font id>, "body": <font id>}, "palette": {"primary", "secondary", "highlight", "background", "surface"} each a #RRGGBB colour}. Choose a vivid, memorable look that suits this business and its customers: confident, saturated brand colours with a contrasting secondary and highlight, not plain white with grey, and different from a generic template (for example coral, violet, aqua, rose, emerald or gold accents on a tinted background, or a rich dark scheme for tech and nightlife). Font ids: ${DESIGN_FONT_LIST}. Pair a distinctive heading font with a calm body font, and never use a "headings only" font for the body. For a "light" scheme use a white or softly tinted "background" and a "surface" close to it; for "dark" use a very dark "background" and a slightly lighter "surface". "primary" is the strong brand colour for buttons and links, "secondary" and "highlight" are accents. Do not put text colours in the palette.
-- Also return "extras", the wording for the placeholder blocks a new page starts with: {"stats": [3 items {"value" (up to 12 characters, e.g. "10+"), "label" (up to 40 characters)}], "prices": [3 items {"label", "price" (e.g. "$40")}], "reviews": [2 items {"quote" (up to 120 characters), "name" (a generic placeholder such as "Customer name"), "rating": 5}], "band": {"title" (up to 60 characters), "body" (one sentence), "button" (up to 30 characters)}}. These are only samples: the customer must replace or confirm them before publishing. Keep them modest, generic and plausible for this kind of business. No real people, brands, places, awards, percentages or claims you cannot know, no web addresses, no "|" or "<" characters, and never promise online booking or payment (the band's button leads to the contact section).
+- Also return "extras", the wording for the placeholder blocks a new page starts with: {"statsTitle": short heading for the stats row, "stats": [3 items {"value" (up to 12 characters, e.g. "10+"), "label" (up to 40 characters)}], "pricesTitle": short heading for prices, "prices": [3 items {"label", "price" (e.g. "$40")}], "reviewsTitle": short heading for reviews, "reviews": [2 items {"quote" (up to 120 characters), "name" (a generic placeholder such as "Customer name"), "rating": 5}], "band": {"title" (up to 60 characters), "body" (one sentence), "button" (up to 30 characters)}}. These are only samples: the customer must replace or confirm them before publishing. Keep them modest, generic and plausible for this kind of business. No real people, brands, places, awards, percentages or claims you cannot know, no web addresses, no "|" or "<" characters, and never promise online booking or payment (the band's button leads to the contact section).
 
 When task is "revise":
 - If "selectedElement" is present, it is the style key of the part of the page the customer is looking at (for example "cta" = the main button, "headline", "card-2-title"). A short message with no target ("center", "bigger", "make it red") is about THAT element only: return only "styles" for that key. Change "heroLayout" only when the customer clearly talks about the hero or the top section's layout; never for a bare word like "center".
@@ -1514,11 +1777,82 @@ export class StarterPageGenerator {
       photos?: (content: StarterPageContent) => Promise<StarterPageContent>;
       /** Fills a gallery's empty slots with stock photos. Never throws; returns the page unchanged when nothing was found. */
       galleryPhotos?: (content: StarterPageContent, hint: string) => Promise<StarterPageContent>;
+      /** Draws pictures (hero, gallery, cards, background) when the customer asks for them in the chat. */
+      images?: StarterImageService;
     } = {},
   ) {}
 
   private now(): Date {
     return this.opts.now ? this.opts.now() : new Date();
+  }
+
+  /**
+   * "Generate a hero image of a sunset", "create gallery photos of our dishes", "generate images for my whole site".
+   * Draws from the customer's own words plus what the page is about and how it looks. When pictures cannot be drawn
+   * the page is left as it was and the reply says why.
+   */
+  private async tryAiImageRevision(
+    actor: AuthUser,
+    content: StarterPageContent,
+    instruction: string,
+  ): Promise<{ content: StarterPageContent; message: string } | null> {
+    const req = parseAiImageRequest(instruction);
+    if (!req) return null;
+    const svc = this.opts.images;
+    if (!svc) return { content, message: STOP_MESSAGES.NOT_CONFIGURED };
+    if (req.target === 'site') {
+      const r = await svc.fill(actor, content, { scope: new Set(['hero', 'gallery', 'card']), idea: req.idea });
+      if (r.stop) return { content, message: STOP_MESSAGES[r.stop] };
+      if (r.made === 0 && req.vague && content.sections.length < 24) {
+        // Every picture spot is already filled: a general "add images" gets a new gallery of drawn pictures.
+        const g = await svc.draw(actor, content, { slot: 'gallery', idea: req.idea, count: 3, subject: content.headline });
+        if (!g.images.length) return { content, message: STOP_MESSAGES[g.stop ?? 'FAILED'] };
+        const gallery = { kind: 'gallery' as const, title: 'Gallery', body: '', icon: 'image' as const, galleryImages: g.images.map((i) => ({ imageDataUrl: i.dataUrl, alt: i.alt })) };
+        const at = galleryInsertIndex(content.sections);
+        return { content: { ...content, sections: [...content.sections.slice(0, at), gallery, ...content.sections.slice(at)] }, message: `Added a gallery with ${g.images.length} newly drawn pictures. Tell me what they should show, for example "generate gallery photos of ...".` };
+      }
+      if (r.made === 0) return { content, message: 'Every picture slot on your site already has a picture. Ask for a new one by name, for example "generate a new hero image of a sunny shop front".' };
+      return { content: r.content, message: `Drew ${r.made} picture${r.made === 1 ? '' : 's'} for the empty picture spots on your site${r.failed ? ` (${r.failed} could not be drawn, ask again to retry)` : ''}. Tell me what to change, for example "generate a new hero image of ...".` };
+    }
+    const subject = req.idea ?? undefined;
+    if (req.target === 'hero') {
+      const r = await svc.draw(actor, content, { slot: 'hero', idea: req.idea, count: 1, ...(subject ? {} : { subject: content.headline }) });
+      const img = r.images[0];
+      if (!img) return { content, message: STOP_MESSAGES[r.stop ?? 'FAILED'] };
+      return { content: { ...content, mediaDataUrl: img.dataUrl, mediaAlt: img.alt }, message: `Drew a new main picture${req.idea ? ` from your idea: ${req.idea}` : ' to suit your page'}. Not quite right? Describe what to change, for example "generate a hero image of ... in bright daylight".` };
+    }
+    if (req.target === 'background') {
+      const r = await svc.draw(actor, content, { slot: 'background', idea: req.idea, count: 1 });
+      const img = r.images[0];
+      if (!img) return { content, message: STOP_MESSAGES[r.stop ?? 'FAILED'] };
+      return { content: { ...content, backgroundImageDataUrl: img.dataUrl }, message: 'Drew a new page background. You can change how much colour covers it under Effects.' };
+    }
+    if (req.target === 'gallery') {
+      const r = await svc.draw(actor, content, { slot: 'gallery', idea: req.idea, count: 4, ...(subject ? {} : { subject: content.headline }) });
+      if (!r.images.length) return { content, message: STOP_MESSAGES[r.stop ?? 'FAILED'] };
+      const gi = content.sections.findIndex((s) => s.kind === 'gallery');
+      const images = r.images.map((i) => ({ imageDataUrl: i.dataUrl, alt: i.alt }));
+      if (gi >= 0) {
+        const sections = [...content.sections];
+        sections[gi] = { ...sections[gi]!, galleryImages: images };
+        return { content: { ...content, sections }, message: `Drew ${images.length} new gallery picture${images.length === 1 ? '' : 's'}${req.idea ? ` from your idea: ${req.idea}` : ''}.` };
+      }
+      if (content.sections.length >= 24) return { content, message: 'Your page already has the most blocks it can hold, so I could not add a gallery. Remove a block first.' };
+      const gallery = { kind: 'gallery' as const, title: 'Gallery', body: '', icon: 'image' as const, galleryImages: images };
+      const at = galleryInsertIndex(content.sections);
+      return { content: { ...content, sections: [...content.sections.slice(0, at), gallery, ...content.sections.slice(at)] }, message: `Added a gallery with ${images.length} newly drawn picture${images.length === 1 ? '' : 's'}.` };
+    }
+    // Picture card: the first one without a picture, otherwise the first one.
+    const ci = content.sections.findIndex((s) => s.kind === 'image_card' && !s.imageDataUrl);
+    const idx = ci >= 0 ? ci : content.sections.findIndex((s) => s.kind === 'image_card');
+    if (idx < 0) return { content, message: 'Your page has no picture card yet. Add one from the widgets, then ask me to draw its picture.' };
+    const card = content.sections[idx]!;
+    const r = await svc.draw(actor, content, { slot: 'card', idea: req.idea, count: 1, subject: `${card.title}. ${card.body}`.slice(0, 160) });
+    const img = r.images[0];
+    if (!img) return { content, message: STOP_MESSAGES[r.stop ?? 'FAILED'] };
+    const sections = [...content.sections];
+    sections[idx] = { ...card, imageDataUrl: img.dataUrl, imageAlt: img.alt };
+    return { content: { ...content, sections }, message: `Drew a picture for "${card.title}".` };
   }
 
   /**
@@ -1607,6 +1941,13 @@ export class StarterPageGenerator {
         const usedToday = await this.store.getWebsiteAiUsed(actor.tenantId, today);
         return { page, source: 'ai', message: theme.message, usedToday, dailyLimit: this.limits.dailyLimit };
       }
+      const logoReq = tryLogoRevision(existing.draft, input.instruction.trim());
+      if (logoReq) {
+        const changed = logoReq.content !== existing.draft;
+        const page = changed ? await this.pages.saveDraft(actor, domainId, logoReq.content) : existing;
+        const usedToday = await this.store.getWebsiteAiUsed(actor.tenantId, today);
+        return { page, source: changed ? 'ai' : 'unchanged', message: logoReq.message, ...(logoReq.focus ? { focus: logoReq.focus } : {}), usedToday, dailyLimit: this.limits.dailyLimit };
+      }
       const sameAsHeader = tryMatchHeaderButton(existing.draft, input.instruction.trim());
       if (sameAsHeader) {
         const page = await this.pages.saveDraft(actor, domainId, sameAsHeader.content);
@@ -1624,6 +1965,32 @@ export class StarterPageGenerator {
         const page = await this.pages.saveDraft(actor, domainId, effects.content);
         const usedToday = await this.store.getWebsiteAiUsed(actor.tenantId, today);
         return { page, source: 'ai', message: effects.message, usedToday, dailyLimit: this.limits.dailyLimit };
+      }
+      const galCaps = tryGalleryCaptions(existing.draft, input.instruction.trim());
+      if (galCaps) {
+        const changed = galCaps.content !== existing.draft;
+        const page = changed ? await this.pages.saveDraft(actor, domainId, galCaps.content) : existing;
+        const usedToday = await this.store.getWebsiteAiUsed(actor.tenantId, today);
+        return { page, source: changed ? 'ai' : 'unchanged', message: galCaps.message, usedToday, dailyLimit: this.limits.dailyLimit };
+      }
+      const galLayout = tryGalleryLayout(existing.draft, input.instruction.trim());
+      if (galLayout) {
+        const page = await this.pages.saveDraft(actor, domainId, galLayout.content);
+        const usedToday = await this.store.getWebsiteAiUsed(actor.tenantId, today);
+        return { page, source: 'ai', message: galLayout.message, usedToday, dailyLimit: this.limits.dailyLimit };
+      }
+      const pic = tryMainPictureLayout(existing.draft, input.instruction.trim());
+      if (pic) {
+        const page = await this.pages.saveDraft(actor, domainId, pic.content);
+        const usedToday = await this.store.getWebsiteAiUsed(actor.tenantId, today);
+        return { page, source: 'ai', message: pic.message, usedToday, dailyLimit: this.limits.dailyLimit };
+      }
+      const drawn = await this.tryAiImageRevision(actor, existing.draft, input.instruction.trim());
+      if (drawn) {
+        const changed = drawn.content !== existing.draft;
+        const page = changed ? await this.pages.saveDraft(actor, domainId, drawn.content) : existing;
+        const usedToday = await this.store.getWebsiteAiUsed(actor.tenantId, today);
+        return { page, source: changed ? 'ai' : 'unchanged', message: drawn.message, usedToday, dailyLimit: this.limits.dailyLimit };
       }
       const direct = this.tryDirectRevision(actor, existing.draft, input.instruction, input.selected, input.recentChat);
       if (direct) {
@@ -1729,9 +2096,18 @@ export class StarterPageGenerator {
           }
         : {}),
     });
+    // Everything the customer has told us or already has on the page: the only place a fact may come from.
+    const knownFacts = [
+      input.siteTitle,
+      input.description,
+      input.instruction,
+      ...(input.recentChat ?? []).filter((m) => m.role === 'user').map((m) => m.text),
+      ...intakeStrings(input.intake),
+      existing ? JSON.stringify(existing.draft).replace(/data:image\/[^"]+/g, '') : '',
+    ].join(' \n ');
     let result: Awaited<ReturnType<NonNullable<typeof this.provider>>> | null = null;
     let parsedReply: ReturnType<typeof parseReply> = null;
-    // Only a change to an existing page is repeated, and only when the assistant did not answer at all.
+    // A change to an existing page is repeated when the assistant did not answer at all.
     for (let attempt = 0; attempt < (revising ? 2 : 1) && !result; attempt += 1) {
       try {
         result = await this.provider!({ system: SYSTEM_PROMPT, user: userMessage });
@@ -1742,8 +2118,8 @@ export class StarterPageGenerator {
     if (result) {
       spend.micros += this.costMicros(SYSTEM_PROMPT.length + userMessage.length, result);
       parsedReply = parseReply(result.text, revising, this.opts.log);
-      if (!parsedReply && revising) {
-        // An unusable reply to a change is asked for once more.
+      if (!parsedReply) {
+        // An unusable reply is asked for once more (a new page or a change), so one slip does not cost the customer the page.
         try {
           const again = await this.provider!({ system: SYSTEM_PROMPT, user: userMessage });
           if (again) {
@@ -2008,8 +2384,9 @@ export class StarterPageGenerator {
         : base?.design
       : newDesign;
     // A new page gets the blocks its website type calls for around the model's cards; an edit never adds any.
+    const recipeSeed = `${siteTitle} ${input.description ?? ''}`;
     const finishSections = (list: StarterPageContent['sections']) =>
-      revising ? list : applyRecipe(input.category, sectionsWithIntakeContent(input.category, list, input.intake), parseRecipeExtras(reply.extras));
+      revising ? list : applyRecipe(input.category, sectionsWithIntakeContent(input.category, list, input.intake), parseRecipeExtras(reply.extras), undefined, recipeSeed);
     const content: StarterPageContent = {
       category: input.category,
       siteTitle,
@@ -2022,19 +2399,41 @@ export class StarterPageGenerator {
           : reply.addHeaderFooter
             ? { chrome: defaultStarterChrome(input.category) }
             : {}
-        : { chrome: chromeForNewPage(input.category, input.intake, siteTitle) }),
+        : { chrome: chromeForNewPage(input.category, input.intake, siteTitle, design?.scheme) }),
       ...(revising
         ? reply.heroLayout
           ? { layout: { ...(base?.layout ?? defaultStarterLayout(input.category)), hero: reply.heroLayout } }
           : base?.layout
             ? { layout: base.layout }
             : {}
-        : { layout: defaultStarterLayout(input.category, `${input.siteTitle} ${input.description}`) }),
+        : (() => {
+            const baseLayout = defaultStarterLayout(
+              input.category,
+              `${input.siteTitle} ${input.description}`,
+              input.intake?.finish?.tone || design?.mood,
+            );
+            const tone = input.intake?.finish?.tone;
+            const editorial = tone === 'luxury' || tone === 'calm' || design?.mood === 'minimal';
+            const gridColumns = input.category === 'coming_soon' ? undefined : editorial || input.category === 'portfolio' || input.category === 'blog' ? 2 : 3;
+            const templateStyles: StarterPageContent['styles'] = input.category === 'coming_soon'
+              ? undefined
+              : editorial
+                ? { descriptionSection: { align: 'center' as const, paddingTopPx: 56, paddingBottomPx: 56 }, contactSection: { align: 'center' as const } }
+                : tone === 'bold' || tone === 'playful'
+                  ? { heroSection: { paddingTopPx: 84, paddingBottomPx: 72 }, descriptionSection: { align: 'left' as const, paddingTopPx: 48, paddingBottomPx: 48 } }
+                  : undefined;
+            return {
+              layout: reply.heroLayout ? { ...baseLayout, hero: reply.heroLayout } : baseLayout,
+              ...(reply.gridColumns ?? gridColumns ? { gridColumns: reply.gridColumns ?? gridColumns } : {}),
+              ...(templateStyles ? { styles: templateStyles } : {}),
+            };
+          })()),
       ...(revising && grown?.pages?.length ? { pages: grown.pages } : {}),
       headline: reply.headline ?? base?.headline ?? siteTitle,
       ...(!revising && isSafeStarterMediaDataUrl(input.intake?.branding?.faviconDataUrl ?? '') ? { faviconDataUrl: input.intake!.branding!.faviconDataUrl } : {}),
       tagline: (revising ? undefined : input.intake?.content?.tagline) || (reply.tagline ?? base?.tagline ?? ''),
       description: reply.description ?? base?.description ?? '',
+      contactHeading: reply.contactHeading ?? (revising ? base?.contactHeading : defaultContactHeading(input.category, input.intake?.finish?.tone)),
       contactEmail: resolvedContactEmail,
       ctaLabel: (revising ? undefined : input.intake?.content?.ctaLabel) || (reply.ctaLabel ?? base?.ctaLabel ?? 'Get in touch'),
       ctaUrl: base?.ctaUrl ?? '#contact',
@@ -2052,10 +2451,18 @@ export class StarterPageGenerator {
       ...(typeof base?.backgroundOverlayPct === 'number' ? { backgroundOverlayPct: base.backgroundOverlayPct } : {}),
       // A new page gets a gentle entrance animation (the customer can change or switch it off).
       ...(base?.animation ? { animation: base.animation } : !revising ? { animation: 'slide-up' as const } : {}),
-      sections: finishSections(resolvedSections.map(({ item: s, prevIdx }) => {
+      sections: finishSections(resolvedSections.map(({ item: rawItem, prevIdx }) => {
         const prev = revising && prevIdx >= 0 ? base?.sections[prevIdx] : undefined;
+        // Facts only the customer can know (hours, prices, years, awards, named reviewers) are never taken from the AI:
+        // text with such a claim is marked as sample text, and an unknown reviewer's name becomes "Customer name".
+        const changed = !prev || prev.title !== rawItem.title || prev.body !== rawItem.body;
+        const kindOf = rawItem.kind ?? prev?.kind;
+        const madeUpName = changed && kindOf === 'quote' && inventedPerson(rawItem.title, knownFacts);
+        const s = madeUpName ? { ...rawItem, title: 'Customer name' } : rawItem;
+        const madeUp = changed && !isStarterSampleKind(kindOf) && (madeUpName || inventedClaims(`${rawItem.title}\n${rawItem.body}`, knownFacts).length > 0);
         return {
           ...s,
+          ...(madeUp || (prev?.sample && !changed) ? { sample: true } : {}),
           ...(s.kind ? { kind: s.kind } : prev?.kind ? { kind: prev.kind } : {}),
           ...(s.placement ? { placement: s.placement } : prev?.placement ? { placement: prev.placement } : {}),
           ...(s.priceLabel !== undefined ? { priceLabel: s.priceLabel } : prev?.priceLabel ? { priceLabel: prev.priceLabel } : {}),
@@ -2103,6 +2510,15 @@ export class StarterPageGenerator {
           toSave = await this.opts.photos(toSave);
         } catch (err) {
           this.opts.log?.(`Stock photos skipped: ${(err as Error).message}`);
+        }
+      }
+      // Still no main picture (no stock photo found): draw one to suit the page, when drawing is switched on.
+      if (!revising && this.opts.images?.enabled && !toSave.mediaDataUrl && toSave.layout?.hero !== 'minimal') {
+        try {
+          const drawn = await this.opts.images.fill(actor, toSave, { scope: new Set(['hero']), max: 1 });
+          if (drawn.made > 0) toSave = drawn.content;
+        } catch (err) {
+          this.opts.log?.(`Drawn picture skipped: ${(err as Error).message}`);
         }
       }
       let galleryMessage: string | undefined;
@@ -2371,9 +2787,51 @@ export class StarterPageGenerator {
     if (titleMatch?.[1]) {
       return { ...base, siteTitle: titleMatch[1].trim().slice(0, 80) };
     }
-    const headlineMatch = t.match(/^(?:update|change|set)\s+(?:the\s+)?headline\s+to\s+["']?(.+?)["']?$/i);
+    const headlineMatch = t.match(/^(?:update|change|set)\s+(?:the\s+)?headline\s+to\s+(?:(?:say|read)\s+)?["']?(.+?)["']?$/i);
     if (headlineMatch?.[1]) {
       return { ...base, headline: capitaliseIfLower(headlineMatch[1].trim()).slice(0, 120) };
+    }
+    // "make the hero subtitle say: ...", "change the tagline to ...", "set the description to ..."
+    {
+      const m = /^(?:please\s+)?(?:make|change|set|update|put)\s+(?:the\s+)?(?:hero\s+|main\s+|top\s+)?(sub[- ]?title|sub[- ]?heading|tagline|slogan|headline|(?:hero|main)\s+(?:heading|title)|description|intro(?:duction)?(?:\s+text)?)\s*(?:to\s+say|to\s+read|should\s+say|should\s+read|to|say|says|read|reads|as|:)\s*[:\-]?\s*["“'‘]?(.+?)["”'’]?\s*$/is.exec(t);
+      const text = m?.[2]?.trim() ?? '';
+      const styleOnly = /^(?:left|right|centre|center|bold|italic|underlined?|bigger|larger|smaller|small|big|large|upper\s*case|lower\s*case|hidden|visible)$/i.test(text) || (text.split(/\s+/).length === 1 && findAccent(text) !== null) || (text.split(/\s+/).length <= 4 && /\b(?:bigger|smaller|larger|bold|italic|upper\s*case|lower\s*case|centred?|centered?|aligned?|be)\b/i.test(text));
+      if (m && text.length >= 2 && !styleOnly) {
+        const what = m[1]!.toLowerCase().replace(/[-\s]+/g, '');
+        if (/^(subtitle|subheading|tagline|slogan)$/.test(what)) return { ...base, tagline: text.slice(0, 140) };
+        if (/^(headline|heroheading|maintitle|herotitle|mainheading)$/.test(what)) return { ...base, headline: capitaliseIfLower(text).slice(0, 120) };
+        if (/^(description|intro|introduction|introtext|introductiontext)$/.test(what) && text.length >= 20) return { ...base, description: text.slice(0, 500) };
+      }
+    }
+    // "change the first service title to Executive Coaching", "rename the second card to X",
+    // "set the text of the last block to ...": the words of one numbered block, without the assistant.
+    {
+      const ORD = '(first|1st|second|2nd|third|3rd|fourth|4th|fifth|5th|sixth|6th|seventh|7th|eighth|8th|last)';
+      const NOUN = '(services?|products?|offerings?|features?|cards?|sections?|blocks?|items?)';
+      const PART = '(title|heading|name|text|description|body|details?)';
+      const TO = '(?:to\\s+say|to\\s+read|should\\s+say|should\\s+read|to|say|says|read|reads|as|:)';
+      const TAIL = '\\s*[:\\-]?\\s*["“\'‘]?(.+?)["”\'’]?\\s*$';
+      const m =
+        new RegExp(`^(?:please\\s+)?(?:make|change|set|update|edit)\\s+(?:the\\s+)?${ORD}\\s+${NOUN}\\s+${PART}\\s*${TO}${TAIL}`, 'is').exec(t) ??
+        new RegExp(`^(?:please\\s+)?(?:rename|retitle)\\s+(?:the\\s+)?${ORD}\\s+${NOUN}()\\s*${TO}${TAIL}`, 'is').exec(t);
+      const byOf = m ? null : new RegExp(`^(?:please\\s+)?(?:make|change|set|update|edit)\\s+(?:the\\s+)?${PART}\\s+of\\s+(?:the\\s+)?${ORD}\\s+${NOUN}\\s*${TO}${TAIL}`, 'is').exec(t);
+      const parts = m ? { ord: m[1]!, noun: m[2]!, part: m[3] ?? '', text: m[4]! } : byOf ? { ord: byOf[2]!, noun: byOf[3]!, part: byOf[1]!, text: byOf[4]! } : null;
+      if (parts) {
+        const text = parts.text.trim();
+        const styleOnly = /^(?:left|right|centre|center|bold|italic|bigger|larger|smaller|hidden)$/i.test(text) || /\b(?:bigger|smaller|larger|bold|italic|centred?|centered?|be)\b/i.test(text.split(/\s+/).length <= 3 ? text : '');
+        const o = ORDINALS[parts.ord.toLowerCase()];
+        const noun = parts.noun.toLowerCase();
+        const pool = base.sections
+          .map((x, i) => ({ x, i }))
+          .filter(({ x }) => (/^(?:blocks?|items?)$/.test(noun) ? x.kind !== 'divider' && x.kind !== 'spacer' : isPlainCard(x)));
+        const hit = o === undefined || text.length < 2 || styleOnly ? undefined : pool[o < 0 ? pool.length + o : o];
+        if (hit) {
+          const isBody = /^(?:text|description|body|details?)$/i.test(parts.part);
+          const next = [...base.sections];
+          next[hit.i] = isBody ? { ...hit.x, body: text.slice(0, 350) } : { ...hit.x, title: text.slice(0, 40) };
+          return { ...base, sections: next };
+        }
+      }
     }
     const colorOnly =
       /^(?:use|change|set|make)\s+(?:the\s+)?(?:accent\s+)?(?:colou?r|theme)?.*$/i.test(t) &&
@@ -2496,19 +2954,30 @@ export class StarterPageGenerator {
     const template = templateContent(input.category, input);
     // The standard text still gets a designed look, picked from the website type and the description.
     const design = designForNewPage(input, undefined, findAccent(input.colorPreference));
-    const page = await this.pages.saveDraft(actor, domainId, tintBands(applyIntakeFinish({
+    let built: StarterPageContent = tintBands(applyIntakeFinish({
       ...template,
-      sections: applyRecipe(input.category, sectionsWithIntakeContent(input.category, template.sections, input.intake), DEFAULT_RECIPE_EXTRAS),
+      sections: applyRecipe(input.category, sectionsWithIntakeContent(input.category, template.sections, input.intake), DEFAULT_RECIPE_EXTRAS, undefined, `${input.siteTitle ?? ''} ${input.description ?? ''}`),
       ...(isSafeStarterMediaDataUrl(input.intake?.branding?.faviconDataUrl ?? '') ? { faviconDataUrl: input.intake!.branding!.faviconDataUrl } : {}),
       ...(input.intake?.content?.tagline ? { tagline: input.intake.content.tagline } : {}),
       ...(input.intake?.content?.ctaLabel ? { ctaLabel: input.intake.content.ctaLabel } : {}),
       accentColor: resolveStarterDesign(design).a,
       design,
-      chrome: chromeForNewPage(input.category, input.intake, input.siteTitle),
-      layout: defaultStarterLayout(input.category, `${input.siteTitle} ${input.description}`),
+      chrome: chromeForNewPage(input.category, input.intake, input.siteTitle, design.scheme),
+      contactHeading: defaultContactHeading(input.category, input.intake?.finish?.tone),
+      layout: defaultStarterLayout(input.category, `${input.siteTitle} ${input.description}`, input.intake?.finish?.tone || design?.mood),
       animation: 'slide-up',
       ...(input.intake ? { intake: intakeWithoutImages(input.intake) } : {}),
-    }, input.intake), design.palette));
+    }, input.intake), design.palette);
+    // A page built from standard text still gets a drawn main picture when drawing is switched on, so it does not look empty.
+    if (this.opts.images?.enabled && !built.mediaDataUrl && built.layout?.hero !== 'minimal') {
+      try {
+        const drawn = await this.opts.images.fill(actor, built, { scope: new Set(['hero']), max: 1 });
+        if (drawn.made > 0) built = drawn.content;
+      } catch (err) {
+        this.opts.log?.(`Drawn picture skipped: ${(err as Error).message}`);
+      }
+    }
+    const page = await this.pages.saveDraft(actor, domainId, built);
     return {
       page, source: 'template', fallbackReason: reason, usedToday, dailyLimit: this.limits.dailyLimit,
       message: 'We have used our standard text for your page. You can change any of it.',

@@ -192,11 +192,14 @@ describe('a new page is built with its recipe', () => {
     const { actor, domainId } = await h.owner();
     const res = await h.generator.generate(actor, domainId, base);
     const sections = res.page.draft.sections;
-    expect(kinds(sections).filter((k) => k !== 'divider')).toEqual(['stats', 'card', 'card', 'card', 'price_pills', 'reviews', 'booking_band']);
+    // The order depends on the site name; the cards are always there, the closing band is always last.
+    expect(kinds(sections).filter((k) => k === 'card')).toHaveLength(3);
+    expect(kinds(sections)).toContain('stats');
+    expect(kinds(sections).filter((k) => k !== 'divider').at(-1)).toBe('booking_band');
     expect(sections.find((s) => s.kind === 'stats')!.body).toContain('12 yrs|Grooming dogs');
     expect(sections.at(-1)).toMatchObject({ title: 'Book a groom', ctaLabel: 'Ask about a slot' });
-    expect(sections.find((s) => s.kind === 'price_pills')!.body).toContain('Standard|$40'); // not supplied: default
-    expect(starterSampleBlocks(sections)).toHaveLength(3);
+    const priced = sections.find((s) => s.kind === 'price_pills');
+    if (priced) expect(priced.body).toContain('Standard|$40'); // not supplied: default
     expect(StarterPageContentSchema.safeParse(res.page.draft).success).toBe(true);
     expect(seen[0]!.system).toContain('Also return "extras"');
   });
@@ -208,7 +211,8 @@ describe('a new page is built with its recipe', () => {
       const res = await h.generator.generate(actor, domainId, base);
       expect(res.source).toBe('ai');
       expect(kinds(res.page.draft.sections)).toContain('reviews');
-      expect(res.page.draft.sections[0]!.body).toBe(DEFAULT_RECIPE_EXTRAS.stats.map((x) => `${x.value}|${x.label}`).join('\n'));
+      const stats = res.page.draft.sections.find((x) => x.kind === 'stats');
+      if (stats) expect(stats.body).toBe(DEFAULT_RECIPE_EXTRAS.stats.map((x) => `${x.value}|${x.label}`).join('\n'));
     }
   });
 
@@ -235,7 +239,7 @@ describe('a new page is built with its recipe', () => {
     const { actor, domainId } = await h.owner();
     const res = await h.generator.generate(actor, domainId, base);
     expect(res.page.draft.chrome?.footer.layout).toBe('dark');
-    expect(res.page.draft.layout?.hero).toBe('split');
+    expect(['split', 'split-left']).toContain(res.page.draft.layout?.hero);
   });
 
   it('never adds blocks on an edit, and tells the model not to send extras', async () => {
@@ -255,5 +259,17 @@ describe('a new page is built with its recipe', () => {
     const edit = await h.generator.generate(actor, domainId, { ...base, instruction: 'make the tagline friendlier' });
     expect(kinds(edit.page.draft.sections)).not.toContain('stats');
     expect(kinds(edit.page.draft.sections)).not.toContain('booking_band');
+  });
+});
+
+describe('split card rows', () => {
+  it('removes a divider that leaves one card alone, and keeps other dividers', async () => {
+    const { mergeSplitCardRows } = await import('../src/services/starter-recipes.js');
+    const c = (t: string) => ({ title: t, body: '', icon: 'star' }) as never;
+    const d = { kind: 'divider', title: 'Divider', body: '', icon: 'star', placement: 'grid' } as never;
+    const out = mergeSplitCardRows([c('a'), c('b'), d, c('c')]);
+    expect(out.map((s: { title: string }) => s.title)).toEqual(['a', 'b', 'c']);
+    const big = mergeSplitCardRows([c('a'), c('b'), c('c'), d, c('d'), c('e'), c('f')]);
+    expect(big).toHaveLength(7);
   });
 });

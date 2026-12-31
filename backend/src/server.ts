@@ -4,6 +4,8 @@ import { renderStarterPageHtml } from './services/starter-page-renderer.js';
 import { SiteContactService } from './services/site-contact-form.js';
 import { StarterPageGenerator } from './services/starter-page-generator.js';
 import { fillGalleryPhotos, fillStarterPhotos } from './services/starter-media.js';
+import { createGeminiImageDrawer } from './services/starter-ai-images.js';
+import { StarterImageService } from './services/starter-image-service.js';
 import { makePublishedSiteProvider, StarterPageService } from './services/starter-page-service.js';
 import { createWebsiteAiProvider } from './services/website-ai-provider.js';
 import { buildApp } from './app.js';
@@ -231,6 +233,20 @@ async function main(): Promise<void> {
     log: (m) => console.warn(m),
     jobCostAlertMicros: 250_000, // alert on any single AI job costing more than $0.25
   });
+  const geminiImageKey = process.env.GEMINI_API_KEY?.trim();
+  const starterImageService = new StarterImageService(
+    store,
+    geminiImageKey
+      ? createGeminiImageDrawer({ apiKey: geminiImageKey, ...(process.env.GEMINI_IMAGE_MODEL?.trim() ? { model: process.env.GEMINI_IMAGE_MODEL.trim() } : {}), log: (m) => console.warn(m) })
+      : null,
+    {
+      dailyLimit: config.WEBSITE_AI_IMAGE_DAILY_LIMIT,
+      monthlyCapUsd: config.WEBSITE_AI_MONTHLY_CAP_USD,
+      costPerImageUsd: config.WEBSITE_AI_IMAGE_COST_USD,
+    },
+    () => new Date(),
+    (m) => console.warn(m),
+  );
   const starterPageGenerator = new StarterPageGenerator(
     store,
     starterPageService,
@@ -243,6 +259,7 @@ async function main(): Promise<void> {
     },
     {
       meter: zalfieMetering,
+      images: starterImageService,
       log: (m) => console.warn(m),
       // Stock photos for new pages, only when a Pexels key is set.
       ...(process.env.PEXELS_API_KEY?.trim()
@@ -457,6 +474,7 @@ async function main(): Promise<void> {
     forwardingService,
     starterPageService,
     starterPageGenerator,
+    starterImageService,
     allowedOrigins: allowedOrigins(),
   });
   await app.listen({ port: config.PORT, host: config.HOST });

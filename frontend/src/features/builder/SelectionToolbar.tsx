@@ -2,7 +2,7 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Bold, Italic, Minus, Plus, Sparkles, Trash2 } from 'lucide-react';
+import { Bold, Crop, ImagePlus, Italic, Minus, Plus, Sparkles, Trash2 } from 'lucide-react';
 import type { StarterBlockStyle } from '@zoiko/shared';
 import { ColorPopover } from './ColorPopover';
 
@@ -20,6 +20,9 @@ export function SelectionToolbar({
   onAsk,
   mode = 'text',
   boxLabel = 'Section',
+  onReplace,
+  onCrop,
+  onDraw,
 }: {
   active: boolean;
   /** Changes when a different element is selected, so the colour panel closes. */
@@ -30,8 +33,12 @@ export function SelectionToolbar({
   onDelete?: () => void;
   onAsk: () => void;
   /** 'section' is for a whole outer section: text colour, background colour and Ask Zalfie. */
-  mode?: 'text' | 'section';
+  mode?: 'text' | 'section' | 'image';
   boxLabel?: string;
+  /** Picture bar ('image' mode): choose another picture, crop it, or draw one with AI (only when drawing is switched on). */
+  onReplace?: () => void;
+  onCrop?: () => void;
+  onDraw?: () => void;
 }) {
   const [pos, setPos] = useState<{ left: number; top: number; below: boolean } | null>(null);
   const [colorOpen, setColorOpen] = useState(false);
@@ -106,7 +113,33 @@ export function SelectionToolbar({
       style={{ position: 'fixed', left: pos.left, top: pos.top, zIndex: 60 }}
       className="flex h-11 items-center gap-0.5 rounded-xl border border-neutral-200 bg-white px-1.5 shadow-[0_8px_30px_rgba(20,26,16,0.18)]"
     >
-      {mode === 'section' ? (
+      {mode === 'image' ? (
+        <>
+          <span className="px-2 text-[12px] font-semibold text-neutral-600">Picture</span>
+          <span aria-hidden="true" className="mx-1 h-5 w-px bg-neutral-200" />
+          {onReplace && (
+            <button type="button" title="Replace the picture" aria-label="Replace the picture" onClick={onReplace} className={btn}>
+              <ImagePlus className="h-4 w-4" />
+            </button>
+          )}
+          {onCrop && (
+            <button type="button" title="Crop" aria-label="Crop" onClick={onCrop} className={btn}>
+              <Crop className="h-4 w-4" />
+            </button>
+          )}
+          {onDraw && (
+            <button type="button" title="Draw a picture with AI" aria-label="Draw a picture with AI" onClick={onDraw} className={btn}>
+              <Sparkles className="h-4 w-4 text-violet-600" />
+            </button>
+          )}
+          {onDelete && (
+            <button type="button" title="Remove the picture" aria-label="Remove the picture" onClick={onDelete} className={`${btn} hover:!bg-red-50 hover:!text-red-600`}>
+              <Trash2 className="h-4 w-4" />
+            </button>
+          )}
+          <span aria-hidden="true" className="mx-1 h-5 w-px bg-neutral-200" />
+        </>
+      ) : mode === 'section' ? (
         <>
           <span className="px-2 text-[12px] font-semibold text-neutral-600">{boxLabel}</span>
           <span aria-hidden="true" className="mx-1 h-5 w-px bg-neutral-200" />
