@@ -50,7 +50,7 @@ export interface MailHostAdapter {
     displayName: string;
     password: string;
     storageGb: number;
-  }): Promise<{ providerRef: string }>;
+  }): Promise<{ providerRef: string; zoikomailMailboxId?: string }>;
   updateMailbox(providerRef: string, change: { displayName?: string; storageGb?: number }): Promise<void>;
   setPassword(providerRef: string, password: string): Promise<void>;
   setSuspended(providerRef: string, suspended: boolean): Promise<void>;

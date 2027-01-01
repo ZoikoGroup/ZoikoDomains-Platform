@@ -128,8 +128,6 @@ import type { ZalfieControls } from './zalfie/controls.js';
 import type { ZalfieControlsStore } from './zalfie/controls-store.js';
 import type { ZalfieReports } from './zalfie/reports.js';
 import type { ZalfieCatalogStore } from './zalfie/store.js';
-import type { ExternalMailDomains } from './mail/external-domains.js';
-import { registerWebmailRoutes, type WebmailRouteDeps } from './webmail/routes.js';
 import { ProblemError } from './services/errors.js';
 import type { AuthService } from './services/auth-service.js';
 import type { DomainDnsService } from './services/domain-dns-service.js';
@@ -329,9 +327,6 @@ export function buildApp(
     zalfieControls?: { controls: ZalfieControls; store: ZalfieControlsStore; costs: Pick<ZalfieCatalogStore, 'listCreditCosts' | 'upsertCreditCost'>; reports?: ZalfieReports };
     /** When set, only paid, grace-period and grandfathered sites may publish. A free preview stays private. */
     zalfiePublishGate?: Pick<ZalfieEntitlementService, 'assertCanPublish'>;
-    externalMailDomains?: ExternalMailDomains;
-    /** Zoiko webmail (mail.zoikodomains.com) backed by the reseller's IMAP/SMTP servers. */
-    webmail?: Omit<WebmailRouteDeps, 'isProd'>;
     /** Inbox alerted about public abuse reports. */
     abuseEmail?: string;
     /** Uptime monitoring & error tracking service. */
@@ -400,12 +395,7 @@ export function buildApp(
       path === '/v1/auth/signup' ||
       path.startsWith('/v1/auth/signup/') ||
       path.startsWith('/v1/auth/step-up/') ||
-      path.startsWith('/v1/auth/password') ||
-      path === '/v1/webmail/login' ||
-      path === '/v1/webmail/sso' ||
-      path === '/v1/webmail/login/2fa' ||
-      path.startsWith('/v1/webmail/2fa/') ||
-      path === '/v1/webmail/password/change'
+      path.startsWith('/v1/auth/password')
     ) {
       return { bucket: `auth:${path}`, limit: 20, windowMs: 60_000 };
     }
@@ -5394,7 +5384,6 @@ export function buildApp(
     registerMailRoutes(app, {
       mail: opts.mailService,
       billing: opts.mailBilling,
-      externalDomains: opts.externalMailDomains,
       requireSession: (req) => requireSession(req),
       requireStepUp,
       requireAdmin: (r) => requireAdmin(r, 'pricing'),
@@ -5433,10 +5422,6 @@ export function buildApp(
         },
       });
     }
-  }
-
-  if (opts.webmail) {
-    registerWebmailRoutes(app, { ...opts.webmail, isProd });
   }
 
   // Operator debug endpoint (development/test only).

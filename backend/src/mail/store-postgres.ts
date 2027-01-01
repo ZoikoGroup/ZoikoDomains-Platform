@@ -7,8 +7,6 @@ import {
   type MailAliasRecord,
   type MailDomainRecord,
   type MailDomainPatch,
-  type MailDomainClaimRecord,
-  type MailDomainClaimPatch,
   type MailEventRecord,
   type MailForwardRecord,
   type MailPlanRecord,
@@ -36,6 +34,7 @@ const mapPlan = (r: Row): MailPlanRecord => ({
   code: String(r.code),
   name: String(r.name),
   storageGb: Number(r.storage_gb),
+  monthlyCredits: Number(r.monthly_credits ?? 0),
   priceMonthMinor: Number(r.price_month_minor),
   priceYearMinor: Number(r.price_year_minor),
   wholesaleMonthMinor: Number(r.wholesale_month_minor),
@@ -87,25 +86,8 @@ const mapDomain = (r: Row): MailDomainRecord => ({
   status: r.status as MailDomainRecord['status'],
   providerRef: str(r.provider_ref),
   createdAt: iso(r.created_at),
-  verificationCode: str(r.verification_code),
   verifiedAt: r.verified_at ? iso(r.verified_at) : null,
   verifiedBy: str(r.verified_by),
-});
-
-const mapClaim = (r: Row): MailDomainClaimRecord => ({
-  claimId: String(r.claim_id),
-  tenantId: String(r.tenant_id),
-  requestedBy: str(r.requested_by),
-  domainName: String(r.domain_name),
-  token: String(r.token),
-  status: r.status as MailDomainClaimRecord['status'],
-  mailDomainId: str(r.mail_domain_id),
-  lastCheckedAt: r.last_checked_at ? iso(r.last_checked_at) : null,
-  verifiedAt: r.verified_at ? iso(r.verified_at) : null,
-  ownershipOk: r.ownership_ok === null || r.ownership_ok === undefined ? null : Boolean(r.ownership_ok),
-  ownershipCheckedAt: r.ownership_checked_at ? iso(r.ownership_checked_at) : null,
-  closedReason: str(r.closed_reason),
-  createdAt: iso(r.created_at),
 });
 
 const mapMailbox = (r: Row): MailboxRecord => ({
@@ -122,6 +104,7 @@ const mapMailbox = (r: Row): MailboxRecord => ({
   recoveryEmail: (r.recovery_email as string | null) ?? null,
   cancelAtRenewal: Boolean(r.cancel_at_renewal),
   providerRef: str(r.provider_ref),
+  zoikomailMailboxId: str(r.zoikomail_mailbox_id),
   createdAt: iso(r.created_at),
 });
 
@@ -178,14 +161,15 @@ export class PostgresMailStore implements MailStore {
 
   async savePlan(p: MailPlanRecord) {
     const r = await this.pool.query(
-      `INSERT INTO mail_plans (code, name, storage_gb, price_month_minor, price_year_minor, wholesale_month_minor, currency, active, sort_order)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+      `INSERT INTO mail_plans (code, name, storage_gb, monthly_credits, price_month_minor, price_year_minor, wholesale_month_minor, currency, active, sort_order)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
        ON CONFLICT (code) DO UPDATE SET
-         name = EXCLUDED.name, storage_gb = EXCLUDED.storage_gb, price_month_minor = EXCLUDED.price_month_minor,
+         name = EXCLUDED.name, storage_gb = EXCLUDED.storage_gb, monthly_credits = EXCLUDED.monthly_credits,
+         price_month_minor = EXCLUDED.price_month_minor,
          price_year_minor = EXCLUDED.price_year_minor, wholesale_month_minor = EXCLUDED.wholesale_month_minor,
          currency = EXCLUDED.currency, active = EXCLUDED.active, sort_order = EXCLUDED.sort_order
        RETURNING *`,
-      [p.code, p.name, p.storageGb, p.priceMonthMinor, p.priceYearMinor, p.wholesaleMonthMinor, p.currency, p.active, p.sortOrder],
+      [p.code, p.name, p.storageGb, p.monthlyCredits, p.priceMonthMinor, p.priceYearMinor, p.wholesaleMonthMinor, p.currency, p.active, p.sortOrder],
     );
     return mapPlan(r.rows[0]);
   }
@@ -308,8 +292,8 @@ export class PostgresMailStore implements MailStore {
   async updateMailDomain(tenantId: string, id: string, patch: MailDomainPatch) {
     const r = await this.pool.query(
       `UPDATE mail_domains SET status = COALESCE($3, status), provider_ref = COALESCE($4, provider_ref),
-              dns_mode = COALESCE($5, dns_mode), verification_code = COALESCE($6, verification_code),
-              verified_at = COALESCE($7::timestamptz, verified_at), verified_by = COALESCE($8, verified_by),
+              dns_mode = COALESCE($5, dns_mode),
+              verified_at = COALESCE($6::timestamptz, verified_at), verified_by = COALESCE($7, verified_by),
               updated_at = now()
        WHERE tenant_id = $1 AND mail_domain_id = $2 RETURNING *`,
       [
@@ -318,7 +302,6 @@ export class PostgresMailStore implements MailStore {
         patch.status ?? null,
         patch.providerRef ?? null,
         patch.dnsMode ?? null,
-        patch.verificationCode ?? null,
         patch.verifiedAt ?? null,
         patch.verifiedBy ?? null,
       ],
@@ -329,61 +312,15 @@ export class PostgresMailStore implements MailStore {
     await this.pool.query(`DELETE FROM mail_domains WHERE tenant_id = $1 AND mail_domain_id = $2`, [tenantId, id]);
   }
 
-  async createClaim(input: Pick<MailDomainClaimRecord, 'tenantId' | 'requestedBy' | 'domainName' | 'token'>) {
-    const r = await this.pool
-      .query(
-        `INSERT INTO mail_domain_claims (tenant_id, requested_by, domain_name, token) VALUES ($1,$2,$3,$4) RETURNING *`,
-        [input.tenantId, input.requestedBy, input.domainName, input.token],
-      )
-      .catch(uniqueOr<pg.QueryResult>('Mail domain claim'));
-    return mapClaim(r.rows[0]);
-  }
-  async getClaim(claimId: string) {
-    const r = await this.pool.query(`SELECT * FROM mail_domain_claims WHERE claim_id = $1`, [claimId]);
-    return r.rows[0] ? mapClaim(r.rows[0]) : null;
-  }
-  async listClaims(tenantId: string) {
-    const r = await this.pool.query(`SELECT * FROM mail_domain_claims WHERE tenant_id = $1 ORDER BY created_at DESC`, [tenantId]);
-    return r.rows.map(mapClaim);
-  }
-  async listAllClaims() {
-    const r = await this.pool.query(`SELECT * FROM mail_domain_claims ORDER BY created_at DESC`);
-    return r.rows.map(mapClaim);
-  }
-  async updateClaim(claimId: string, patch: MailDomainClaimPatch) {
-    const cols: string[] = [];
-    const vals: unknown[] = [claimId];
-    const map: Record<string, string> = {
-      status: 'status',
-      mailDomainId: 'mail_domain_id',
-      lastCheckedAt: 'last_checked_at',
-      verifiedAt: 'verified_at',
-      ownershipOk: 'ownership_ok',
-      ownershipCheckedAt: 'ownership_checked_at',
-      closedReason: 'closed_reason',
-    };
-    for (const [k, col] of Object.entries(map)) {
-      if (k in patch) {
-        vals.push((patch as Record<string, unknown>)[k] ?? null);
-        cols.push(`${col} = $${vals.length}`);
-      }
-    }
-    if (cols.length === 0) return this.getClaim(claimId);
-    const r = await this.pool.query(
-      `UPDATE mail_domain_claims SET ${cols.join(', ')}, updated_at = now() WHERE claim_id = $1 RETURNING *`,
-      vals,
-    );
-    return r.rows[0] ? mapClaim(r.rows[0]) : null;
-  }
-
   async createMailbox(input: Omit<MailboxRecord, 'mailboxId' | 'createdAt'>) {
     const r = await this.pool
       .query(
         `INSERT INTO mailboxes (tenant_id, mail_domain_id, local_part, address, display_name, status, extra_storage_gb, used_mb,
-           provider_ref, suspended_by_billing, recovery_email)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *`,
+           provider_ref, suspended_by_billing, recovery_email, zoikomail_mailbox_id)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *`,
         [input.tenantId, input.mailDomainId, input.localPart, input.address, input.displayName, input.status,
-          input.extraStorageGb, input.usedMb, input.providerRef, input.suspendedByBilling, input.recoveryEmail ?? null],
+          input.extraStorageGb, input.usedMb, input.providerRef, input.suspendedByBilling, input.recoveryEmail ?? null,
+          input.zoikomailMailboxId ?? null],
       )
       .catch(uniqueOr<pg.QueryResult>('Mailbox'));
     return mapMailbox(r.rows[0]);

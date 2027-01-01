@@ -25,11 +25,10 @@ import { InvoiceService } from './services/invoice-service.js';
 import { MonitoringService } from './services/monitoring-service.js';
 import { FakeMailHost } from './mail/fake-host.js';
 import { GreenMailDevHost } from './mail/greenmail-dev-host.js';
-import { OpenSrsMailHost } from './mail/opensrs-host.js';
-import { OpenproviderMailHost } from './mail/openprovider-mail-host.js';
+import { ZoikoMailSso } from './mail/zoikomail-sso.js';
+import { ZoikoMailHost } from './mail/zoikomail-host.js';
 import type { MailHostAdapter } from './mail/host.js';
 import { MailDnsLinker } from './mail/mail-dns.js';
-import { ExternalMailDomains } from './mail/external-domains.js';
 import { MailService } from './mail/mail-service.js';
 import { MailBillingService } from './mail/mail-billing.js';
 import { PostgresMailStore } from './mail/store-postgres.js';
@@ -48,14 +47,8 @@ import { ZalfieDisputes } from './zalfie/disputes.js';
 import { ZalfieReports } from './zalfie/reports.js';
 import { SavePlanSchema } from './zalfie/routes.js';
 import { CreditCostSchema } from './zalfie/controls-routes.js';
-import { WebmailLoginChallenges, WebmailTwoFactor } from './webmail/two-factor.js';
 import { checkTransferReadiness } from './domain/transfer-check.js';
 import { lookupCurrentNameservers } from './domain/current-nameservers.js';
-import { CalDavConnector } from './webmail/calendar.js';
-import { MailboxVault, WebmailTickets } from './mail/vault.js';
-import { ImapSmtpConnector } from './webmail/connector.js';
-import { WebmailSessions } from './webmail/sessions.js';
-import { WebmailPasswordReset } from './webmail/password-reset.js';
 import { randomBytes } from 'node:crypto';
 import { PricingService } from './services/pricing-service.js';
 import { PostgresStore } from './store/postgres.js';
@@ -343,28 +336,14 @@ async function main(): Promise<void> {
   const mailStore = new PostgresMailStore(pool);
   const mailHostOpts = { mailHost: process.env.MAIL_PUBLIC_HOST ?? 'mail.zoikodomains.com' };
   let mailHost: MailHostAdapter;
-  if (process.env.MAIL_PROVIDER === 'opensrs') {
-    mailHost = new OpenSrsMailHost({
-      apiUrl: process.env.OPENSRS_MAIL_API_URL ?? '',
-      user: process.env.OPENSRS_MAIL_USER ?? '',
-      password: process.env.OPENSRS_MAIL_PASSWORD ?? '',
-      mailHost: mailHostOpts.mailHost,
-      mxHost: process.env.OPENSRS_MAIL_MX_HOST ?? 'mx.a.hostedemail.com',
-      spfInclude: process.env.OPENSRS_MAIL_SPF_INCLUDE ?? '_spf.hostedemail.com',
-    });
-  } else if (process.env.MAIL_PROVIDER === 'openprovider') {
-    // Defaults to the registrar account; OPENPROVIDER_MAIL_* can point at a different one.
+  if (process.env.MAIL_PROVIDER === 'zoikomail') {
+    // Mailboxes live in the standalone Zoiko Mail product, provisioned via its service API.
     const e = process.env;
-    mailHost = new OpenproviderMailHost({
-      apiUrl: e.OPENPROVIDER_MAIL_API_URL || e.OPENPROVIDER_API_URL || '',
-      username: e.OPENPROVIDER_MAIL_USERNAME || e.OPENPROVIDER_USERNAME || '',
-      password: e.OPENPROVIDER_MAIL_PASSWORD || e.OPENPROVIDER_PASSWORD || '',
-      ownerHandle: e.OPENPROVIDER_MAIL_OWNER_HANDLE || e.OPENPROVIDER_DEFAULT_HANDLE || '',
+    mailHost = new ZoikoMailHost({
+      apiUrl: e.ZOIKOMAIL_API_URL ?? '',
+      clientId: e.ZOIKOMAIL_CLIENT_ID ?? '',
+      clientSecret: e.ZOIKOMAIL_CLIENT_SECRET ?? '',
       mailHost: mailHostOpts.mailHost,
-      mxHost: e.OPENPROVIDER_MAIL_MX_HOST || 'mail.op-email.eu',
-      // Openprovider's documented record: "mx" covers their mail servers once MX points to them.
-      // (spf.op-email.eu has no SPF record, so including it made SPF fail.)
-      spf: e.OPENPROVIDER_MAIL_SPF && !/spf\.op-email\.eu/i.test(e.OPENPROVIDER_MAIL_SPF) ? e.OPENPROVIDER_MAIL_SPF : 'v=spf1 mx a -all',
     });
   } else if (config.NODE_ENV !== 'production' && process.env.GREENMAIL_API_URL) {
     // Local only: mirror mailboxes/passwords to the GreenMail test server so webmail sign-in works.
@@ -388,13 +367,19 @@ async function main(): Promise<void> {
   domainService.setEmailPurger((tenantId, domainName) =>
     mailService.purgeDomainEmail({ tenantId, userId: null }, domainName),
   );
-  const externalMailDomains = new ExternalMailDomains(mailStore, store, mailService, undefined, undefined, emailService);
-  // One-click webmail ("Open webmail"): mailbox passwords saved encrypted under MAILBOX_VAULT_KEY.
-  const vaultKey = process.env.MAILBOX_VAULT_KEY ?? '';
-  const mailboxVault = vaultKey.length >= 32 ? new MailboxVault(mailStore, vaultKey) : undefined;
-  const webmailTickets = new WebmailTickets();
-  if (mailboxVault) mailService.enableWebmailSso(mailboxVault, webmailTickets);
-  else console.warn('[mail] MAILBOX_VAULT_KEY is not set (32+ chars): "Open webmail" one-click sign-in is off.');
+  // "Open webmail" signs the owner into the standalone Zoiko Mail product (the only webmail backend)
+  // for any mailbox provisioned there.
+  if (process.env.ZOIKOMAIL_SSO_ENABLED === 'true') {
+    const apiUrl = process.env.ZOIKOMAIL_API_URL ?? '';
+    const clientId = process.env.ZOIKOMAIL_CLIENT_ID ?? '';
+    const clientSecret = process.env.ZOIKOMAIL_CLIENT_SECRET ?? '';
+    if (apiUrl && clientId && clientSecret) {
+      mailService.enableZoikoMailSso(new ZoikoMailSso({ apiUrl, clientId, clientSecret }));
+      console.log('[mail] Zoiko Mail SSO enabled for "Open webmail".');
+    } else {
+      console.warn('[mail] ZOIKOMAIL_SSO_ENABLED=true but ZOIKOMAIL_API_URL/CLIENT_ID/CLIENT_SECRET are not all set: Zoiko Mail SSO is off.');
+    }
+  }
   mailService.enableRecoveryVerification(
     (m) => emailService.sendMailboxRecoveryVerifyEmail(m),
     process.env.WEBMAIL_SESSION_KEY || randomBytes(32).toString('hex'),
@@ -403,20 +388,8 @@ async function main(): Promise<void> {
     logger: console,
     invoices: invoiceService,
     email: emailService,
-    // Only production owns the live Openprovider mail account; a dev copy must never cancel its seats.
+    // Only production owns the live mail account; a dev copy must never cancel its seats.
     releaseUnusedSeats: config.NODE_ENV === 'production' && process.env.MAIL_RELEASE_UNUSED_SEATS !== 'false',
-  });
-  const webmailSessions = new WebmailSessions(process.env.WEBMAIL_SESSION_KEY);
-  // Suspending a mailbox signs it out of webmail right away.
-  mailService.setSuspendHandler((address) => webmailSessions.destroyForAddress(address));
-  const webmailConnector = new ImapSmtpConnector({
-    imapHost: process.env.WEBMAIL_IMAP_HOST ?? '127.0.0.1',
-    imapPort: Number(process.env.WEBMAIL_IMAP_PORT ?? 3143),
-    imapSecure: process.env.WEBMAIL_IMAP_SECURE === 'true',
-    smtpHost: process.env.WEBMAIL_SMTP_HOST ?? '127.0.0.1',
-    smtpPort: Number(process.env.WEBMAIL_SMTP_PORT ?? 3025),
-    smtpSecure: process.env.WEBMAIL_SMTP_SECURE === 'true',
-    allowInsecureTls: config.NODE_ENV !== 'production' && process.env.WEBMAIL_ALLOW_INSECURE_TLS === 'true',
   });
   const registrarDiagnostics = new RegistrarDiagnostics(store, registrar, emailService, config.ALERT_EMAIL, {
     info: (m) => console.log(m),
@@ -435,32 +408,12 @@ async function main(): Promise<void> {
     monitoringService,
     mailService,
     mailBilling,
-    externalMailDomains,
     zalfieCatalog: zalfieCatalogService,
     zalfieBilling,
     zalfieControls: { controls: zalfieControls, store: zalfieControlsStore, costs: zalfieCatalogStore, reports: zalfieReports },
     zalfieEntitlements,
     zalfieMeter: zalfieMetering,
     zalfiePublishGate: config.ZALFIE_TRIALS_ENABLED ? zalfieEntitlements : undefined,
-    // Webmail reads/sends through the reseller's mail servers (local: GreenMail test server).
-    webmail: {
-      connector: webmailConnector,
-      sessions: webmailSessions,
-      twoFactor: new WebmailTwoFactor(mailStore),
-      loginChallenges: new WebmailLoginChallenges(),
-      // Calendar: CalDAV on the mail server (Openprovider/SOGo: https://mail.op-email.eu/SOGo/dav/).
-      calendar: process.env.WEBMAIL_CALDAV_URL ? new CalDavConnector({ baseUrl: process.env.WEBMAIL_CALDAV_URL }) : undefined,
-      mailStore,
-      vault: mailboxVault,
-      tickets: webmailTickets,
-      mailHost,
-      passwordReset: new WebmailPasswordReset(
-        mailStore,
-        mailHost,
-        (m) => emailService.sendMailboxResetCodeEmail(m),
-        process.env.WEBMAIL_SESSION_KEY || randomBytes(32).toString('hex'),
-      ),
-    },
     abuseEmail: config.ABUSE_EMAIL,
     isProduction: config.NODE_ENV === 'production',
     trustProxy: config.TRUST_PROXY,
@@ -512,7 +465,6 @@ async function main(): Promise<void> {
     jobs.zalfieCredits = zalfieCreditJobs;
     jobs.zalfieBilling = zalfieBilling;
     jobs.zalfieControls = zalfieControls;
-    jobs.externalMailDomains = externalMailDomains;
     scheduler = new LifecycleJobScheduler(
       jobs,
       config.JOBS_INTERVAL_SECONDS * 1000,

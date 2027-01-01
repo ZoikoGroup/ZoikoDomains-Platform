@@ -24,7 +24,6 @@ import { Pagination, usePagination } from '@/components/ui/Pagination';
 import { PortalShell, usePortal } from '@/features/portal/PortalShell';
 import { adminCanOpenTab } from '@/lib/admin-permissions';
 
-const OwnDomainsPanel = dynamic(() => import('@/features/admin/OwnDomainsPanel').then((m) => m.OwnDomainsPanel), { ssr: false });
 
 const AddonCommissionSection = dynamic(() => import('@/features/admin/AddonCommissionSection').then((m) => m.AddonCommissionSection), { ssr: false });
 const IntroOffersPanel = dynamic(() => import('@/features/admin/IntroOffersPanel').then((m) => m.IntroOffersPanel), { ssr: false });
@@ -69,7 +68,7 @@ import {
 import type { ManagedDomainDto } from '@/lib/domain-api';
 import { SkeletonTable } from '@/components/ui/Skeleton';
 
-type AdminTab = 'sites' | 'pricing' | 'coupons' | 'intro' | 'mail-plans' | 'zalfie-payments' | 'zalfie-controls' | 'zalfie-abuse' | 'mail-domains' | 'tickets' | 'abuse' | 'ticker' | 'reports' | 'overview' | 'orders' | 'fraud' | 'jobs' | 'registrar' | 'icann' | 'reconciliation' | 'directory' | 'customer-lookup' | 'audit' | 'monitoring' | 'transfers' | 'admins';
+type AdminTab = 'sites' | 'pricing' | 'coupons' | 'intro' | 'mail-plans' | 'zalfie-payments' | 'zalfie-controls' | 'zalfie-abuse' | 'tickets' | 'abuse' | 'ticker' | 'reports' | 'overview' | 'orders' | 'fraud' | 'jobs' | 'registrar' | 'icann' | 'reconciliation' | 'directory' | 'customer-lookup' | 'audit' | 'monitoring' | 'transfers' | 'admins';
 
 function previewRetailMinor(
   wholesaleMinor: number,
@@ -549,7 +548,6 @@ function AdminConsoleContent() {
     { id: 'zalfie-payments', label: 'Zalfie Payments' },
     { id: 'zalfie-controls', label: 'Zalfie Controls' },
     { id: 'zalfie-abuse', label: 'Zalfie Abuse' },
-    { id: 'mail-domains', label: 'Own Email Domains' },
     { id: 'tickets', label: 'Support Tickets' },
     { id: 'abuse', label: 'Abuse Reports' },
     { id: 'sites', label: 'Websites' },
@@ -1709,7 +1707,6 @@ function AdminConsoleContent() {
       {tab === 'zalfie-payments' && <ZalfiePaymentsPanel onNotice={setNotice} onError={setError} />}
       {tab === 'zalfie-controls' && <ZalfieControlsPanel onNotice={setNotice} onError={setError} />}
       {tab === 'zalfie-abuse' && <ZalfieAbusePanel onNotice={setNotice} onError={setError} />}
-      {tab === 'mail-domains' && <OwnDomainsPanel onNotice={setNotice} onError={setError} />}
       {tab === 'tickets' && <SupportTicketsPanel onNotice={setNotice} onError={setError} refreshTrigger={refreshNonce} />}
       {tab === 'sites' && <SitesPanel onError={setError} onNotice={setNotice} refreshTrigger={refreshNonce} />}
       {tab === 'abuse' && <AbuseReportsPanel onNotice={setNotice} onError={setError} refreshTrigger={refreshNonce} />}

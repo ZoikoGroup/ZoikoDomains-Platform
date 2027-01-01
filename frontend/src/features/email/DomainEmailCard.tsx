@@ -73,7 +73,9 @@ export function DomainEmailCard({
     }
   }
 
-  const webmail = process.env.NEXT_PUBLIC_WEBMAIL_URL || '/webmail';
+  // Standalone Zoiko Mail product URL (generic shortcut). When unset, the button is hidden;
+  // per-mailbox one-click sign-in lives on the mailbox management page.
+  const webmail = process.env.NEXT_PUBLIC_WEBMAIL_URL;
 
   return (
     <div className="border-t border-[#eeeeee] pt-5">
@@ -112,9 +114,11 @@ export function DomainEmailCard({
             <Link href="/email?tab=domains">
               <Button variant="secondary">Email DNS</Button>
             </Link>
-            <a href={webmail} target="_blank" rel="noreferrer">
-              <Button variant="secondary">Open webmail</Button>
-            </a>
+            {webmail && (
+              <a href={webmail} target="_blank" rel="noreferrer">
+                <Button variant="secondary">Open webmail</Button>
+              </a>
+            )}
           </div>
         </div>
       ) : (

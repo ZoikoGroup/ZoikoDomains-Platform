@@ -11,6 +11,7 @@ interface Draft {
   code: string;
   name: string;
   storageGb: string;
+  monthlyCredits: string;
   priceMonthUsd: string;
   priceYearUsd: string;
   wholesaleMonthUsd: string;
@@ -21,13 +22,21 @@ interface Draft {
 const EMPTY: Draft = {
   code: '',
   name: '',
-  storageGb: '15',
+  storageGb: '10',
+  monthlyCredits: '0',
   priceMonthUsd: '',
   priceYearUsd: '',
   wholesaleMonthUsd: '0.70',
   sortOrder: '0',
   active: true,
 };
+
+/** Rough "what the credits buy" estimate, from Zoiko Mail's credit costs (1 = a draft, 5 = a long
+ * thread review, 20 = an extended task). Averages only; Alet asks before spending on big tasks. */
+function creditEstimate(credits: number): string {
+  if (credits <= 0) return 'No AI assistant';
+  return `~${credits} drafts, ${Math.floor(credits / 5)} long-thread reviews, or ${Math.floor(credits / 20)} extended tasks / mo`;
+}
 
 const inputCls =
   'h-9 w-full rounded-[8px] border border-[#d4d4d4] bg-white px-3 text-[13px] text-[#171717] focus:border-[#65a30d] focus:outline-none disabled:bg-[#f5f5f5]';
@@ -77,6 +86,7 @@ export function MailPlansPanel({ onNotice, onError }: { onNotice: (m: string) =>
       code: p.code,
       name: p.name,
       storageGb: String(p.storageGb),
+      monthlyCredits: String(p.monthlyCredits),
       priceMonthUsd: (p.priceMonthMinor / 100).toFixed(2),
       priceYearUsd: (p.priceYearMinor / 100).toFixed(2),
       wholesaleMonthUsd: (p.wholesaleMonthMinor / 100).toFixed(2),
@@ -103,6 +113,7 @@ export function MailPlansPanel({ onNotice, onError }: { onNotice: (m: string) =>
       const saved = await saveMailPlanAdmin(code, {
         name: draft.name.trim(),
         storageGb: Math.round(Number(draft.storageGb) || 0),
+        monthlyCredits: Math.round(Number(draft.monthlyCredits) || 0),
         priceMonthMinor: month,
         priceYearMinor: year,
         wholesaleMonthMinor: wholesale,
@@ -124,6 +135,7 @@ export function MailPlansPanel({ onNotice, onError }: { onNotice: (m: string) =>
       await saveMailPlanAdmin(p.code, {
         name: p.name,
         storageGb: p.storageGb,
+        monthlyCredits: p.monthlyCredits,
         priceMonthMinor: p.priceMonthMinor,
         priceYearMinor: p.priceYearMinor,
         wholesaleMonthMinor: p.wholesaleMonthMinor,
@@ -164,6 +176,11 @@ export function MailPlansPanel({ onNotice, onError }: { onNotice: (m: string) =>
           <label className="flex flex-col gap-1 text-[12.5px] font-medium text-[#404040]">
             Storage per mailbox (GB)
             <input className={inputCls} type="number" min={1} value={draft.storageGb} onChange={(e) => setDraft({ ...draft, storageGb: e.target.value })} />
+          </label>
+          <label className="flex flex-col gap-1 text-[12.5px] font-medium text-[#404040]">
+            AI credits / mailbox / mo
+            <input className={inputCls} type="number" min={0} value={draft.monthlyCredits} onChange={(e) => setDraft({ ...draft, monthlyCredits: e.target.value })} />
+            <span className="text-[11px] font-normal text-[#737373]">{creditEstimate(Math.round(Number(draft.monthlyCredits) || 0))}</span>
           </label>
           <label className="flex flex-col gap-1 text-[12.5px] font-medium text-[#404040]">
             Wholesale cost / month (USD)
@@ -228,6 +245,7 @@ export function MailPlansPanel({ onNotice, onError }: { onNotice: (m: string) =>
                 <tr>
                   <th className="py-2 pr-4">Plan</th>
                   <th className="py-2 pr-4">Storage</th>
+                  <th className="py-2 pr-4">Credits/mo</th>
                   <th className="py-2 pr-4">Month</th>
                   <th className="py-2 pr-4">Year</th>
                   <th className="py-2 pr-4">Wholesale / mo</th>
@@ -244,6 +262,7 @@ export function MailPlansPanel({ onNotice, onError }: { onNotice: (m: string) =>
                       <div className="font-mono text-[11.5px] text-[#737373]">{p.code}</div>
                     </td>
                     <td className="py-2.5 pr-4">{p.storageGb} GB</td>
+                    <td className="py-2.5 pr-4 tabular-nums">{p.monthlyCredits > 0 ? p.monthlyCredits.toLocaleString() : '—'}</td>
                     <td className="py-2.5 pr-4 tabular-nums">{money(p.priceMonthMinor)}</td>
                     <td className="py-2.5 pr-4 tabular-nums">{money(p.priceYearMinor)}</td>
                     <td className="py-2.5 pr-4 tabular-nums">{money(p.wholesaleMonthMinor)}</td>

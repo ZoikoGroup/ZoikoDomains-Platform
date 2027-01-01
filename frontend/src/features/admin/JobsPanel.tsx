@@ -35,7 +35,6 @@ const STEP_LABEL: Record<JobStep, string> = {
   'zalfie-credits': 'Zalfie monthly credits',
   'zalfie-billing': 'Zalfie renewals and plan expiry',
   'zalfie-controls': 'Zalfie free-preview spend check and old draft clean-up',
-  'own-domains': 'Own email domain checks',
   invoices: 'Issue invoices',
   'email-outbox': 'Retry failed emails',
 };
