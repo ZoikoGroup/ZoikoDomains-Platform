@@ -120,7 +120,7 @@ export function IntakeQuestions({
           </p>
           <div className="mt-3 grid gap-3 sm:grid-cols-2">
             <div>
-              <label htmlFor="intake-phone" className="text-xs font-medium text-neutral-700 dark:text-neutral-300">Phone</label>
+              <label htmlFor="intake-phone" className="text-xs font-medium text-neutral-700 dark:text-neutral-300">Phone<span className="font-normal text-neutral-500 dark:text-neutral-400"> (optional)</span></label>
               <input
                 id="intake-phone"
                 value={form.contact.phone}
@@ -132,7 +132,7 @@ export function IntakeQuestions({
               />
             </div>
             <div>
-              <label htmlFor="intake-hours" className="text-xs font-medium text-neutral-700 dark:text-neutral-300">Opening hours</label>
+              <label htmlFor="intake-hours" className="text-xs font-medium text-neutral-700 dark:text-neutral-300">Opening hours<span className="font-normal text-neutral-500 dark:text-neutral-400"> (optional)</span></label>
               <input
                 id="intake-hours"
                 value={form.contact.hours}
@@ -144,7 +144,7 @@ export function IntakeQuestions({
               />
             </div>
             <div className="sm:col-span-2">
-              <label htmlFor="intake-address" className="text-xs font-medium text-neutral-700 dark:text-neutral-300">Address</label>
+              <label htmlFor="intake-address" className="text-xs font-medium text-neutral-700 dark:text-neutral-300">Address<span className="font-normal text-neutral-500 dark:text-neutral-400"> (optional)</span></label>
               <input
                 id="intake-address"
                 value={form.contact.address}

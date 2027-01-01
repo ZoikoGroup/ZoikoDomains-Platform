@@ -664,6 +664,11 @@ export interface Store {
   /** Add the estimated cost (millionths of a US dollar) of a request that reached the AI provider. */
   addWebsiteAiCost(tenantId: string, day: string, costMicros: number): Promise<void>;
   getWebsiteAiUsed(tenantId: string, day: string): Promise<number>;
+  /** Count `count` AI pictures for today, all or none, unless that would pass `dailyLimit`. */
+  reserveWebsiteAiImages(tenantId: string, day: string, count: number, dailyLimit: number): Promise<{ ok: boolean; used: number }>;
+  /** Give back pictures that were reserved but not drawn, never below zero. */
+  releaseWebsiteAiImages(tenantId: string, day: string, count: number): Promise<void>;
+  getWebsiteAiImagesUsed(tenantId: string, day: string): Promise<number>;
   /** Estimated spend over a whole month ('YYYY-MM'), all customers. */
   websiteAiMonthSpendMicros(month: string): Promise<number>;
   /** Admin: every customer's websites, newest change first. */

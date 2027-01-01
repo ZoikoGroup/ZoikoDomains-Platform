@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { buildChatbotReply } from '@zoiko/shared';
+import { buildChatbotReply, extractChatbotDomainsFromText } from '@zoiko/shared';
 import { buildApp } from '../src/app.js';
 import { enhanceChatbotReplyWithLlm } from '../src/services/chatbot-llm.js';
 import { FakeRegistrarAdapter } from '../src/registrar/fake.js';
@@ -708,6 +708,22 @@ describe('Support Chatbot (/v1/support/chat)', () => {
     expect(widgetsRes.action).toMatchObject({ href: '/zalfie' });
   });
 
+  it('does not treat a bare extension such as .co.uk as a domain to look up', async () => {
+    expect(extractChatbotDomainsFromText('how do i transfer a .co.uk domain to zoiko?')).toEqual([]);
+    expect(extractChatbotDomainsFromText('transfer my .org.uk domain')).toEqual([]);
+    expect(extractChatbotDomainsFromText('is example.co.uk available?')).toEqual(['example.co.uk']);
+    const store = new MemoryStore();
+    const app = buildApp(new DomainService(store, new FakeRegistrarAdapter()), new AuthService(store, { exposeDevPreviewOtp: false }), { store });
+    const res = (await app.inject({ method: 'POST', url: '/v1/support/chat', payload: { message: 'How do I transfer a .co.uk domain to Zoiko?' } })).json() as { reply: string; action?: { href?: string; label?: string } };
+    expect(res.reply).not.toMatch(/not available|already registered/i);
+    expect(res.action?.label ?? '').not.toMatch(/Search alternatives/i);
+    expect(res.reply).toMatch(/IPS tag/);
+    // Signed in, the same question opens Transfers; signed out, the page asks to log in first.
+    const signedIn = buildChatbotReply({ message: 'How do I transfer a .co.uk domain to Zoiko?', authenticated: true, domains: [] });
+    expect(signedIn.action).toMatchObject({ href: '/transfers' });
+    expect(signedIn.reply).not.toMatch(/expiry date/);
+    expect(buildChatbotReply({ message: 'how do I transfer a .com domain to Zoiko?', authenticated: true, domains: [] }).reply).toMatch(/EPP/);
+  });
   it('answers Zalfie questions about the builder, not Account Security', () => {
     const ask = (message: string) => buildChatbotReply({ message, authenticated: true, domains: [] });
     for (const q of ['How do I use the website builder?', 'What is Zalfie?', 'How do I publish my website?', 'How do I edit sections and alignment in the builder?', 'What widgets are in website builder?']) {
@@ -723,6 +739,23 @@ describe('Support Chatbot (/v1/support/chat)', () => {
     expect(ask('How do I edit the header and logo in Zalfie?').reply).toContain('Header');
     expect(ask('How do I undo or reset in Zalfie?').reply).toContain('Undo');
     expect(ask('How do I preview my site on mobile in Zalfie?').reply).toContain('Mobile');
+    // .co.uk transfer questions must route to Transfers, not availability search.
+    const coUkTransfer = buildChatbotReply({
+      message: 'how do i transfer a .co.uk domain to zoiko?',
+      authenticated: true,
+      domains: [],
+      availabilityCheck: {
+        domainName: 'co.uk',
+        displayName: 'co.uk',
+        available: false,
+        unitPriceMinor: 999,
+        currency: 'USD',
+        years: 1,
+        premium: false,
+      },
+    });
+    expect(coUkTransfer.action).toMatchObject({ href: '/transfers' });
+    expect(coUkTransfer.reply).toMatch(/IPS tag|REGISTRAR-EU/i);
     // Real account-security questions still go to Account Security.
     expect(ask('how do I turn on two factor login').action).toMatchObject({ href: '/account?tab=security' });
   });

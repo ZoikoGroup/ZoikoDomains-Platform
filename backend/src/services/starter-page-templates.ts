@@ -417,6 +417,7 @@ export function autoBands(content: StarterPageContent): StarterPageContent {
   const out: StarterPageContent['sections'] = [];
   let run = 0;
   let prevSpecial = false;
+  let prevKind = '';
   let started = false;
   for (const sec of sections) {
     if (!inGrid(sec)) {
@@ -424,7 +425,9 @@ export function autoBands(content: StarterPageContent): StarterPageContent {
       continue;
     }
     const special = SPECIAL_KINDS.includes(sec.kind ?? 'card');
-    const breakHere = started && (special || prevSpecial || run >= 3);
+    // The questions of a FAQ stay together in one band, and a heading stays with the block it introduces.
+    const together = (sec.kind === 'accordion' && prevKind === 'accordion') || (special && prevKind === 'heading');
+    const breakHere = started && !together && (special || prevSpecial || run >= 3);
     if (breakHere) {
       out.push({ kind: 'divider', title: 'Divider', body: '', icon: 'star', placement: 'grid' } as StarterPageContent['sections'][number]);
       run = 0;
@@ -432,6 +435,7 @@ export function autoBands(content: StarterPageContent): StarterPageContent {
     out.push(sec);
     started = true;
     prevSpecial = special;
+    prevKind = sec.kind ?? 'card';
     run = special ? 0 : run + 1;
   }
   return { ...content, sections: out };

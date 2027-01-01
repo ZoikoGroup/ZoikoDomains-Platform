@@ -73,7 +73,6 @@ export function FullPreviewPage() {
       title={state.title}
       badge={state.published ? 'Published' : 'Draft'}
       pages={state.pages}
-      zoom={0.9}
       wide
       onClose={() => {
         window.close();

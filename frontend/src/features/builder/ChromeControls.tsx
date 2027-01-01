@@ -774,7 +774,7 @@ export function HeroStyleControls({
           ))}
         </div>
       </div>
-      {(current === 'image' || current === 'split') && (
+      {(current === 'image' || current === 'split' || current === 'split-left') && (
         <div className="space-y-1.5">
           <input
             ref={fileRef}

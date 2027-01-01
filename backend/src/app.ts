@@ -35,6 +35,8 @@ import { DnsTemplateService } from './services/dns-template-service.js';
 import type { ForwardingService } from './services/forwarding-service.js';
 import type { StarterPageService } from './services/starter-page-service.js';
 import { GenerateInputSchema, StarterPageGenerator } from './services/starter-page-generator.js';
+import { STOP_MESSAGES, StarterImageService } from './services/starter-image-service.js';
+import type { ImageSlot } from './services/starter-ai-images.js';
 import { renderStarterPageHtml } from './services/starter-page-renderer.js';
 import { starterFontDataUrl } from './services/starter-fonts.js';
 import { createWebsiteAiProvider } from './services/website-ai-provider.js';
@@ -300,6 +302,8 @@ export function buildApp(
     /** Starter websites: customer builder + admin list and suspend. */
     starterPageService?: StarterPageService;
     starterPageGenerator?: StarterPageGenerator;
+    /** AI pictures for websites (hero, gallery, cards, background). Without it the picture routes answer "not switched on". */
+    starterImageService?: StarterImageService;
     /** Browser origins allowed to call the API with cookies (the web app). Others get no CORS and cannot change data. */
     allowedOrigins?: string[];
     /** Local development: resolve the visitor country from this machine's own connection. */
@@ -2733,7 +2737,7 @@ export function buildApp(
       .send(html);
   });
 
-  app.post<{ Params: { id: string } }>('/v1/domains/:id/starter-page/generate', { bodyLimit: 4 * 1024 * 1024 }, async (req) => {
+  app.post<{ Params: { id: string } }>('/v1/domains/:id/starter-page/generate', { bodyLimit: 16 * 1024 * 1024 }, async (req) => {
     const user = await requireSession(req);
     const generator = requireStarterGenerator();
     const domainId = uuidParamSchema.parse(req.params.id);
@@ -2743,7 +2747,64 @@ export function buildApp(
     return { ...result, previewHtml, publishedHtml };
   });
 
-  app.put<{ Params: { id: string } }>('/v1/domains/:id/starter-page', async (req) => {
+  // How many AI pictures the customer has used today, and whether drawing is switched on.
+  app.get<{ Params: { id: string } }>('/v1/domains/:id/starter-page/image/status', async (req) => {
+    const user = await requireSession(req);
+    uuidParamSchema.parse(req.params.id);
+    const svc = opts.starterImageService;
+    return svc ? svc.status(user) : { used: 0, dailyLimit: 0, enabled: false };
+  });
+
+  // Draws pictures for one slot (hero, gallery, card or background) from the customer's own idea. Nothing is saved:
+  // the editor shows the pictures and the customer keeps the ones they like.
+  app.post<{ Params: { id: string } }>('/v1/domains/:id/starter-page/image', async (req) => {
+    const user = await requireSession(req);
+    const domainId = uuidParamSchema.parse(req.params.id);
+    const body = z
+      .object({
+        slot: z.enum(['hero', 'gallery', 'card', 'background']),
+        idea: z.string().max(600).optional(),
+        count: z.number().int().min(1).max(4).optional(),
+        subject: z.string().max(160).optional(),
+      })
+      .parse(req.body ?? {});
+    const svc = opts.starterImageService;
+    if (!svc) throw new ProblemError(503, 'IMAGES_UNAVAILABLE', STOP_MESSAGES.NOT_CONFIGURED);
+    const page = await requireStarterPages().get(user.tenantId, domainId);
+    if (!page) throw new ProblemError(404, 'NO_PAGE', 'Open the builder and save your page first');
+    const r = await svc.draw(user, page.draft, { slot: body.slot as ImageSlot, idea: body.idea, count: body.count, ...(body.subject ? { subject: body.subject } : {}) });
+    return { images: r.images, used: r.used, dailyLimit: r.dailyLimit, ...(r.stop ? { stop: r.stop, message: STOP_MESSAGES[r.stop] } : {}) };
+  });
+
+  // Fills every empty picture slot across the site (home page and other pages), saves the draft and returns it.
+  app.post<{ Params: { id: string } }>('/v1/domains/:id/starter-page/images/fill', { bodyLimit: 64 * 1024 }, async (req) => {
+    const user = await requireSession(req);
+    const domainId = uuidParamSchema.parse(req.params.id);
+    const body = z
+      .object({
+        scope: z.array(z.enum(['hero', 'gallery', 'card', 'background'])).min(1).max(4).default(['hero', 'gallery', 'card']),
+        idea: z.string().max(600).optional(),
+        max: z.number().int().min(1).max(12).optional(),
+      })
+      .parse(req.body ?? {});
+    const svc = opts.starterImageService;
+    if (!svc) throw new ProblemError(503, 'IMAGES_UNAVAILABLE', STOP_MESSAGES.NOT_CONFIGURED);
+    const pages = requireStarterPages();
+    const page = await pages.get(user.tenantId, domainId);
+    if (!page) throw new ProblemError(404, 'NO_PAGE', 'Open the builder and save your page first');
+    const r = await svc.fill(user, page.draft, { scope: new Set(body.scope as ImageSlot[]), idea: body.idea, ...(body.max ? { max: body.max } : {}) });
+    const saved = r.made > 0 ? await pages.saveDraft(user, domainId, r.content) : page;
+    const { previewHtml, publishedHtml } = await renderStarterPreview(req, user.tenantId, domainId, saved);
+    const message = r.stop
+      ? STOP_MESSAGES[r.stop]
+      : r.made === 0
+        ? 'Every picture slot on your site already has a picture.'
+        : `Added ${r.made} picture${r.made === 1 ? '' : 's'}${r.failed ? `; ${r.failed} could not be drawn, you can try again` : ''}.`;
+    return { page: saved, previewHtml, publishedHtml, made: r.made, failed: r.failed, used: r.used, dailyLimit: r.dailyLimit, message, ...(r.stop ? { stop: r.stop } : {}) };
+  });
+
+  // A page with drawn or uploaded pictures is several megabytes, so these routes take more than the 1 MB default.
+  app.put<{ Params: { id: string } }>('/v1/domains/:id/starter-page', { bodyLimit: 16 * 1024 * 1024 }, async (req) => {
     const user = await requireSession(req);
     const pages = requireStarterPages();
     const domainId = uuidParamSchema.parse(req.params.id);
@@ -2757,7 +2818,7 @@ export function buildApp(
   });
 
   // Every page of the draft as it is in the editor (saved or not), so the full preview can follow links between pages.
-  app.post<{ Params: { id: string } }>('/v1/domains/:id/starter-page/preview-pages', async (req) => {
+  app.post<{ Params: { id: string } }>('/v1/domains/:id/starter-page/preview-pages', { bodyLimit: 16 * 1024 * 1024 }, async (req) => {
     const user = await requireSession(req);
     const domainId = uuidParamSchema.parse(req.params.id);
     const body = StarterPageContentSchema.parse(req.body ?? {});

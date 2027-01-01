@@ -168,20 +168,76 @@ describe('monthly spending cap', () => {
 
 describe('checking the reply', () => {
   const bad: Array<[string, Record<string, unknown> | string]> = [
-    ['headline too long', { headline: 'x'.repeat(81) }],
     ['description too short', { description: 'Too short.' }],
-    ['button label too long', { ctaLabel: 'Click here right now to order your bread' }],
     ['markup in text', { tagline: '<script>alert(1)</script>' }],
     ['a link in text', { description: 'Visit https://evil.example/login for our bread and pastries.' }],
     ['a web address in text', { description: 'Order at www.evil.example for our bread and pastries today.' }],
     ['only two sections', { sections: good.sections.slice(0, 2) }],
-    ['thirteen sections', { sections: Array.from({ length: 13 }, (_, i) => good.sections[i % good.sections.length]!) }],
-    ['an icon we cannot draw', { sections: [{ ...good.sections[0]!, icon: 'skull' }, good.sections[1]!, good.sections[2]!] }],
-    ['a section title too long', { sections: [{ ...good.sections[0]!, title: 'x'.repeat(41) }, good.sections[1]!, good.sections[2]!] }],
+    ['a section title too long, with too few left', { sections: [{ ...good.sections[0]!, title: '<b>' + 'x'.repeat(41) }, good.sections[1]!, good.sections[2]!] }],
     ['a missing field', { headline: undefined }],
     ['not JSON at all', 'Sure! Here is your page: headline is Fresh bread'],
     ['wording that imitates a brand', { headline: 'Verify your PayPal account', description: 'Sign in to your PayPal account to continue with your order of bread.' }],
   ];
+
+  it('trims text that is a little too long instead of using the template', async () => {
+    const h = await harness({
+      provider: async () => reply({
+        headline: 'Freshly baked sourdough, pastries and celebration cakes made every single morning in Leeds',
+        ctaLabel: 'Click here right now to order your bread',
+        description: 'We bake sourdough, pastries and cakes every morning. '.repeat(12),
+        sections: [{ ...good.sections[0]!, title: 'Our slow-fermented sourdough loaves and seeded breads' }, good.sections[1]!, good.sections[2]!],
+      }),
+    });
+    const a = await h.owner('trim@example.com');
+    const r = await h.generator.generate(a.actor, a.domainId, input);
+    expect(r.source).toBe('ai');
+    expect(r.page.draft.headline.length).toBeLessThanOrEqual(80);
+    expect(r.page.draft.headline.startsWith('Freshly baked sourdough')).toBe(true);
+    expect(r.page.draft.description.length).toBeLessThanOrEqual(500);
+    expect(r.page.draft.description.endsWith('.')).toBe(true); // cut at a sentence end
+    expect(r.page.draft.ctaLabel).toBe('Get in touch');
+    expect(r.page.draft.sections.some((s) => s.title.startsWith('Our slow-fermented'))).toBe(true);
+  });
+
+  it('keeps a good reply when a block has no text, or the tagline and button wording are missing', async () => {
+    const h = await harness({
+      provider: async () => reply({
+        tagline: undefined,
+        ctaLabel: undefined,
+        sections: [{ title: 'Divider', icon: 'star' }, ...good.sections],
+      }),
+    });
+    const a = await h.owner('missing@example.com');
+    const r = await h.generator.generate(a.actor, a.domainId, input);
+    expect(r.source).toBe('ai');
+    expect(r.page.draft.ctaLabel).toBe('Get in touch');
+  });
+
+  it('keeps the first 12 sections when the model sends more, instead of using the template', async () => {
+    const many = Array.from({ length: 15 }, (_, i) => ({ title: `Block ${i + 1}`, body: 'Fresh every day.', icon: 'heart' }));
+    const h = await harness({ provider: async () => reply({ sections: many }) });
+    const a = await h.owner('many@example.com');
+    const r = await h.generator.generate(a.actor, a.domainId, input);
+    expect(r.source).toBe('ai');
+    const titles = r.page.draft.sections.map((x) => x.title);
+    expect(titles).toContain('Block 12');
+    expect(titles).not.toContain('Block 13');
+    expect(r.page.draft.headline).toBe(good.headline);
+  });
+
+  it('repairs an icon we cannot draw and skips a section with no usable title', async () => {
+    const sections = [
+      { title: 'Our bread', body: 'Sourdough daily.', icon: 'skull' },
+      { title: 'x'.repeat(60), body: 'Too long a title.', icon: 'heart' },
+      { title: 'Opening hours', body: 'Open from 7am.', icon: 'clock' },
+      { title: 'Find us', body: 'On the high street.', icon: 'map' },
+    ];
+    const h = await harness({ provider: async () => reply({ sections }) });
+    const a = await h.owner('icon@example.com');
+    const r = await h.generator.generate(a.actor, a.domainId, input);
+    expect(r.source).toBe('ai');
+    expect(r.page.draft.sections.map((x) => x.title)).toEqual(expect.arrayContaining(['Our bread', 'Opening hours', 'Find us']));
+  });
 
   for (const [name, change] of bad) {
     it(`uses the template, and gives the slot back, for ${name}`, async () => {
@@ -326,6 +382,22 @@ describe('changes to an existing page', () => {
     expect(about.sections.some((s) => s.title === 'How we bake')).toBe(true);
     expect(res.page.draft.sections).toEqual(before.draft.sections); // the home page is unchanged
     expect(res.page.draft.pages!.find((p) => p.path === '/contact')).toEqual(before.draft.pages!.find((p) => p.path === '/contact'));
+  });
+
+  it('direct text edits made on a separate page change that page and not the home page', async () => {
+    const provider = vi.fn(async () => reply());
+    const h = await harness({ provider });
+    const { actor, domainId } = await h.owner('target-direct@example.com');
+    const base = { category: 'business' as const, siteTitle: 'Acme Bakery', description: 'Local artisan sourdough and pastries.' };
+    await h.generator.generate(actor, domainId, base);
+    await h.generator.generate(actor, domainId, { ...base, instruction: 'add an about page as a separate page' });
+    const before = (await h.pages.get(actor.tenantId, domainId))!;
+    provider.mockClear();
+    const res = await h.generator.generate(actor, domainId, { ...base, instruction: 'Make the hero subtitle say: Baked fresh, shared warmly.', targetPage: '/about' });
+    expect(provider).not.toHaveBeenCalled();
+    expect(res.page.draft.pages!.find((p) => p.path === '/about')!.tagline).toBe('Baked fresh, shared warmly.');
+    expect(res.page.draft.tagline).toBe(before.draft.tagline); // the home page keeps its own subtitle
+    expect(res.page.draft.sections).toEqual(before.draft.sections);
   });
 
   it('treats "add more detail in the About us page" as an edit, not as a request for the page', async () => {
@@ -1094,6 +1166,74 @@ describe('short messages about the selected element', () => {
     expect(hdr.page.draft.styles?.headerSection).toMatchObject({ bgColor: '#067a56', color: '#ffffff' });
     expect(hdr.page.draft.styles?.footerSection?.bgColor).toBeUndefined();
   });
+  it('sets the hero subtitle, headline and intro text from "make … say: …" without the assistant', async () => {
+    const provider = vi.fn(async () => reply());
+    const h = await harness({ provider });
+    const { actor, domainId } = await h.owner(`sub-${Math.random().toString(36).slice(2)}@example.com`);
+    await h.generator.generate(actor, domainId, { category: 'business', siteTitle: 'Acme', description: 'A tutor' });
+    provider.mockClear();
+    const say = async (instruction: string) => (await h.generator.generate(actor, domainId, { category: 'business', siteTitle: 'Acme', description: 'A tutor', instruction })).page.draft;
+    expect((await say('Make the hero subtitle say: Clear teaching and steady progress every day.')).tagline).toBe('Clear teaching and steady progress every day.');
+    expect((await say('change the tagline to "Learn at your pace"')).tagline).toBe('Learn at your pace');
+    expect((await say('set the headline to say Maths made simple')).headline).toBe('Maths made simple');
+    expect((await say('make the description say: We teach maths and science one to one, at home or online.')).description).toBe('We teach maths and science one to one, at home or online.');
+    expect(provider).not.toHaveBeenCalled();
+    // Style words are not text: these must not overwrite the subtitle.
+    const before = (await say('make the tagline bold')).tagline;
+    expect(before).toBe('Learn at your pace');
+    expect((await say('set the tagline to center')).tagline).toBe('Learn at your pace');
+  });
+  it('changes the title or text of a numbered service without the assistant', async () => {
+    const provider = vi.fn(async () => reply());
+    const h = await harness({ provider });
+    const { actor, domainId } = await h.owner(`ord-${Math.random().toString(36).slice(2)}@example.com`);
+    provider.mockImplementationOnce(async () => ({
+      text: JSON.stringify({ ...JSON.parse(reply().text), sections: [
+        { title: 'Business Strategy', body: 'Plans that work.', icon: 'star' },
+        { title: 'Team Training', body: 'Skills for your team.', icon: 'star' },
+        { title: 'Reviews', body: '', icon: 'star', kind: 'heading' },
+        { title: 'Career Advice', body: 'Next steps.', icon: 'heart' },
+      ] }),
+      inputTokens: 100, outputTokens: 100,
+    }));
+    await h.generator.generate(actor, domainId, { category: 'business', siteTitle: 'Acme', description: 'A coach' });
+    provider.mockClear();
+    const say = async (instruction: string) => (await h.generator.generate(actor, domainId, { category: 'business', siteTitle: 'Acme', description: 'A coach', instruction })).page.draft.sections;
+    const cards = (list: Awaited<ReturnType<typeof say>>) => list.filter((x) => !x.kind || x.kind === 'card');
+    expect(cards(await say('Change the first service title to Executive Coaching'))[0]).toMatchObject({ title: 'Executive Coaching', body: 'Plans that work.' });
+    expect(cards(await say('rename the second card to Group Workshops'))[1]!.title).toBe('Group Workshops');
+    expect(cards(await say('set the text of the last service to: Practical help with your next move.')).at(-1)).toMatchObject({ body: 'Practical help with your next move.' });
+    expect(cards(await say('change the 2nd service description to say Hands-on sessions for teams.'))[1]!.body).toBe('Hands-on sessions for teams.');
+    expect(provider).not.toHaveBeenCalled();
+    const before = JSON.stringify(await say('change the first service title to bold'));
+    expect(JSON.stringify(cards(JSON.parse(before))[0]!.title)).toBe('"Executive Coaching"');
+  });
+  it('handles logo requests in the chat: remove, show again, resize, and "change the logo" opens the header settings', async () => {
+    const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+    const provider = vi.fn(async () => reply());
+    const h = await harness({ provider });
+    const { actor, domainId } = await h.owner(`logo-${Math.random().toString(36).slice(2)}@example.com`);
+    await h.generator.generate(actor, domainId, {
+      category: 'business', siteTitle: 'Acme', description: 'A shop',
+      intake: { version: 1, answers: [], branding: { primary: '', secondary: '', highlight: '', scheme: '', radius: '', headingFont: '', bodyFont: '', presetId: '', logoDataUrl: PNG, faviconDataUrl: '' } } as never,
+    });
+    provider.mockClear();
+    const say = (instruction: string) => h.generator.generate(actor, domainId, { category: 'business', siteTitle: 'Acme', description: 'A shop', instruction });
+    const ask = await say('change the logo');
+    expect(ask.source).toBe('unchanged');
+    expect(ask.focus).toBe('logo');
+    expect(ask.message).toMatch(/uploaded by hand/);
+    expect(ask.page.draft.chrome?.header.brand).toBe('logo');
+    const bigger = await say('make the logo bigger');
+    expect(bigger.page.draft.chrome?.header.logoHeight).toBe(50);
+    const gone = await say('remove the logo');
+    expect(gone.page.draft.chrome?.header.brand).toBe('text');
+    expect(gone.page.draft.chrome?.header.logo).toBeTruthy(); // the picture is kept
+    expect((await say('remove the logo')).message).toMatch(/no logo showing/);
+    const back = await say('show the logo');
+    expect(back.page.draft.chrome?.header.brand).toBe('logo');
+    expect(provider).not.toHaveBeenCalled();
+  });
   it('"bigger" applies to the selected card title', async () => {
     const provider = vi.fn(async () => reply());
     const h = await harness({ provider });
@@ -1103,5 +1243,64 @@ describe('short messages about the selected element', () => {
     const res = await h.generator.generate(actor, domainId, { category: 'business', siteTitle: 'Acme', description: 'A local shop', instruction: 'bigger', selected: 'card-0-title' });
     expect(provider).not.toHaveBeenCalled();
     expect(res.page.draft.styles?.['card-0-title']?.fontSizePx).toBeGreaterThan(18);
+  });
+});
+
+describe('a slightly malformed reply from the AI', () => {
+  it('is repaired (comma before a closing bracket, comments), so the page is not lost', async () => {
+    const { parseLooseJson } = await import('../src/services/starter-page-generator.js');
+    expect(parseLooseJson('{"a": [1, 2,], "b": {"c": 1,},}')).toEqual({ a: [1, 2], b: { c: 1 } });
+    expect(parseLooseJson('{"a": 1, // note\n "b": "http://x.example"}')).toEqual({ a: 1, b: 'http://x.example' });
+    expect(() => parseLooseJson('not json at all')).toThrow();
+  });
+  it('builds from a reply with a trailing comma, and asks again once after an unreadable one', async () => {
+    const withComma = JSON.stringify({ ...good }).replace(/\}\]\}$/, '},]}');
+    const h = await harness({ provider: async () => ({ text: withComma, inputTokens: 10, outputTokens: 10 }) });
+    const a = await h.owner('comma@example.com');
+    expect((await h.generator.generate(a.actor, a.domainId, input)).source).toBe('ai');
+
+    let n = 0;
+    const calls = vi.fn(async () => (++n === 1 ? { text: 'Sure! here you go', inputTokens: 10, outputTokens: 10 } : reply()));
+    const h2 = await harness({ provider: calls });
+    const b = await h2.owner('again@example.com');
+    const r = await h2.generator.generate(b.actor, b.domainId, input);
+    expect(r.source).toBe('ai');
+    expect(calls).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('facts the AI made up', () => {
+  const invented = [
+    { title: 'Our bread', body: 'Slow-fermented sourdough and seeded loaves.', icon: 'heart' },
+    { title: 'Opening hours', body: 'Monday-Friday 7 am – 6 pm, Sunday closed.', icon: 'clock' },
+    { title: 'Emily R.', kind: 'quote', body: 'The best sourdough I have ever tasted.', icon: 'heart' },
+    { title: 'Why us', body: '10+ years of baking and 200+ custom cakes.', icon: 'star' },
+  ];
+  it('marks invented hours, years and a named reviewer as sample text, so publishing needs them replaced', async () => {
+    const h = await harness({ provider: async () => reply({ sections: invented }) });
+    const a = await h.owner('claims@example.com');
+    const r = await h.generator.generate(a.actor, a.domainId, input);
+    const byTitle = (t: string) => r.page.draft.sections.find((s) => s.title === t);
+    expect(byTitle('Our bread')?.sample).toBeFalsy();
+    expect(byTitle('Opening hours')?.sample).toBe(true);
+    expect(byTitle('Why us')?.sample).toBe(true);
+    const quote = r.page.draft.sections.find((s) => s.kind === 'quote');
+    expect(quote?.title).toBe('Customer name');
+    expect(quote?.sample).toBe(true);
+    expect(r.page.draft.sections.some((s) => s.title === 'Emily R.')).toBe(false);
+    await expect(h.pages.publish(a.actor, a.domainId, { rulesVersion: '2026-12-18', confirmSamples: [] } as never)).rejects.toBeTruthy();
+  });
+
+  it('keeps a fact the customer gave in their description', async () => {
+    const given = invented.map((s) => (s.title === 'Opening hours' ? { ...s, body: 'Monday-Friday 7 am – 6 pm.' } : s));
+    const h = await harness({ provider: async () => reply({ sections: given }) });
+    const a = await h.owner('given@example.com');
+    const r = await h.generator.generate(a.actor, a.domainId, {
+      ...input,
+      description: 'A bakery in Leeds, open Monday-Friday 7 am – 6 pm, with 10+ years of baking and 200+ custom cakes made',
+    });
+    const hours = r.page.draft.sections.find((s) => s.title === 'Opening hours');
+    expect(hours?.sample).toBeFalsy();
+    expect(r.page.draft.sections.find((s) => s.title === 'Why us')?.sample).toBeFalsy();
   });
 });

@@ -363,3 +363,29 @@ describe('a band with a dark background colour', () => {
     expect(renderStarterPageHtml(page('#067a56', '#ff0000'), 'a.example', { year: 2030 })).not.toMatch(/style="--bandfg:/);
   });
 });
+
+describe('menu and FAQ bands', () => {
+  it('a separate About, Services or Contact page takes the place of the matching home link, never a second one', async () => {
+    const { addStarterPageToSite, starterChromeModel, defaultStarterChrome } = await import('@zoiko/shared');
+    let site = { category: 'business', siteTitle: 'A', headline: 'H', description: 'We do things well.', sections: [{ title: 'One', body: 'x', icon: 'star' }], chrome: defaultStarterChrome('business') } as never;
+    for (const kind of ['about', 'services', 'contact'] as const) site = addStarterPageToSite(site, kind).site as never;
+    const menu = starterChromeModel(site)!.header.menu;
+    const labels = menu.map((l) => l.label);
+    expect(new Set(labels).size).toBe(labels.length);
+    expect(menu.find((l) => l.href === '/about')?.label).toBe('About');
+    expect(menu.some((l) => l.href === '#about')).toBe(false);
+    expect(menu.filter((l) => /about/i.test(l.label))).toHaveLength(1);
+    expect(menu.filter((l) => /contact/i.test(l.label))).toHaveLength(1);
+  });
+  it('keeps the questions of a FAQ in one band, with their heading', async () => {
+    const { autoBands } = await import('../src/services/starter-page-templates.js');
+    const c = (kind: string, title: string) => ({ kind, title, body: 'b', icon: 'star' });
+    const out = autoBands({
+      category: 'business', siteTitle: 'A', headline: 'H', description: 'd',
+      sections: [c('card', 'A1'), c('card', 'A2'), c('card', 'A3'), c('heading', 'FAQ'), c('accordion', 'Q1'), c('accordion', 'Q2'), c('accordion', 'Q3'), c('card', 'B1')],
+    } as never);
+    const seq = out.sections.map((s) => (s.kind === 'divider' ? '|' : s.title)).join(' ');
+    expect(seq).toContain('FAQ Q1 Q2 Q3');
+    expect(seq).toMatch(/\| FAQ Q1 Q2 Q3 \|/);
+  });
+});

@@ -106,7 +106,7 @@ async function callGroq(req: AiTextRequest, apiKey: string, allowModelFallback: 
 }
 
 async function callGemini(req: AiTextRequest, apiKey: string): Promise<AiTextResult | null> {
-  const model = process.env.GEMINI_MODEL?.trim() || 'gemini-2.5-flash';
+  const model = process.env.GEMINI_MODEL?.trim() || 'gemini-3.5-flash-lite';
   return withTimeout(async (signal) => {
     const res = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
@@ -123,7 +123,7 @@ async function callGemini(req: AiTextRequest, apiKey: string): Promise<AiTextRes
       },
     );
     if (!res.ok) {
-      console.warn(`[website-ai] Groq HTTP ${res.status}`);
+      console.warn(`[website-ai] Gemini HTTP ${res.status}`);
       return null;
     }
     const json = (await res.json()) as {

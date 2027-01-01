@@ -368,7 +368,26 @@ export class MemoryStore implements Store {
     return rows;
   }
 
-  readonly websiteAiUsage = new Map<string, { generations: number; costMicros: number }>();
+  readonly websiteAiUsage = new Map<string, { generations: number; costMicros: number; images?: number }>();
+
+  async reserveWebsiteAiImages(tenantId: string, day: string, count: number, dailyLimit: number): Promise<{ ok: boolean; used: number }> {
+    const key = `${tenantId}|${day}`;
+    const row = this.websiteAiUsage.get(key) ?? { generations: 0, costMicros: 0 };
+    const used = row.images ?? 0;
+    if (dailyLimit <= 0 || count <= 0 || used + count > dailyLimit) return { ok: false, used };
+    row.images = used + count;
+    this.websiteAiUsage.set(key, row);
+    return { ok: true, used: row.images };
+  }
+
+  async releaseWebsiteAiImages(tenantId: string, day: string, count: number): Promise<void> {
+    const row = this.websiteAiUsage.get(`${tenantId}|${day}`);
+    if (row) row.images = Math.max(0, (row.images ?? 0) - Math.max(0, count));
+  }
+
+  async getWebsiteAiImagesUsed(tenantId: string, day: string): Promise<number> {
+    return this.websiteAiUsage.get(`${tenantId}|${day}`)?.images ?? 0;
+  }
 
   async reserveWebsiteAiGeneration(tenantId: string, day: string, dailyLimit: number): Promise<{ ok: boolean; used: number }> {
     const key = `${tenantId}|${day}`;

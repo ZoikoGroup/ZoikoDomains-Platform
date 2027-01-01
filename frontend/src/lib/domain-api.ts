@@ -957,3 +957,57 @@ export async function getSharedPreview(token: string): Promise<{ title: string; 
     'This preview link has expired',
   );
 }
+
+export type StarterImageSlot = 'hero' | 'gallery' | 'card' | 'background';
+
+export interface DrawnStarterImage {
+  dataUrl: string;
+  alt: string;
+}
+
+export interface StarterImageDrawResponse {
+  images: DrawnStarterImage[];
+  used: number;
+  dailyLimit: number;
+  /** Why nothing was drawn, when that is the case. */
+  stop?: 'NOT_CONFIGURED' | 'DAILY_LIMIT' | 'MONTHLY_CAP' | 'BAD_IDEA' | 'FAILED';
+  message?: string;
+}
+
+/** Draws pictures for one slot from the customer's own idea. Nothing is saved. */
+export async function drawStarterImages(
+  domainId: string,
+  input: { slot: StarterImageSlot; idea?: string; count?: number; subject?: string },
+): Promise<StarterImageDrawResponse> {
+  return apiFetch<StarterImageDrawResponse>(
+    `/domains/${encodeURIComponent(domainId)}/starter-page/image`,
+    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) },
+    'Unable to draw the picture',
+  );
+}
+
+/** Fills every empty picture spot on the site (home page and other pages) and saves the draft. */
+export async function fillStarterImages(
+  domainId: string,
+  input: { scope?: StarterImageSlot[]; idea?: string; max?: number },
+): Promise<{
+  page: StarterPageDto;
+  previewHtml: string | null;
+  publishedHtml: string | null;
+  made: number;
+  failed: number;
+  used: number;
+  dailyLimit: number;
+  message: string;
+  stop?: StarterImageDrawResponse['stop'];
+}> {
+  return apiFetch(
+    `/domains/${encodeURIComponent(domainId)}/starter-page/images/fill`,
+    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) },
+    'Unable to draw the pictures',
+  );
+}
+
+export async function getStarterImageStatus(domainId: string): Promise<{ used: number; dailyLimit: number; enabled: boolean }> {
+  return apiFetch(`/domains/${encodeURIComponent(domainId)}/starter-page/image/status`, {}, 'Unable to check the picture allowance');
+}

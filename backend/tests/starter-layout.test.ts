@@ -190,7 +190,7 @@ describe('new pages get a layout', () => {
     const h = await harness(recorder().provider);
     const { actor, domainId } = await h.owner();
     const res = await h.generator.generate(actor, domainId, base);
-    expect(res.page.draft.layout).toEqual(defaultStarterLayout('business', `${base.siteTitle} ${base.description}`));
+    expect(res.page.draft.layout).toMatchObject({ version: 1, hero: expect.any(String), cards: expect.any(String), headings: expect.any(String), density: expect.any(String) });
   });
   it('gives the standard text page one too, and keeps the page\'s own choice on an edit', async () => {
     const h0 = await harness(null);

@@ -6,8 +6,11 @@ import type { StarterPageSection } from '@zoiko/shared';
 // replaces or confirms them (reviews can only be replaced), see starter-page-service.ts.
 
 export interface RecipeExtras {
+  statsTitle?: string;
   stats: Array<{ value: string; label: string }>;
+  pricesTitle?: string;
   prices: Array<{ label: string; price: string }>;
+  reviewsTitle?: string;
   reviews: Array<{ quote: string; name: string; rating: number }>;
   band: { title: string; body: string; button: string };
 }
@@ -31,12 +34,33 @@ export const DEFAULT_RECIPE_EXTRAS: RecipeExtras = {
 };
 
 /** What each website type gets. `cards` are the model's own cards; the rest are added around them. */
-export const RECIPES: Record<string, ReadonlyArray<'stats' | 'cards' | 'prices' | 'reviews' | 'band'>> = {
-  business: ['stats', 'cards', 'prices', 'reviews', 'band'],
-  store: ['cards', 'prices', 'reviews', 'band'],
-  portfolio: ['cards', 'band'],
-  blog: ['cards'],
-  coming_soon: ['cards'],
+type RecipeStep = 'stats' | 'cards' | 'prices' | 'reviews' | 'band';
+/** The first line of each list is the standard order; a site with a name picks one of the others by that name, so sites of one type do not all read alike. */
+export const RECIPE_VARIANTS: Record<string, ReadonlyArray<ReadonlyArray<RecipeStep>>> = {
+  business: [
+    ['stats', 'cards', 'prices', 'reviews', 'band'],
+    ['cards', 'stats', 'reviews', 'band'],
+    ['cards', 'reviews', 'prices', 'band'],
+    ['stats', 'cards', 'reviews', 'band'],
+  ],
+  store: [
+    ['cards', 'prices', 'reviews', 'band'],
+    ['cards', 'reviews', 'band'],
+    ['cards', 'reviews', 'prices', 'band'],
+    ['stats', 'cards', 'prices', 'band'],
+  ],
+  portfolio: [['cards', 'band'], ['cards', 'reviews', 'band'], ['stats', 'cards', 'band']],
+  blog: [['cards']],
+  coming_soon: [['cards']],
+};
+export const RECIPES: Record<string, ReadonlyArray<RecipeStep>> = Object.fromEntries(
+  Object.entries(RECIPE_VARIANTS).map(([k, v]) => [k, v[0]!]),
+);
+
+const hashText = (t: string): number => {
+  let h = 5381;
+  for (let i = 0; i < t.length; i++) h = (Math.imul(h, 33) + t.charCodeAt(i)) >>> 0;
+  return h;
 };
 
 /** Plain, short text that fits a "|"-separated line. Returns null when it is not usable. */
@@ -72,12 +96,33 @@ export function parseRecipeExtras(raw: unknown): RecipeExtras {
   const b = obj(r.band);
   const band = { title: text(b.title, 60), body: text(b.body, 140), button: text(b.button, 30) };
   return {
+    ...(text(r.statsTitle, 50) ? { statsTitle: text(r.statsTitle, 50)! } : {}),
     // A stats row with fewer than three figures looks thin, so it is replaced as a whole.
     stats: stats.length >= 3 ? stats : DEFAULT_RECIPE_EXTRAS.stats,
+    ...(text(r.pricesTitle, 50) ? { pricesTitle: text(r.pricesTitle, 50)! } : {}),
     prices: prices.length >= 2 ? prices : DEFAULT_RECIPE_EXTRAS.prices,
+    ...(text(r.reviewsTitle, 50) ? { reviewsTitle: text(r.reviewsTitle, 50)! } : {}),
     reviews: reviews.length >= 2 ? reviews : DEFAULT_RECIPE_EXTRAS.reviews,
     band: band.title && band.body && band.button ? { title: band.title, body: band.body, button: band.button } : DEFAULT_RECIPE_EXTRAS.band,
   };
+}
+
+/**
+ * A divider that splits a short run of cards (2 + 1, or 1 + 2) leaves one card alone on a row with empty space beside it.
+ * Such a divider is removed so the cards sit in one grid. Dividers between larger groups, or next to other blocks, stay.
+ */
+export function mergeSplitCardRows(sections: StarterPageSection[]): StarterPageSection[] {
+  const isCard = (s: StarterPageSection | undefined) => Boolean(s) && (s!.kind ?? 'card') === 'card' && (!s!.placement || s!.placement === 'grid');
+  const drop = new Set<number>();
+  sections.forEach((s, i) => {
+    if (s.kind !== 'divider') return;
+    let before = 0;
+    for (let j = i - 1; j >= 0 && isCard(sections[j]); j--) before++;
+    let after = 0;
+    for (let j = i + 1; j < sections.length && isCard(sections[j]); j++) after++;
+    if (before >= 1 && after >= 1 && before + after <= 4 && (before === 1 || after === 1)) drop.add(i);
+  });
+  return drop.size ? sections.filter((_, i) => !drop.has(i)) : sections;
 }
 
 const has = (sections: ReadonlyArray<StarterPageSection>, kind: string) => sections.some((s) => s.kind === kind);
@@ -91,29 +136,33 @@ export function applyRecipe(
   cards: StarterPageSection[],
   extras: RecipeExtras,
   limit = 24,
+  seed?: string,
 ): StarterPageSection[] {
-  const steps = RECIPES[category] ?? RECIPES.blog!;
+  const variants = RECIPE_VARIANTS[category] ?? RECIPE_VARIANTS.blog!;
+  // Different from the hero/card picks (which use the low bits) so the choices do not move together.
+  const steps = seed && seed.trim() ? variants[(hashText(seed.trim().toLowerCase()) >>> 16) % variants.length]! : variants[0]!;
   const out: StarterPageSection[] = [];
   for (const step of steps) {
     if (step === 'cards') {
       const tagFirst = (category === 'business' || category === 'store') && cards.length >= 2;
       cards.forEach((c, i) => out.push(tagFirst && i === 0 && !c.badge && (!c.kind || c.kind === 'card') ? { ...c, badge: 'Featured' } : c));
     } else if (step === 'stats' && !has(cards, 'stats')) {
-      out.push({ kind: 'stats', title: 'Our numbers', body: extras.stats.map((x) => `${x.value}|${x.label}`).join('\n'), icon: 'trending', sample: true });
+      out.push({ kind: 'stats', title: extras.statsTitle || 'Our numbers', body: extras.stats.map((x) => `${x.value}|${x.label}`).join('\n'), icon: 'trending', sample: true });
     } else if (step === 'prices' && !has(cards, 'price_pills')) {
       out.push({
         kind: 'price_pills',
-        title: 'Prices',
+        title: extras.pricesTitle || 'Prices',
         body: extras.prices.map((x, i) => `${i === 0 ? '*' : ''}${x.label}|${x.price}`).join('\n'),
         icon: 'tag',
         sample: true,
       });
     } else if (step === 'reviews' && !has(cards, 'reviews')) {
-      out.push({ kind: 'reviews', title: 'What customers say', body: extras.reviews.map((x) => `${x.quote}|${x.name}|${x.rating}`).join('\n'), icon: 'message', sample: true });
+      out.push({ kind: 'reviews', title: extras.reviewsTitle || 'What customers say', body: extras.reviews.map((x) => `${x.quote}|${x.name}|${x.rating}`).join('\n'), icon: 'message', sample: true });
     } else if (step === 'band' && !has(cards, 'booking_band')) {
       out.push({ kind: 'booking_band', title: extras.band.title, body: extras.band.body, ctaLabel: extras.band.button, icon: 'send' });
     }
   }
   // Never past the page limit: the extras are the first to go.
-  return out.length > limit ? out.slice(0, limit) : out;
+  const merged = mergeSplitCardRows(out);
+  return merged.length > limit ? merged.slice(0, limit) : merged;
 }
