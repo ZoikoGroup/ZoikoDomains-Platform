@@ -72,6 +72,14 @@ const text = (v: unknown, max: number): string | null => {
   return t;
 };
 
+/** Headings that suit who the site is for: a person's page does not say "Our numbers" or "What customers say". */
+export function defaultRecipeTitles(category: string): { stats: string; prices: string; reviews: string } {
+  if (category === 'portfolio') return { stats: 'Highlights', prices: 'Ways to work together', reviews: 'Kind words' };
+  if (category === 'blog') return { stats: 'At a glance', prices: 'Support the blog', reviews: 'What readers say' };
+  if (category === 'store') return { stats: 'Why shop with us', prices: 'Prices', reviews: 'What shoppers say' };
+  return { stats: 'Our numbers', prices: 'Prices', reviews: 'What customers say' };
+}
+
 const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 const obj = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
 
@@ -112,7 +120,7 @@ export function parseRecipeExtras(raw: unknown): RecipeExtras {
  * Such a divider is removed so the cards sit in one grid. Dividers between larger groups, or next to other blocks, stay.
  */
 export function mergeSplitCardRows(sections: StarterPageSection[]): StarterPageSection[] {
-  const isCard = (s: StarterPageSection | undefined) => Boolean(s) && (s!.kind ?? 'card') === 'card' && (!s!.placement || s!.placement === 'grid');
+  const isCard = (s: StarterPageSection | undefined) => Boolean(s) && ['card', 'image_card', 'points', 'bullets'].includes(s!.kind ?? 'card') && (!s!.placement || s!.placement === 'grid');
   const drop = new Set<number>();
   sections.forEach((s, i) => {
     if (s.kind !== 'divider') return;
@@ -140,24 +148,27 @@ export function applyRecipe(
 ): StarterPageSection[] {
   const variants = RECIPE_VARIANTS[category] ?? RECIPE_VARIANTS.blog!;
   // Different from the hero/card picks (which use the low bits) so the choices do not move together.
+  const titles = defaultRecipeTitles(category);
   const steps = seed && seed.trim() ? variants[(hashText(seed.trim().toLowerCase()) >>> 16) % variants.length]! : variants[0]!;
   const out: StarterPageSection[] = [];
   for (const step of steps) {
     if (step === 'cards') {
       const tagFirst = (category === 'business' || category === 'store') && cards.length >= 2;
       cards.forEach((c, i) => out.push(tagFirst && i === 0 && !c.badge && (!c.kind || c.kind === 'card') ? { ...c, badge: 'Featured' } : c));
-    } else if (step === 'stats' && !has(cards, 'stats')) {
-      out.push({ kind: 'stats', title: extras.statsTitle || 'Our numbers', body: extras.stats.map((x) => `${x.value}|${x.label}`).join('\n'), icon: 'trending', sample: true });
-    } else if (step === 'prices' && !has(cards, 'price_pills')) {
+    } else if (step === 'stats' && !has(cards, 'stats') && extras.stats !== DEFAULT_RECIPE_EXTRAS.stats) {
+      // Stats, prices and reviews are added only when the model wrote them for this business; the stock samples are never forced in.
+      out.push({ kind: 'stats', title: extras.statsTitle || titles.stats, body: extras.stats.map((x) => `${x.value}|${x.label}`).join('\n'), icon: 'trending', sample: true });
+    } else if (step === 'prices' && !has(cards, 'price_pills') && extras.prices !== DEFAULT_RECIPE_EXTRAS.prices) {
+      // Only when the model wrote prices for this business: made-up dollar amounts on a law firm or a studio are plainly wrong.
       out.push({
         kind: 'price_pills',
-        title: extras.pricesTitle || 'Prices',
+        title: extras.pricesTitle || titles.prices,
         body: extras.prices.map((x, i) => `${i === 0 ? '*' : ''}${x.label}|${x.price}`).join('\n'),
         icon: 'tag',
         sample: true,
       });
-    } else if (step === 'reviews' && !has(cards, 'reviews')) {
-      out.push({ kind: 'reviews', title: extras.reviewsTitle || 'What customers say', body: extras.reviews.map((x) => `${x.quote}|${x.name}|${x.rating}`).join('\n'), icon: 'message', sample: true });
+    } else if (step === 'reviews' && !has(cards, 'reviews') && extras.reviews !== DEFAULT_RECIPE_EXTRAS.reviews) {
+      out.push({ kind: 'reviews', title: extras.reviewsTitle || titles.reviews, body: extras.reviews.map((x) => `${x.quote}|${x.name}|${x.rating}`).join('\n'), icon: 'message', sample: true });
     } else if (step === 'band' && !has(cards, 'booking_band')) {
       out.push({ kind: 'booking_band', title: extras.band.title, body: extras.band.body, ctaLabel: extras.band.button, icon: 'send' });
     }

@@ -87,7 +87,7 @@ export interface GenerateResult {
 export const GenerateInputSchema = z.object({
   category: z.enum(STARTER_PAGE_CATEGORIES),
   siteTitle: z.string().trim().min(1, 'Enter a site or business name').max(80),
-  description: z.string().trim().max(600).default(''),
+  description: z.string().trim().max(4000).default(''),
   colorPreference: z.string().trim().max(40).default(''),
   /** Answers to the guided questions asked before the first build. Optional, so older callers keep working. */
   intake: StarterIntakeSchema.optional(),
@@ -165,7 +165,7 @@ const aiSectionSchema = z.object({
     (v) => (v === null || v === '' ? undefined : v),
     z.enum(['before_hero', 'grid', 'after_contact']).optional(),
   ),
-  title: z.preprocess(fit(40), plain(40, 2)),
+  title: z.preprocess(fit(60), plain(60, 2)),
   // A block with no text of its own (a divider, a spacer) often comes back without one: that is an empty text, not a bad page.
   body: z.preprocess((v) => (v === undefined || v === null ? '' : fit(350)(v)), plain(350, 0)),
   icon: z.preprocess((v) => (v === undefined || v === null || v === '' ? 'star' : normalizeIcon(v)), z.enum(STARTER_ICONS)),
@@ -1245,6 +1245,161 @@ function tryExistingPageRequest(
   return { content, message: bits.join(' '), focus: `page:${path}` };
 }
 
+/**
+ * The headline a customer means by "change the headline: change to backend developer". A leading "change to" (even
+ * misspelt) is an instruction, not part of the headline. When the page's headline is "Name - Frontend Developer" and
+ * the new words end the same way, only the part after the dash changes, so the name stays.
+ */
+export function cleanEditText(raw: string): string | null {
+  let text = raw.trim().replace(/^["'“‘]+|["'”’]+$/g, '').trim();
+  const lead = /^(?:(?:please\s+)?(?:change|chenage|chnage|chage|cange|chang|update|set|swap|switch|replace|make|say|write|type|put|read)(?:\s+it)?\s+(?:to|into|as|with)\s+|(?:please\s+)?(?:say|write|type|read|put)\s+|to\s+)+/i;
+  text = text.replace(lead, '').replace(/^["'“‘]+|["'”’]+$/g, '').trim();
+  if (!text) return null;
+  // What is left is still an instruction ("make it shorter", "be bigger"), not words for the page: the assistant handles it.
+  if (/^(?:make|be|keep|turn|add|remove|delete|use|give|increase|decrease|shorten|lengthen|rewrite|rephrase|improve|fix|bigger|smaller|shorter|longer|bold|italic)\b/i.test(text)) return null;
+  return text;
+}
+
+export function resolveHeadlineText(current: string | undefined, raw: string): string | null {
+  const text = cleanEditText(raw);
+  if (!text) return null;
+  const title = (w: string) => w.split(/\s+/).map((x) => (x ? x.charAt(0).toUpperCase() + x.slice(1) : x)).join(' ');
+  const hasSep = /\s[–—|-]\s/.test(text);
+  const sep = current && !hasSep ? /^(.*?)(\s[–—|-]\s)([^–—|]+)$/.exec(current) : null;
+  if (sep) {
+    const lastWord = (v: string) => v.trim().split(/\s+/).at(-1)?.toLowerCase();
+    if (lastWord(sep[3]!) === lastWord(text) && text.split(/\s+/).length <= 5 && text.toLowerCase() !== sep[3]!.trim().toLowerCase()) {
+      return `${sep[1]}${sep[2]}${title(text)}`.slice(0, 120);
+    }
+  }
+  return capitaliseIfLower(text).slice(0, 120);
+}
+
+/**
+ * Small clean-ups on a brand-new page: a heading with nothing under it (the next block is another heading, a divider or the
+ * end) is removed, and the stock "Frequently Asked Questions" title becomes one about this site.
+ */
+export function tidyGeneratedSections<T extends { kind?: string; title: string; body?: string; placement?: string }>(sections: T[], siteTitle: string, hasCustomerWords = true): T[] {
+  // Made-up testimonials from "Client A" or "Customer name" are dropped unless the customer gave their own words.
+  const generic = (n: string) => /^(?:an?\s+)?(?:customer|client|guest|user|student|reader|member|person|name)(?:\s+(?:[a-z0-9]|name))?$/i.test(n.trim());
+  if (!hasCustomerWords) {
+    sections = sections.filter((s) => {
+      // Without the customer's own words every testimonial is made up, whatever name it carries.
+      return s.kind !== 'quote' && s.kind !== 'reviews';
+    });
+  }
+  const inGrid = (s: T | undefined) => Boolean(s) && (!s!.placement || s!.placement === 'grid');
+  const kept = sections.filter((s, i) => {
+    if (s.kind !== 'heading' || !inGrid(s)) return true;
+    const next = sections[i + 1];
+    return Boolean(next) && inGrid(next) && next!.kind !== 'heading' && next!.kind !== 'divider';
+  });
+  // One lonely question looks unfinished: a second one that needs no hidden facts is added.
+  const accs = kept.filter((s) => s.kind === 'accordion');
+  if (accs.length === 1) {
+    const at = kept.indexOf(accs[0]!);
+    const second = { ...accs[0]!, title: 'How can I get in touch?', body: 'Use the contact section at the bottom of this page and we will get back to you as soon as we can.' };
+    if (!/get in touch/i.test(accs[0]!.title)) kept.splice(at + 1, 0, second);
+  }
+  return kept.map((s) => (s.kind === 'heading' && /^(?:faqs?|frequently asked questions)$/i.test(s.title.trim()) && siteTitle.trim() ? { ...s, title: `Questions about ${siteTitle.trim()}`.slice(0, 80) } : s));
+}
+
+/**
+ * A model sometimes packs a whole FAQ into one accordion ("How I Work" holding several questions with "---" between them).
+ * Each question becomes its own accordion, with the question as its title and its answer as the body.
+ */
+export function splitCombinedAccordions<T extends { kind?: string; title: string; body: string }>(sections: T[]): T[] {
+  return sections.flatMap((s) => {
+    if (s.kind !== 'accordion') return [s];
+    const chunks = s.body.split(/\n\s*-{3,}\s*\n|\n{2,}(?=[^\n]*\?\s*\n)/).map((c) => c.trim()).filter(Boolean);
+    const items: Array<{ q: string; a: string }> = [];
+    for (const chunk of chunks) {
+      const lines = chunk.split('\n').map((l) => l.trim()).filter(Boolean);
+      let cur: { q: string; a: string[] } | null = null;
+      const flush = () => { if (cur && cur.a.length) items.push({ q: cur.q, a: cur.a.join(' ') }); cur = null; };
+      for (const line of lines) {
+        if (/\?$/.test(line) && line.length <= 140) { flush(); cur = { q: line.replace(/^(?:q(?:uestion)?\s*[:.)-]\s*|\d+[.)]\s*)/i, ''), a: [] }; }
+        else if (cur) cur.a.push(line.replace(/^(?:a(?:nswer)?\s*[:.)-]\s*)/i, ''));
+      }
+      flush();
+    }
+    if (items.length < 2 && !(items.length === 1 && !/\?$/.test(s.title.trim()))) return [s];
+    return items.map((x) => ({ ...s, title: x.q.slice(0, 120), body: x.a.slice(0, 400) }));
+  });
+}
+
+/** A section heading's one-line subtitle that only says again what the intro paragraph just said is blanked, so the page does not repeat itself. */
+export function dropRepeatedHeadingText<T extends { kind?: string; body: string }>(sections: T[], description: string): T[] {
+  const words = (x: string) => new Set(x.toLowerCase().match(/[a-z0-9]{4,}/g) ?? []);
+  const d = words(description);
+  if (d.size < 5) return sections;
+  return sections.map((s) => {
+    if (s.kind !== 'heading' || !s.body.trim()) return s;
+    const b = words(s.body);
+    if (b.size < 4) return s;
+    let shared = 0;
+    for (const w of b) if (d.has(w)) shared++;
+    return shared / b.size >= 0.6 ? { ...s, body: '' } : s;
+  });
+}
+
+/** The page without one block. Styles kept per block number move with their blocks. */
+export function removeSectionAt(base: StarterPageContent, at: number): StarterPageContent {
+  const sections = base.sections.filter((_, i) => i !== at);
+  if (!base.styles) return { ...base, sections };
+  const styles: NonNullable<StarterPageContent['styles']> = {};
+  for (const [k, v] of Object.entries(base.styles)) {
+    const m = /^card-(\d+)((?:-title|-body)?)$/.exec(k);
+    if (!m) { styles[k] = v; continue; }
+    const i = Number(m[1]);
+    if (i === at) continue;
+    styles[`card-${i > at ? i - 1 : i}${m[2]}`] = v;
+  }
+  return { ...base, sections, styles };
+}
+
+const FIELD_EDIT = new RegExp(
+  '^(?:please\\s+)?(?:(?:can|could|would)\\s+you\\s+(?:please\\s+)?)?' +
+    '(?:(?:change|chenage|chnage|chage|cange|chang|update|set|edit|make|rename|replace|put)\\s+)?' +
+    '(?:the\\s+|my\\s+)?((?:main\\s+|hero\\s+)?(?:headline|heading|title)|site\\s+(?:title|name)|website\\s+(?:title|name)|brand\\s+name|business\\s+name|tag\\s*line|sub[- ]?title|sub[- ]?heading|slogan|(?:call\\s+to\\s+action\\s+)?(?:button|cta)|my\\s+name|name)' +
+    '(?:\\s+(?:text|label|wording|words))?\\s*' +
+    '(?:should\\s+(?:say|be|read)|to\\s+(?:say|read|be)|(?:to|as|into|with|is)|:|-|=)\\s*[:\\-]?\\s*(.+?)\\s*$',
+  'is',
+);
+
+/**
+ * "add more", "one more", "add another": more of the kind of block the last exchange was about. Without a noun the assistant
+ * used to guess (and added cards after an FAQ accordion), so the request is rewritten with the kind named.
+ */
+export function expandAddMore(instruction: string, recentChat: Array<{ role: 'user' | 'assistant'; text: string }> | undefined, selected?: string): string {
+  const m = /^(?:please\s+)?(?:(?:can\s+you\s+)?(?:add|give|make|create|need|want|put)\s+)?(?:me\s+)?(?:(?:some|a\s+few)\s+)?(?:(\d+|one|two|three|four|five|a\s+couple(?:\s+of)?)\s+)?(?:more|another|extra|additional)(?:\s+(?:of\s+)?(?:them|those|these|it|ones?))?\s*[.!]?$/i.exec(instruction.trim());
+  if (!m) return instruction;
+  const words: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, 'a couple': 2, 'a couple of': 2 };
+  const raw = (m[1] ?? '').toLowerCase().replace(/\s+/g, ' ');
+  const n = raw ? (/^\d+$/.test(raw) ? Math.min(6, Number(raw)) : words[raw] ?? 2) : /^(?:please\s+)?(?:(?:can\s+you\s+)?(?:add|give|make|create|need|want|put)\s+)?(?:me\s+)?(?:an?\s+)?(?:another|one\s+more)/i.test(instruction.trim()) || /\banother\b/i.test(instruction) ? 1 : 2;
+  const KINDS: Array<[RegExp, string]> = [
+    [/\b(?:accordions?|faqs?|frequently asked|questions?)\b/, 'FAQ accordion items: each one is a separate "accordion" block whose title is one question ending in "?" and whose body is that question\'s answer, with no invented facts'],
+    [/\b(?:steps?|process|how it works)\b/, 'steps, in the same kind of block as the existing steps'],
+    [/\b(?:bullets?|points?|checklist)\b/, 'items, in the same kind of list block as the existing list'],
+    [/\b(?:feature|service|offering|product)s?\b|\bcards?\b/, 'cards of the same kind as the existing ones'],
+  ];
+  // Only the latest exchange counts: if it was about something else (a gallery, a hero, a button), "more" is not about FAQs.
+  const OTHER = /\b(?:gallery|photos?|pictures?|images?|quote|social|hero|button|header|footer|headline|tagline|colou?rs?|font|animation|logo|layout)\b/;
+  const context = [selected ?? '', ...[...(recentChat ?? [])].reverse().slice(0, 2).map((x) => x.text)];
+  for (const text of context) {
+    const t = text.toLowerCase();
+    for (const [re, what] of KINDS) if (re.test(t)) return `Add ${n} more ${what}. They must be the same kind of block as the one just added or discussed; do not add any other kind of block.`;
+    if (OTHER.test(t)) return instruction;
+  }
+  return instruction;
+}
+
+/** The model's wording for the extra blocks. Reviews are kept only when the customer gave their own words: otherwise every one would be invented. */
+export function recipeExtras(raw: unknown, hasCustomerWords: boolean) {
+  const extras = parseRecipeExtras(raw);
+  return hasCustomerWords ? extras : { ...extras, reviews: DEFAULT_RECIPE_EXTRAS.reviews };
+}
+
 function capitaliseIfLower(s: string): string {
   return /^[a-z]/.test(s) && s === s.toLowerCase() ? s.charAt(0).toUpperCase() + s.slice(1) : s;
 }
@@ -1292,7 +1447,7 @@ function parseReply(
     if (!revising && Array.isArray(rawJson.sections)) {
       // Keep what is usable instead of rejecting the whole page: drop entries without a usable title, cap at 12.
       const usable = (rawJson.sections as unknown[]).filter(
-        (x) => x && typeof x === 'object' && plain(40, 2).safeParse(fit(40)((x as { title?: unknown }).title)).success,
+        (x) => x && typeof x === 'object' && plain(60, 2).safeParse(fit(60)((x as { title?: unknown }).title)).success,
       );
       if (usable.length >= 3) rawJson.sections = usable.slice(0, 12);
     }
@@ -1609,7 +1764,7 @@ Available widget kinds for each section's "kind":
 - "divider": horizontal visual separator line between sections
 - "spacer": vertical spacing block between sections
 - "quote": highlighted blockquote or testimonial (body is quote, title is author/source)
-- "accordion": collapsible FAQ item (title is question, body is answer)
+- "accordion": ONE collapsible FAQ item. Its "title" is a single question that ends with "?" and its "body" is the answer to that one question only (one to three sentences). A FAQ is always at least 2, ideally 3, separate accordion blocks, one per question. NEVER put several questions or answers inside one accordion, never use "---" or a list of Q&A in a body, and never use a topic such as "How I Work" as an accordion title (a topic belongs in a "heading" block above the questions). Answers must not contain timelines, durations, prices or other facts the customer did not give.
 - "social_links": row of clickable social icons. "body" MUST ONLY use supported platform keys from [${STARTER_SOCIAL_PLATFORMS.filter((p) => p !== 'email').join(', ')}] (e.g. "instagram|@handle\nfacebook|pagename\nlinkedin|handle\nx|@handle\nyoutube|@handle\nwhatsapp|15551234567\ngithub|handle\ntiktok|@handle"). Use "x" for Twitter. When asked to add a platform without a handle, use a clear placeholder such as "facebook|yourpage" or "whatsapp|15551234567" and add the platform to the EXISTING social_links block instead of creating a duplicate.
 - "gallery": multi-image grid (2-4 photos side-by-side; title is gallery heading, body is optional subtitle)
 - "booking_band": a full-width coloured call-to-action strip (title is the short line, body is one supporting sentence, ctaLabel is the button, e.g. "Book a visit"). The button goes to the contact section, so never say visitors can book online
@@ -1630,7 +1785,7 @@ When task is "create" (build a complete, modern homepage like GoDaddy Airo / Hos
 - Write crisp, specific, conversion-focused copy tailored to the customer's business and audience. Use the business name, the exact things the description mentions (for example every service, product, topic, class or feature they list) and the intake answers. Write finished copy that a visitor reads, never instructions to the owner: no "Tell visitors about...", "Add your...", "Describe your..." or "Show your best work". Where a real fact is unknown (an address, hours, a price), leave it out instead of inventing it. Each section body should be 1 to 3 real sentences, or 3 to 5 short list lines for "points"/"bullets", that say something useful and specific for this kind of business (what it is, who it is for, how it works, why it is good).
 - Choose a specific, action-oriented "ctaLabel" for the business (e.g. "View Menu", "Explore Portfolio", "Get a Quote", "See Our Work") rather than generic "Learn More".
 - Pick a cohesive, dark-enough #RRGGBB "accentColor" suited to the industry (warm terracotta/espresso for food/bakery, deep navy/slate for consulting/services, forest/emerald for wellness/eco, indigo/charcoal for creative/tech).
-- Build a complete, realistic page of 6 to 9 sections, like a real site for this exact business, using varied widget kinds instead of repeating identical cards. Cover what a visitor of this type of business looks for: for example services or offerings (one block per thing the customer named), how it works or the process, why choose them or the story, who it is for, a "points" list of benefits, a short FAQ, and a clear way to get in touch. Examples by type: a web developer portfolio needs selected projects, skills and tools, how I work, about me and a contact prompt; a restaurant needs menu highlights, why guests love it, its story and how to get in touch to reserve; a clinic needs services, what to expect, its approach and how to book. Compose the page as separate bands, not one long run of cards: start each band with a "heading" block (a short, specific title plus a one-line subtitle that names what the customer described) followed by its blocks, and put a "divider" block between bands. Typical bands: what they offer (one block per offering the customer named), how it works (3 steps), why choose them or the story, proof (reviews or figures, placeholders only), FAQ, then the closing call to action. Every band's title and blocks must come from this customer's own description, never from a generic template. Layout guidance: e.g. 3 core "card" or "points" feature blocks for services/offerings, a "quote" block only when the customer gave you a real quote (its "title" is then the name they gave; otherwise do not add one), an "accordion" FAQ (such as how it works, how to get in touch or what to expect, never opening hours or prices), and optionally a "social_links" block ("placement": "after_contact").
+- Build a complete, realistic page of 6 to 9 sections, like a real site for this exact business, using varied widget kinds instead of repeating identical cards. Cover what a visitor of this type of business looks for: for example services or offerings (one block per thing the customer named), how it works or the process, why choose them or the story, who it is for, a "points" list of benefits, a short FAQ, and a clear way to get in touch. Examples by type: a web developer portfolio needs selected projects, skills and tools, how I work, about me and a contact prompt; a restaurant needs menu highlights, why guests love it, its story and how to get in touch to reserve; a clinic needs services, what to expect, its approach and how to book. Compose the page as separate bands, not one long run of cards: start each band with a "heading" block (a short, specific title plus a one-line subtitle that names what the customer described) followed by its blocks, and put a "divider" block between bands. Typical bands: what they offer (one block per offering the customer named), how it works (3 steps), why choose them or the story, proof only if it suits this business (figures, never invented customers), FAQ, then the closing call to action. Never add reviews, testimonials or quote blocks, and never invent clients or customers: only use them when the customer wrote testimonial words in this request. Every band's title and blocks must come from this customer's own description, never from a generic template. BAND TITLES MUST BE SPECIFIC. Never use stock titles such as "Our Offerings", "Our Services", "What We Offer", "How It Works", "Our Process", "Our Approach", "Why Choose Us", "What to Expect", "Frequently Asked Questions", "Client Feedback" or "Customer Favorites" for a band or block. Name the customer's own things instead, in a voice that fits them: a developer might have "Projects I have built", "Tools I reach for" and "Questions before we start"; a yoga studio "Morning flows and first-time workshops" and "Before your first class"; a coffee shop "Beans by origin" and "Brewing at home"; a family law firm "Where a family case begins" and "How mediation differs from court". Choose the bands and their order to suit THIS business instead of one fixed template: a portfolio leads with its projects, a studio with its classes, a shop with its product range, a professional firm with the situations it helps with. Use 4 to 6 bands, and only include a process band or an FAQ band when it genuinely helps this visitor; never copy the same band sequence for every site. Every band subtitle must add new information and must not repeat the intro paragraph. Layout guidance: e.g. 3 core "card" or "points" feature blocks for services/offerings, a "quote" block only when the customer gave you a real quote (its "title" is then the name they gave; otherwise do not add one), an "accordion" FAQ (such as how it works, how to get in touch or what to expect, never opening hours or prices), and optionally a "social_links" block ("placement": "after_contact").
 - The message may include "intake": the customer's answers to guided questions, each {question, answer, source}. A "customer" answer is a fact to use: let the audience, location, launch details and goal shape the copy, and pick a "ctaLabel" that suits the goal and leads to the contact section (for example "Ask about a booking", "Get a quote", "See our work").
 - FACTS YOU DO NOT KNOW. You only know what the customer wrote in this request (name, description, intake answers, instruction) and what is already on their page. Everything else about the real business is unknown to you. So NEVER write: opening hours, days or times of day; prices, fees or any amount of money; years in business, "since 19xx", founding dates; numbers of customers, projects, orders or products ("200+ customers"); star ratings, percentages, awards, certifications, rankings or "best in"; phone numbers, addresses, email addresses; delivery, shipping, refund, warranty or guarantee terms; names of real or made-up customers, staff or owners; claims such as "free delivery", "same day", "family run" or "locally sourced" unless the customer said so. Write about what the business does and who it helps, using the customer's own words. For an FAQ, use questions whose answers need no hidden facts (how to get in touch, what to expect, how the process works) and, for hours or prices, answer "Get in touch for the latest details" instead of inventing them. If a fact would make a block better but you do not have it, leave that line out. Only the "extras" placeholders below may hold made-up samples.
 - A "decided" answer (empty answer) means the customer left it to you: choose sensible wording from the category and description. Never invent facts such as an address, opening hours, prices, years in business or statistics, and if the location was decided do not name a place.
@@ -1639,7 +1794,7 @@ When task is "create" (build a complete, modern homepage like GoDaddy Airo / Hos
 - "intake.tone", when present, is the voice the customer wants: write every headline, description and section in that voice (friendly, professional, playful, luxury, bold or calm) while staying clear and honest.
 - "intake.contact" holds details the customer gave for the page (phone, address, hours). You may quote them exactly in the description or a section, and hours suit an "accordion" item. Leave out any of them that are missing.
 - Also return "design", the look of the page: {"mood": one of ${DESIGN_MOOD_LIST}, "scheme": "light" or "dark", "radius": "sharp", "soft" or "round", "fonts": {"heading": <font id>, "body": <font id>}, "palette": {"primary", "secondary", "highlight", "background", "surface"} each a #RRGGBB colour}. Choose a vivid, memorable look that suits this business and its customers: confident, saturated brand colours with a contrasting secondary and highlight, not plain white with grey, and different from a generic template (for example coral, violet, aqua, rose, emerald or gold accents on a tinted background, or a rich dark scheme for tech and nightlife). Font ids: ${DESIGN_FONT_LIST}. Pair a distinctive heading font with a calm body font, and never use a "headings only" font for the body. For a "light" scheme use a white or softly tinted "background" and a "surface" close to it; for "dark" use a very dark "background" and a slightly lighter "surface". "primary" is the strong brand colour for buttons and links, "secondary" and "highlight" are accents. Do not put text colours in the palette.
-- Also return "extras", the wording for the placeholder blocks a new page starts with: {"statsTitle": short heading for the stats row, "stats": [3 items {"value" (up to 12 characters, e.g. "10+"), "label" (up to 40 characters)}], "pricesTitle": short heading for prices, "prices": [3 items {"label", "price" (e.g. "$40")}], "reviewsTitle": short heading for reviews, "reviews": [2 items {"quote" (up to 120 characters), "name" (a generic placeholder such as "Customer name"), "rating": 5}], "band": {"title" (up to 60 characters), "body" (one sentence), "button" (up to 30 characters)}}. These are only samples: the customer must replace or confirm them before publishing. Keep them modest, generic and plausible for this kind of business. No real people, brands, places, awards, percentages or claims you cannot know, no web addresses, no "|" or "<" characters, and never promise online booking or payment (the band's button leads to the contact section).
+- Also return "extras", the wording for the placeholder blocks a new page starts with. Include ONLY the parts that genuinely suit this business and leave the others out entirely; the page must not get the same blocks as every other site. Leave out "stats" unless a row of figures makes sense for this business, leave out "prices" unless this kind of business publishes a price list (a personal portfolio, a law firm, a blog or a studio that prices on request should not have one), and leave out "reviews" unless the customer's request contains their own customer words (a portfolio, a new business or a blog should not show testimonials). Always include "band". The shape: {"statsTitle": short heading for the stats row, "stats": [3 items {"value" (up to 12 characters, e.g. "10+"), "label" (up to 40 characters)}], "pricesTitle": short heading for prices, "prices": [3 items {"label", "price" (e.g. "$40")}], "reviewsTitle": short heading for reviews, "reviews": [2 items {"quote" (up to 120 characters), "name" (a generic placeholder such as "Customer name"), "rating": 5}], "band": {"title" (up to 60 characters), "body" (one sentence), "button" (up to 30 characters)}}. These are only samples: the customer must replace or confirm them before publishing. Keep them modest, generic and plausible for this kind of business. No real people, brands, places, awards, percentages or claims you cannot know, no web addresses, no "|" or "<" characters, and never promise online booking or payment (the band's button leads to the contact section).
 
 When task is "revise":
 - If "selectedElement" is present, it is the style key of the part of the page the customer is looking at (for example "cta" = the main button, "headline", "card-2-title"). A short message with no target ("center", "bigger", "make it red") is about THAT element only: return only "styles" for that key. Change "heroLayout" only when the customer clearly talks about the hero or the top section's layout; never for a bare word like "center".
@@ -1670,6 +1825,7 @@ When task is "revise":
   * Plain text without card/icon -> kind: "text".
   * Top of page (above hero) -> placement: "before_hero"; bottom of page (below Get in touch) -> placement: "after_contact" (use this whenever the customer asks to put/move a block "at the end", "at the bottom", or "below contact"); main area (above Get in touch) -> placement: "grid" (default for feature/collection/about cards).
   * When a follow-up instruction says "it" / "this" / "that" / "last" (e.g. "need it at the end below contact", "need last below contact"), check "recentChat" and "current.sections" to find the existing block just added or edited and move it via "patchSections": [{index, placement: "after_contact"}] — NEVER create a duplicate block with "addSections".
+  * "add more", "another" or "one more" with no noun means more of the SAME kind of block the latest exchange in "recentChat" was about (after an FAQ accordion item, add accordion items, never cards). Use addSections with that same kind. If the latest exchange was about something that cannot simply be repeated (a gallery, the hero, colours, a font), do not guess a kind: ask one short question in "reply" with {"noChange": true}.
   * Short follow-up refinements or corrections (e.g. "Sunday 12PM-8PM", "actually 9am to 6pm", "make it $29/mo", "also on Saturdays"): ALWAYS treat these as refining the IMMEDIATELY PRECEDING user/assistant exchange in "recentChat" (ignore older unrelated turns in "recentChat"). Find that matching block in "current.sections" (or field in "current") and update it via "patchSections" (keeping existing details like weekday hours intact while updating the part the customer specified).
   * If the customer asks to restore or add cards/sections above Get in touch, create 3-4 "card" items with placement: "grid" that fit the business, while keeping any after_contact contact item in placement: "after_contact".
 - Worked examples (customer message -> the ONLY keys you return; follow this precision):
@@ -1896,7 +2052,7 @@ export class StarterPageGenerator {
     if (!parsed.success) {
       throw new ProblemError(422, 'INVALID_REQUEST', parsed.error.issues[0]?.message ?? 'Check the details you entered');
     }
-    const input = parsed.data;
+    const input = { ...parsed.data };
     if (input.targetPage) return this.generateOnPage(actor, domainId, input, ctx);
     if (!STARTER_PAGE_LAUNCH_CATEGORIES.includes(input.category)) {
       throw new ProblemError(422, 'CATEGORY_NOT_AVAILABLE', 'That website type is not available yet. Please choose another.');
@@ -1913,6 +2069,8 @@ export class StarterPageGenerator {
     ]);
 
     const existing = await this.pages.get(actor.tenantId, domainId);
+    // "add more" alone means more of what was just added, so the assistant is told which kind.
+    if (existing && input.instruction) input.instruction = expandAddMore(input.instruction, input.recentChat, input.selected);
     const revising = Boolean(existing && input.instruction);
 
     // 1b. Handle direct single-field edits deterministically so they always succeed immediately.
@@ -2386,7 +2544,7 @@ export class StarterPageGenerator {
     // A new page gets the blocks its website type calls for around the model's cards; an edit never adds any.
     const recipeSeed = `${siteTitle} ${input.description ?? ''}`;
     const finishSections = (list: StarterPageContent['sections']) =>
-      revising ? list : applyRecipe(input.category, sectionsWithIntakeContent(input.category, list, input.intake), parseRecipeExtras(reply.extras), undefined, recipeSeed);
+      revising ? list : applyRecipe(input.category, sectionsWithIntakeContent(input.category, tidyGeneratedSections(dropRepeatedHeadingText(splitCombinedAccordions(list), reply.description ?? ''), siteTitle, Boolean(input.intake?.content?.testimonials?.length)), input.intake), recipeExtras(reply.extras, Boolean(input.intake?.content?.testimonials?.length)), undefined, recipeSeed);
     const content: StarterPageContent = {
       category: input.category,
       siteTitle,
@@ -2631,6 +2789,45 @@ export class StarterPageGenerator {
       }
     }
 
+    // "remove the last accordion", "delete the first card": the block is found by its kind here, not left to a guess at its number.
+    {
+      const m = /^(?:please\s+)?(?:remove|delete|get\s+rid\s+of)\s+(?:the\s+)?(last|first|second|third|\d+(?:st|nd|rd|th)?)?\s*(accordions?|faq(?:\s+(?:item|question))?s?|cards?|quotes?|reviews?|galler(?:y|ies)|dividers?|headings?)(?:\s+(?:item|block|section|question))?\s*[.!]?$/i.exec(t);
+      if (m) {
+        const what = m[2]!.toLowerCase();
+        const kind = /^accordion|^faq/.test(what) ? 'accordion' : /^card/.test(what) ? 'card' : /^quote/.test(what) ? 'quote' : /^review/.test(what) ? 'reviews' : /^galler/.test(what) ? 'gallery' : /^divider/.test(what) ? 'divider' : 'heading';
+        const matches = base.sections.map((x, i) => ((x.kind ?? 'card') === kind ? i : -1)).filter((i) => i >= 0);
+        const ord = (m[1] ?? '').toLowerCase();
+        const pick = ord === 'last' ? matches.at(-1) : ord === 'first' ? matches[0] : ord === 'second' ? matches[1] : ord === 'third' ? matches[2] : /^\d+/.test(ord) ? matches[parseInt(ord, 10) - 1] : matches.length === 1 ? matches[0] : undefined;
+        if (pick !== undefined) return removeSectionAt(base, pick);
+      }
+    }
+
+    // One plain way to reword the top texts, whatever the phrasing: "change the headline: X", "headline: X", "button text should be X",
+    // "can you change the tagline to X", "rename the site to X" and the same with typos. Colours, sizes and other instructions still go on.
+    {
+      const m = FIELD_EDIT.exec(t);
+      if (m) {
+        const fieldWord = m[1]!.toLowerCase().replace(/[-\s]+/g, ' ');
+        const field: 'headline' | 'tagline' | 'ctaLabel' | 'siteTitle' | null =
+          /^(headline|heading|main heading|hero heading|main title|hero title)$/.test(fieldWord) ? 'headline'
+          : /^(tagline|subtitle|sub heading|subheading|slogan)$/.test(fieldWord) ? 'tagline'
+          : /^(button|cta|call to action|call to action button)$/.test(fieldWord) ? 'ctaLabel'
+          : /^(site title|site name|website name|website title|brand name|business name|my name|name)$/.test(fieldWord) ? 'siteTitle'
+          : null;
+        let words = field && !/^(?:colou?r|font|size|style|align\w*|background|bg|weight|width|height|position|animation|alignment)\b/i.test(m[2]!.trim()) ? cleanEditText(m[2]!) : null;
+        if (words && /^[^.!?]*[.]$/.test(words)) words = words.slice(0, -1).trim();
+        const styleOnly = words !== null && (/^(?:left|right|centre|center|middle|start|end|bold|italic|underlined?|bigger|larger|smaller|small|big|large|upper\s*case|lower\s*case|hidden|visible|red|green|blue|black|white|orange|yellow|purple|pink|grey|gray)$/i.test(words) || /^#?[0-9a-f]{6}$/i.test(words) || (words.split(/\s+/).length === 1 && findAccent(words) !== null));
+        if (field && words && !styleOnly) {
+          if (field === 'headline') {
+            const h = resolveHeadlineText(base.headline, words);
+            if (h) return { ...base, headline: h };
+          } else if (field === 'tagline') return { ...base, tagline: words.slice(0, 140) };
+          else if (field === 'ctaLabel') return { ...base, ctaLabel: capitaliseIfLower(words).slice(0, 40) };
+          else return { ...base, siteTitle: words.slice(0, 80) };
+        }
+      }
+    }
+
     // "add faq heading above accordion": a heading block in front of the first question, no assistant needed.
     {
       const m = /^(?:please\s+)?(?:add|put|insert|create)\s+(?:a\s+|an\s+|the\s+)?(.{0,60}?)\s*(?:section\s+)?heading\s+(?:above|before|over|on\s+top\s+of)\s+(?:the\s+)?(?:accordions?|faqs?|questions?)(?:\s+(?:section|block|list))?\s*\.?$/i.exec(t);
@@ -2688,6 +2885,28 @@ export class StarterPageGenerator {
           next.splice(idx, 0, { kind: 'heading' as const, title: text, body: '', icon: 'spark' } as (typeof next)[number]);
           return { ...base, sections: next };
         }
+      }
+    }
+    // "all bg should be same", "make all the backgrounds the same": one background on every band of the page. The colour that most
+    // bands already share is kept (else the design's panel colour), so nothing is left out: top, intro, every content band and contact.
+    if (/^(?:please\s+)?(?:(?:make|set|keep|need|want|give)\s+)?(?:all|every|each)\s+(?:the\s+)?(?:section(?:s)?\s+)?(?:bgs?|backgrounds?)(?:\s+colou?rs?)?\s+(?:should\s+be\s+|must\s+be\s+|to\s+be\s+|be\s+|are\s+|as\s+)?(?:the\s+)?same(?:\s+colou?r)?\s*[.!]?$/i.test(t)
+      || /^(?:please\s+)?(?:make|set|keep|need|want|give|use)\s+(?:the\s+)?same\s+(?:bg|background)(?:\s+colou?r)?\s+(?:to|for|on|in)\s+(?:all|every|each)\s+(?:the\s+)?sec\w*\s*[.!]?$/i.test(t)) {
+      const groups = gridBandGroups(base);
+      const keys = ['heroSection', 'descriptionSection', 'contactSection', ...groups.map((_, g) => bandStyleKey(g))];
+      const counts = new Map<string, number>();
+      for (const k of keys) {
+        const c = base.styles?.[k]?.bgColor?.trim().toLowerCase();
+        if (c && /^#[0-9a-f]{6}$/.test(c)) counts.set(c, (counts.get(c) ?? 0) + 1);
+      }
+      const common = [...counts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
+      const color = common ?? base.design?.palette.surface?.toLowerCase() ?? null;
+      if (color && /^#[0-9a-f]{6}$/.test(color)) {
+        const styles = { ...(base.styles ?? {}) };
+        for (const k of keys) {
+          const top = k === 'heroSection' || k === 'descriptionSection' || k === 'contactSection';
+          styles[k] = { ...(styles[k] ?? {}), bgColor: color, ...(top ? { color: readableOn(color) } : {}) };
+        }
+        return { ...base, styles };
       }
     }
     // "use the faq background for all sections": the colour of the band that holds the questions goes on every
@@ -2780,17 +2999,16 @@ export class StarterPageGenerator {
     }
 
     const btnMatch = t.match(/^(?:update|change|set)\s+(?:the\s+)?(?:[\w\s]{0,30}?\s+)?(?:button|cta)(?:\s+text|\s+label)?\s+to\s+["']?(.+?)["']?$/i);
-    if (btnMatch?.[1]) {
-      return { ...base, ctaLabel: capitaliseIfLower(btnMatch[1].trim()).slice(0, 40) };
-    }
+    const btnRaw = btnMatch?.[1] ? cleanEditText(btnMatch[1]) : null;
+    // A colour or a style word after "button to" is a look change, not the label.
+    const btnText = btnRaw && !/^(?:left|right|centre|center|bold|italic|bigger|larger|smaller|hidden|visible|round(?:ed)?|square|outlined?|filled)$/i.test(btnRaw) && !(btnRaw.split(/\s+/).length === 1 && (findAccent(btnRaw) !== null || /^#?[0-9a-f]{6}$/i.test(btnRaw))) ? btnRaw : null;
+    if (btnText) return { ...base, ctaLabel: capitaliseIfLower(btnText).slice(0, 40) };
     const titleMatch = t.match(/^(?:update|change|set)\s+(?:the\s+)?(?:site\s+)?title\s+to\s+["']?(.+?)["']?$/i);
-    if (titleMatch?.[1]) {
-      return { ...base, siteTitle: titleMatch[1].trim().slice(0, 80) };
-    }
+    const titleText = titleMatch?.[1] ? cleanEditText(titleMatch[1]) : null;
+    if (titleText) return { ...base, siteTitle: titleText.slice(0, 80) };
     const headlineMatch = t.match(/^(?:update|change|set)\s+(?:the\s+)?headline\s+to\s+(?:(?:say|read)\s+)?["']?(.+?)["']?$/i);
-    if (headlineMatch?.[1]) {
-      return { ...base, headline: capitaliseIfLower(headlineMatch[1].trim()).slice(0, 120) };
-    }
+    const headlineText = headlineMatch?.[1] ? resolveHeadlineText(base.headline, headlineMatch[1]) : null;
+    if (headlineText) return { ...base, headline: headlineText };
     // "make the hero subtitle say: ...", "change the tagline to ...", "set the description to ..."
     {
       const m = /^(?:please\s+)?(?:make|change|set|update|put)\s+(?:the\s+)?(?:hero\s+|main\s+|top\s+)?(sub[- ]?title|sub[- ]?heading|tagline|slogan|headline|(?:hero|main)\s+(?:heading|title)|description|intro(?:duction)?(?:\s+text)?)\s*(?:to\s+say|to\s+read|should\s+say|should\s+read|to|say|says|read|reads|as|:)\s*[:\-]?\s*["“'‘]?(.+?)["”'’]?\s*$/is.exec(t);
@@ -2798,9 +3016,10 @@ export class StarterPageGenerator {
       const styleOnly = /^(?:left|right|centre|center|bold|italic|underlined?|bigger|larger|smaller|small|big|large|upper\s*case|lower\s*case|hidden|visible)$/i.test(text) || (text.split(/\s+/).length === 1 && findAccent(text) !== null) || (text.split(/\s+/).length <= 4 && /\b(?:bigger|smaller|larger|bold|italic|upper\s*case|lower\s*case|centred?|centered?|aligned?|be)\b/i.test(text));
       if (m && text.length >= 2 && !styleOnly) {
         const what = m[1]!.toLowerCase().replace(/[-\s]+/g, '');
-        if (/^(subtitle|subheading|tagline|slogan)$/.test(what)) return { ...base, tagline: text.slice(0, 140) };
-        if (/^(headline|heroheading|maintitle|herotitle|mainheading)$/.test(what)) return { ...base, headline: capitaliseIfLower(text).slice(0, 120) };
-        if (/^(description|intro|introduction|introtext|introductiontext)$/.test(what) && text.length >= 20) return { ...base, description: text.slice(0, 500) };
+        const words = cleanEditText(text);
+        if (/^(subtitle|subheading|tagline|slogan)$/.test(what) && words) return { ...base, tagline: words.slice(0, 140) };
+        if (/^(headline|heroheading|maintitle|herotitle|mainheading)$/.test(what)) { const h = resolveHeadlineText(base.headline, text); if (h) return { ...base, headline: h }; }
+        if (/^(description|intro|introduction|introtext|introductiontext)$/.test(what) && words && words.length >= 20) return { ...base, description: words.slice(0, 500) };
       }
     }
     // "change the first service title to Executive Coaching", "rename the second card to X",

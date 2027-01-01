@@ -154,10 +154,30 @@ export function lookWords(content: StarterPageContent): string {
   );
 }
 
-const NO_TEXT = 'Full-bleed photograph that fills the whole frame edge to edge: no borders, frames, mats, margins or blank bands. Do not draw any text, letters, numbers, logos, watermarks, signs with writing, or user-interface mock-ups. No distorted hands or faces.';
+const NO_TEXT = 'Full-bleed image that fills the whole frame edge to edge: no borders, frames, mats, margins or blank bands. Do not draw any text, letters, numbers, logos, watermarks, signs with writing, or user-interface mock-ups. No distorted hands or faces.';
 /** Asks for an authentic photo, not a stock-photo look. */
 const NATURAL =
   'Make it look like an authentic, candid photograph taken on a real camera by someone who works there: natural imperfections, slightly uneven real-world light, real textures and lived-in surroundings, people with natural expressions who are not looking at the camera, no perfect symmetry, no studio or flash lighting, no HDR, no over-saturation, no plastic skin, no generic stock-photo staging.';
+
+/**
+ * An art direction for each mood, so the pictures look made for this website (one consistent, designed style) and not
+ * like generic stock photos. A customer who asks for a real photo gets the natural-photo wording instead.
+ */
+const ART_STYLE: Record<string, string> = {
+  modern: 'a polished, contemporary commercial visual: clean 3D-rendered or precisely lit still-life style, soft gradients, crisp shapes, premium product-advert quality',
+  elegant: 'a luxurious editorial image: dramatic soft directional light, rich tonal colour grade, refined composition, magazine-cover quality, shallow depth of field',
+  bold: 'a bold graphic visual: strong shapes, high contrast, punchy saturated colour, dynamic diagonal composition, stylised like a modern poster',
+  playful: 'a bright, friendly modern illustration: smooth shapes, cheerful saturated colour, charming characters and objects, flat-and-soft shading, professional app-store quality',
+  warm: 'a warm, cinematic image with a gentle painterly feel: golden light, rich natural colour, cosy depth, beautifully composed like a film still',
+  minimal: 'a minimal, airy composition: one clear subject, generous empty space, soft shadows, calm pastel colour blocks, architectural simplicity',
+  dark: 'a moody cinematic image: deep shadows, glowing rim light and gentle colour glow in the accent colours, high-end night-time atmosphere',
+};
+const WANTS_PHOTO = /\b(photo|photograph|photographic|realistic|real life|real-life|camera)\b/i;
+const designedStyle = (content: StarterPageContent, idea: string | null | undefined): string => {
+  if (idea && WANTS_PHOTO.test(idea)) return NATURAL;
+  const style = ART_STYLE[content.design?.mood ?? 'modern'] ?? ART_STYLE.modern!;
+  return `Art direction: ${style}. It must look intentionally designed and art-directed for this brand, not like a generic stock photograph. Centre the picture on the subject, objects and atmosphere; avoid posed office scenes, people smiling at a laptop, handshakes and clichés. If people appear, keep them small, stylised or seen from behind, never staring at the camera. Rich detail, beautiful lighting and a cohesive colour palette.`;
+};
 
 /** What the business is, from its name, category and the customer's own answers. */
 export function businessWords(content: StarterPageContent): string {
@@ -231,7 +251,7 @@ export function buildImagePrompt(content: StarterPageContent, req: PromptRequest
   const shape: ImageAspect = req.slot === 'hero' ? '16:9' : '4:3';
   const role =
     req.slot === 'hero'
-      ? 'the main banner picture at the top of a website home page, wide composition with calm, softly blurred edges and space left for a headline'
+      ? 'the main banner picture at the top of a website home page, wide composition with the subject on one side and calm, uncluttered space on the other for a headline'
       : req.slot === 'gallery'
         ? 'one photo in a website gallery'
         : 'a picture for a website card';
@@ -243,9 +263,9 @@ export function buildImagePrompt(content: StarterPageContent, req: PromptRequest
       ? cleanAlt(req.idea ? `${shotLabel(content, idx)} - ${req.idea}` : shotLabel(content, idx), content.siteTitle)
       : cleanAlt(subject.replace(/\s*\([^)]*\)\s*$/, ''), content.siteTitle),
     prompt:
-      `A professional, high quality, realistic photograph for ${role}. ${must}` +
+      `A striking, high quality image for ${role}. ${must}` +
       `The business it is for: ${biz}. Look and feel: ${look}.${light}${different} ` +
-      `${NATURAL} ${NO_TEXT}`,
+      `${designedStyle(content, req.idea)} ${NO_TEXT}`,
   };
 }
 

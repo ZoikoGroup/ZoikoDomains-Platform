@@ -417,14 +417,16 @@ describe('natural pictures that follow the page', () => {
     expect(colourName('#111111')).toBe('near black');
     expect(colourName('nonsense')).toBe('neutral');
   });
-  it('asks for an authentic candid photo, not a stock-photo look, and carries the brand tone', () => {
+  it('asks for an art-directed look, not a stock photo, and carries the brand tone; a request for a real photo gets the natural wording', () => {
     const page = StarterPageContentSchema.parse({
       ...templateContent('business', { siteTitle: 'Fresh Bakes' }),
       intake: { version: 1, answers: [{ key: 'focus', value: 'A family sourdough bakery', source: 'customer' }], finish: { pages: [], contactForm: '', tone: 'friendly' } },
     });
     const p = buildImagePrompt(page, { slot: 'hero' }).prompt;
-    expect(p).toMatch(/authentic, candid photograph/);
-    expect(p).toMatch(/no generic stock-photo staging/);
+    expect(p).toMatch(/Art direction:/);
+    expect(p).toMatch(/not like a generic stock photograph/);
+    const real = buildImagePrompt(page, { slot: 'hero', idea: 'a real photo of our shop front' }).prompt;
+    expect(real).toMatch(/authentic, candid photograph/);
     expect(p).toContain('family sourdough bakery');
     expect(p).toContain('brand tone: friendly');
   });

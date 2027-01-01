@@ -2756,10 +2756,10 @@ export function WebsiteBuilderWorkspace({ initialDomainId }: { initialDomainId?:
                 <textarea
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
-                  rows={2}
-                  maxLength={600}
+                  rows={4}
+                  maxLength={4000}
                   placeholder={`Ask Zoiko Builder to create a ${activeCategoryInfo?.label.toLowerCase() ?? 'starter'} homepage for...`}
-                  className="w-full resize-none bg-transparent text-sm text-neutral-900 placeholder:text-neutral-400 focus:outline-none dark:text-neutral-100 sm:text-base"
+                  className="w-full resize-y bg-transparent text-sm text-neutral-900 placeholder:text-neutral-400 focus:outline-none dark:text-neutral-100 sm:text-base"
                 />
 
                 {/* Bottom Controls Inside Prompt Box */}
