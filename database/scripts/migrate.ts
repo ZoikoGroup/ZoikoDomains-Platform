@@ -41,8 +41,6 @@ const RENAMED: Record<string, string> = {
   '067_job_runs.sql': '070_job_runs.sql',
   '068_registrar_diagnostics.sql': '071_registrar_diagnostics.sql',
   '069_icann_compliance_holds.sql': '072_icann_compliance_holds.sql',
-  // Renumbered: main added its own 089_website_ai_images.sql, clashing with the mail column.
-  '089_mailbox_zoikomail_id.sql': '093_mailbox_zoikomail_id.sql',
 };
 
 /** Fail fast if two migration files share a numeric prefix (ambiguous ordering). */
