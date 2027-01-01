@@ -12,6 +12,7 @@ const PATTERNS: RegExp[] = [
   /[$£€₹]\s?\d[\d,.]*/g, // $40, £2.50
   /\b\d[\d,.]*\s?(?:usd|gbp|eur|inr|dollars|pounds|euros|rupees)\b/gi,
   /\b\d{1,3}\+?\s?(?:years?|yrs)\b/gi, // 10+ years
+  /\b\d{1,3}(?:\s?[-–]\s?\d{1,3})?\s?(?:weeks?|months?|business days)\b/gi, // 6-8 weeks, 3 months
   /\bsince\s+(?:19|20)\d{2}\b/gi,
   /\b(?:est\.?|established|founded)\s*(?:in\s*)?(?:19|20)\d{2}\b/gi,
   /\b\d{1,3}(?:\.\d+)?\s?%/g, // 100%, 95 %

@@ -205,7 +205,7 @@ describe('the model and sample blocks', () => {
     expect(res.page.draft.sections.filter((s) => s.kind === 'stats')).toHaveLength(1);
     const sampleKinds = res.page.draft.sections.filter((s) => s.sample).map((s) => s.kind);
     expect(sampleKinds).toContain('stats');
-    expect(sampleKinds).toContain('reviews');
+    expect(sampleKinds).not.toContain('reviews'); // no reviews unless the model or the customer supplies them
     expect(seen[0]!.system).toContain('"stats"');
     expect(seen[0]!.system).toContain('"reviews"');
   });

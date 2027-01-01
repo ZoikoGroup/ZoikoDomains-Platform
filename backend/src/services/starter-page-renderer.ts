@@ -486,7 +486,9 @@ export function renderStarterPageHtml(
     const tSt = styleAttr(c.styles?.[`${key}-title`], `${key}-title`);
     const bSt = styleAttr(c.styles?.[`${key}-body`], `${key}-body`);
     const img = s.imageDataUrl && isSafeStarterMediaDataUrl(s.imageDataUrl) ? s.imageDataUrl : null;
-    const spanCls = s.direction === 'row' ? '' : s.direction === 'column' ? ' blk-full' : '';
+    const topMatch = /^card-(\d+)$/.exec(key);
+    const isLoneCard = topMatch ? loneCardIdxs.has(Number(topMatch[1])) : false;
+    const spanCls = s.direction === 'row' ? '' : s.direction === 'column' || isLoneCard ? ' blk-full' : '';
     const fullCls = s.direction === 'row' ? '' : 'blk-full ';
     const lines = s.body
       .split(/\r?\n/)
@@ -565,7 +567,7 @@ export function renderStarterPageHtml(
       return `<figure class="blk-full blk-img"${st}>${img ? `<img src="${img}" alt="${esc(s.imageAlt || s.title)}"${imageStyleAttr(c.styles?.[key])}>` : ''}<figcaption><strong${tSt}>${rich(s.title)}</strong>${s.body ? `<span${bSt}>${rich(s.body)}</span>` : ''}</figcaption></figure>`;
     }
     if (kind === 'image_card') {
-      return `<article class="card card-img"${st}>${img ? `<img class="card-pic" src="${img}" alt="${esc(s.imageAlt || s.title)}"${imageStyleAttr(c.styles?.[key])}>` : icon(s.icon)}<h3${tSt}>${rich(s.title)}</h3><p${bSt}>${rich(s.body)}</p></article>`;
+      return `<article class="card card-img${spanCls}"${st}>${img ? `<img class="card-pic" src="${img}" alt="${esc(s.imageAlt || s.title)}"${imageStyleAttr(c.styles?.[key])}>` : icon(s.icon)}<h3${tSt}>${rich(s.title)}</h3><p${bSt}>${rich(s.body)}</p></article>`;
     }
     const iconSt = c.styles?.[`${key}-icon`];
     const iconAlign = iconSt?.align ?? c.styles?.[key]?.align ?? 'left';
@@ -577,11 +579,11 @@ export function renderStarterPageHtml(
     const lead = `<div class="ic-wrap" style="display:flex;justify-content:${iconJc}${iconColorCss}">${leadRaw}</div>`;
     if (kind === 'bullets') {
       const items = (lines.length ? lines : [s.body]).filter(Boolean).map((l) => `<li>${esc(l)}</li>`).join('');
-      return `<article class="card"${st}>${lead}<h3${tSt}>${rich(s.title)}</h3><ul class="wlist"${bSt}>${items}</ul></article>`;
+      return `<article class="card${spanCls}"${st}>${lead}<h3${tSt}>${rich(s.title)}</h3><ul class="wlist"${bSt}>${items}</ul></article>`;
     }
     if (kind === 'points') {
       const items = (lines.length ? lines : [s.body]).filter(Boolean).map((l) => `<li><span class="pt-dot">&#10003;</span><span>${esc(l)}</span></li>`).join('');
-      return `<article class="card"${st}>${lead}<h3${tSt}>${rich(s.title)}</h3><ul class="wpts"${bSt}>${items}</ul></article>`;
+      return `<article class="card${spanCls}"${st}>${lead}<h3${tSt}>${rich(s.title)}</h3><ul class="wpts"${bSt}>${items}</ul></article>`;
     }
     if (kind === 'stats') {
       const stats = parseStarterStats(s.body);
@@ -633,6 +635,22 @@ export function renderStarterPageHtml(
     .map(({ s, idx }) => renderSection(s, `card-${idx}`))
     .join('');
   const FULL_BAND_KINDS = new Set(['heading', 'text', 'image', 'quote', 'accordion', 'gallery', 'stats', 'price_pills', 'reviews', 'booking_band', 'social_links', 'spacer', 'divider']);
+  const isGridCardIdx = (i: number): boolean => {
+    const sec = c.sections[i];
+    if (!sec || (sec.placement && sec.placement !== 'grid')) return false;
+    const k = sec.kind ?? 'card';
+    if (FULL_BAND_KINDS.has(k)) return false;
+    if (sec.direction === 'row') return false;
+    const boxW = c.styles?.[`card-${i}`]?.boxWidthPx;
+    return !(typeof boxW === 'number' && boxW > 460);
+  };
+  const loneCardIdxs = new Set<number>();
+  for (let i = 0; i < c.sections.length; i++) {
+    if (!isGridCardIdx(i)) continue;
+    const prevSameBand = i > 0 && isGridCardIdx(i - 1);
+    const nextSameBand = i + 1 < c.sections.length && isGridCardIdx(i + 1);
+    if (!prevSameBand && !nextSameBand) loneCardIdxs.add(i);
+  }
   const gridGroups: Array<{ html: string; cardCount: number }> = [];
   let curGroup = '';
   let curCardCount = 0;

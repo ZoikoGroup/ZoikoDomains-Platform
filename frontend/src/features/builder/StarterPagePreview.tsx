@@ -854,17 +854,27 @@ export function StarterPagePreview({
       const dragClass = isTop && onReorderSections ? 'select-none cursor-grab active:cursor-grabbing' : '';
       const dropHighlight = isTop && dropTargetIdx === idx ? 'ring-2 ring-[#D8EC36] bg-[#D8EC36]/10' : '';
       const isDraggingThis = isTop && dragFromIdx === idx ? 'opacity-50' : '';
+      const FULL_BAND_KINDS = new Set(['heading', 'text', 'image', 'quote', 'accordion', 'gallery', 'stats', 'price_pills', 'reviews', 'booking_band', 'social_links', 'spacer', 'divider']);
+      const isGridCardAt = (i: number) => {
+        const sec = draft.sections[i];
+        if (!sec || (sec.placement && sec.placement !== 'grid')) return false;
+        const k = sec.kind ?? 'card';
+        if (FULL_BAND_KINDS.has(k) || sec.direction === 'row') return false;
+        const boxW = styleFor(`card-${i}`)?.boxWidthPx;
+        return !(typeof boxW === 'number' && boxW > 460);
+      };
+      const isLoneTopCard = isTop && isGridCardAt(idx) && !(idx > 0 && isGridCardAt(idx - 1)) && !(idx + 1 < draft.sections.length && isGridCardAt(idx + 1));
       const spanClass =
         device === 'mobile'
           ? 'w-full'
           : isTop
             ? s.direction === 'row'
               ? ''
-              : s.direction === 'column'
-                ? 'sm:col-span-2'
+              : s.direction === 'column' || isLoneTopCard
+                ? 'sm:col-span-full'
                 : ['card', 'image_card', 'bullets', 'points'].includes(kind)
                   ? ''
-                  : 'sm:col-span-2'
+                  : 'sm:col-span-full'
             : 'w-full';
       const dupBadge = (onDuplicateSection || onDeleteSection) && outerEdit ? (
         <div className="absolute right-2 top-2 z-10 flex items-center gap-1 opacity-0 transition group-hover/blk:opacity-100">
@@ -1002,7 +1012,7 @@ export function StarterPagePreview({
             }}
             title={`Click to edit "${s.title}" or drag to move`}
             style={blockStyle}
-            className={`${isTop && device !== 'mobile' ? 'sm:col-span-2' : 'w-full'} group/blk relative rounded-[14px] border border-[#e5e5e5] bg-[#f6f7f6] ${device === 'mobile' ? 'p-4' : 'p-7'} ${dragClass} ${dropHighlight} ${isDraggingThis} ${ringClass(target)}`}
+            className={`${isTop && device !== 'mobile' ? 'sm:col-span-full' : 'w-full'} group/blk relative rounded-[14px] border border-[#e5e5e5] bg-[#f6f7f6] ${device === 'mobile' ? 'p-4' : 'p-7'} ${dragClass} ${dropHighlight} ${isDraggingThis} ${ringClass(target)}`}
           >
             {outerEdit && ((isTop && onReorderSections) || onDuplicateSection || onDeleteSection) && (
               <div
@@ -1795,7 +1805,7 @@ export function StarterPagePreview({
           }}
           title={`Click to edit "${s.title}"`}
           style={blockStyle}
-          className={`group/blk relative rounded-[12px] zf-card border border-[#e5e5e5] bg-[#f6f7f6] p-[22px] ${dragClass} ${dropHighlight} ${isDraggingThis} ${ringClass(target)}`}
+          className={`${spanClass} group/blk relative rounded-[12px] zf-card border border-[#e5e5e5] bg-[#f6f7f6] p-[22px] ${dragClass} ${dropHighlight} ${isDraggingThis} ${ringClass(target)}`}
         >
           {dupBadge}
             {blockMarks}
@@ -2218,7 +2228,7 @@ export function StarterPagePreview({
                 )}
 
                 {mediaSrc && heroV !== 'minimal' && heroV !== 'image' && (
-                  <div className="mt-7" style={{ textAlign: styleFor('media')?.align ?? 'left' }}>
+                  <div className="mt-7" style={{ textAlign: styleFor('media')?.align ?? (heroV === 'centered' ? 'center' : 'left') }}>
                     <div
                       {...elementDragProps('media')}
                       onClick={(e) => {
@@ -2227,7 +2237,7 @@ export function StarterPagePreview({
                       }}
                       title="Click to edit Hero Image or drag into a container"
                       style={toReactStyle(styleFor('media'))}
-                      className={`select-none cursor-grab active:cursor-grabbing relative inline-block max-w-full rounded-[14px] ${ringClass({ kind: 'media' })}`}
+                      className={`select-none cursor-grab active:cursor-grabbing relative max-w-full rounded-[14px] ${typeof styleFor('media')?.imageWidthPx === 'number' || typeof styleFor('media')?.imageWidthPct === 'number' || typeof styleFor('media')?.boxWidthPx === 'number' ? 'inline-block' : 'block w-full'} ${ringClass({ kind: 'media' })}`}
                     >
                       {/* eslint-disable-next-line @next/next/no-img-element */}
                       <img

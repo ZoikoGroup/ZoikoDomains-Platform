@@ -128,12 +128,14 @@ describe('reading the model\'s wording for the extra blocks', () => {
 });
 
 describe('the blocks each website type gets', () => {
+  // Stock samples are never forced in, so these tests give the model's own (non-default) figures, prices and reviews.
+  const OWN = { ...DEFAULT_RECIPE_EXTRAS, stats: [...DEFAULT_RECIPE_EXTRAS.stats], prices: [...DEFAULT_RECIPE_EXTRAS.prices], reviews: [...DEFAULT_RECIPE_EXTRAS.reviews] };
   const cards = [card('One'), card('Two'), card('Three')];
   it('business: figures, cards, prices, reviews, then the call-to-action strip', () => {
-    expect(kinds(applyRecipe('business', cards, DEFAULT_RECIPE_EXTRAS))).toEqual(['stats', 'card', 'card', 'card', 'price_pills', 'reviews', 'booking_band']);
+    expect(kinds(applyRecipe('business', cards, OWN))).toEqual(['stats', 'card', 'card', 'card', 'price_pills', 'reviews', 'booking_band']);
   });
   it('store: cards, prices, reviews, strip', () => {
-    expect(kinds(applyRecipe('store', cards, DEFAULT_RECIPE_EXTRAS))).toEqual(['card', 'card', 'card', 'price_pills', 'reviews', 'booking_band']);
+    expect(kinds(applyRecipe('store', cards, OWN))).toEqual(['card', 'card', 'card', 'price_pills', 'reviews', 'booking_band']);
   });
   it('portfolio: cards and the strip. Blog and coming soon: only the cards', () => {
     expect(kinds(applyRecipe('portfolio', cards, DEFAULT_RECIPE_EXTRAS))).toEqual(['card', 'card', 'card', 'booking_band']);
@@ -145,7 +147,7 @@ describe('the blocks each website type gets', () => {
     expect(kinds(applyRecipe('unheard-of', cards, DEFAULT_RECIPE_EXTRAS))).toEqual(['card', 'card', 'card']);
   });
   it('marks stats, prices and reviews as sample, and the strip and cards as not', () => {
-    const out = applyRecipe('business', cards, DEFAULT_RECIPE_EXTRAS);
+    const out = applyRecipe('business', cards, OWN);
     expect(out.filter((s) => s.sample).map((s) => s.kind)).toEqual(['stats', 'price_pills', 'reviews']);
     expect(StarterPageContentSchema.safeParse({ category: 'business', siteTitle: 'X', headline: 'H', ctaLabel: 'Go', sections: out }).success).toBe(true);
   });
@@ -162,7 +164,7 @@ describe('the blocks each website type gets', () => {
   });
   it('never goes past the page limit', () => {
     const many = Array.from({ length: 22 }, (_, i) => card(`Card ${i}`));
-    expect(applyRecipe('business', many, DEFAULT_RECIPE_EXTRAS)).toHaveLength(24);
+    expect(applyRecipe('business', many, OWN)).toHaveLength(24);
   });
 });
 
@@ -210,9 +212,10 @@ describe('a new page is built with its recipe', () => {
       const { actor, domainId } = await h.owner();
       const res = await h.generator.generate(actor, domainId, base);
       expect(res.source).toBe('ai');
-      expect(kinds(res.page.draft.sections)).toContain('reviews');
-      const stats = res.page.draft.sections.find((x) => x.kind === 'stats');
-      if (stats) expect(stats.body).toBe(DEFAULT_RECIPE_EXTRAS.stats.map((x) => `${x.value}|${x.label}`).join('\n'));
+      // Nothing usable from the model: no stock figures, prices or reviews are forced onto the page.
+      expect(kinds(res.page.draft.sections)).not.toContain('reviews');
+      expect(kinds(res.page.draft.sections)).not.toContain('price_pills');
+      expect(kinds(res.page.draft.sections)).toContain('booking_band');
     }
   });
 
@@ -271,5 +274,80 @@ describe('split card rows', () => {
     expect(out.map((s: { title: string }) => s.title)).toEqual(['a', 'b', 'c']);
     const big = mergeSplitCardRows([c('a'), c('b'), c('c'), d, c('d'), c('e'), c('f')]);
     expect(big).toHaveLength(7);
+  });
+});
+
+describe('headings that suit the site', () => {
+  it('uses a person\'s voice for a portfolio and drops a subtitle that repeats the intro', async () => {
+    const { applyRecipe, DEFAULT_RECIPE_EXTRAS } = await import('../src/services/starter-recipes.js');
+    const { dropRepeatedHeadingText } = await import('../src/services/starter-page-generator.js');
+    const out = applyRecipe('portfolio', [{ title: 'Work', body: '', icon: 'star' }] as never, { ...DEFAULT_RECIPE_EXTRAS }, undefined, 'x');
+    expect(out.map((s: { title: string }) => s.title).join('|')).not.toMatch(/Our numbers|What customers say|Prices/);
+    const list = dropRepeatedHeadingText(
+      [{ kind: 'heading', title: 'About Me', body: 'Computer Science student and React developer delivering responsive interfaces' }, { kind: 'heading', title: 'Skills', body: 'What I work with every day' }] as never,
+      'I am a Computer Science student and React developer delivering responsive, user-friendly interfaces.',
+    ) as Array<{ body: string }>;
+    expect(list[0]!.body).toBe('');
+    expect(list[1]!.body).toBe('What I work with every day');
+  });
+});
+
+describe('tidying a generated page', () => {
+  it('removes a heading with nothing under it, renames the stock FAQ title, and skips invented prices', async () => {
+    const { tidyGeneratedSections } = await import('../src/services/starter-page-generator.js');
+    const { applyRecipe, DEFAULT_RECIPE_EXTRAS } = await import('../src/services/starter-recipes.js');
+    const out = tidyGeneratedSections(
+      [
+        { kind: 'heading', title: 'Skills' }, { kind: 'heading', title: 'How I Work' }, { kind: 'card', title: 'A' },
+        { kind: 'divider', title: 'Divider' }, { kind: 'heading', title: 'Frequently Asked Questions' }, { kind: 'accordion', title: 'Q' },
+      ] as never,
+      'Hale & Co Legal',
+    ) as Array<{ kind: string; title: string }>;
+    expect(out.map((s) => s.title)).toEqual(['How I Work', 'A', 'Divider', 'Questions about Hale & Co Legal', 'Q', 'How can I get in touch?']);
+    const page = applyRecipe('business', [{ title: 'One', body: '', icon: 'star' }] as never, DEFAULT_RECIPE_EXTRAS);
+    expect(page.some((s) => s.kind === 'price_pills')).toBe(false);
+  });
+});
+
+describe('invented customers', () => {
+  it('drops every testimonial unless the customer gave their own words', async () => {
+    const { tidyGeneratedSections } = await import('../src/services/starter-page-generator.js');
+    const list = [
+      { kind: 'card', title: 'A', body: '' },
+      { kind: 'reviews', title: 'Client Feedback', body: 'Great work.|Client A|5\nNice.|Client B|5' },
+      { kind: 'quote', title: 'Customer name', body: 'Lovely.' },
+      { kind: 'reviews', title: 'Kind words', body: 'Great.|Maria Lopez|5' },
+    ] as never;
+    expect((tidyGeneratedSections(list, 'X', false) as Array<{ title: string }>).map((s) => s.title)).toEqual(['A']);
+    expect(tidyGeneratedSections(list, 'X', true)).toHaveLength(4);
+  });
+});
+
+describe('FAQ accordions', () => {
+  it('splits a FAQ packed into one accordion into one accordion per question', async () => {
+    const { splitCombinedAccordions } = await import('../src/services/starter-page-generator.js');
+    const one = [{ kind: 'accordion', title: 'How I Work', body: 'What is the process?\nI start with a chat, then build.\n---\nDo you offer support?\nYes, ask me.' }] as never;
+    const out = splitCombinedAccordions(one) as Array<{ kind: string; title: string; body: string }>;
+    expect(out.map((s) => s.title)).toEqual(['What is the process?', 'Do you offer support?']);
+    expect(out[0]!.body).toBe('I start with a chat, then build.');
+    const fine = [{ kind: 'accordion', title: 'Do you work remotely?', body: 'Yes, I do.' }] as never;
+    expect(splitCombinedAccordions(fine)).toHaveLength(1);
+  });
+  it('treats durations as claims the customer must give', async () => {
+    const { inventedClaims } = await import('../src/services/starter-claims.js');
+    expect(inventedClaims('usually 6-8 weeks', 'a web studio')).not.toHaveLength(0);
+    expect(inventedClaims('usually 6-8 weeks', 'delivery in 6-8 weeks')).toHaveLength(0);
+  });
+});
+
+describe('reviews from the model', () => {
+  it('are dropped unless the customer gave their own words', async () => {
+    const { recipeExtras } = await import('../src/services/starter-page-generator.js');
+    const { applyRecipe, DEFAULT_RECIPE_EXTRAS } = await import('../src/services/starter-recipes.js');
+    const raw = { reviews: [{ quote: 'Great work overall.', name: 'Sam', rating: 5 }, { quote: 'Would book again.', name: 'Lee', rating: 5 }] };
+    const none = applyRecipe('business', [{ title: 'A', body: '', icon: 'star' }] as never, recipeExtras(raw, false), undefined, 'a');
+    expect(none.some((s: { kind?: string }) => s.kind === 'reviews')).toBe(false);
+    expect(recipeExtras(raw, true).reviews).toHaveLength(2);
+    expect(DEFAULT_RECIPE_EXTRAS.reviews).toHaveLength(2);
   });
 });

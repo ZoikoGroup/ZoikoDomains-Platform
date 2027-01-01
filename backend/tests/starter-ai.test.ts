@@ -1284,9 +1284,8 @@ describe('facts the AI made up', () => {
     expect(byTitle('Our bread')?.sample).toBeFalsy();
     expect(byTitle('Opening hours')?.sample).toBe(true);
     expect(byTitle('Why us')?.sample).toBe(true);
-    const quote = r.page.draft.sections.find((s) => s.kind === 'quote');
-    expect(quote?.title).toBe('Customer name');
-    expect(quote?.sample).toBe(true);
+    // A quote from an unknown person is not kept at all: no invented customers on a new page.
+    expect(r.page.draft.sections.some((s) => s.kind === 'quote')).toBe(false);
     expect(r.page.draft.sections.some((s) => s.title === 'Emily R.')).toBe(false);
     await expect(h.pages.publish(a.actor, a.domainId, { rulesVersion: '2026-12-18', confirmSamples: [] } as never)).rejects.toBeTruthy();
   });
@@ -1302,5 +1301,112 @@ describe('facts the AI made up', () => {
     const hours = r.page.draft.sections.find((s) => s.title === 'Opening hours');
     expect(hours?.sample).toBeFalsy();
     expect(r.page.draft.sections.find((s) => s.title === 'Why us')?.sample).toBeFalsy();
+  });
+});
+
+describe('headline wording', () => {
+  it('treats a leading "change to" as an instruction and keeps the name when only the role changes', async () => {
+    const { resolveHeadlineText } = await import('../src/services/starter-page-generator.js');
+    expect(resolveHeadlineText('Sanem Sathvika – Frontend Developer', 'chenage to backend developer')).toBe('Sanem Sathvika – Backend Developer');
+    expect(resolveHeadlineText('Sanem Sathvika – Frontend Developer', 'change to backend developer')).toBe('Sanem Sathvika – Backend Developer');
+    expect(resolveHeadlineText('Fresh Bakes', 'Warm bread every morning')).toBe('Warm bread every morning');
+    expect(resolveHeadlineText('Fresh Bakes', 'change to Baked daily')).toBe('Baked daily');
+  });
+});
+
+describe('words typed after "change the …"', () => {
+  it('drops instruction wording and leaves real instructions to the assistant', async () => {
+    const { cleanEditText, resolveHeadlineText } = await import('../src/services/starter-page-generator.js');
+    expect(cleanEditText('chenage to clean code')).toBe('clean code');
+    expect(cleanEditText('to Backend Developer')).toBe('Backend Developer');
+    expect(cleanEditText('say hello')).toBe('hello');
+    expect(cleanEditText('make it shorter')).toBeNull();
+    expect(cleanEditText('be bigger')).toBeNull();
+    expect(resolveHeadlineText('Sanem Sathvika – Frontend Developer', 'Sanem – Backend Developer')).toBe('Sanem – Backend Developer');
+    expect(resolveHeadlineText('Fresh Bakes', 'make it bold')).toBeNull();
+  });
+});
+
+describe('rewording the top texts by chat', () => {
+  const run = async (text: string) => {
+    const { StarterPageGenerator } = await import('../src/services/starter-page-generator.js');
+    const { templateContent } = await import('../src/services/starter-page-templates.js');
+    const base = { ...templateContent('business', { siteTitle: 'Sanem Sathvika' }), headline: 'Sanem Sathvika – Frontend Developer', tagline: 'React developer for companies', ctaLabel: 'Hire Me' };
+    const out = (StarterPageGenerator.prototype as unknown as { tryDirectRevision(a: unknown, b: unknown, t: string): typeof base | null }).tryDirectRevision.call({ opts: {} }, {}, base, text);
+    return { base, out };
+  };
+  it.each([
+    ['Change the button text to: Hire me now', 'ctaLabel', 'Hire me now'],
+    ['Change the button: change to Contact me', 'ctaLabel', 'Contact me'],
+    ['set button label as Contact us', 'ctaLabel', 'Contact us'],
+    ['button text should be Reach out', 'ctaLabel', 'Reach out'],
+    ['tagline: Fast and neat', 'tagline', 'Fast and neat'],
+    ['Change the site title: change to Sanem Labs', 'siteTitle', 'Sanem Labs'],
+    ['can you change the headline to Backend Developer', 'headline', 'Sanem Sathvika – Backend Developer'],
+    ['Change the headline: chenage to backend developer.', 'headline', 'Sanem Sathvika – Backend Developer'],
+  ])('%s', async (text, field, expected) => {
+    const { out } = await run(text);
+    expect((out as Record<string, unknown>)[field]).toBe(expected);
+  });
+  it.each(['change the button to red', 'change the button color to red', 'change the headline font size to 40', 'change the headline to bold', 'Change the headline: make it shorter'])('leaves "%s" to the assistant, not the page text', async (text) => {
+    const { base, out } = await run(text);
+    if (out) expect([out.headline, out.tagline, out.ctaLabel]).toEqual([base.headline, base.tagline, base.ctaLabel]);
+  });
+});
+
+describe('"add more" follow-ups', () => {
+  it('names the kind of block from the last exchange', async () => {
+    const { expandAddMore } = await import('../src/services/starter-page-generator.js');
+    const chat = [{ role: 'user' as const, text: 'add one more faq' }, { role: 'assistant' as const, text: 'Added a third FAQ accordion item to complete the frequently asked questions section.' }];
+    const out = expandAddMore('add more', chat);
+    expect(out).toMatch(/Add 2 more FAQ accordion items/);
+    expect(out).toMatch(/do not add any other kind/);
+    expect(expandAddMore('add 3 more', chat)).toMatch(/Add 3 more/);
+    expect(expandAddMore('another', [{ role: 'assistant', text: 'Added a new feature card.' }])).toMatch(/cards of the same kind/);
+    expect(expandAddMore('add more', [{ role: 'assistant', text: 'Hello' }])).toBe('add more');
+    expect(expandAddMore('add more reviews', chat)).toBe('add more reviews');
+  });
+});
+
+describe('removing a block by its kind', () => {
+  it('removes the last accordion, not another block, and keeps the other blocks\' styles in place', async () => {
+    const { StarterPageGenerator } = await import('../src/services/starter-page-generator.js');
+    const sections = [
+      { kind: 'heading', title: 'Questions', body: '', icon: 'star' },
+      { kind: 'accordion', title: 'One?', body: 'A', icon: 'star' },
+      { kind: 'accordion', title: 'Two?', body: 'B', icon: 'star' },
+      { title: 'Card after', body: 'text', icon: 'star' },
+    ];
+    const base = { ...templateContent('business', { siteTitle: 'X' }), sections, styles: { 'card-3': { bold: true } } } as never;
+    const run = (text: string) => (StarterPageGenerator.prototype as unknown as { tryDirectRevision(a: unknown, b: unknown, t: string): { sections: Array<{ title: string }>; styles?: Record<string, unknown> } | null }).tryDirectRevision.call({ opts: {} }, {}, base, text);
+    const out = run('remove the last accordion')!;
+    expect(out.sections.map((s) => s.title)).toEqual(['Questions', 'One?', 'Card after']);
+    expect(out.styles).toEqual({ 'card-2': { bold: true } });
+    expect(run('remove the first faq')!.sections.map((s) => s.title)).toEqual(['Questions', 'Two?', 'Card after']);
+    expect(run('remove the accordion')).toBeNull();
+  });
+  it('"add another" means one, and "more" after a gallery is not about FAQs', async () => {
+    const { expandAddMore } = await import('../src/services/starter-page-generator.js');
+    const faq = [{ role: 'assistant' as const, text: 'Added an FAQ accordion item.' }];
+    expect(expandAddMore('add another', faq)).toMatch(/Add 1 more FAQ/);
+    const gallery = [{ role: 'user' as const, text: 'add a gallery' }, { role: 'assistant' as const, text: 'Added a gallery section.' }];
+    expect(expandAddMore('add more', gallery)).toBe('add more');
+  });
+});
+
+describe('"all backgrounds the same"', () => {
+  it('puts one background on the top, intro, every band and contact', async () => {
+    const { StarterPageGenerator } = await import('../src/services/starter-page-generator.js');
+    const sections = [
+      { title: 'A', body: 'text', icon: 'star' }, { kind: 'divider', title: 'Divider', body: '', icon: 'star', placement: 'grid' },
+      { title: 'B', body: 'text', icon: 'star' }, { kind: 'divider', title: 'Divider', body: '', icon: 'star', placement: 'grid' },
+      { title: 'C', body: 'text', icon: 'star' },
+    ];
+    const base = { ...templateContent('business', { siteTitle: 'X' }), sections, styles: { heroSection: { bgColor: '#eef6f6' }, gridSection: { bgColor: '#eef6f6' }, 'gridSection-2': { bgColor: '#eef6f6' } } } as never;
+    const run = (t: string) => (StarterPageGenerator.prototype as unknown as { tryDirectRevision(a: unknown, b: unknown, t: string): { styles: Record<string, { bgColor?: string }> } | null }).tryDirectRevision.call({ opts: {} }, {}, base, t);
+    for (const text of ['all bg should be same', 'make all the backgrounds the same', 'use same background for all sections']) {
+      const out = run(text)!;
+      for (const k of ['heroSection', 'descriptionSection', 'gridSection', 'gridSection-1', 'gridSection-2', 'contactSection']) expect(out.styles[k]?.bgColor).toBe('#eef6f6');
+    }
   });
 });
